@@ -15,6 +15,8 @@ from langchain_core.messages import HumanMessage
 
 from contexer.crew.reviewer import (
     MAX_NOTES,
+    CommandRun,
+    ProjectCommand,
     ReviewNote,
     ReviewResult,
     prescan,
@@ -189,6 +191,26 @@ def test_a_command_that_does_not_finish_is_stopped_and_proves_nothing(tmp_path: 
     assert result.notes == [] and not result.blocking
 
 
+def test_each_project_command_is_said_when_it_starts_and_when_it_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DX-11: 418 s of a review were the project's own commands, and no event named one."""
+    from contexer.crew import reviewer
+
+    _package(tmp_path, {"test": "node check.js", "lint": "eslint ."})
+    monkeypatch.setattr(reviewer.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(reviewer, "_needs_install", lambda project: False)
+    monkeypatch.setattr(
+        reviewer, "_run", lambda project, name, shown, argv, timeout: CommandRun(name=name, command=shown, status="passed", exit_code=0, seconds=1.5)
+    )
+    said: list[tuple[str, str | None]] = []
+
+    def on_command(command: ProjectCommand, ran: CommandRun | None) -> None:
+        said.append((command.shown, ran.status if ran is not None else None))
+
+    runs = run_commands(tmp_path, project_commands(tmp_path), on_command=on_command)
+    assert [r.name for r in runs] == ["test", "lint"]
+    assert said == [("npm run test", None), ("npm run test", "passed"), ("npm run lint", None), ("npm run lint", "passed")]
+
+
 @pytest.mark.skipif(shutil.which("npm") is None, reason="needs npm")
 async def test_without_a_model_the_review_is_the_scan_and_the_commands(tmp_path: Path) -> None:
     _package(tmp_path, {"test": "node -e \"process.exit(3)\""})
@@ -224,7 +246,8 @@ async def test_the_reviewer_reads_the_code_and_its_notes_are_advice(tmp_path: Pa
         calls(("list_changed_files", {}), ("read_file", {"path": "src/cart.js"}), ("grep", {"pattern": "total"})),
         submit(
             notes=[
-                {"file": "src/cart.js", "line": 2, "severity": "high", "category": "logic",
+                {"file": "src/cart.js", "line": 2, "quote": "return items.length;", "goal_says": "The cart shows the total price",
+                 "severity": "high", "category": "logic",
                  "explanation": "total() now returns the number of items, not the sum of their prices."},
             ]
         ),

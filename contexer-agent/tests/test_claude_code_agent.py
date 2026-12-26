@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from contexer.agents.base import Progress, TurnWatcher
+from contexer.agents.base import Progress, TokenCounts, TurnWatcher
 from contexer.agents.claude_code import ClaudeCodeAgent, _handle_event, _StreamState, agent_env
 
 pytestmark = pytest.mark.anyio
@@ -16,11 +16,23 @@ FAKE = textwrap.dedent(
     r'''
     import json, os, sys, time
     args = sys.argv[1:]
-    prompt = sys.stdin.read()
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
+    if mode == "deaf":  # never reads what it is sent
+        time.sleep(60)
+    prompt = sys.stdin.read()
     session = args[args.index("--resume") + 1] if "--resume" in args else "sess-new"
     def emit(obj): print(json.dumps(obj), flush=True)
     with open("argv.json", "w") as fh: json.dump({"args": args, "prompt": prompt, "env": sorted(os.environ)}, fh)
+    if mode == "total":  # `claude -p --resume` says the session's running total, not the turn's
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
+              "total_cost_usd": float(os.environ["FAKE_CLAUDE_TOTAL"])})
+        sys.exit(0)
+    if mode == "linger":  # the result, then a process it started keeps the output pipe open
+        import subprocess
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
+              "total_cost_usd": 0.01})
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=sys.stdout, stderr=sys.stdout)
+        sys.exit(0)
     emit({"type": "system", "subtype": "init", "session_id": session})
     if mode == "hang":
         time.sleep(60)
@@ -96,12 +108,61 @@ async def test_a_watcher_is_told_what_the_agent_said_its_calls_and_its_tokens(fa
     turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "Make the counter work", timeout=60, on_progress=TurnWatcher(seen.append))
     assert turn.status == "completed", turn.error
     assert seen == [
+        Progress("session", session_id="sess-new"),  # from the stream's first line, not from its result (issue 238)
         Progress("message", "Fixing the counter"),
         Progress("tool", "Edit app.js", tool="Edit", target="app.js", running=True, files=1),
-        Progress("usage", tokens=1540),  # as the stream has it so far: in, read from the cache, out
+        # As the stream has it so far: in, read from the cache, out, of the one model call it has seen.
+        Progress("usage", tokens=1540, usage=TokenCounts(input=1200, cache_read=300, output=40, calls=1)),
         Progress("idle"),  # the tool's result came back: the next thing is the model's to send
     ]
     assert turn.tokens == 1760  # the result's own count of the whole turn
+    # `input_tokens` leaves the cache out: what was read from it stands beside it, and is not part of it.
+    assert turn.usage == TokenCounts(input=1200, cache_read=300, cache_write=0, output=260, calls=1)
+
+
+def test_a_turn_counts_fresh_input_the_cache_output_and_model_calls_apart() -> None:
+    """Issue 241: four counts from a recorded stream. A message's blocks repeat its usage and are one model call."""
+    state, seen = _StreamState(session_id=None), []
+    watcher = TurnWatcher(seen.append)
+
+    def assistant(message_id: str, text: str, **usage: int) -> dict:
+        return {"type": "assistant", "message": {"id": message_id, "usage": usage, "content": [{"type": "text", "text": text}]}}
+
+    first = dict(input_tokens=12, cache_creation_input_tokens=9000, cache_read_input_tokens=0, output_tokens=80)
+    second = dict(input_tokens=30, cache_creation_input_tokens=500, cache_read_input_tokens=9000, output_tokens=120)
+    _handle_event(assistant("msg_1", "Reading.", **first), state, watcher)
+    _handle_event(assistant("msg_1", "Still reading.", **first), state, watcher)
+    _handle_event(assistant("msg_2", "Done.", **second), state, watcher)
+    assert [p.usage for p in seen if p.kind == "usage"] == [
+        TokenCounts(input=12, cache_write=9000, output=80, calls=1),
+        TokenCounts(input=42, cache_read=9000, cache_write=9500, output=200, calls=2),
+    ]
+    turn = state.to_turn(timed_out=True, duration=1.0, returncode=None)  # cut off: no result, the stream's own count
+    assert turn.usage == TokenCounts(input=42, cache_read=9000, cache_write=9500, output=200, calls=2)
+    assert turn.tokens == 18742 == turn.usage.total
+
+
+def test_a_turn_says_its_largest_model_call() -> None:
+    """Issue 241, step 2: the largest of the messages' own counts, cached input and cache writes included."""
+    state = _StreamState(session_id=None)
+    assert state.to_turn(timed_out=True, duration=1.0, returncode=None).largest_call is None  # the stream said nothing
+
+    def assistant(message_id: str, **usage: int) -> dict:
+        return {"type": "assistant", "message": {"id": message_id, "usage": usage, "content": [{"type": "text", "text": "."}]}}
+
+    _handle_event(assistant("msg_1", input_tokens=12, cache_creation_input_tokens=9000, cache_read_input_tokens=0, output_tokens=80), state, None)
+    _handle_event(assistant("msg_2", input_tokens=30, cache_creation_input_tokens=500, cache_read_input_tokens=9000, output_tokens=120), state, None)
+    _handle_event(assistant("msg_3", input_tokens=5, cache_creation_input_tokens=0, cache_read_input_tokens=9000, output_tokens=4000), state, None)
+    assert state.to_turn(timed_out=True, duration=1.0, returncode=None).largest_call == 9530
+
+
+async def test_a_resumed_session_reports_the_turn_and_not_the_session_again(fake_claude: Path, workdir: Path) -> None:
+    """The stream and the result's `usage` are the turn's own: a repair turn is not the first one counted again."""
+    agent = ClaudeCodeAgent(executable=str(fake_claude))
+    first = await agent.run_turn(workdir, "Make the counter work", timeout=60)
+    second = await agent.run_turn(workdir, "Fix it", timeout=60, session_id=first.session_id)
+    assert second.usage == first.usage == TokenCounts(input=1200, cache_read=300, output=260, calls=1)
+    assert second.tokens == first.tokens == 1760
 
 
 def test_calls_made_together_are_over_when_the_last_result_is_back_and_tokens_count_once_a_message() -> None:
@@ -131,6 +192,7 @@ def test_calls_made_together_are_over_when_the_last_result_is_back_and_tokens_co
         ("tool", "Read app.js"), ("usage", ""), ("tool", "Bash npm test"), ("idle", ""), ("message", "All green."), ("usage", ""),
     ]  # fmt: skip
     assert [p.tokens for p in seen if p.kind == "usage"] == [110, 240]  # msg_1 once, then msg_2
+    assert [p.usage.calls for p in seen if p.usage] == [1, 2]  # two messages of the model: two model calls
     assert seen[0].files is None and state.tool_calls == 2  # a read changes no file: nothing is said, not 0
 
 
@@ -155,9 +217,12 @@ async def test_api_errors_and_budget_are_reported_not_hidden(fake_claude: Path, 
 
 async def test_a_hung_agent_times_out_and_is_killed(fake_claude: Path, workdir: Path, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
-    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=3)
+    seen: list[Progress] = []
+    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=3, on_progress=TurnWatcher(seen.append))
     assert turn.status == "timeout"
     assert turn.session_id == "sess-new"  # known from the init line, so a repair can resume it
+    # And said while the turn ran: a turn that is cut off has no result to say it in (issue 238).
+    assert seen == [Progress("session", session_id="sess-new")]
     assert turn.duration_seconds < 20
 
 
@@ -184,6 +249,112 @@ async def test_stopping_a_turn_kills_the_agent_at_once(fake_claude: Path, workdi
         await asyncio.sleep(0.1)  # the worker thread notices the exit and lets go
     assert not agent._in_flight
     assert (workdir / "app.js").read_text(encoding="utf-8") == "broken\n"  # it never got to edit
+
+
+async def test_a_turn_costs_what_it_added_to_the_session_not_the_running_total(fake_claude: Path, workdir: Path, monkeypatch) -> None:
+    """COST-9: three turns of one session report 1.06, 1.21, 1.32; they cost 1.06, 0.15, 0.11 and 1.32 in all."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "total")
+    agent = ClaudeCodeAgent(executable=str(fake_claude))
+    costs = []
+    session = None
+    for total in ("1.06", "1.21", "1.32"):
+        monkeypatch.setenv("FAKE_CLAUDE_TOTAL", total)
+        turn = await agent.run_turn(workdir, "x", session_id=session, timeout=60)
+        session = turn.session_id
+        costs.append(turn.cost_usd)
+    assert costs == pytest.approx([1.06, 0.15, 0.11])
+    assert sum(c or 0 for c in costs) == pytest.approx(1.32)
+
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "0.40")  # a fresh session starts from nothing
+    fresh = await agent.run_turn(workdir, "x", timeout=60)
+    assert fresh.cost_usd == pytest.approx(0.40)
+
+
+async def test_a_resumed_turn_is_given_its_budget_on_top_of_what_the_session_spent(fake_claude: Path, workdir: Path, monkeypatch) -> None:
+    """Claude checks --max-budget-usd against the session's running total: $1.94 left after $1.06 is a cap of $3.00."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "total")
+    agent = ClaudeCodeAgent(executable=str(fake_claude))
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "1.06")
+    first = await agent.run_turn(workdir, "x", timeout=60, budget_usd=3.0)
+    args = json.loads((workdir / "argv.json").read_text(encoding="utf-8"))["args"]
+    assert args[args.index("--max-budget-usd") + 1] == "3.00"
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "1.21")
+    await agent.run_turn(workdir, "x", session_id=first.session_id, timeout=60, budget_usd=1.94)
+    args = json.loads((workdir / "argv.json").read_text(encoding="utf-8"))["args"]
+    assert args[args.index("--max-budget-usd") + 1] == "3.00"
+
+
+async def test_a_resumed_run_in_a_new_adapter_charges_what_the_session_added_since_its_last_turn(
+    fake_claude: Path, workdir: Path, monkeypatch
+) -> None:
+    """Issue 209: `--resume` starts a new process, and its first turn was charged the session's whole total again."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "total")
+    first = ClaudeCodeAgent(executable=str(fake_claude))
+    costs = []
+    session = None
+    for total in ("1.06", "1.21"):
+        monkeypatch.setenv("FAKE_CLAUDE_TOTAL", total)
+        turn = await first.run_turn(workdir, "x", session_id=session, timeout=60)
+        session = turn.session_id
+        costs.append(turn.cost_usd)
+    kept = first.session_totals()
+    assert kept is not None and kept.saved() == {session: pytest.approx(1.21)}
+
+    resumed = ClaudeCodeAgent(executable=str(fake_claude))  # the resumed run's process
+    resumed_totals = resumed.session_totals()
+    assert resumed_totals is not None
+    resumed_totals.carry(kept.saved())
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "1.32")
+    third = await resumed.run_turn(workdir, "x", session_id=session, timeout=60, budget_usd=1.0)
+    costs.append(third.cost_usd)
+
+    assert costs == pytest.approx([1.06, 0.15, 0.11])
+    assert sum(c or 0 for c in costs) == pytest.approx(1.32)  # the session's last total
+    args = json.loads((workdir / "argv.json").read_text(encoding="utf-8"))["args"]
+    assert args[args.index("--max-budget-usd") + 1] == "2.21"  # its cap is on top of what the session spent
+
+
+def test_totals_carried_into_an_adapter_are_what_it_knows_of_those_sessions() -> None:
+    from contexer.agents.base import SessionTotals
+
+    totals = SessionTotals()
+    totals.carry({"s": 1.5, "t": 2.0, "": 9.0, "bad": "x"})  # a state edited by hand
+    assert totals.so_far("s") == pytest.approx(1.5) and totals.so_far("t") == pytest.approx(2.0)
+    assert totals.saved() == {"s": 1.5, "t": 2.0}
+    assert totals.turn_cost("s", "s", 1.75) == pytest.approx(0.25)
+
+
+def test_a_total_lower_than_the_last_is_a_session_that_started_again() -> None:
+    from contexer.agents.claude_code import SessionTotals
+
+    totals = SessionTotals()
+    assert totals.turn_cost("s", "s", 2.0) == pytest.approx(2.0)
+    assert totals.turn_cost("s", "s", 0.5) == pytest.approx(0.5)  # never a negative cost
+    assert totals.turn_cost("s", "s", None) is None
+
+
+async def test_a_turn_ends_when_the_agent_ends_though_a_process_it_started_holds_the_pipe(fake_claude: Path, workdir: Path, monkeypatch) -> None:
+    """REL-24: the result arrived and the CLI exited; a leftover child must not make the turn a timeout."""
+    import time
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "linger")
+    started = time.monotonic()
+    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=30)
+    assert turn.status == "completed"
+    assert time.monotonic() - started < 20
+
+
+async def test_an_agent_that_never_reads_its_prompt_is_ended_at_the_limit(fake_claude: Path, workdir: Path, monkeypatch) -> None:
+    """REL-24: writing a long prompt to a CLI that does not read it blocked with no limit at all."""
+    import time
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "deaf")
+    agent = ClaudeCodeAgent(executable=str(fake_claude))
+    started = time.monotonic()
+    turn = await agent.run_turn(workdir, "x" * 4_000_000, timeout=4)
+    assert turn.status == "timeout"
+    assert time.monotonic() - started < 25
+    assert not agent._in_flight
 
 
 def test_agent_env_strips_only_parent_session_plumbing(monkeypatch) -> None:

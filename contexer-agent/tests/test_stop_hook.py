@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,14 @@ from typer.testing import CliRunner
 from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
 from contexer.contract import ContractStore
-from contexer.integrations.stop_hook import MAX_BLOCKS, STATE_FILE, answer_stop, claude_code_output, opencode_output
+from contexer.integrations.stop_hook import (
+    MAX_BLOCKS,
+    STATE_FILE,
+    answer_stop,
+    claude_code_output,
+    opencode_output,
+    state_path,
+)
 from contexer.verification.runner import CheckRunner
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, copy_todo, fast_runner
 
@@ -117,14 +125,14 @@ def test_nothing_is_replayed_when_nothing_changed_since_it_passed(project: Path)
     assert len(made) == 1 and _runs(project) == 1
 
 
-def test_a_project_with_no_approved_contract_is_left_alone(project: Path) -> None:
+def test_a_project_with_no_approved_contract_is_not_replayed_and_says_so(project: Path) -> None:
     store = ContractStore(project)
     store.save(store.load(CONTRACT_ID).model_copy(update={"status": "draft", "approval": None}))
     _break(project)
 
     answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
 
-    assert not answer.block and answer.message == ""
+    assert not answer.block and "no contract is approved" in answer.message  # issue 226: never silent
     assert _runs(project) == 0
 
 
@@ -156,8 +164,8 @@ def test_the_hook_never_changes_what_defines_done_or_the_code(project: Path) -> 
 
     assert _defines_done(project) == before
     assert (project / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS
-    assert (project / STATE_FILE).is_file()
-    assert ".contexer" in Path(STATE_FILE).parts  # its own notes stay in the folder git ignores
+    assert not (project / STATE_FILE).exists()  # its own notes are outside the project, where the agent does not work
+    assert state_path(project).is_file() and project.resolve() not in state_path(project).resolve().parents
 
 
 def test_what_claude_code_is_told() -> None:
@@ -252,7 +260,7 @@ def test_init_keeps_the_settings_and_hooks_a_person_already_has(project: Path) -
         assert result.exit_code == 0, result.output
 
     data = json.loads(settings.read_text(encoding="utf-8"))
-    assert data["permissions"] == mine["permissions"]
+    assert data["permissions"] == {**mine["permissions"], "deny": ["Edit(/.contexer/**)"]}  # and the deny rule (issue 226)
     assert data["hooks"]["PreToolUse"] == mine["hooks"]["PreToolUse"]
     assert _stop_commands(settings) == ["say done", "contexer hook stop"]
 
@@ -321,7 +329,8 @@ def test_the_opencode_plugin_is_told_when_the_hook_gave_up_and_then_nothing_whil
     after = json.loads(opencode_output(answer_stop(project, {"session_id": "ses_1"}, max_blocks=2, make_runner=fast_runner)))
 
     assert gave_up["refuse"] is False and gave_up["gave_up"] is True and "not proven" in gave_up["message"].lower()
-    assert after == {"refuse": False, "message": "", "gave_up": False} and _runs(project) == runs
+    assert after["refuse"] is False and after["gave_up"] is False and _runs(project) == runs
+    assert "did not replay" in after["message"] and "NOT proven" in after["message"]  # said, not silent (issue 226)
 
 
 def test_the_command_answers_the_opencode_plugin_in_its_shape(project: Path) -> None:
@@ -331,7 +340,7 @@ def test_the_command_answers_the_opencode_plugin_in_its_shape(project: Path) -> 
     result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=payload)
 
     assert result.exit_code == 0, result.output
-    told = json.loads(result.stdout)
+    told = json.loads(result.stdout.strip().splitlines()[-1])  # the answer is the last line, as the plugin reads it
     assert told["refuse"] is True and "expected" in told["message"] and told["gave_up"] is False
 
 
@@ -375,3 +384,206 @@ def test_a_verify_of_one_contract_out_of_several_does_not_excuse_the_stop(projec
     answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
 
     assert _runs(project) == runs_before + 2  # the hook replayed: only part of what defines done was proven
+
+
+# -- while it replays: the wait has a name, and the browser has one too (issue 237) -------------------
+
+
+def _check_count(project: Path) -> int:
+    return len([c for c in ContractStore(project).load(CONTRACT_ID).criteria if c.check is not None])
+
+
+def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command's own replays, with the short waits the other tests use."""
+    from contexer.integrations import stop_hook
+
+    monkeypatch.setattr(stop_hook, "_default_runner", fast_runner)
+
+
+def test_the_agent_is_told_which_browser_replayed_the_checks(project: Path) -> None:
+    _break(project)
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+
+    assert answer.block
+    assert re.search(r"Replayed in a real browser: Chromium \d+\.\d+\S* \(headless\)", answer.message), answer.message
+
+
+def test_the_hook_says_once_that_a_replay_begins_and_how_many_checks_it_has(project: Path) -> None:
+    _break(project)
+    said: list[str] = []
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert answer.block
+    assert len(said) == 1
+    assert f"Contexer is replaying {_check_count(project)} approved checks in Chromium" in said[0]
+
+
+def test_the_hook_says_nothing_of_a_replay_it_does_not_make(project: Path) -> None:
+    said: list[str] = []
+
+    answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+    answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)  # nothing changed
+
+    assert len(said) == 1
+
+
+def test_who_was_told_that_a_replay_began_is_told_that_it_passed(project: Path) -> None:
+    """Seen live in OpenCode: "replaying 7 approved checks" stood in the session and nothing ever followed it."""
+    said: list[str] = []
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert len(said) == 1 and "You are told here how it ends" in said[0] and "nothing more is said" not in said[0]
+    assert not answer.block and not answer.gave_up  # shown to the person; the model is not started
+    count = _check_count(project)
+    assert re.fullmatch(
+        rf"Contexer: all {count} approved checks passed in Chromium \d+\.\d+\S* \(headless\)\. Evidence: \S.*report\.html", answer.message
+    ), answer.message
+    assert str(project) in answer.message
+
+
+def test_a_pass_is_said_once_and_not_again_while_nothing_changes(project: Path) -> None:
+    said: list[str] = []
+    first = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    again = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert first.message and "passed in Chromium" not in again.message and len(said) == 1
+    assert "did not replay" in again.message  # what was not replayed is said, not passed over (issue 226)
+
+
+def test_a_harness_that_was_told_of_no_replay_is_told_nothing_when_it_passes(project: Path) -> None:
+    """Claude Code and Codex are told nothing while the hook works (``NOTES``), so a pass stays silent for them."""
+    assert answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner).message == ""
+
+
+def test_a_fix_that_passes_at_the_next_stop_is_said_to_the_person_not_the_model(project: Path) -> None:
+    _break(project)
+    said: list[str] = []
+    assert answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append).block
+    (project / "app.js").write_text(GOOD_JS, encoding="utf-8")
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert len(said) == 2 and not answer.block
+    assert "approved checks passed in Chromium" in answer.message
+    assert json.loads(opencode_output(answer))["refuse"] is False
+
+
+def test_a_listener_that_breaks_does_not_change_the_answer(project: Path) -> None:
+    def broken(text: str) -> None:
+        raise RuntimeError("the pipe is closed")
+
+    _break(project)
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=broken)
+
+    assert answer.block and "expected" in answer.message
+
+
+def test_the_opencode_plugin_is_told_that_a_replay_begins_before_it_is_told_the_answer(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    _break(project)
+    payload = json.dumps({"session_id": "ses_1", "cwd": str(project)})
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=payload)
+
+    assert result.exit_code == 0, result.output
+    lines = [json.loads(line) for line in result.stdout.strip().splitlines()]
+    assert len(lines) == 2
+    assert set(lines[0]) == {"note"}
+    assert f"Contexer is replaying {_check_count(project)} approved checks in Chromium" in lines[0]["note"]
+    assert lines[1]["refuse"] is True  # the answer stays the last line, where a plugin from before 0.11 reads it
+
+
+def test_the_opencode_plugin_is_told_that_a_replay_passed_on_the_last_line(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=json.dumps({"session_id": "ses_1"}))
+
+    assert result.exit_code == 0, result.output
+    lines = [json.loads(line) for line in result.stdout.strip().splitlines()]
+    assert len(lines) == 2 and set(lines[0]) == {"note"}
+    assert lines[1]["refuse"] is False and lines[1]["gave_up"] is False  # shown without starting the model
+    assert f"all {_check_count(project)} approved checks passed in Chromium" in lines[1]["message"]
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_a_pass_prints_nothing_for_a_harness_that_reads_a_decision(project: Path, monkeypatch: pytest.MonkeyPatch, agent: str) -> None:
+    _fast(monkeypatch)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", agent, "--dir", str(project)], input=json.dumps({"session_id": "s1"}))
+
+    assert result.exit_code == 0 and result.stdout.strip() == ""
+
+
+def test_the_opencode_plugin_is_told_of_no_replay_when_nothing_is_replayed(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    answer_stop(project, {"session_id": "ses_1"}, make_runner=fast_runner)  # passes, and is remembered
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=json.dumps({"session_id": "ses_1"}))
+
+    [told] = [json.loads(line) for line in result.stdout.strip().splitlines()]  # no note: nothing is replayed
+    assert told["refuse"] is False and told["gave_up"] is False
+    assert told["message"].startswith("Contexer did not replay the approved checks")
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_a_harness_that_reads_one_object_is_printed_one_object(project: Path, monkeypatch: pytest.MonkeyPatch, agent: str) -> None:
+    _fast(monkeypatch)
+    _break(project)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", agent, "--dir", str(project)], input=json.dumps({"session_id": "s1"}))
+
+    assert result.exit_code == 0, result.output
+    assert len(result.stdout.strip().splitlines()) == 1  # their harness parses all of stdout: no line before the decision
+    assert json.loads(result.stdout)["decision"] == "block"
+
+
+# -- how many times in a row: --max-blocks, or [hook] max_blocks in contexer.toml ----------------------
+
+
+def _stop(project: Path, *flags: str) -> dict[str, str]:
+    result = CliRunner().invoke(app, ["hook", "stop", "--dir", str(project), *flags], input=json.dumps({"session_id": "s1"}))
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def test_the_cap_can_be_set_in_contexer_toml(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_blocks = 1\n", encoding="utf-8")
+    _break(project)
+
+    first, second = _stop(project), _stop(project)
+
+    assert first["decision"] == "block" and "try 1 of 1" in first["reason"]
+    assert "decision" not in second  # the stop goes through after the one try the file allows
+    assert "after 1 try in a row" in second["systemMessage"] and "NOT proven" in second["systemMessage"]
+
+
+def test_the_flag_wins_over_contexer_toml(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_blocks = 1\n", encoding="utf-8")
+    _break(project)
+
+    assert "try 1 of 2" in _stop(project, "--max-blocks", "2")["reason"]
+
+
+def test_with_neither_the_cap_is_three(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    _break(project)
+
+    assert MAX_BLOCKS == 3 and "try 1 of 3" in _stop(project)["reason"]
+
+
+def test_a_contexer_toml_that_cannot_be_read_does_not_break_the_hook(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_block = 1\n", encoding="utf-8")  # misspelt
+    _break(project)
+
+    told = _stop(project)
+
+    # The replay says what is wrong with the file, as every replay does; the cap is the default meanwhile.
+    assert told["decision"] == "block" and "try 1 of 3" in told["reason"] and "max_block" in told["reason"]

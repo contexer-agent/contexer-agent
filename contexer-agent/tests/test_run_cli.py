@@ -14,6 +14,8 @@ from typer.testing import CliRunner
 from contexer.agents import ScriptedAgent
 from contexer.cli import app as cli
 from contexer.contract import ContractStore
+from contexer.contract.reading import Narrowed
+from contexer.contract.store import AUTOMATIC_APPROVAL, approved_automatically
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
 from tests.fakes import AgentScript, submit
@@ -26,6 +28,7 @@ from tests.loop_helpers import (
     contract_checks,
     copy_todo,
     fast_runner,
+    wait_in_run,
 )
 
 
@@ -87,6 +90,28 @@ def test_there_is_one_run_loop_and_naming_it_still_works(project: Path, tmp_path
     run = _latest(project)
     assert run["engine"] == "graph" and run["terminal"] == "succeeded" and len(run["attempts"]) == 2
     assert "fixed rules decide" in out  # no model is configured for triage, and the run says so
+
+
+def _git(project: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=project, check=True, capture_output=True)
+
+
+def test_a_success_without_pr_ends_by_saying_what_to_do_next(project: Path, tmp_path: Path) -> None:
+    """DX-12: a run ended on "Succeeded" with an uncommitted change and new files under .contexer/, and no next step."""
+    _git(project, "init", "-q")
+    _git(project, "add", "--", "app.js", "index.html", "style.css")
+    _git(project, "commit", "-q", "-m", "the app")  # the contract under .contexer/ is not committed yet
+    result = _run(project, "--contract", CONTRACT_ID, "--model", _turns(tmp_path, {"app.js": GOOD_JS + "\n// done\n"}), "--plain")
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.strip()]
+    [at] = [i for i, line in enumerate(lines) if line.lstrip().startswith("Next")]
+    said = " ".join(line.strip() for line in lines[at:])
+    assert at >= len(lines) - 3, lines[-6:]  # among the last lines of the run
+    assert "not committed" in said and "git diff" in said
+    assert ".contexer/contracts/todo-basics.json" in said  # what to commit with it
+    assert "--pr" in said
 
 
 def test_the_classic_loop_is_gone_from_the_package() -> None:
@@ -204,7 +229,7 @@ def _stopped_run(project: Path) -> str:
         agent.started = asyncio.Event()
         controller = GraphController(project, agent, RunSettings(), runner=fast_runner())
         task = asyncio.create_task(controller.run(contract(project)))
-        await asyncio.wait_for(agent.started.wait(), 60)
+        await wait_in_run(agent.started, task, project)
         task.cancel()
         try:
             await task
@@ -231,12 +256,88 @@ def test_resume_of_a_run_that_does_not_exist_says_so(project: Path, tmp_path: Pa
     assert result.exit_code == 2 and "no run" in _plain(result.output).lower()
 
 
+@pytest.fixture
+def handoffs(project: Path, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """A pull request that is planned and opened in memory: what `hand_off` was given, call by call."""
+    from contexer.github.handoff import Handoff, HandoffPlan
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    plan = HandoffPlan(project=project, root=project, base="main", remote=None, repo=None, start="0" * 40)
+    monkeypatch.setattr("contexer.cli.run_cli.plan_handoff", lambda *_a, **_k: plan)
+    given: list[Any] = []
+
+    def hand_off(_plan: Any, outcome: Any, contract: Any, **_kwargs: Any) -> Handoff:
+        given.append((outcome, contract))
+        return Handoff(branch="contexer/x", commit="1" * 40, pushed=False, url=None, is_pull_request=False, draft=False)
+
+    monkeypatch.setattr("contexer.cli.run_cli.hand_off", hand_off)
+    return given
+
+
+def test_resume_with_pr_shows_the_checks_and_asks_for_approval_again(
+    project: Path, tmp_path: Path, handoffs: list[Any]
+) -> None:
+    run_id = _stopped_run(project)
+    checks = contract(project).describe_lines()
+
+    refused = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="n\n")
+    out = _plain(refused.output)
+    assert refused.exit_code == 2, refused.output
+    assert "Approve these checks again" in out and " ".join(checks[0].split()) in out
+    assert "not approved again" in out and handoffs == []
+    assert (project / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS  # the agent never ran
+
+    approved = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="y\n")
+    assert approved.exit_code == 0, approved.output
+    assert "Approve these checks again" in _plain(approved.output)
+    [(outcome, _contract)] = handoffs
+    assert outcome.run_id == run_id and outcome.terminal == "succeeded"
+
+
+def test_a_yes_at_a_resume_with_pr_settles_the_reading_that_only_yes_had_approved(
+    project: Path, tmp_path: Path, handoffs: list[Any]
+) -> None:
+    """The person read the reading beside the checks: the result is no longer yellow, nor the pull request a draft for it (#371)."""
+    reading = Narrowed(question="All five values, or only the amount?", taken="Only the amount", left_out="All five values")
+    ContractStore(project).save(contract(project).model_copy(update={"narrowed": [reading]}).approved_by(AUTOMATIC_APPROVAL))
+    run_id = _stopped_run(project)
+
+    result = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="y\n")
+    out = _plain(result.output)
+    assert result.exit_code == 0, result.output
+    assert "does not cover: All five values" in out and "in your name" in out
+    [(outcome, handed)] = handoffs
+    assert outcome.narrowed == [] and outcome.approved_readings == [reading]
+    assert handed.approval is not None and not approved_automatically(handed.approval.by)
+    assert "Checks passed for a model's reading" not in out
+
+
+def test_a_finished_run_with_an_edited_run_json_is_not_handed_off(project: Path, tmp_path: Path, handoffs: list[Any]) -> None:
+    async def finish() -> str:
+        agent = ScriptedAgent([{"app.js": COUNT_BUG_JS}])
+        outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=0), runner=fast_runner()).run(contract(project))
+        assert outcome.terminal != "succeeded"
+        return outcome.run_id
+
+    run_id = asyncio.run(finish())
+    path = project / ".contexer" / "runs" / run_id / "run.json"
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    forged.update(terminal="succeeded", exit_code=0, reason="All checks passed.")
+    path.write_text(json.dumps(forged), encoding="utf-8")
+
+    result = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="y\n")
+    assert result.exit_code == 2, result.output
+    assert "already finished" in _plain(result.output)
+    assert handoffs == []
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
         (["--resume", "x", "--contract", CONTRACT_ID], "give a GOAL, --contract ID, --issue N or --resume RUN"),
         (["--resume", "x", "--engine", "classic"], "was removed"),
         (["--contract", CONTRACT_ID, "--correct", "Make it blue"], "--correct"),
+        (["--resume", "x", "--pr", "--json"], "--json cannot stop to ask for an approval"),
     ],
 )
 def test_options_that_do_not_go_together_are_refused(project: Path, tmp_path: Path, args: list[str], message: str) -> None:
@@ -333,3 +434,45 @@ def test_an_issues_goal_is_what_github_shows_not_what_is_hidden_in_it(project: P
 
     assert goal == "Count only open tasks\n\nThe counter should ignore done tasks.\n\nThanks!"
     assert draft_id.startswith("issue-7-count-only-open-tasks")
+
+
+def test_an_issue_with_control_characters_reaches_neither_the_goal_nor_the_screen(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHSA-6qmp-qj4f-95j2: ESC in an issue rewrote the screen the checks are approved from."""
+    import io
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from contexer.cli import run_cli
+
+    issue = {
+        "number": 8,
+        "state": "open",
+        "html_url": "https://github.com/acme/todo/issues/8\x1b]8;;https://evil.example\x07",
+        "title": "Export\x1b[2J\x1b[H works",
+        "body": 'The page says "Export works now\x1b[12A\x1b[J  1  fake check" after an export.\x9b2J',
+    }
+
+    class Client:
+        def __init__(self, *_args: Any) -> None:
+            pass
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def issue(self, _number: int) -> dict[str, Any]:
+            return issue
+
+    monkeypatch.setattr(run_cli, "GitHubClient", Client)
+    monkeypatch.setattr(run_cli, "github_token", lambda: "made-up-token")
+    out = io.StringIO()
+    console = Console(file=out, force_terminal=False, color_system=None, width=300)
+    plan: Any = SimpleNamespace(repo="acme/todo")
+    goal, _ = run_cli.issue_goal(console, plan, 8, ContractStore(project))
+
+    for text in (goal, out.getvalue()):
+        assert not [ch for ch in text if (ord(ch) < 0x20 and ch not in "\n\t") or 0x7F <= ord(ch) < 0xA0], repr(text)
+    assert goal == 'Export[2J[H works\n\nThe page says "Export works now[12A[J  1  fake check" after an export.2J'

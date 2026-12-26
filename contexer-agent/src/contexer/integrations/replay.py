@@ -6,33 +6,133 @@ Shared by the MCP server and the stop hook. Nothing here prints: both callers ow
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.contract import Contract
+from contexer.contract.store import unread_readings
+from contexer.contract.unproven import note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.gate import GateDecision, RunResult
+from contexer.gate.models import BrowserUsed
 from contexer.gate.session import VerificationSession
 from contexer.verification.access import AccessReport, pages_of, probe_signed_out
-from contexer.verification.runner import CheckRunner
+from contexer.verification.near import leave_them
+from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
+logger = logging.getLogger(__name__)
 
-async def replay(project: Path, contracts: list[Contract], runner: CheckRunner) -> RunResult:
-    """Start the app, replay ``contracts`` with no model, write the evidence. The caller holds the run lock."""
+# The two things a replay does before its first check: it starts the app, and it launches the browser.
+_STEPS_BEFORE_THE_CHECKS = 2
+
+
+@dataclass(frozen=True)
+class ReplayNote:
+    """One thing a replay says while it runs, for an agent or a person who waits for it (issue 237).
+
+    ``start``: it begins, before the app is started. ``app``: the app answers at its address. ``browser``:
+    the browser was launched, by the name and version it gives of itself. ``check``: one check ended.
+    ``step`` of ``steps`` is how far the replay is, and only goes up; ``checks`` is how many checks it
+    replays in all. A note reports and decides nothing: the verdict is the result ``replay`` returns.
+    """
+
+    kind: Literal["start", "app", "browser", "check"]
+    text: str
+    step: int
+    steps: int
+    checks: int
+
+
+ReplayListener = Callable[[ReplayNote], None]
+
+
+def checks_said(count: int) -> str:
+    """``7 approved checks``; ``1 approved check``."""
+    return f"{count} approved check{'' if count == 1 else 's'}"
+
+
+class _Narrator:
+    """Says a replay as notes, counted over every contract: the runner counts the checks of one contract."""
+
+    def __init__(self, contracts: list[Contract], listener: ReplayListener) -> None:
+        self._listener = listener
+        self._described = {
+            (contract.id, criterion.id): criterion.description
+            for contract in contracts
+            for criterion in contract.criteria
+            if criterion.check is not None
+        }
+        self._checks = len(self._described)
+        self._ended = 0
+        self._browser_said = False
+
+    def start(self) -> None:
+        doing = f"Replaying {checks_said(self._checks)} in Chromium" if self._checks else "No approved check has steps a browser can replay"
+        self._say("start", f"{doing}: starting the app.", 0)
+
+    def app(self, url: str) -> None:
+        self._say("app", f"The app is running at {url}.", 1)
+
+    def heard(self, contract_id: str, progress: ReplayProgress) -> None:
+        """What the runner reports, as ``gate/session.py: CheckWatcher`` passes it on."""
+        if progress.kind == "browser" and not self._browser_said:  # each contract launches one: said once
+            self._browser_said = True
+            browser = BrowserUsed(name=progress.browser, version=progress.version, headless=progress.headless)
+            self._say("browser", f"Launched {browser.describe()}.", _STEPS_BEFORE_THE_CHECKS)
+        elif progress.kind == "check-done":
+            self._ended += 1
+            described = " ".join(self._described.get((contract_id, progress.criterion_id), "").split())[:160]
+            ended = "passed" if progress.passed else "failed"
+            if progress.passed and progress.flaky:
+                ended = "passed on its second replay"
+            text = f"Check {self._ended} of {self._checks} {ended}: [{progress.criterion_id}] {described}".rstrip()
+            self._say("check", f"{text} ({progress.seconds:.1f} s)", _STEPS_BEFORE_THE_CHECKS + self._ended)
+
+    def _say(self, kind: Literal["start", "app", "browser", "check"], text: str, step: int) -> None:
+        note = ReplayNote(kind, text, step, _STEPS_BEFORE_THE_CHECKS + self._checks, self._checks)
+        try:
+            self._listener(note)
+        except Exception as exc:  # noqa: BLE001 - who listens to a replay must never change its result
+            logger.debug("A replay listener failed: %s", exc)
+
+
+async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, on_note: ReplayListener | None = None) -> RunResult:
+    """Start the app, replay ``contracts`` with no model, write the evidence. The caller holds the run lock.
+
+    ``on_note`` is told what the replay does as it does it (:class:`ReplayNote`). It listens; the result is
+    the same with it and without.
+    """
     run = RunDir.create(project)
     session = VerificationSession(project, run, verifier=Verifier(llm_provider=None, runner=runner))
+    narrator = _Narrator(contracts, on_note) if on_note is not None else None
     try:
         undefined = session.undefined_data(contracts)
         if undefined is not None:  # known from the contracts and contexer.toml: said before the app is started
             raise AppStartError(undefined)
+        if narrator is not None:
+            narrator.start()
         with open_app(project, None, log_path=run.server_log) as app:
+            if narrator is not None:
+                narrator.app(app.shown_url)
             await session.observe(app)
-            result = await session.verify(app, contracts, require_approval=True, judged_policy="advisory")
+            result = await session.verify(
+                app, contracts, require_approval=True, judged_policy="advisory", on_check=narrator.heard if narrator is not None else None
+            )
     except AppStartError as exc:
         decision = GateDecision(outcome="error", reasons=[str(exc)])
         result = session.result(None, [], decision, require_approval=True, error=str(exc))
         result.server_log_tail = exc.log_tail
+    unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
+    if unrecorded:
+        result.decision.caveats.append(unrecorded)
+    unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""  # true of the result without deciding it (#371)
+    if unread:
+        result.decision.caveats.insert(0, unread)
     write_evidence(result, run)
     return result
 
@@ -40,6 +140,8 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner) 
 async def probe(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
     """The signed-out probe of what the contracts' signed-in pages read. It reports; it never decides."""
     state = await session.signed_in_state(app)
+    if session.sign_in_error is not None:
+        return AccessReport(note="The access probe did not run: the [auth] sign-in failed.")
     if session.auth is None or state is None:
         return AccessReport(
             note="The access probe needs an [auth] sign-in in contexer.toml: it compares what a signed-in account and a visitor are given."
@@ -58,6 +160,8 @@ async def probe_project(project: Path, contracts: list[Contract]) -> AccessRepor
     try:
         with open_app(project, None, log_path=run.server_log) as app:
             report = await probe(session, app, contracts)
+            if app.install_problem:
+                report.note = f"{report.summary()} {app.install_problem}"
     except AppStartError as exc:
         report = AccessReport(note=f"The access probe could not run: the app did not start ({exc}).")
     (run.path / "access.json").write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
@@ -78,28 +182,47 @@ def access_advice(report: AccessReport) -> str:
 
 
 def verdict(result: RunResult, *, then: str) -> str:
-    """What the agent reads: each check, and for a failing one what was expected and what the browser saw.
+    """What the agent reads: the browser the checks ran in, each check, and for a failing one what was expected
+    and what the browser saw.
 
     ``then`` is what happens after a fix, in the caller's words ("call contexer_verify again").
     """
     decision = result.decision
     lines = [decision.headline()]
+    if result.browser is not None:  # none: no check was replayed, and nothing here says one was
+        lines.append(f"Replayed in a real browser: {result.browser.describe()}.")
     failures: list[str] = []
+    unclear: list[str] = []  # its `within` matched several elements: "fix what is below" is not to leave one of them
     for held in result.contracts:
         for item in held.verification.criteria_results if held.verification is not None else []:
             line = f"- [{item.criterion_id}] {item.verdict}: {item.description}"
             if item.check_result is not None and item.check_result.flaky:
                 line += " (flaky: it failed on the first replay and passed on the second)"
+            if item.passed and item.check_result is not None and item.check_result.stubbed:
+                line += f" (stubbed, not the live service: {', '.join(item.check_result.stubbed)})"
             lines.append(line)
             if not item.passed:
-                failures.append(item.check_result.failure_report() if item.check_result is not None else f"[{item.criterion_id}] {item.evidence}")
+                seen = item.check_result
+                if seen is not None and seen.several:
+                    unclear.append(item.criterion_id)
+                if seen is not None and seen.in_doubt():  # the page may be right: it is not shown as what to change
+                    seen = seen.model_copy(update={"ui_at_failure": ""})
+                failures.append(seen.failure_report() if seen is not None else f"[{item.criterion_id}] {item.evidence}")
         if held.error:
             failures.append(f"[{held.contract.id}] {held.error}")
     if decision.outcome == "pass":
         lines.append("Every approved check passed in the browser.")
+        unread = unread_readings(held.contract for held in result.contracts)
+        if unread:
+            lines.append(f"{unread} You cannot approve it.")
     else:
         lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
+    if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's
+        lines.append(result.install_problem)
+    if decision.outcome != "pass":
         lines.extend(reason for reason in decision.reasons if reason not in lines)
+        if unclear:
+            lines.append(leave_them(unclear))
         if failures:
             lines.append("\nWhat the browser saw:")
             lines.extend(failures)

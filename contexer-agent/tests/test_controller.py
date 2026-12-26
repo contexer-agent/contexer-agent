@@ -14,6 +14,7 @@ from contexer.contract import ContractStore
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
 from contexer.verification.runner import CheckRunner
+from tests.loop_helpers import wait_in_run
 
 pytestmark = pytest.mark.anyio
 
@@ -81,7 +82,7 @@ async def test_when_no_attempt_starts_the_app_the_project_is_restored_as_found(t
         _json.dumps({"scripts": {"dev": "node -e \"console.error('Module not found'); process.exit(1)\""}}),
         encoding="utf-8",
     )
-    (project / "node_modules").mkdir()
+    (project / "node_modules" / ".bin").mkdir(parents=True)
     (project / "app.js").write_text("// original\n", encoding="utf-8")
     store = ContractStore(project)
     contract = _contract(_copy_contract(store))
@@ -165,7 +166,7 @@ async def test_stopping_a_run_puts_the_project_back_and_keeps_the_unfinished_wor
     agent.started = asyncio.Event()
     controller = _controller(project, agent)
     task = asyncio.create_task(controller.run(_contract(project)))
-    await asyncio.wait_for(agent.started.wait(), 30)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -31,7 +31,7 @@ When you submit, you may add up to 3 `skills`: things you learned about *operati
 
 A finding points at one `expect` result by its id. Nothing else counts.
 
-- `kind: "bug"`: you expected what the intent says, and the `expect` FAILED. The expectation must state the correct behaviour; the app is what was wrong. Give `violates`: the exact words of the intent the bug breaks, copied from the intent, or the single word `error` when the observation is a failed `no_errors` caused by an uncaught exception. A bug whose `violates` is not in the intent is refused.
+- `kind: "bug"`: you expected what the intent says, and the `expect` FAILED. The expectation must state the correct behaviour; the app is what was wrong. Give `violates`: the exact words of the intent the bug breaks, copied from the intent, or the single word `error` when the observation is a failed `no_errors` caused by an uncaught exception or by the app's own server failing (a 5xx, a refused request). A bug whose `violates` is not in the intent is refused.
 - `kind: "works"`: a behaviour from the intent that you exercised, and the `expect` PASSED.
 
 Report only what you observed. No guesses about the code, no "probably", no findings about things you did not try. A behaviour you could not reach is not a bug: say so in the summary instead.

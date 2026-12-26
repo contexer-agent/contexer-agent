@@ -13,12 +13,24 @@ import html
 import json
 from pathlib import Path
 
+from contexer.contract.reading import first_line, first_of
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
-from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult
+from contexer.gate.models import (
+    AS_FOUND,
+    WHOSE_DATA,
+    AgentRunSummary,
+    CommandRow,
+    ContractOutcome,
+    RunResult,
+    records_read_line,
+)
+from contexer.verification.checks import PAUSE_ADVICE
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
+# The tag of a check replayed by code that did not pass, by its verdict.
+_NOT_PROVEN_TAGS = {"refuted": "seen to fail", "unverified": "not decided"}
 _VERDICT_ICONS = {"verified": "✓", "refuted": "✗", "unverified": "?"}
 _OUTCOME_LABELS = {"pass": "Pass", "fail": "Fail", "needs_action": "Needs action", "error": "Error"}
 _LOG_TAIL_LINES = 80
@@ -51,9 +63,10 @@ def render_report(result: RunResult) -> str:
     sections = [
         _header(result, project),
         _reasons(result),
+        _caveats(result),
         _earlier_section(result),
         _agent_run_section(result),
-        *(_contract_section(o, result.run_dir) for o in _ordered(result.contracts)),
+        *(_contract_section(o, result.run_dir, set(decision.stale), set(decision.not_judged)) for o in _ordered(result.contracts)),
         _load_section(result),
         _log_section(result),
         _footer(result),
@@ -89,6 +102,12 @@ def _header(result: RunResult, project: str) -> str:
     ]
     if d.stale:  # a pass beside these is not a clean pass, so the header says it too
         stats.append(("Already failing before", len(d.stale), "warn"))
+    if d.not_judged:  # nor is a pass beside a check nothing could judge
+        stats.append(("Not judged", len(d.not_judged), "warn"))
+    if d.flaky:  # counted among the verified ones, and failed once on this code
+        stats.append(("Flaky", len(d.flaky), "warn"))
+    if d.stubbed:  # counted among the verified ones, and answered from a fixture, not by the live service
+        stats.append(("Stubbed", len(d.stubbed), "warn"))
     stat_html = "".join(
         f'<div class="stat stat-{cls}"><span class="num">{n}</span><span class="lbl">{label}</span></div>'
         for label, n, cls in stats
@@ -126,35 +145,79 @@ def _reasons(result: RunResult) -> str:
     return f'<section class="card reasons"><h2>Why</h2><ul>{items}{more}</ul></section>'
 
 
+def _caveats(result: RunResult) -> str:
+    """What is true of the decision without having decided it: the checks that passed only on a second replay."""
+    caveats = result.decision.caveats
+    if not caveats:
+        return ""
+    items = "".join(f"<li>{_e(c)}</li>" for c in caveats[:30])
+    return f'<section class="card reasons"><h2>Caveats</h2><ul>{items}</ul></section>'
+
+
 def _earlier_section(result: RunResult) -> str:
     """Earlier approved checks that fail in this state: the ones the run broke, and the ones that failed before it."""
     d = result.decision
     described = {f"{o.contract.id}/{c.id}": c.description for o in result.contracts for c in o.contract.criteria}
+    replayed = {
+        f"{o.contract.id}/{r.criterion_id}": r for o in result.contracts for r in (o.verification.criteria_results if o.verification else [])
+    }
 
     def item(label: str, tail: str = "") -> str:
-        return f"<li>{_e(described.get(label, label))} <code>{_e(label)}</code>{_e(tail)}</li>"
+        why = _why_not_proven(replayed[label]) if label in replayed else ""
+        reason = f"<div class='muted'>{_e(why)}</div>" if why else ""
+        return f"<li>{_e(described.get(label, label))} <code>{_e(label)}</code>{_e(tail)}{reason}</li>"
 
     parts: list[str] = []
     if d.regressions:
         items = "".join(item(label, f", broken in attempt {n}") for label, n in d.regressions.items())
         parts.append(f"<p><strong>Regressions.</strong> These passed before this change and fail now:</p><ul>{items}</ul>")
     if d.stale:
-        items = "".join(item(label) for label in d.stale)
+        items = "".join(item(label, f": {since}" if (since := d.since(label)) else "") for label in d.stale)
         parts.append(
             "<p><strong>Not proven.</strong> These were already failing before this change. They did not count "
             f"toward the verdict, and nobody was asked to repair them:</p><ul>{items}</ul>"
         )
-    if result.agent_run is not None and result.agent_run.baseline_ran is False:
+    if d.no_baseline:
+        items = "".join(item(label) for label in d.no_baseline)
         parts.append(
-            "<p class='muted'>The earlier checks could not be replayed before the first turn, so nothing says which "
-            "of them were already failing. Every earlier check that fails counts against this change.</p>"
+            "<p><strong>Not judged.</strong> These fail, and the earlier checks were not replayed before the first turn, "
+            "so nothing says whether they passed before this change. They did not count toward the verdict, nobody "
+            f"was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+        )
+    if d.fails_as_found:
+        items = "".join(item(label, f": on the code as it was found, {seen.there}") for label, seen in d.fails_as_found.items())
+        why = f" ({_e(d.fails_as_found_why)})" if d.fails_as_found_why else ""
+        parts.append(
+            f"<p><strong>Not judged.</strong> These passed before this change, and {AS_FOUND.format(verb='fail')}{why}. {_e(WHOSE_DATA)} "
+            f"They did not count toward the verdict, nobody was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+            f"<p>{_e(d.to_judge_line())}</p>"
+        )
+    if result.agent_run is not None and result.agent_run.baseline_ran is False:
+        why = result.agent_run.baseline_why.rstrip(".")
+        parts.append(
+            f"<p class='muted'>The earlier checks could not be replayed before the first turn{': ' + _e(why) if why else ''}. "
+            "Nothing says which of them were already failing, so an earlier check that fails is not judged: it is not "
+            "counted against this change, and it is not proven.</p>"
         )
     if not parts:
         return ""
     return f'<section class="card reasons"><h2>Earlier behaviours</h2>{"".join(parts)}</section>'
 
 
-def _contract_section(outcome: ContractOutcome, run_dir: str = "") -> str:
+def _why_not_proven(result: CriterionResult) -> str:
+    """Why a check did not pass, as its replay recorded it, with the advice the terminal gave (graph/facts.py)."""
+    held = result.check_result
+    if held is not None and held.limited:
+        return held.limit_line()  # the app's rate limit moved the browser: that is the reason, not the sign-in
+    if held is not None and held.redirect:
+        moved = f"The app sent the browser {held.redirect} before the check did anything there"
+        return moved + (f"; {held.redirect_advice}" if held.redirect_advice else "") + "."
+    return " ".join((result.evidence or (held.summary() if held is not None else "")).split())
+
+
+def _contract_section(
+    outcome: ContractOutcome, run_dir: str = "", stale: set[str] | None = None, not_judged: set[str] | None = None
+) -> str:
     contract = outcome.contract
     status = outcome.status
     if status == "approved" and contract.approval:
@@ -176,7 +239,9 @@ def _contract_section(outcome: ContractOutcome, run_dir: str = "") -> str:
     for criterion in contract.criteria:
         result = results.get(criterion.id)
         steps = criterion.check.describe_lines() if criterion.check else []
-        rows.append(_criterion_row(criterion.id, criterion.description, steps, result, run_dir))
+        before = f"{contract.id}/{criterion.id}" in (stale or set())
+        unjudged = f"{contract.id}/{criterion.id}" in (not_judged or set())
+        rows.append(_criterion_row(criterion.id, criterion.description, steps, result, run_dir, failing_before=before, not_judged=unjudged))
     if verification and not verification.criteria_results and verification.reason:
         rows.append(f'<p class="bad">{_e(verification.reason)}</p>')
 
@@ -189,7 +254,16 @@ def _contract_section(outcome: ContractOutcome, run_dir: str = "") -> str:
 </section>"""
 
 
-def _criterion_row(cid: str, description: str, steps: list[str], result: CriterionResult | None, run_dir: str = "") -> str:
+def _criterion_row(
+    cid: str,
+    description: str,
+    steps: list[str],
+    result: CriterionResult | None,
+    run_dir: str = "",
+    *,
+    failing_before: bool = False,
+    not_judged: bool = False,
+) -> str:
     if result is None:
         return (
             f'<li class="crit crit-unverified"><div class="crit-line"><span class="icon">?</span>'
@@ -198,21 +272,45 @@ def _criterion_row(cid: str, description: str, steps: list[str], result: Criteri
     verdict = result.verdict
     method = _METHOD_LABELS.get(result.method, result.method)
     method_cls = "proven" if result.proven else "judged"
+    if result.proven and verdict != "verified":
+        # A check replayed by code that did not pass is not "proven": the tag says what happened to it.
+        method = "failing before this change" if failing_before else "not judged" if not_judged else _NOT_PROVEN_TAGS.get(verdict, "not proven")
+        method_cls = "judged"
     check = result.check_result
     duration = f"{check.duration_seconds:.1f}s" if check else ""
+    # Counted as passed, but it failed once on this code: its own icon and tag, and what it saw then.
+    flaky = verdict == "verified" and check is not None and check.flaky
+    icon, row_cls = (_VERDICT_ICONS[verdict], f"crit-{verdict}")
+    if flaky:
+        icon, row_cls, method, method_cls = "!", f"crit-{verdict} crit-flaky", "flaky", "flaky"
 
     details: list[str] = []
     if steps:
         details.append("<pre class='steps'>" + _e("\n".join(steps)) + "</pre>")
     if check is not None:
+        if flaky:
+            details.append(f"<p class='warn'>{_e(check.flaky_line())}</p>")
+        if check.stubbed:
+            details.append(f"<p class='warn'>{_e(check.stubbed_line())}</p>")
         if check.failed_step:
             details.append(f"<p class='warn'>Could not perform {_e(check.failed_step)}</p>")
+        if check.near:  # the target was not on the page: the closest things it has (#257)
+            details.append(f"<p class='warn'>{_e(check.near)}</p>")
         failed = [o for o in check.outcomes if not o.passed]
         if failed:
             table = "".join(
                 f"<tr><td>{_e(o.description)}</td><td class='bad'>{_e(o.actual)}</td></tr>" for o in failed
             )
             details.append(f"<table class='diff'><tr><th>Expected</th><th>Actual</th></tr>{table}</table>")
+        if check.several:  # its `within` matched several elements (#376)
+            details.append(f"<p class='warn'>Where they are: {_e(check.several)}</p>")
+        if check.other_line():  # its two replays failed for different reasons (#353)
+            details.append(f"<p class='warn'>{_e(check.other_line())}</p>")
+        if verdict != "verified" and check.request_lines():
+            asked = "".join(f"<li>{_e(r)}</li>" for r in check.request_lines()[:5])
+            details.append(f"<p>Requests that failed or were slow:</p><ul class='errors'>{asked}</ul>")
+        if verdict != "verified" and check.writes:
+            details.append(f"<p class='muted'>Sent to the app: {_e(', '.join(check.writes))}</p>")
         if check.page_errors:
             errs = "".join(f"<li>{_e(e)}</li>" for e in check.page_errors[:5])
             details.append(f"<p class='bad'>Uncaught exceptions:</p><ul class='errors'>{errs}</ul>")
@@ -232,11 +330,11 @@ def _criterion_row(cid: str, description: str, steps: list[str], result: Criteri
     elif result.evidence:
         details.append(f"<p class='muted'>{_e(result.evidence)}</p>")
 
-    open_attr = " open" if verdict != "verified" else ""
-    return f"""<li class="crit crit-{verdict}">
+    open_attr = " open" if verdict != "verified" or flaky else ""
+    return f"""<li class="crit {row_cls}">
   <details{open_attr}>
     <summary class="crit-line">
-      <span class="icon">{_VERDICT_ICONS[verdict]}</span>
+      <span class="icon">{icon}</span>
       <span class="desc"><code>{_e(cid)}</code> {_e(description)}</span>
       <span class="tag tag-{method_cls}">{_e(method)}</span>
       <span class="dur">{duration}</span>
@@ -271,6 +369,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
+    first = first_line(run.narrowed, run.read_first, run.disputed) if run.terminal == "succeeded" else ""
+    if first:  # what the review disputes, for which reading of the goal, what to read: before the count (#314, #371, #355)
+        label, cls = first, "warn"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""
@@ -299,6 +400,13 @@ def _agent_run_section(result: RunResult) -> str:
         f"<th>Contexer's verdict</th></tr>{''.join(rows)}</table>"
     )
     cost = f" · total ${run.cost_usd:.2f}" if run.cost_usd else ""
+    # Said when the coding agent's calls named Contexer's own records: it changes no verdict (#301).
+    read = records_read_line(run.records_read)
+    records = f"<p class='warn'>{_e(read)}</p>" if read else ""
+    readings = "".join(f"<p class='warn'>{_e(reading.line())} {reading.nobody()}</p>" for reading in run.narrowed)
+    readings += "".join(f"<p class='muted'>Covers: {_e(reading.without())}</p>" for reading in run.approved_readings)
+    if run.disputed and run.read_first:  # the first line is the dispute's
+        readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (
         f"<details><summary>Final diff</summary><pre class='log'>{_e(run.diff)}</pre></details>"
         if run.diff.strip()
@@ -308,10 +416,22 @@ def _agent_run_section(result: RunResult) -> str:
   <h2>Agent run</h2>
   <p><span class="{cls}"><strong>{_e(label)}</strong></span> · {_e(run.agent)}{_e(cost)}</p>
   <p class="muted">{_e(run.reason)}</p>
+  {readings}
+  {records}
+  {_limit_waits(run)}
   {table}
   {_loop_details(run)}
   {diff}
 </section>"""
+
+
+def _limit_waits(run: AgentRunSummary) -> str:
+    """What the run's checks waited for the app's rate limit, and the setting that spaces them (#302); '' for none."""
+    names = (("baseline", "the baseline"), ("replays", "the replays"))
+    waited = [f"{run.limit_waits[name]:.1f}s of {words}" for name, words in names if run.limit_waits.get(name, 0.0) >= 1.0]
+    if not waited:
+        return ""
+    return f"<p class='muted'>{_e(' and '.join(waited))} went to waiting for the app's rate limit (429). {_e(PAUSE_ADVICE)}</p>"
 
 
 # A prompt longer than this is cut in the report; the file in the attempt's folder is whole.
@@ -357,7 +477,15 @@ _MOVE_LABELS = {
 
 
 def _command_ending(command: CommandRow) -> str:
-    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``."""
+    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``.
+
+    A command that failed and was run once more shows both runs: ``failed (exit 1) in 41 s, then passed in 38 s
+    with no change: unstable``.
+    """
+    if command.retried:
+        first = f"<span class='bad'>failed</span> (exit {_e(str(command.first_exit_code))}) in {command.first_seconds:.0f} s"
+        then = _command_ending(command.model_copy(update={"retried": False}))
+        return f"{first}, then {then} with no change: unstable" if command.status == "passed" else f"{first}, then {then}"
     if command.status == "timed_out":
         limit = f"{command.limit:g} s" if command.limit is not None else f"{command.seconds:.0f} s"
         return f"<span class='warn'>timed out after {_e(limit)}</span>: not known to pass"
@@ -365,7 +493,8 @@ def _command_ending(command: CommandRow) -> str:
         why = f": {_e(command.output_tail)}" if command.output_tail.strip() else ""
         return f"<span class='warn'>not run</span>{why}"
     if command.status == "failed":
-        return f"<span class='bad'>failed</span> (exit {_e(str(command.exit_code))}) in {command.seconds:.0f} s"
+        before = {"failed": "; it was failing before this change too", "unstable": "; it failed once before this change too", "passed": "; it passed before this change"}
+        return f"<span class='bad'>failed</span> (exit {_e(str(command.exit_code))}) in {command.seconds:.0f} s{before.get(command.before, '')}"
     return f"{_e(command.status)} in {command.seconds:.0f} s"
 
 
@@ -378,6 +507,11 @@ def _loop_details(run: AgentRunSummary) -> str:
         parts.append(
             f"<h3>Intent</h3><p class='muted'>{intent}</p>"
             + (f"<p>Corrections given during the run:</p><ul>{corrections}</ul>" if corrections else "")
+        )
+    if run.assumed:
+        parts.append(
+            "<h3>Assumed without asking</h3><p class='muted'>Choices the goal does not settle, taken when the checks were drafted, in a model's words.</p>"
+            f"<ul>{''.join(f'<li>{_e(line)}</li>' for line in run.assumed)}</ul>"
         )
     if run.triage:
         rows = "".join(
@@ -396,7 +530,11 @@ def _loop_details(run: AgentRunSummary) -> str:
         rows = "".join(
             f"<tr><td>{_e(n.severity)}</td><td>{_e(n.category)}</td>"
             f"<td><code>{_e(n.file)}{f':{n.line}' if n.line else ''}</code></td>"
-            f"<td>{_e(n.found_by or ('a program' if n.backed else 'a model (advice)'))}</td><td>{_e(n.explanation)}</td></tr>"
+            f"<td>{_e(n.found_by or ('a program' if n.backed else 'a model (advice)'))}</td><td>{_e(n.explanation)}"
+            # What a model's note shows for its claim: the input it names, and the line code found where it points.
+            + (f"<div class='muted'>Case: {_e(n.case)}</div>" if n.case else "")
+            + (f"<div class='muted'>{'Line the change removed' if n.quote_removed else 'Line'}: <code>{_e(n.quote)}</code></div>" if n.quote else "")
+            + "</td></tr>"
             for n in run.review
         )
         parts.append(
@@ -407,8 +545,10 @@ def _loop_details(run: AgentRunSummary) -> str:
     if run.commands:
         rows = "".join(f"<tr><td><code>{_e(c.command)}</code></td><td>{_command_ending(c)}</td></tr>" for c in run.commands)
         parts.append(
-            "<h3>The project's own commands</h3><p class='muted'>Run once after every check passed, each with a time "
-            "limit. A command that did not finish, or was not run, says nothing about the change.</p>"
+            "<h3>The project's own commands</h3><p class='muted'>Run after every check passed, each with a time "
+            "limit; one that failed was run once more before a repair was asked for. They were run before the first "
+            "turn too: one that was failing then is not this change's to fix, and no repair was asked for it. A command "
+            "that did not finish, or was not run, says nothing about the change.</p>"
             f"<table class='diff attempts'><tr><th>Command</th><th>How it ended</th></tr>{rows}</table>"
         )
     if run.agents:
@@ -460,8 +600,10 @@ def _log_section(result: RunResult) -> str:
 
 
 def _footer(result: RunResult) -> str:
+    # The browser as it said of itself when it was launched; a result written before that was recorded has none.
+    browser = result.browser.describe() if result.browser is not None else "Chromium"
     return (
-        "<footer><p><strong>proven</strong> verdicts come from executing the check in Chromium. "
+        f"<footer><p><strong>proven</strong> verdicts come from executing the check in {_e(browser)}. "
         "<strong>LLM-judged</strong> and <strong>heuristic</strong> verdicts are advisory and never pass the gate "
         f"on their own.</p><p class='muted'>Contexer {_e(result.contexer_version)} · "
         f"<code>{_e(result.run_dir)}</code></p></footer>"
@@ -565,9 +707,10 @@ h2.inline { display: inline; }
 .crit-line .icon { width: 20px; flex: none; font-weight: 700; text-align: center; }
 .crit-line .desc { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .crit-verified .icon { color: var(--ok); } .crit-refuted .icon { color: var(--bad); } .crit-unverified .icon { color: var(--warn); }
+.crit-verified.crit-flaky .icon { color: var(--warn); }
 .tag { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
 .tag-proven { color: var(--ok); border-color: var(--ok); }
-.tag-judged { color: var(--warn); border-color: var(--warn); }
+.tag-judged, .tag-flaky { color: var(--warn); border-color: var(--warn); }
 .dur { color: var(--muted); font-size: 12px; width: 44px; text-align: right; flex: none; }
 .crit-body { padding: 0 2px 12px 30px; }
 .diff { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }

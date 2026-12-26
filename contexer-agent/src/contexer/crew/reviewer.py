@@ -25,7 +25,12 @@ fail on an assertion (``crew/proofs.py``, ``prove_notes``), and a third
 call that can only say no (the Referee, ``referee_tests``) did not find
 that the goal leaves the test's expectation open. After the repair the same test is run
 again (``settle_proofs``): it is kept when it passes, and dropped otherwise.
-Nothing here can make a run pass or fail; the checks do that.
+A note on a page has no unit test. For one note that quotes a sentence of
+the goal a model drafts a browser check instead, and code replays it
+(``crew/review_check.py``). No note makes a run pass or fail: the approved
+checks do that, and a drafted check the browser refuted ends a run for a
+person, with the check shown. A high note nothing answered is said first
+at the end of a run that passed (``disputing_note``).
 """
 
 from __future__ import annotations
@@ -37,24 +42,31 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from contexer.checkpoint.shadow import cut_diff
+from contexer.contract.reading import disputed_line
 from contexer.crew import proofs
-from contexer.crew.base import AgentResult, AgentSpec, run_agent
+from contexer.crew.base import SUBMIT_TOOL, AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, context_section, stated_line
 from contexer.crew.dependencies import Lookup, dependency_findings, registry_lookup
-from contexer.crew.diagnoser import project_tools
 from contexer.crew.proofs import Proof
-from contexer.crew.untrusted import untrusted
+from contexer.crew.quotes import NEAR_LINES, flat, found_at
+from contexer.crew.readtools import existing_files, project_tools
+from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
+from contexer.crew.untrusted import KEEP_THE_GOAL, untrusted
+from contexer.llm.base import GITHUB_TOKEN
 from contexer.procutil import spawn_tree, without_agent_session
+from contexer.secretfiles import is_secret_file
+from contexer.verification.checks import knows_secrets, masked_first
 
 Severity = Literal["low", "medium", "high"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other"]
@@ -63,6 +75,15 @@ CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
 MAX_EXPLANATION_CHARS = 500
+MAX_CASE_CHARS = 300
+# A quoted line as a note carries it: enough to recognise the line, not a minified file's whole row.
+MAX_QUOTE_SHOWN = 160
+# The largest file read to look for a quoted line. A file past it is not one a model read a line of.
+_MAX_QUOTED_FILE_BYTES = 1_000_000
+# A model's note in one of these stands on the line it quotes alone. No goal says "do not build a query from
+# what a user typed" or "do not loosen the test". In every other category a high note is about behaviour,
+# and has to show the sentence of the goal or of a check that asks for that behaviour.
+_NEEDS_NO_GOAL = frozenset({"security", "tests"})
 # Seconds one project command may take; `[review] command_timeout` in contexer.toml changes it. It was 180
 # until a run on a real app (2026-12-02): a suite of 250 vitest tests that takes 157 s on that laptop when it
 # is idle was stopped at 180 s, with the dev server and a browser still up beside it. Ten minutes is almost
@@ -73,6 +94,12 @@ COMMAND_SCRIPTS = ("test", "lint", "typecheck", "type-check")
 DEFAULT_REVIEW_STEPS = 12
 _TIMEOUT = 300.0
 _MAX_DIFF_CHARS = 30_000
+# Once the Reviewer's calls have carried this many tokens, its next call is its last: it hands in the notes
+# it has (#241). On a real repository (four runs, 2026-12-02 and -03) it made 6 to 12 calls and used 88k to
+# 196k input tokens a run. Its first message holds the diff, so each of its calls starts larger than the
+# Planner's and the mark is higher: a run of 12 calls ends near 85k, under half, and the run of 6 calls is
+# cut by one call at most. A review of a small change (a few calls of a few thousand tokens) never meets it.
+REVIEWER_HAND_IN_TOKENS = 60_000
 _MAX_OUTPUT_TAIL = 1_500
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "reviewer.md"
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -95,6 +122,22 @@ class ReviewNote(BaseModel):
     unfinished: bool = False
     # The test a model handed in with the note, and what code saw when it ran it (crew/proofs.py).
     proof: Proof | None = None
+    # For a model's note: the line it quotes, as code found it in the file at ``line`` or among the lines the
+    # change removed (``quote_removed``). '' when it quoted none, or none code could find (crew/quotes.py).
+    quote: str = ""
+    quote_removed: bool = False
+    # For a model's note about wrong logic: the input, what the code does with it and what the goal says, in
+    # the model's words. It is the claim a test can be written from, and it is not checked here.
+    case: str = ""
+    # Why code gave the note a lower severity than the model handed it in with; '' when it did not.
+    lowered: str = ""
+    # For a model's note: the sentence it says states what should happen, kept only when code found it word for
+    # word in the goal, in a behaviour drafted from the goal or in an approved check (``_accepted``); '' otherwise.
+    goal_says: str = ""
+    # The browser check a model drafted from the note, and what code saw when it replayed it (crew/review_check.py).
+    check: ReviewCheck | None = None
+    # A note that asks a person to read something, and the coding agent for nothing: it never starts a repair.
+    for_person: bool = False
 
 
 class ProjectCommand(BaseModel):
@@ -115,6 +158,33 @@ class CommandRun(BaseModel):
     seconds: float = 0.0
     # The time limit it was given, in seconds. None: it was not run, or a run.json older than this field.
     limit: float | None = None
+    # It failed, and was run once more with nothing changed (``run_commands``). Everything above is about that
+    # second run; how the first one ended is kept here, so both are in run.json and the report.
+    retried: bool = False
+    first_exit_code: int | None = None
+    first_seconds: float = 0.0
+    # How the same command ended on the project as it was found, before the first turn (#281): "passed",
+    # "failed", "unstable", "timed_out" or "not_run". '': it was not run then, or a run.json older than this field.
+    before: str = ""
+
+    @property
+    def unstable(self) -> bool:
+        """It failed once and passed when it was run again on the same files."""
+        return self.retried and self.status == "passed"
+
+    @property
+    def ending(self) -> str:
+        """Its status, with ``unstable`` for a failure that passed when it was run again."""
+        return "unstable" if self.unstable else self.status
+
+    @property
+    def failed_before(self) -> bool:
+        """It failed on the project as it was found, so a failure now is not known to be the change's."""
+        return self.before in ("failed", "unstable")
+
+
+# Told of a project command as it starts (None) and as it ends (how it ended).
+OnCommand = Callable[[ProjectCommand, CommandRun | None], None]
 
 
 class ReviewResult(BaseModel):
@@ -129,6 +199,10 @@ class ReviewResult(BaseModel):
     cost_usd: float | None = None
     model: str | None = None
     error: str = ""
+    # What the Prover was asked about and spent (its tokens are in the counts above too); None when nobody was.
+    prover: proofs.ProverSpend | None = None
+    # Notes the Reviewer agent handed in, before code dropped, lowered or capped any (``_accepted``).
+    handed_in: int = 0
 
     @property
     def blocking(self) -> list[ReviewNote]:
@@ -146,27 +220,59 @@ def blocking_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     A project command that did not finish is none of that last kind (``unfinished``): it is said, it can
     hold a pull request, and it costs no turn.
     """
-    return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished]
+    return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished and not n.for_person]
+
+
+_UNCHECKED = "no program checked it: a person reads it before merging"
+_NOT_HELD = "it does not hold the pull request"
 
 
 def found_by(note: ReviewNote) -> str:
-    """Who stands behind a note, as the report and the pull request say it."""
+    """Who stands behind a note, as the report and the pull request say it.
+
+    For a model's ``high`` note it also says what that means for the pull request: held because no program
+    checked it, or not held because its own test ran and did not support it (``holding_notes``).
+    """
     if note.source != "reviewer":
         return "a program"
-    proof = note.proof
-    if proof is None or proof.status in ("unrun", "refused"):
-        return "a model (advice)"
-    if proof.status == "failed":
+    drafted = note.check.status if note.check is not None else ""
+    if drafted in REFUTED:
+        again = " again after the repair" if drafted == "still_refuted" else ""
+        return f"a model, and a browser check drafted from the note that a program replayed and saw refuted{again} (a model wrote the check; nobody approved it)"
+    if drafted == "fixed":
+        return "a model wrote the note and a browser check for it; a program saw the check refuted before the repair, and it passes after it"
+    status = note.proof.status if note.proof is not None else "unrun"
+    if status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
-    if proof.status == "still_fails":
-        return "a model, and a test it wrote that still fails after the repair"
-    if proof.status == "kept":
+    if status == "still_fails":
+        return "a model, and a test it wrote that did not pass after the repair"
+    if status == "kept":
         return "a model wrote the test; a program saw it fail before the repair and pass after it"
-    if proof.status == "passed":
-        return "a model (advice; the test it wrote passed, so nothing backs it)"
-    if proof.status == "set_aside":
-        return "a model (advice; the test it wrote failed, and a second reading found the goal does not require it)"
-    return "a model (advice; the test it wrote proved nothing)"
+    if status == "dropped":
+        return (
+            "a model wrote the test; a program saw it fail before the repair and pass after it, "
+            "and the project's lint or typecheck fail with it, so it was not kept"
+        )
+    # Advice from here on: what its own test said, what that means for a high note, and what code did to it.
+    high = note.severity == "high"
+    said: list[str] = []
+    if status == "passed":
+        said.append(f"the test it wrote passed, so {f'the fault it describes was not shown and {_NOT_HELD}' if high else 'nothing backs it'}")
+    elif status == "set_aside":
+        said.append(
+            "the test it wrote failed, and a second reading found the goal does not require it" + (f", so {_NOT_HELD}" if high else "")
+        )
+    elif status == "broken":
+        said.append("the test it wrote proved nothing" + (f", so {_UNCHECKED}" if high else ""))
+    elif drafted in ("not_run", "refused"):
+        assert note.check is not None
+        why = f" ({note.check.said})" if note.check.said else ""
+        said.append(f"the review's check could not be run{why}" + (f", so {_UNCHECKED}" if high else ""))
+    elif high:
+        said.append(_UNCHECKED)
+    if note.lowered:
+        said.append(note.lowered)
+    return f"a model (advice; {'; '.join(said)})" if said else "a model (advice)"
 
 
 def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
@@ -178,8 +284,61 @@ def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
 
     A project command that did not finish is such a note (``_command_notes``): the project's tests are
     not known to pass, and a person runs them before the pull request is marked ready.
+
+    One kind of high note holds nothing: a model's, whose own test ran and did not support it (``holding_notes``).
     """
-    return any(n.severity == "high" for n in notes)
+    return bool(holding_notes(notes))
+
+
+def contradicted(note: ReviewNote) -> bool:
+    """A model's note whose own test a program ran, and the run did not support the note.
+
+    ``passed``: the test written to show the fault found none. ``set_aside``: it failed, and the goal does
+    not require what it asserts. Either way something ran and the note did not come out of it standing.
+    Only a model's note can be contradicted this way: what a program wrote has no test of its own, and a
+    proof put on one releases nothing.
+    """
+    return note.source == "reviewer" and note.proof is not None and note.proof.status in ("passed", "set_aside")
+
+
+def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The high notes that keep a pull request a draft: every one but a model's that its own test contradicted.
+
+    In five real reviews (2026-12-02 to -04) three notes stayed ``high`` and held a pull request, two of them
+    wrong: a test that passed changed ``backed`` and never what the note held (#248). A high note nothing
+    checked still holds: it is a model's word, and a person reads it before merging. The severity itself is
+    not rewritten; ``found_by`` says what became of the note.
+    """
+    return [n for n in notes if n.severity == "high" and not contradicted(n)]
+
+
+def disputing_note(notes: Sequence[ReviewNote]) -> ReviewNote | None:
+    """The model's note that disputes a success: high, quoting a sentence of the goal, and answered by nothing that ran.
+
+    On a real app (#314) every check passed, the Reviewer said in one sentence which part of the goal the code
+    does not do, it was right, and the run's first word was "Succeeded". A model's note is no proof, so it
+    changes no verdict and no exit code: the checks passed, and that is said. It changes what is said first,
+    because a person who reads one line must not read "all is well" when Contexer's own review says otherwise.
+
+    Not such a note: one code lowered (``_accepted``), one with no sentence of the goal behind it (a security
+    note holds the pull request, as before), one its own test did not support (``contradicted``), and one a
+    program stands behind (``backed``): that one is a fact, and is said as one.
+    """
+    for note in _ordered(notes):
+        if note.source == "reviewer" and note.severity == "high" and note.goal_says and not note.backed and not contradicted(note):
+            return note
+    return None
+
+
+def disputed(notes: Sequence[ReviewNote]) -> str:
+    """The sentence of the goal the review disputes, or '' (``disputing_note``)."""
+    note = disputing_note(notes)
+    return note.goal_says if note is not None else ""
+
+
+def dispute_line(notes: Sequence[ReviewNote]) -> str:
+    """``Checks passed; the review disputes: «the sentence»``, or '' when no note disputes the success."""
+    return disputed_line(disputed(notes))
 
 
 def reviewer_prompt() -> str:
@@ -192,12 +351,13 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|e2e)(/|$)|\.(test|spec)\
 _KNOWN_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("an AWS access key", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("an API key (sk-...)", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
-    ("a GitHub token", re.compile(r"\b(ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}")),
+    ("a GitHub token", GITHUB_TOKEN),
     ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
 )
+# Nothing is read before the word, and little after it: a bundle is one line, and the scans read files of any size.
 _ASSIGNED = re.compile(
-    r"(?i)\b[\w.-]*(api[_-]?key|[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]*[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
+    r"(?i)(api[_-]?key|(?<![a-z0-9])[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]{0,80}[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
 )
 _PLACEHOLDER = re.compile(r"(?i)example|placeholder|your[-_ ]|changeme|dummy|sample|test|fake|xxxx|\.\.\.|[<>{}$/\\ ]")
 _FOCUSED = re.compile(r"\b(?:it|test|describe|context)\.only\s*\(|\b(?:fit|fdescribe)\s*\(")
@@ -207,13 +367,26 @@ _CONFIRM = re.compile(r"\bconfirm\s*\(")
 # What a pattern can know of a validation: a field that must be filled or has a length or a pattern, a call
 # to something named like a validator (not `invalidate...`, which empties a cache), a ValidationError raised.
 _VALIDATION = re.compile(
-    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w*[Ii]nvalid)\w*[Vv]alid\w*\s*\(|\braise\s+\w*ValidationError\b"
+    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w{0,80}[Ii]nvalid)\w{0,80}[Vv]alid\w{0,80}\s*\(|\braise\s+\w*ValidationError\b"
 )
 # Where a removed `required` is code or markup, and not a sentence in a document.
 _CODE_PATH = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|ejs|hbs|erb|py|rb|php|go|java|cs)$")
 _LOCK_FILES = frozenset(
-    {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "poetry.lock", "uv.lock", "Pipfile.lock", "Cargo.lock", "go.sum"}
+    {
+        "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "poetry.lock", "uv.lock",
+        "pdm.lock", "Pipfile.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock",
+    }  # fmt: skip
 )
+# The lock files a manifest's change rewrites, in the same folder.
+_MANIFEST_LOCKS = {
+    "package.json": ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"),
+    "pyproject.toml": ("poetry.lock", "uv.lock", "pdm.lock"),
+    "Pipfile": ("Pipfile.lock",),
+    "Cargo.toml": ("Cargo.lock",),
+    "go.mod": ("go.sum",),
+    "Gemfile": ("Gemfile.lock",),
+    "composer.json": ("composer.lock",),
+}
 _MAX_SHOWN_LINES = 3
 _MAX_SHOWN_CHARS = 100
 _MAX_SHOWN_FILES = 8
@@ -281,6 +454,41 @@ def changed_files(diff: str) -> list[str]:
     return list(dict.fromkeys(f.path for f in _parse(diff) if f.path))
 
 
+def changed_blocks(diff: str) -> list[tuple[str, str, str]]:
+    """(file, the lines a change removed, the lines it put in their place), one for each run of changed lines in the app's own files.
+
+    Not of a test file, nor of Contexer's own: neither holds a text of the app.
+    """
+    blocks: list[tuple[str, str, str]] = []
+    path, old, removed, added = "", "", list[str](), list[str]()
+
+    def end() -> None:
+        if (removed or added) and path and not is_test_path(path) and not path.startswith(".contexer/"):
+            blocks.append((path, "\n".join(removed), "\n".join(added)))
+        removed.clear()
+        added.clear()
+
+    in_hunk = False
+    for raw in diff.splitlines():
+        if raw.startswith("diff --git "):
+            end()
+            path, old, in_hunk = "", "", False
+        elif raw.startswith("@@"):
+            end()
+            in_hunk = True
+        elif not in_hunk:
+            old = _path(raw[4:]) if raw.startswith("--- ") else old
+            path = (_path(raw[4:]) or old) if raw.startswith("+++ ") else path
+        elif raw.startswith("-"):
+            removed.append(raw[1:])
+        elif raw.startswith("+"):
+            added.append(raw[1:])
+        elif not raw.startswith("\\"):
+            end()
+    end()
+    return blocks
+
+
 def secret_kind(line: str) -> str:
     """What kind of secret ``line`` holds, or ''. The value itself is never returned."""
     for label, pattern in _KNOWN_SECRETS:
@@ -312,10 +520,8 @@ def prescan(diff: str) -> list[ReviewNote]:
             if tests:
                 add(file.path, 0, "medium", "tests", "A test file was deleted. Tests are removed only when what they test is removed.")
             continue
-        name = file.path.rsplit("/", 1)[-1]
-        if name == ".env" or name.startswith(".env."):
-            if not name.endswith((".example", ".sample", ".template")):
-                add(file.path, 0, "high", "security", "An environment file is part of the change. They hold secrets and do not belong in a commit.")
+        if is_secret_file(file.path):
+            add(file.path, 0, "high", "security", "A file that holds secrets by its name is part of the change. It does not belong in a commit.")
             continue
         for line, text in file.added:
             found = secret_kind(text)
@@ -331,7 +537,7 @@ def prescan(diff: str) -> list[ReviewNote]:
             elif tests and _SKIPPED.search(text):
                 add(file.path, line, "medium", "tests", "A test is switched off with `skip`.")
             elif not tests and _DEBUG.search(text):
-                add(file.path, line, "low", "debug", f"Leftover debug code: `{text.strip()[:80]}`.")
+                add(file.path, line, "low", "debug", f"Leftover debug code: `{masked_first(text.strip())[:80]}`.")
         if not tests:
             asked_before = [(line, text) for line, text in file.removed if _CONFIRM.search(text)]
             asks_now = sum(1 for _line, text in file.added if _CONFIRM.search(text))
@@ -394,7 +600,7 @@ def _were(count: int) -> str:
 
 def _shown(lines: Sequence[tuple[int, str]]) -> str:
     """The first removed lines with their numbers in the file as it was. A line that holds a secret is numbered, not quoted."""
-    parts = [f"line {number}" if secret_kind(text) else f"line {number} `{text.strip()[:_MAX_SHOWN_CHARS]}`" for number, text in lines[:_MAX_SHOWN_LINES]]
+    parts = [f"line {number}" if secret_kind(text) else f"line {number} `{masked_first(text.strip())[:_MAX_SHOWN_CHARS]}`" for number, text in lines[:_MAX_SHOWN_LINES]]
     more = len(lines) - _MAX_SHOWN_LINES
     return ", ".join(parts) + (f" and {more} more" if more > 0 else "")
 
@@ -406,7 +612,9 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
     A file is named when its path, or its name, appears in the goal, the checks or the plan. Scope is
     only known when the plan names a file that is in the project; without one, every file would be
     listed and the note would say nothing. A file the change created could not have been named (the
-    Planner lists existing files), and a lock file follows its manifest: neither is listed.
+    Planner lists existing files) and is not listed. A lock file follows its manifest: it is listed right
+    after a manifest nothing named (#281: 6,573 rewritten lines of `package-lock.json` went unsaid beside
+    `package.json`), and not at all when its manifest was named, or did not change.
 
     The plan is written by a model, so this is advice at low severity: it starts no repair and holds
     no pull request.
@@ -425,6 +633,7 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
     ]
     if not outside:
         return []
+    outside = _with_lock_files(outside, files, text)
     shown = [f"`{f.path}` ({'deleted' if f.deleted else f'+{len(f.added)} -{len(f.removed)}'})" for f in outside[:_MAX_SHOWN_FILES]]
     more = len(outside) - _MAX_SHOWN_FILES
     return [
@@ -439,6 +648,55 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
             backed=True,
         )
     ]
+
+
+def sign_in_repair_notes(repairs: Mapping[int, Sequence[str]], handed_over: Sequence[str]) -> list[ReviewNote]:
+    """A medium note for each repair turn that was sent because Contexer could not sign in, naming what it changed.
+
+    ``repairs`` is that turn's attempt -> the files it changed; only the ones still in ``handed_over`` (the
+    files of the final change) are named. Seen on a live run (#286): the coding agent rewrote the app's
+    sign-in card so that Contexer's click would land, and the hand-over named it as "a file nobody named", at
+    low. It is for a person (``for_person``): whether the sign-in page should have changed is theirs to say,
+    so it starts no repair, and at medium it holds no pull request.
+    """
+    notes: list[ReviewNote] = []
+    for n, files in sorted(repairs.items()):
+        kept = [path for path in files if path in set(handed_over)]
+        if not kept:
+            continue
+        shown = ", ".join(f"`{path}`" for path in kept[:_MAX_SHOWN_FILES])
+        more = f" and {len(kept) - _MAX_SHOWN_FILES} more" if len(kept) > _MAX_SHOWN_FILES else ""
+        notes.append(
+            ReviewNote(
+                file=kept[0],
+                severity="medium",
+                category="other",
+                explanation=(
+                    f"{_counted(len(kept), 'file')} changed in attempt {n}, a repair turn that was sent because Contexer could not sign in "
+                    f"after attempt {n - 1}: {shown}{more}. The coding agent may have changed the app's sign-in so that Contexer's own "
+                    "sign-in steps work, which the goal did not ask for; read the change before merging."
+                ),
+                source="scan",
+                backed=True,
+                for_person=True,
+            )
+        )
+    return notes
+
+
+def _with_lock_files(outside: Sequence[_FileDiff], files: Sequence[_FileDiff], text: str) -> list[_FileDiff]:
+    """``outside`` with, after each manifest in it, the lock files in its folder that the change rewrote."""
+    listed: list[_FileDiff] = []
+    for f in outside:
+        listed.append(f)
+        folder, _, name = f.path.rpartition("/")
+        locks = _MANIFEST_LOCKS.get(name, ())
+        listed += [
+            lock
+            for lock in files
+            if lock.path.rpartition("/")[0] == folder and lock.path.rpartition("/")[2] in locks and not _named(lock.path, text)
+        ]
+    return listed
 
 
 def _named(path: str, text: str) -> bool:
@@ -523,16 +781,32 @@ def _needs_install(project_dir: Path) -> bool:
 
 
 def command_env() -> dict[str, str]:
-    """The environment a project command gets: the person's own, without anything named like a credential."""
-    env = {name: value for name, value in without_agent_session(dict(os.environ)).items() if not _SECRET_NAME.search(name)}
+    """The environment a project command gets: the person's own and the project's .env, without anything named like a credential."""
+    from contexer.config.project import with_app_values
+
+    env = {name: value for name, value in without_agent_session(with_app_values()).items() if not _SECRET_NAME.search(name)}
     env["CI"] = "1"  # test runners that watch for changes by default run once instead
     env["NO_COLOR"] = "1"  # what a command prints is quoted in a note and in a prompt: text, not colour codes
     env.pop("FORCE_COLOR", None)
     return env
 
 
-def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout: float = DEFAULT_COMMAND_TIMEOUT) -> list[CommandRun]:
-    """Run each command once. A command that cannot run, or does not finish, proves nothing and says so."""
+def run_commands(
+    project_dir: Path,
+    commands: Sequence[ProjectCommand],
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    on_command: OnCommand | None = None,
+) -> list[CommandRun]:
+    """Run each command once, and one that fails once more. A command that cannot run, or does not finish, proves nothing and says so.
+
+    A failure is run again before it may cost a repair round (REL-19): on a real app `npm run test` failed
+    once with two 20 s timeouts under load, and a coding turn, a replay of every check and every command
+    again were spent on it (412 s). One that passes the second time is ``unstable``, and says so. One that
+    did not finish is not run again: ten more minutes would say nothing new.
+
+    ``on_command`` is told of each command as it starts (with None) and as it ends (with how it ended, after
+    the second run when there was one): a test suite can take minutes, and the run says which one it waits on.
+    """
     runs: list[CommandRun] = []
     if not commands:
         return runs
@@ -540,8 +814,64 @@ def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout:
         why = "npm is not installed" if shutil.which("npm") is None else "the project's dependencies are not installed"
         return [CommandRun(name=c.name, command=c.shown, status="not_run", output_tail=why) for c in commands]
     for command in commands:
-        runs.append(_run(project_dir, command.name, command.shown, command.argv, timeout))
+        if on_command is not None:
+            on_command(command, None)
+        ran = _run(project_dir, command.name, command.shown, command.argv, timeout)
+        if ran.status == "failed":
+            again = _run(project_dir, command.name, command.shown, command.argv, timeout)
+            ran = again.model_copy(
+                update={
+                    "retried": True,
+                    "first_exit_code": ran.exit_code,
+                    "first_seconds": ran.seconds,
+                    # What failed is the evidence; a second run that passed printed nothing to quote.
+                    "output_tail": ran.output_tail if again.status == "passed" else again.output_tail,
+                }
+            )
+        if on_command is not None:
+            on_command(command, ran)
+        runs.append(ran)
     return runs
+
+
+def commands_before(project_dir: Path, timeout: float = DEFAULT_COMMAND_TIMEOUT, on_command: OnCommand | None = None) -> list[CommandRun]:
+    """The project's own commands, run on the project as it was found, before the first coding turn (#281).
+
+    On a real app a lint that could not run (eslint was not installed) was read as the change's fault: a
+    16 minute turn installed eslint and rewrote the lock file for it. What a command does before the change
+    is the only thing that says whose failure it is, and it cannot be asked later: what a coding turn installs
+    stays installed when the files are put back.
+    """
+    return run_commands(project_dir, project_commands(project_dir), timeout, on_command)
+
+
+def _since(runs: Sequence[CommandRun], before: Sequence[CommandRun]) -> list[CommandRun]:
+    """``runs``, each saying how its command ended on the project as it was found (``CommandRun.before``)."""
+    then = {ran.name: ran.ending for ran in before}
+    return [ran.model_copy(update={"before": then.get(ran.name, ran.before)}) for ran in runs]
+
+
+def _told_since(on_command: OnCommand | None, before: Sequence[CommandRun]) -> OnCommand | None:
+    """``on_command``, told of each command's end with how it ended before the change."""
+    if on_command is None or not before:
+        return on_command
+
+    def told(command: ProjectCommand, ran: CommandRun | None) -> None:
+        on_command(command, _since([ran], before)[0] if ran is not None else None)
+
+    return told
+
+
+def failing_before_line(runs: Sequence[CommandRun]) -> str:
+    """One sentence naming the commands that failed before the change, or '' when none did."""
+    failing = [f"`{run.command}`" for run in runs if run.status == "failed" or run.unstable]
+    if not failing:
+        return ""
+    one = len(failing) == 1
+    return (
+        f"{' and '.join(failing)} {'fails' if one else 'fail'} before this change (the project as it was found). "
+        f"If {'it fails' if one else 'they fail'} after it too, that is said in the review and no repair turn is spent on {'it' if one else 'them'}."
+    )
 
 
 def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout: float, tail: int = _MAX_OUTPUT_TAIL) -> CommandRun:
@@ -566,7 +896,7 @@ def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout:
         command=shown,
         status=status,
         exit_code=code,
-        output_tail=text[-tail:],
+        output_tail=masked_first(text)[-tail:],
         seconds=round(time.monotonic() - started, 2),
         limit=timeout,
     )
@@ -577,10 +907,87 @@ def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout:
 _PROOF_OUTPUT = 20_000
 
 
+_FILE_RUNNERS = ("vitest", "jest", "mocha")
+# What starts a runner without being one: `cross-env NODE_ENV=test jest`, `npx --yes vitest`, `pnpm vitest`.
+_LAUNCHERS = ("cross-env", "npx", "pnpx", "bunx", "pnpm", "yarn", "bun")
+_LAUNCHER_WORDS = ("exec", "dlx")
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
+_MORE_THAN_ONE_COMMAND = re.compile(r"\|\||[;|&<>`]|\$\(")
+
+
+def runs_one_file(script: str) -> bool:
+    """True when a ``test`` script is a runner known to run only the file it is given.
+
+    ``npm run test -- <file>`` puts the file at the end of the script. vitest, jest (and react-scripts'
+    jest), mocha and ``node --test`` take it and run it; anything else (karma, a script of the project's
+    own, a runner followed by another command) runs what it always runs, and then another test's failure
+    could stand behind a note (#151). After ``&&`` the file goes to the last command, so that is the one read.
+    A package manager in front (``pnpm vitest``, ``npx --yes jest``) is read past; one that runs another
+    script (``npm run test:unit``, ``yarn test:unit``) is not known to pass the file on to a runner.
+    """
+    last = script.split("&&")[-1]
+    if _MORE_THAN_ONE_COMMAND.search(last):
+        return False
+    words = last.split()
+    launched = False
+    while words and (
+        words[0] in _LAUNCHERS
+        or _ENV_ASSIGNMENT.fullmatch(words[0])
+        or (launched and (words[0].startswith("-") or words[0] in _LAUNCHER_WORDS))
+    ):
+        launched = launched or words[0] in _LAUNCHERS
+        words = words[1:]
+    if not words:
+        return False
+    program = _program(words[0])
+    if program in _FILE_RUNNERS:
+        return True
+    if program in ("react-scripts", "craco"):
+        return words[1:2] == ["test"]
+    if program != "node":
+        return False
+    # `node --test`, or node starting a runner's own script: `node node_modules/jest/bin/jest.js`.
+    return "--test" in words[1:] or _program(next((w for w in words[1:] if not w.startswith("-")), "")) in _FILE_RUNNERS
+
+
+def _program(word: str) -> str:
+    """The name of what a word of a script starts: ``node_modules/.bin/mocha`` -> mocha, ``jest.js`` -> jest."""
+    return re.sub(r"\.[cm]?js$", "", word.replace("\\", "/").rsplit("/", 1)[-1])
+
+
+def _test_script(project_dir: Path) -> str:
+    try:
+        package = json.loads((Path(project_dir) / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    return script.strip() if isinstance(script, str) else ""
+
+
+def test_script_refusal(project_dir: Path) -> str:
+    """Why the project's ``test`` script cannot prove a note, from package.json alone; '' when it may.
+
+    Read before a run, too: the estimate counts no Prover and no Referee for a project that says no here.
+    """
+    script = _test_script(project_dir)
+    if not script:
+        return "the project has no test script in package.json to run it with"
+    if not runs_one_file(script):
+        shown = script if len(script) <= 80 else script[:77] + "..."
+        return (
+            f"the project's test script (`{shown}`) is not one known to run only the file it is given "
+            "(vitest, jest, mocha, node --test), so a failure could be another test's"
+        )
+    return ""
+
+
 def no_test_runner(project_dir: Path) -> str:
     """Why one test file cannot be run in this project, or '' when it can."""
     if not any(command.name == "test" for command in project_commands(project_dir)):
         return "the project has no test script in package.json to run it with"
+    if why := test_script_refusal(project_dir):
+        return why
     if shutil.which("npm") is None:
         return "npm is not installed"
     if _needs_install(Path(project_dir)):
@@ -592,8 +999,9 @@ def run_test_file(project_dir: Path, file: str, timeout: float) -> CommandRun:
     """Run one test file with the project's own ``test`` script: ``npm run test -- <file>``.
 
     ``file`` has passed ``proofs.refusal``: it is made of letters, digits and ``@+.-/`` only, so it is one
-    word to a shell. Runners that take a file as an argument (vitest, jest, mocha, ``node --test``) run
-    that file. One that does not runs what it always runs, and the result is read the same way.
+    word to a shell. It is run only when the script is a runner that takes a file as an argument (vitest,
+    jest, mocha, ``node --test``: ``no_test_runner``), and even then a failure counts only when it is seen
+    in that file (``proofs.verdict``): vitest matches the file as a part of a path, and may run more.
     """
     line = f"npm run test --silent -- {file}"
     argv = ["cmd.exe", "/d", "/s", "/c", line] if sys.platform == "win32" else ["npm", "run", "test", "--silent", "--", file]
@@ -628,7 +1036,7 @@ def prove_notes(notes: Sequence[ReviewNote], project_dir: Path, texts: Sequence[
             run = run_test_file(project_dir, proof.file, timeout)
         finally:
             proofs.remove(project_dir, proof)
-        proof.status, proof.said = proofs.verdict(run.status, run.output_tail)
+        proof.status, proof.said = proofs.verdict(run.status, run.output_tail, proof.file, project_dir)
         proof.seconds = run.seconds
         if proof.status == "failed":
             note.backed = True
@@ -649,7 +1057,10 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
       before the repair, whatever the coding agent put there; the note becomes a low one that says a
       model wrote the test.
     * anything else (it still fails, it cannot be run now): the test is **dropped** and the note stays
-      open. The caller puts the project back as the passing attempt left it.
+      open. The caller puts the project back as the passing attempt left it. When the coding agent wrote
+      a file of its own at the test's path (the repair prompt lets it), that file is part of the attempt
+      the checks proved and stays; the note says it is the agent's and not the test that was run (#146),
+      since a reader would otherwise take it for the proof.
     """
     said: list[ReviewNote] = []
     kept: list[str] = []
@@ -657,6 +1068,9 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
         proof = note.proof
         if proof is None:
             continue
+        # The test was taken out after it ran before the repair (and refused if a file was there then), so
+        # a file at its path now is one the repair turn wrote.
+        agents = _read_bytes(Path(project_dir) / proof.file)
         proofs.write(project_dir, proof)
         run = run_test_file(project_dir, proof.file, timeout)
         if run.status == "passed":
@@ -668,8 +1082,7 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                     category="tests",
                     explanation=(
                         f"A model (the Reviewer) wrote this test for its note on `{_where(note) or 'the change'}`: "
-                        f"{note.explanation} It failed before the repair and passes after it, so it was kept. "
-                        "A model wrote it: read it before merging."
+                        f"{note.explanation} It failed before the repair and passes after it, {_KEPT}"
                     ),
                     source="reviewer",
                     backed=True,
@@ -677,17 +1090,144 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                 )
             )
             continue
-        why = "its test still fails after the repair" if run.status == "failed" else "its test did not finish after the repair"
+        seen, unclear = proofs.verdict(run.status, run.output_tail, proof.file, project_dir)
+        if seen == "failed":
+            why = "its test still fails after the repair"
+        elif run.status == "timed_out":
+            why = "its test did not finish after the repair"
+        else:
+            # The run did not pass, and it does not show the test failing either (another test's failure, a
+            # file that would not load): what is not known is said, and the note stays open.
+            why = f"after it the run of its test did not pass, and it is not known whether the test itself passes now ({unclear})"
+        if agents is None:
+            left = "the test was dropped."
+        elif agents.replace(b"\r\n", b"\n") == proof.code.encode("utf-8").replace(b"\r\n", b"\n"):
+            left = f"the coding agent wrote this same test at `{proof.file}` itself, and that file stays in the change."
+        else:
+            left = (
+                f"the test that was run is not kept; the file at `{proof.file}` is one the coding agent wrote, part of "
+                "the attempt the checks passed, and it is not the test that was run."
+            )
         said.append(
             note.model_copy(
                 update={
-                    "explanation": f"{note.explanation} One repair was asked for, and {why}; the test was dropped.",
+                    "explanation": f"{note.explanation} One repair was asked for, and {why}; {left}",
                     "evidence": run.output_tail[-_MAX_OUTPUT_TAIL:],
                     "proof": proof.model_copy(update={"status": "still_fails", "seconds": run.seconds}),
                 }
             )
         )
     return said, kept
+
+
+_KEPT = "so it was kept. A model wrote it: read it before merging."
+# The project's commands a kept test is read by. Its test script ran it already (settle_proofs).
+KEPT_TEST_CHECKS = ("lint", "typecheck", "type-check")
+
+
+def check_kept_tests(
+    notes: Sequence[ReviewNote],
+    project_dir: Path,
+    before: Sequence[CommandRun],
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    on_command: OnCommand | None = None,
+) -> tuple[list[ReviewNote], list[CommandRun]]:
+    """With the kept tests written, run the project's lint and typecheck once more. (the notes, the runs).
+
+    A kept test is added after the review's commands ran, so nothing else would read it, and one that
+    breaks the project's lint rules or does not type-check would go into the pull request (#147).
+    ``before`` is how the review's commands ended on the attempt without the test:
+
+    * one that passed then is run again with the kept tests in place. When one fails now, every kept test
+      is **dropped** (the caller puts the project back) and its note says which command and shows what it
+      printed. The repair passed the test, so the note stays low and asks for nothing.
+    * one that did not pass then is not run: a failure now would say nothing about the test. The note
+      names it as not run on the test, and so does one that did not finish with the test in place.
+    """
+    kept = [n for n in notes if n.proof is not None and n.proof.status == "kept"]
+    if not kept:
+        return list(notes), []
+    ended = {run.name: run for run in before}
+    to_run: list[ProjectCommand] = []
+    unknown: list[str] = []
+    for command in project_commands(project_dir):
+        if command.name not in KEPT_TEST_CHECKS:
+            continue
+        earlier = ended.get(command.name)
+        if earlier is not None and earlier.status == "passed":
+            to_run.append(command)
+        elif earlier is None:
+            unknown.append(f"`{command.shown}` was not run on it")
+        elif earlier.status == "failed":
+            unknown.append(f"`{command.shown}` was not run on it (it fails without the test too)")
+        elif earlier.status == "timed_out":
+            unknown.append(f"`{command.shown}` was not run on it (it did not finish without the test)")
+        else:
+            unknown.append(f"`{command.shown}` was not run on it ({earlier.output_tail.strip() or 'it could not be run'})")
+    runs = run_commands(project_dir, to_run, timeout, on_command) if to_run else []
+    failed = [run for run in runs if run.status == "failed"]
+    passed = [run for run in runs if run.status == "passed"]
+    unknown += [
+        f"`{run.command}` did not finish with it in place, so it is not known to pass"
+        if run.status == "timed_out"
+        else f"`{run.command}` could not be run with it in place, so it is not known to pass"
+        for run in runs
+        if run.status not in ("passed", "failed")
+    ]
+    said: list[ReviewNote] = []
+    for note in notes:
+        proof = note.proof
+        if proof is None or proof.status != "kept":
+            said.append(note)
+            continue
+        if failed:
+            names = " and ".join(f"`{run.command}`" for run in failed)
+            others = "s" if len(kept) > 1 else ""
+            said.append(
+                note.model_copy(
+                    update={
+                        "explanation": note.explanation.removesuffix(_KEPT)
+                        + f"but {names} failed with the kept test{others} in place, so it was not kept.",
+                        "evidence": failed[0].output_tail[-_MAX_OUTPUT_TAIL:],
+                        "proof": proof.model_copy(update={"status": "dropped"}),
+                    }
+                )
+            )
+            continue
+        more = []
+        if passed:
+            more.append(f"{' and '.join(f'`{run.command}`' for run in passed)} passed with it in place.")
+        if unknown:
+            more.append("; ".join(unknown) + ".")
+        said.append(note.model_copy(update={"explanation": " ".join([note.explanation, *more])}))
+    return said, runs
+
+
+def name_agents_files(notes: Sequence[ReviewNote], project_dir: Path) -> list[ReviewNote]:
+    """Say so on a dropped test's note when the file at its path is the coding agent's (#146, #147).
+
+    Called after the project is put back as the passing attempt left it: a file at a dropped test's path
+    is then one the repair turn wrote, part of what the checks proved, and a reader would take it for the test.
+    """
+    said: list[ReviewNote] = []
+    for note in notes:
+        proof = note.proof
+        if proof is not None and proof.status == "dropped" and (Path(project_dir) / proof.file).is_file():
+            note = note.model_copy(
+                update={
+                    "explanation": f"{note.explanation} The file at `{proof.file}` is one the coding agent wrote, part of "
+                    "the attempt the checks passed; it is not the test that was run."
+                }
+            )
+        said.append(note)
+    return said
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
 
 
 def _seconds(limit: float | None) -> str:
@@ -706,12 +1246,17 @@ def _not_run(runs: Sequence[CommandRun]) -> str:
 def command_caveats(runs: Sequence[CommandRun]) -> list[str]:
     """What the project's own commands leave unknown, one plain sentence each. Empty when each passed or failed.
 
-    A command that was stopped at its time limit, or never started, says nothing about the change. A run
+    A command that was stopped at its time limit, or never started, says nothing about the change; one that
+    failed once and passed when it was run again (``unstable``) says the project's tests are not reliable. A run
     that passed its checks says these sentences beside "every check proven", so that nobody reads a pass
     in the browser as "the project's tests pass".
     """
     said: list[str] = []
     for run in runs:
+        if run.unstable:
+            what = "the project's tests are" if run.name == "test" else "it is"
+            said.append(f"`{run.command}` failed once and passed when it was run again with no change, so {what} unstable.")
+            continue
         if run.status != "timed_out":
             continue
         if run.name == "test":
@@ -724,10 +1269,25 @@ def command_caveats(runs: Sequence[CommandRun]) -> list[str]:
     return said
 
 
+# What a failing command's note says about the project as it was found, by how the command ended then.
+_BEFORE = {
+    "": "It was not run before the change, so it may have failed then too.",
+    "passed": "It passed before this change.",
+    "failed": "It was failing before this change too, so no repair was asked for it: fixing it is not part of this change.",
+    "unstable": "It failed once before this change too (it was unstable then), so no repair was asked for it.",
+    "timed_out": "It did not finish before the change, so it may have failed then too.",
+    "not_run": "It could not be run before the change, so it may have failed then too.",
+}
+
+
 def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
     """What each command's ending is as a note. Code ran them, so every note is ``backed``.
 
-    * failed: medium, and a repair is asked for.
+    * failed (twice: ``run_commands`` runs a failure again): medium, and a repair is asked for. Unless it
+      failed before the change too (``CommandRun.failed_before``, #281): then it is low, said to the person,
+      and costs no turn: the change did not break it, and fixing it is not what was asked for.
+    * failed once and passed when it was run again: low, ``unstable``. It is said, and costs no turn: nothing
+      in the change is known to have caused it.
     * did not finish: high, so a pull request stays a draft until a person has run it, and ``unfinished``,
       so no repair turn is spent on it: the coding agent cannot make a slow suite fast.
     * could not be run (npm missing, dependencies not installed): one low note for all of them. It holds
@@ -736,12 +1296,27 @@ def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
     notes: list[ReviewNote] = []
     for run in runs:
         category: Category = "tests" if run.name == "test" else "other"
-        if run.status == "failed":
+        if run.unstable:
             notes.append(
                 ReviewNote(
-                    severity="medium",
+                    severity="low",
                     category=category,
-                    explanation=f"`{run.command}` fails (exit {run.exit_code}). It was not run before the change, so it may have failed then too.",
+                    explanation=(
+                        f"`{run.command}` failed once (exit {run.first_exit_code}) and passed when it was run again with no "
+                        "change: unstable. Nothing was repaired for it; the evidence is what the run that failed printed."
+                    ),
+                    source="command",
+                    backed=True,
+                    evidence=run.output_tail,
+                )
+            )
+        elif run.status == "failed":
+            twice = ", twice in a row" if run.retried else ""
+            notes.append(
+                ReviewNote(
+                    severity="low" if run.failed_before else "medium",
+                    category=category,
+                    explanation=f"`{run.command}` fails (exit {run.exit_code}){twice}. {_BEFORE[run.before]}",
                     source="command",
                     backed=True,
                     evidence=run.output_tail,
@@ -782,25 +1357,97 @@ def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
 # -- the agent ---------------------------------------------------------------------------------------
 
 
+MAX_NOT_DONE = 3  # parts of the goal a review may say are missing: they are for a person to read
+
+# In a validation context: take a text that is over its limit, to be cut by ``_accepted``.
+_CUT = "cut_long_texts"
+
+
 class _Note(BaseModel):
+    """One note as the model hands it in. The fields are in the order they are written in: what can be
+    checked (the file, the line, the line's own text, the case, the goal's sentence) before what the model
+    makes of it, and how serious it is last (#248). A severity written first is defended by what follows."""
+
     file: str = Field("", description="The changed file the note is about, as a path inside the project.")
-    line: int = Field(0, description="The line in the file as it is now; 0 when the note is about the whole file.")
-    severity: Severity = Field(description="high: must be looked at before merging. medium: should be fixed. low: tidy-up.")
-    category: Category
-    explanation: str = Field(description="What is wrong and why it matters, in one or two sentences.")
+    line: int = Field(0, description="The line in the file as it is now that `quote` is on; 0 when the note is about the whole file.")
+    quote: str = Field(
+        "",
+        description=(
+            "That one line of code, copied word for word from the file or the diff. A line the change removed counts. "
+            f"A program looks for it within {NEAR_LINES} lines of `line`: a note above low whose quote it does not find is kept as low."
+        ),
+    )
+    case: str = Field(
+        "",
+        description=(
+            "For wrong logic: one input, what the code does with it as you traced it line by line, and what the goal says "
+            f"should happen. At most {MAX_CASE_CHARS} characters: a longer one is sent back. Empty when the note is not about an input."
+        ),
+    )
+    goal_says: str = Field(
+        "",
+        description=(
+            "The sentence of the goal, of a behaviour drafted from it or of a check that states what should happen, copied word for word. Empty when "
+            "none states it: a high note is then kept as medium, unless it is about security or a weakened test."
+        ),
+    )
+    explanation: str = Field(
+        description=f"What is wrong and why it matters, in one or two sentences. At most {MAX_EXPLANATION_CHARS} characters: a longer one is sent back."
+    )
     convention: str = Field("", description="For the category convention only: the line of the instruction file the change breaks, word for word.")
+    category: Category
+    severity: Severity = Field(description="high: must be looked at before merging. medium: should be fixed. low: tidy-up.")
+
+    @field_validator("case", "explanation")
+    @classmethod
+    def _within_its_limit(cls, text: str, info: ValidationInfo) -> str:
+        """A text over its limit is refused, so the loop sends the answer back with the count (``crew/base.py``).
+
+        It was cut. In real reviews 3 of 13 kept notes ended mid-sentence at 500 characters, nothing had told
+        the model of a limit, and the cut text is what the Prover read. ``_CUT`` in the context turns this
+        off, for the one answer nobody can be asked to shorten (``_last_answer``).
+        """
+        return _short_enough(text, MAX_EXPLANATION_CHARS if info.field_name == "explanation" else MAX_CASE_CHARS, info)
+
+
+def _short_enough(text: str, limit: int, info: ValidationInfo) -> str:
+    length = len(" ".join(text.split()))
+    if length > limit and not (info.context or {}).get(_CUT):
+        raise ValueError(f"{length} characters, and it may have at most {limit}: say it shorter and hand in again")
+    return text
+
+
+class _NotDone(BaseModel):
+    """A part of the goal the change leaves out. Code that is missing has no line to quote, so it is no ``_Note`` (#371)."""
+
+    goal_says: str = Field(
+        description="The words of the goal that ask for it, copied word for word. A program looks for them: what it does not find is kept as low."
+    )
+    explanation: str = Field(
+        description=f"What the change does not do, in one sentence. At most {MAX_EXPLANATION_CHARS} characters: a longer one is sent back."
+    )
+
+    @field_validator("explanation")
+    @classmethod
+    def _within_its_limit(cls, text: str, info: ValidationInfo) -> str:
+        return _short_enough(text, MAX_EXPLANATION_CHARS, info)
 
 
 class Review(BaseModel):
     """The Reviewer's answer."""
 
     notes: list[_Note] = Field(default_factory=list, description="Empty when nothing is wrong. Do not pad.")
+    not_done: list[_NotDone] = Field(
+        default_factory=list,
+        description=f"The parts of the goal this change does not do. At most {MAX_NOT_DONE}, the largest first; the rest are dropped. Empty when it does all of it.",
+    )
 
 
 class _NoArgs(BaseModel):
     pass
 
 
+@knows_secrets
 async def review(
     diff: str,
     project_dir: Path,
@@ -819,6 +1466,12 @@ async def review(
     budget: Budget | None = None,
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_REVIEW_STEPS,
+    on_command: OnCommand | None = None,
+    commands_before: Sequence[CommandRun] = (),
+    behaviours: Sequence[str] = (),
+    assumed: Sequence[str] = (),
+    known: Sequence[ReviewNote] = (),
+    uncovered: Sequence[str] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -829,15 +1482,27 @@ async def review(
     ``lookup`` asks a package registry about a name (``crew/dependencies.py``); None looks nothing up.
     ``dependency_lookup`` is the project's ``[review] dependency_lookup``: False makes no request and no note.
     ``prove`` is the project's ``[review] prove_notes``: False asks no model for a test and runs none.
+    ``on_command`` is told of each project command as it starts and ends (``run_commands``).
+    ``commands_before`` is how the project's commands ended before the first turn: one that failed then
+    and fails now is a low note, and asks for no repair (#281).
+    ``behaviours`` is what the Intent agent drafted from the goal (``intent/store.py: IntentSpec.behaviours``):
+    the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
+    ``assumed`` is what the draft took without asking (``contract/reading.py``). The checks passed for that
+    reading, so the Reviewer is asked what the goal says and the change does not do (#371).
+    ``known`` is what a program found in the run before this (``crew/to_read.py: taken_out``): the Reviewer is
+    shown it with the rest, and it comes back among the notes.
+    ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
+    the Reviewer reads the code for each (#327).
     """
     result = ReviewResult()
     if not diff.strip():
         return result
-    result.notes = prescan(diff) + scope_notes(diff, project_dir, intent, checks, plan)
+    result.notes = [*known, *prescan(diff), *scope_notes(diff, project_dir, intent, checks, plan)]
     if lookup is not None and dependency_lookup:
         result.notes += dependency_notes(diff, project_dir, lookup)
     if run_project_commands:
-        result.commands = run_commands(project_dir, project_commands(project_dir), command_timeout)
+        ran = run_commands(project_dir, project_commands(project_dir), command_timeout, _told_since(on_command, commands_before))
+        result.commands = _since(ran, commands_before)
         result.notes += _command_notes(result.commands)
     if model is None or (budget is not None and budget.exhausted()):
         result.notes = _ordered(result.notes)
@@ -859,28 +1524,57 @@ async def review(
             args_schema=_NoArgs,
         ),
     ]
-    spec = AgentSpec(name="reviewer", system_prompt=reviewer_prompt(), output_schema=Review, max_steps=max_steps, timeout=_TIMEOUT)
+    spec = AgentSpec(
+        name="reviewer",
+        system_prompt=reviewer_prompt(),
+        output_schema=Review,
+        max_steps=max_steps,
+        timeout=_TIMEOUT,
+        hand_in_at_tokens=REVIEWER_HAND_IN_TOKENS,
+    )
     ran = await run_agent(
-        spec, model, tools, _task(diff, intent, checks, result, sources), run_dir=run_dir, secrets=list(secrets), budget=budget
+        spec,
+        model,
+        tools,
+        _task(diff, intent, checks, result, sources, assumed=assumed, uncovered=uncovered),
+        run_dir=run_dir,
+        secrets=list(secrets),
+        budget=budget,
     )
     result.status = ran.status
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
     result.cost_usd, result.error = ran.cost_usd, ran.error
     result.tokens_cached, result.model = ran.tokens_cached, ran.model
-    if isinstance(ran.output, Review):
-        opinions = _accepted(ran.output.notes, touched, result.notes, sources)
+    answer = ran.output if isinstance(ran.output, Review) else _last_answer(ran)
+    if answer is not None and ran.output is None:
+        # Handed in, and refused only for its length, with no step left to shorten it in: the notes are kept.
+        result.status, result.error = "ok", ""
+    if answer is not None:
+        result.handed_in = len(answer.notes)
+        # What a note, or a test, may quote as "the goal says": the goal as typed, the approved checks, and the
+        # behaviours drafted from the goal. On a real app the Reviewer quoted a behaviour, was right, and was
+        # lowered, because the behaviours were shown to it and were not in this list (#314).
+        stated = [intent, *checks, *behaviours]
+        opinions = _accepted(answer.notes, files, result.notes, sources, project_dir=project_dir, texts=stated)
+        opinions += _left_out(answer.not_done, [intent, *behaviours])
         if prove and run_project_commands and not (budget is not None and budget.exhausted()):
             # A note is an opinion. A second call asks for a test for it, and code runs the test: the notes
             # whose test fails are facts now, and may cost a turn.
+            wanted, left_out = provable(opinions), unreachable(opinions)
             asked = await ask_for_tests(
                 opinions, project_dir, model, intent=intent, checks=checks, touched=touched, run_dir=run_dir, budget=budget, secrets=secrets
             )
+            if asked is not None or left_out:
+                result.prover = _prover_spend(asked, wanted, len(left_out))
+            if asked is None and wanted and (why := no_test_runner(project_dir)):
+                # Notes worth a test, and nothing to run one with: said, or the review would be silent about it.
+                result.prover = proofs.ProverSpend(left_out=len(left_out), not_run=why)
             if asked is not None:
                 result.steps, result.tokens_in, result.tokens_out = result.steps + asked.steps, result.tokens_in + asked.tokens_in, result.tokens_out + asked.tokens_out
                 result.tokens_cached += asked.tokens_cached
                 if asked.cost_usd is not None:
                     result.cost_usd = (result.cost_usd or 0.0) + asked.cost_usd
-                prove_notes(opinions, project_dir, [intent, *checks], min(command_timeout, proofs.PROOF_TIMEOUT))
+                prove_notes(opinions, project_dir, stated, min(command_timeout, proofs.PROOF_TIMEOUT))
                 # A test that failed is read once more, against the goal alone, before it may cost a turn.
                 read = await referee_tests(opinions, model, intent=intent, checks=checks, run_dir=run_dir, budget=budget, secrets=secrets)
                 if read is not None:
@@ -916,6 +1610,7 @@ def referee_prompt() -> str:
     return _REFEREE_PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def referee_tests(
     notes: Sequence[ReviewNote],
     model: BaseChatModel,
@@ -957,7 +1652,7 @@ async def referee_tests(
             "The test:",
             untrusted("test", proof.code.strip()),
             "What it printed when it failed:",
-            untrusted("command-output", note.evidence.strip()[-_MAX_SHOWN_OUTPUT:]),
+            untrusted("command-output", masked_first(note.evidence.strip())[-_MAX_SHOWN_OUTPUT:]),
             "",
         ]
     parts.append("Decide each test and hand in your verdicts.")
@@ -1013,9 +1708,37 @@ def provable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
 
     More than will be run (``proofs.MAX_PROOFS``): which note a unit test can reach is the Prover's to say. On a
     real app the first three notes were about a page and a query, and the one a test could prove was the fourth.
+    A note on a file the path alone says no unit test reaches (``proofs.unit_testable``) is not offered: on that
+    app the Prover read about such notes until its steps ran out, and handed in nothing.
     """
-    wanted = [n for n in notes if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention"]
+    wanted = [n for n in _worth_a_test(notes) if proofs.unit_testable(n.file)]
     return sorted(wanted, key=lambda n: _SEVERITY_ORDER[n.severity])[: proofs.MAX_ASKED]
+
+
+def unreachable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The notes worth a test that are not offered, because no unit test reaches their file."""
+    return [n for n in _worth_a_test(notes) if not proofs.unit_testable(n.file)]
+
+
+def _worth_a_test(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    return [
+        n
+        for n in notes
+        if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention" and not n.for_person
+    ]
+
+
+def _prover_spend(ran: AgentResult | None, wanted: Sequence[ReviewNote], left_out: int) -> proofs.ProverSpend:
+    """What the run says of the Prover: asked about ``wanted``, and what ``ran`` spent and handed in."""
+    spend = proofs.ProverSpend(left_out=left_out)
+    if ran is None:
+        return spend
+    spend.asked, spend.steps, spend.tokens = len(wanted), ran.steps, ran.tokens_in + ran.tokens_out
+    spend.tests = sum(1 for note in wanted if note.proof is not None)
+    spend.stopped = "" if ran.status == "ok" else ran.error or ran.status
+    if ran.told_to_hand_in == "tokens":
+        spend.hand_in_at = proofs.PROVER_HAND_IN_TOKENS
+    return spend
 
 
 def existing_tests(project_dir: Path, limit: int = _MAX_LISTED_TESTS) -> list[str]:
@@ -1035,6 +1758,7 @@ def existing_tests(project_dir: Path, limit: int = _MAX_LISTED_TESTS) -> list[st
     return found[:limit]
 
 
+@knows_secrets
 async def ask_for_tests(
     notes: Sequence[ReviewNote],
     project_dir: Path,
@@ -1060,7 +1784,14 @@ async def ask_for_tests(
     wanted = provable(notes)
     if not wanted or no_test_runner(project_dir):
         return None
-    spec = AgentSpec(name="prover", system_prompt=prover_prompt(), output_schema=Tests, max_steps=max_steps, timeout=_TIMEOUT)
+    spec = AgentSpec(
+        name="prover",
+        system_prompt=prover_prompt(),
+        output_schema=Tests,
+        max_steps=max_steps,
+        timeout=_TIMEOUT,
+        hand_in_at_tokens=proofs.PROVER_HAND_IN_TOKENS,
+    )
     task = _prover_task(wanted, project_dir, intent, checks, touched)
     ran = await run_agent(spec, model, project_tools(project_dir), task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     if isinstance(ran.output, Tests):
@@ -1079,7 +1810,13 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
     parts += ["## The notes (a model wrote them from reading the change)"]
-    parts += [f"{number}. `{_where(note) or 'the change'}` ({note.severity}, {note.category}): {note.explanation}" for number, note in enumerate(notes, 1)]
+    for number, note in enumerate(notes, 1):
+        parts.append(f"{number}. `{_where(note) or 'the change'}` ({note.severity}, {note.category}): {note.explanation}")
+        # What the Reviewer hands in with a note since #248: the input it means, and the line code found.
+        if note.case:
+            parts.append(f"   Its case: {note.case}")
+        if note.quote:
+            parts += [f"   The line it quotes{' (the change removed it)' if note.quote_removed else ''}:", untrusted("code", note.quote)]
     parts.append("")
     tests = existing_tests(project_dir)
     if tests:
@@ -1097,12 +1834,33 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
     return "\n".join(parts)
 
 
-def _task(diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = ()) -> str:
+def _task(
+    diff: str,
+    intent: str,
+    checks: Sequence[str],
+    found: ReviewResult,
+    sources: Sequence[ContextSource] = (),
+    *,
+    assumed: Sequence[str] = (),
+    uncovered: Sequence[str] = (),
+) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
         parts += [context_section(sources), ""]
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
+    if assumed:
+        parts += [
+            "## What was assumed when those checks were drafted",
+            "Nobody was asked, and the coding agent built what the checks ask for. Compare the goal's own words with the change: "
+            "hand in under `not_done` which part of the goal it does not do.",
+            # A model wrote these from the goal, which can be an issue anyone wrote.
+            untrusted("goal", "\n".join(f"- {' '.join(line.split())}" for line in assumed[:40])),
+            "",
+        ]
+    if uncovered:
+        # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
+        parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
     if found.notes:
         parts += ["## Already found by a program (do not repeat these)"]
         parts += [f"- {_where(n) or 'the project'}: {n.explanation}" for n in found.notes]
@@ -1122,41 +1880,174 @@ def _task(diff: str, intent: str, checks: Sequence[str], found: ReviewResult, so
 
 
 def _accepted(
-    notes: Sequence[_Note], touched: Sequence[str], known: Sequence[ReviewNote], sources: Sequence[ContextSource] = ()
+    notes: Sequence[_Note],
+    changed: Sequence[_FileDiff],
+    known: Sequence[ReviewNote],
+    sources: Sequence[ContextSource] = (),
+    *,
+    project_dir: Path,
+    texts: Sequence[str] = (),
 ) -> list[ReviewNote]:
     """The model's notes with what code allows: about a file the change touches, capped, and never ``backed``.
 
     A note about a broken convention is kept only when an instruction file states the line it quotes; the
     note then begins with that line and the file's name. It is never ``high``: what an instruction file
     says is the project's style, and a file anyone can edit does not get to hold a pull request back.
+
+    Every other note has to show the line it is about (#248). In five real reviews none of sixteen notes
+    was confirmed, and one described code that was not in the file. So:
+
+    * a note above low is kept above low only when the line it quotes is found (``_quoted``): in the file
+      within ``NEAR_LINES`` of the line it names, or among the lines the change removed from that file.
+      Otherwise it is low. The note then carries the line as the file has it, at the number code found it.
+    * a ``high`` note about behaviour (any category but security and tests) is kept high only when the
+      sentence it gives is in the goal, in a behaviour drafted from it or in an approved check (``texts``),
+      word for word. Otherwise it is medium: a rule nobody asked for is not a reason to hold a pull request.
+      The sentence code found is kept on the note (``goal_says``), whatever its severity.
+
+    Neither rule makes a note true. They keep a claim about code that is not there, or about a goal nobody
+    stated, from holding a pull request or being handed to the Prover. ``lowered`` says what code did.
     """
-    files = set(touched)
+    diffs = {f.path: f for f in changed if f.path}
     seen = {(n.file, n.line, n.category) for n in known}
     seen_files = {(n.file, n.category) for n in known if n.category == "debug"}
+    read: dict[str, list[str]] = {}
     accepted: list[ReviewNote] = []
     for note in notes:
         file = note.file.strip().replace("\\", "/")
         explanation = " ".join(note.explanation.split())
-        if file not in files or not explanation:
+        if file not in diffs or not explanation:
             continue
         line = max(0, note.line)
+        quote, removed = "", False
+        if note.category != "convention":
+            if file not in read:
+                read[file] = _lines_of(project_dir, file)
+            line, quote, removed = _quoted(note.quote, read[file], diffs[file], line)
         key = (file, line, note.category)
         if key in seen or (file, note.category) in seen_files:
             continue
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
-        severity = note.severity
+        severity, lowered = note.severity, ""
+        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in_goal(note.goal_says, texts) else ""
         if note.category == "convention":
-            stated, quote = stated_line(note.convention, sources)
+            stated, said = stated_line(note.convention, sources)
             if not stated:
                 continue
-            explanation = f'{stated} states: "{quote}" {explanation}'
+            explanation = f'{stated} states: "{said}" {explanation}'
             severity = "medium" if severity == "high" else severity
+        elif severity != "low" and not quote:
+            where = f"within {NEAR_LINES} lines of line {line}" if line else "or among the lines the change removed"
+            shown = "the line it quotes is not" if note.quote.strip() else "it quotes no line that is"
+            lowered = f"handed in as {severity}, and {shown} in `{file}` {where}"
+            severity = "low"
+        elif severity == "high" and note.category not in _NEEDS_NO_GOAL and not goal_says:
+            lowered = "handed in as high, and neither the goal nor a check states what it asks for"
+            severity = "medium"
         seen.add(key)
+        case = " ".join(note.case.split())
         accepted.append(
-            ReviewNote(file=file, line=line, severity=severity, category=note.category, explanation=explanation, source="reviewer")
+            ReviewNote(
+                file=file,
+                line=line,
+                severity=severity,
+                category=note.category,
+                explanation=explanation,
+                source="reviewer",
+                quote=quote,
+                quote_removed=removed,
+                case=case if len(case) <= MAX_CASE_CHARS else case[: MAX_CASE_CHARS - 3].rstrip() + "...",
+                lowered=lowered,
+                goal_says=goal_says[: proofs.MAX_QUOTE_SHOWN],
+            )
         )
     return accepted
+
+
+def _left_out(parts: Sequence[_NotDone], goal: Sequence[str]) -> list[ReviewNote]:
+    """What the Reviewer says the goal asks for and the change does not do, as notes for a person (#371).
+
+    ``goal`` is the goal as typed and the behaviours drafted from it. Not the checks: every one of them passed.
+    Medium at most, never ``backed``, and ``for_person``: it is a model's reading, whether the part belongs to
+    this change is the person's to say, and no repair is spent on it.
+    """
+    notes: list[ReviewNote] = []
+    for part in [p for p in parts if p.explanation.strip()][:MAX_NOT_DONE]:
+        said = " ".join(part.goal_says.split()) if proofs.quoted_in_goal(part.goal_says, goal) else ""
+        notes.append(
+            ReviewNote(
+                severity="medium" if said else "low",
+                category="logic",
+                explanation=masked_first(" ".join(part.explanation.split()))[:MAX_EXPLANATION_CHARS],
+                goal_says=said[: proofs.MAX_QUOTE_SHOWN],
+                lowered="" if said else "handed in as a part of the goal that is missing, and the goal does not hold the words it quotes",
+                for_person=True,
+            )
+        )
+    return notes
+
+
+def _last_answer(ran: AgentResult) -> Review | None:
+    """The last answer the Reviewer handed in, when a run ended without one and only a text's length was wrong with it.
+
+    A note over its limit is sent back (``_Note._within_its_limit``). That needs a step to shorten it in. One
+    real review handed in on its last step, and a model may send the same long note three times
+    (``crew/base.py: MAX_CORRECTIONS``): either way the run ends with no answer, and every note in it would
+    be lost over a sentence too many. So the last ``submit`` of such a run is read once more with the length
+    forgiven, and ``_accepted`` cuts the text as it did before #248. An answer that does not fit the schema
+    in any other way is no answer, as before. Nulls are left out first, as the loop does for a strict schema.
+    """
+    for message in reversed(ran.messages):
+        handed_in = [call for call in message.tool_calls if call["name"] == SUBMIT_TOOL] if isinstance(message, AIMessage) else []
+        if not handed_in:
+            continue
+        answer = handed_in[-1]["args"]
+        notes = answer.get("notes") if isinstance(answer, dict) else None
+        if not isinstance(notes, list):
+            return None
+        bare = [{key: value for key, value in note.items() if value is not None} if isinstance(note, dict) else note for note in notes]
+        try:
+            return Review.model_validate({"notes": bare, "not_done": answer.get("not_done") or []}, context={_CUT: True})
+        except ValidationError:
+            return None
+    return None
+
+
+def _lines_of(project_dir: Path, file: str) -> list[str]:
+    """The lines of a changed file as it is now; none for a file the read tools never open, a large one, or one that is gone."""
+    if not existing_files([file], project_dir):  # inside the project, and not Contexer's own or a file of secrets
+        return []
+    path = Path(project_dir) / file
+    try:
+        if path.stat().st_size > _MAX_QUOTED_FILE_BYTES:
+            return []
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def _quoted(quote: str, lines: Sequence[str], change: _FileDiff, line: int) -> tuple[int, str, bool]:
+    """(the line, the quoted line as code found it, whether the change removed it); ``(line, '', False)`` when it is not found.
+
+    In the file, the number is where code found it: the note is then about that line. A removed line has
+    no number in the file as it is now, so the note keeps the one it was handed in with.
+    """
+    at = found_at(quote, lines, near=line)
+    if at:
+        return at, _shown_quote(lines[at - 1]), False
+    gone = found_at(quote, [text for _number, text in change.removed])
+    if gone:
+        return line, _shown_quote(change.removed[gone - 1][1]), True
+    return line, "", False
+
+
+def _shown_quote(text: str) -> str:
+    """A line of the project as a note carries it: on one line, capped, and never one that holds a secret."""
+    if secret_kind(text):
+        return "(not shown: the line holds what looks like a secret)"
+    shown = masked_first(flat(text))
+    return shown if len(shown) <= MAX_QUOTE_SHOWN else shown[: MAX_QUOTE_SHOWN - 3].rstrip() + "..."
 
 
 def _ordered(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
@@ -1196,6 +2087,8 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
                 "   The end of what the test printed:",
                 untrusted("command-output", note.evidence.strip()),
             ]
+        elif note.check is not None and note.check.status in REFUTED:
+            lines += repair_lines(note)  # said as it is: the claim and the check are a model's, what the browser saw is a fact
         elif note.evidence.strip():
             lines += ["   The end of what the command printed:", untrusted("command-output", note.evidence.strip())]
     return "\n".join(lines)
@@ -1209,7 +2102,7 @@ def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
             review_section(notes),
             "Fix these points with the smallest change that does it. Every check passed with the code as it is: "
             "they are run again after this turn, and if any of them fails, this turn is undone. Do not weaken, skip "
-            "or delete a test to make a command pass, and do not edit anything under .contexer/.",
+            f"or delete a test to make a command pass, and do not edit anything under .contexer/. {KEEP_THE_GOAL}",
             "When you are done, reply with one line saying what you changed.",
         ]
     )

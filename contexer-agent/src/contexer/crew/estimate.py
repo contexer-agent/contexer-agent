@@ -19,10 +19,14 @@ _PLANNER_CALLS, _PLANNER_TOKENS = 12, (6_000, 300)  # once, before the first cod
 _DIAGNOSER_CALLS, _DIAGNOSER_TOKENS = 15, (6_000, 250)
 _REVIEWER_CALLS, _REVIEWER_TOKENS = 12, (5_000, 200)
 # The Prover, asked for tests after a review that left notes above low. Measured on a real app with
-# DeepSeek V4.1 Flash (2026-12-03): 3 calls and 17,256 tokens once, 8 calls and 65,135 once.
+# DeepSeek V4.1 Flash (2026-12-03): 3 calls and 17,256 tokens once, 8 calls and 65,135 once. It is now told
+# to hand in once its calls pass proofs.PROVER_HAND_IN_TOKENS, so this stays a ceiling it seldom nears.
 _PROVER_CALLS, _PROVER_TOKENS = 8, (8_000, 400)
 # The Referee reads the tests that failed: one call with no tools, 2,562 tokens in when it was measured.
 _REFEREE_CALLS, _REFEREE_TOKENS = 2, (3_000, 500)
+# The Checker drafts one browser check for one note, once in a run (crew/review_check.py): its step cap, and the
+# check language and the approved checks in each call. Not measured live yet.
+_CHECKER_CALLS, _CHECKER_TOKENS = 4, (7_000, 400)
 
 
 class RunEstimate(BaseModel):
@@ -50,6 +54,8 @@ def estimate_run(
     has_model: bool,
     drafts_checks: bool,
     review: bool,
+    prove: bool = True,
+    check_notes: bool | None = None,
     plan: bool = True,
     planner_steps: int = _PLANNER_CALLS,
     diagnoser_steps: int = _DIAGNOSER_CALLS,
@@ -60,6 +66,10 @@ def estimate_run(
 ) -> RunEstimate:
     """The ceiling for a run on the graph engine with ``rounds`` repair rounds.
 
+    ``prove`` is the project's ``[review] prove_notes``: False asks no Prover and no Referee, so their
+    calls are not in the ceiling.
+    ``check_notes`` says whether the Checker may be asked for a browser check for one note, once in the run:
+    the same setting, whatever the project's test script is. None: as ``prove``.
     ``price(agent, tokens_in, tokens_out)`` says what an agent's share costs on the model it runs on, or
     None when that is not known; one agent without a price leaves the whole cost unknown. Without it
     the one rate pair prices everything.
@@ -78,8 +88,11 @@ def estimate_run(
     if review:
         for _ in range(2 if rounds else 1):  # the pass, and the pass after the one repair a review may ask for
             uses.append(("reviewer", reviewer_steps, _REVIEWER_TOKENS))
-            uses.append(("reviewer", _PROVER_CALLS, _PROVER_TOKENS))  # counted with the review it belongs to
-            uses.append(("reviewer", _REFEREE_CALLS, _REFEREE_TOKENS))
+            if prove:
+                uses.append(("reviewer", _PROVER_CALLS, _PROVER_TOKENS))  # counted with the review it belongs to
+                uses.append(("reviewer", _REFEREE_CALLS, _REFEREE_TOKENS))
+        if prove if check_notes is None else check_notes:
+            uses.append(("reviewer", _CHECKER_CALLS, _CHECKER_TOKENS))  # one note in a run, whatever the reviews
     if price is None and (input_usd_per_mtok is not None or output_usd_per_mtok is not None):
         rate_in, rate_out = input_usd_per_mtok or 0.0, output_usd_per_mtok or 0.0
         price = lambda _agent, tokens_in, tokens_out: (tokens_in * rate_in + tokens_out * rate_out) / 1_000_000  # noqa: E731

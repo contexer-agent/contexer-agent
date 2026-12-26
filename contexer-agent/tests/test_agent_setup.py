@@ -177,6 +177,109 @@ def test_a_plugin_file_contexer_did_not_write_is_not_overwritten(project: Path) 
     assert "not written by Contexer" in said and "left unchanged" in said
 
 
+# -- deny rules: the agent's own harness refuses an edit under .contexer/ (issue 226) ---------------------
+#
+# A sentence in the instructions asks the agent not to edit `.contexer/`; a permission rule is enforced by
+# the harness. The rules merge into what a person already has, and a second run changes nothing.
+
+
+CLAUDE_DENY = "Edit(/.contexer/**)"
+OPENCODE_DENY = {".contexer/*": "deny", "*/.contexer/*": "deny"}
+
+
+def test_claude_code_gets_a_deny_rule_for_contexer_and_keeps_the_persons_permissions(project: Path) -> None:
+    settings = project / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    mine = {
+        "model": "opus",
+        "permissions": {"allow": ["Bash(npm test)"], "deny": ["Read(./.env)"], "ask": ["Bash(git push:*)"], "defaultMode": "acceptEdits"},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}]},
+    }
+    settings.write_text(json.dumps(mine), encoding="utf-8")
+
+    said = _init(project, "claude-code")
+    before = _tree(project)
+    again = _init(project, "claude-code")
+
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert data["model"] == "opus" and data["hooks"]["PreToolUse"] == mine["hooks"]["PreToolUse"]
+    permissions = data["permissions"]
+    assert permissions["deny"] == ["Read(./.env)", CLAUDE_DENY]
+    assert {k: v for k, v in permissions.items() if k != "deny"} == {k: v for k, v in mine["permissions"].items() if k != "deny"}
+    assert _tree(project) == before  # idempotent: not one byte changes the second time
+    assert ".contexer" in said and "already" in again
+
+
+def test_claude_code_gets_the_deny_rule_in_a_settings_file_it_creates(project: Path) -> None:
+    _init(project, "claude-code")
+
+    data = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert data["permissions"]["deny"] == [CLAUDE_DENY]
+    assert "contexer hook stop" in json.dumps(data["hooks"])
+
+
+def test_claude_code_settings_whose_permissions_are_not_a_table_are_left_alone(project: Path) -> None:
+    settings = project / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": ["odd"]}), encoding="utf-8")
+
+    said = _init(project, "claude-code")
+
+    assert json.loads(settings.read_text(encoding="utf-8"))["permissions"] == ["odd"]
+    assert "left unchanged" in said
+
+
+def test_opencode_gets_deny_rules_for_contexer_and_keeps_the_persons_permissions(project: Path) -> None:
+    mine = {"$schema": "https://opencode.ai/config.json", "model": "azure/gpt-5.4", "permission": {"bash": {"git push": "ask"}, "edit": {"*": "allow", "docs/*": "ask"}}}
+    (project / "opencode.json").write_text(json.dumps(mine), encoding="utf-8")
+
+    _init(project, "opencode")
+    before = _tree(project)
+    _init(project, "opencode")
+
+    data = json.loads((project / "opencode.json").read_text(encoding="utf-8"))
+    assert data["model"] == "azure/gpt-5.4" and data["permission"]["bash"] == {"git push": "ask"}
+    edit = data["permission"]["edit"]
+    assert list(edit.items()) == [("*", "allow"), ("docs/*", "ask"), *OPENCODE_DENY.items()]  # OpenCode: the last match wins
+    assert _tree(project) == before
+
+
+def test_an_opencode_edit_permission_given_as_one_word_keeps_its_meaning(project: Path) -> None:
+    (project / "opencode.json").write_text(json.dumps({"permission": {"edit": "ask"}}), encoding="utf-8")
+
+    _init(project, "opencode")
+
+    edit = json.loads((project / "opencode.json").read_text(encoding="utf-8"))["permission"]["edit"]
+    assert list(edit.items()) == [("*", "ask"), *OPENCODE_DENY.items()]
+
+
+def test_an_opencode_allow_for_contexer_is_moved_behind_a_deny(project: Path) -> None:
+    (project / "opencode.json").write_text(json.dumps({"permission": {"edit": {".contexer/*": "allow", "*": "allow"}}}), encoding="utf-8")
+
+    _init(project, "opencode")
+
+    edit = json.loads((project / "opencode.json").read_text(encoding="utf-8"))["permission"]["edit"]
+    assert list(edit.items()) == [("*", "allow"), *OPENCODE_DENY.items()]
+
+
+def test_opencode_gets_the_deny_rules_in_a_config_it_creates(project: Path) -> None:
+    _init(project, "opencode")
+
+    data = json.loads((project / "opencode.json").read_text(encoding="utf-8"))
+    assert data["permission"] == {"edit": OPENCODE_DENY}
+    assert data["mcp"]["contexer"] == OPENCODE_SERVER
+
+
+def test_an_opencode_config_with_comments_is_shown_the_deny_rules_to_add(project: Path) -> None:
+    commented = '{\n  // my model\n  "model": "azure/gpt-5.4"\n}\n'
+    (project / "opencode.jsonc").write_text(commented, encoding="utf-8")
+
+    said = _init(project, "opencode")
+
+    assert (project / "opencode.jsonc").read_text(encoding="utf-8") == commented
+    assert '".contexer/*": "deny"' in said
+
+
 def test_nothing_is_written_for_an_agent_when_none_is_named(project: Path) -> None:
     result = CliRunner().invoke(app, ["init", "--dir", str(project)])
 

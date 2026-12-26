@@ -20,7 +20,7 @@ uv tool install contexer-agent
 contexer --version
 ```
 
-You should see `contexer 0.7.0` or newer.
+You should see `contexer v0.11.1` or newer.
 
 - `uv tool install` (or `pipx install contexer-agent`) puts Contexer in its
   own environment and the `contexer` command on your PATH. No uv? On Windows:
@@ -31,7 +31,13 @@ You should see `contexer 0.7.0` or newer.
 - The package is `contexer-agent`. `pip install contexer` installs a different
   project that owns that name on PyPI.
 - For the newest code before a release, install from GitHub:
-  `uv tool install "git+https://github.com/murtuza777/contexer-agent.git#subdirectory=contexer-agent"`.
+  `uv tool install "git+https://github.com/contexer-agent/contexer-agent.git#subdirectory=contexer-agent"`.
+
+To move to a newer release later, run `contexer update`. It works out whether
+Contexer came from `uv tool`, `pipx` or `pip` and runs the matching update;
+`contexer update --check` only says whether one is out. On Windows the update
+finishes a moment after the command ends, because the `contexer.exe` that is
+running cannot be replaced.
 
 #### If the install fails on Windows
 
@@ -67,30 +73,40 @@ replaying approved checks never needs one.
 
 ```bash
 contexer setup
+cd contexer-demo
 contexer doctor
 ```
 
 `contexer setup` asks for a provider, your key (hidden as you type) and a
-model. It sends one real request to the model. Nothing is saved unless the
-model answers. `contexer models --providers` lists
-the 16 providers; for free use, pick **openrouter** with a key from
+model. It sends one real request to the model. A key the provider accepts
+is saved at once, so a model that fails does not mean typing the key again;
+the model and the rest of the settings are saved only once the model
+answers. `contexer models --providers` lists
+the 17 providers; for free use, pick **openrouter** with a key from
 https://openrouter.ai/keys. A stronger model tests better.
 
-In `contexer doctor` every line should be ✓ or !; a ✗ prints its fix
-underneath. It also says whether your model can call tools, which
+Run `contexer doctor` inside the project, here `contexer-demo`: in a folder
+with no app it prints a ✗ for that. Every line should be ✓ or !; a ✗ prints
+its fix underneath. It also says whether your model can call tools, which
 `contexer test` needs.
 
 Prefer not to save a key? Export it instead (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `AZURE_OPENAI_API_KEY` with
-`AZURE_OPENAI_ENDPOINT`) and pass `--provider` and `--model` to the command.
+`AZURE_OPENAI_ENDPOINT`). To choose the provider and the model, set
+`CONTEXER_LLM_PROVIDER` (an id from `contexer models --providers`) and
+`CONTEXER_LLM_MODEL` (on Azure, the deployment's name) too. `contexer test`
+also takes `--provider` and `--model` for one run. `contexer run` has no
+`--provider`, and its `--model` is the coding agent's model, not the one
+Contexer's own agents use.
 
 ### 4. Your first `contexer test` (3 to 5 minutes)
 
 Say what the app should do, in your own words. Contexer uses the app like a
 person would and tells you what does not hold.
 
+Still in `contexer-demo`:
+
 ```bash
-cd contexer-demo
 contexer test "Users can add tasks and complete them, and the remaining count stays correct"
 ```
 
@@ -153,7 +169,12 @@ Contexer starts the app itself (static files, Vite, Next.js, or `[app]
 start` in `contexer.toml`), or uses one you already run with `--url`. For an
 app behind a login, add `[auth]` to `contexer.toml` and keep the credentials
 in environment variables named `CONTEXER_TEST_...`
-([how](../README.md#apps-behind-a-login)).
+([how](../README.md#apps-behind-a-login)). For an app that keeps its data in
+a database, add `[app] reset` with the command that seeds it, so that every
+check starts from the same data, and `[app.data]` for other starting data a
+check can name ([how](usage.md#checks-that-start-from-different-data)). A
+check that fails and then passes when it is run again is marked flaky
+([what that means](usage.md#flaky-checks)).
 
 To have a coding agent build something and have Contexer prove it, you need
 one of Claude Code, Codex or OpenCode installed, and a git repository:
@@ -216,7 +237,7 @@ the checks appears; reply `/contexer approve` to have it built.
 ## As a developer
 
 ```bash
-git clone https://github.com/murtuza777/contexer-agent.git
+git clone https://github.com/contexer-agent/contexer-agent.git
 cd contexer-agent/contexer-agent
 python -m venv .venv
 source .venv/bin/activate         # Windows PowerShell: .venv\Scripts\Activate.ps1
@@ -224,7 +245,7 @@ pip install -e ".[dev]"
 python -m playwright install chromium
 ```
 
-Run the tests (about half an hour on a laptop; real Chromium, Node and git,
+Run the tests (about 40 minutes on four cores with `-n auto`; real Chromium, Node and git,
 no network or model):
 
 ```bash
@@ -243,12 +264,25 @@ contexer bench --repeats 2
 ```
 
 To test a change end to end without spending model requests, use the
-scripted agent, which replays file edits from a JSON file:
+scripted agent, which replays file edits from a JSON file. Run it in the
+`contexer-demo` folder that `contexer demo` made, which has the
+`todo-basics` contract, and put the whole fixed `app.js` where the dots are:
 
 ```bash
-echo '[{"app.js": "...the fixed file..."}]' > turns.json
-contexer run --contract todo-basics --agent scripted --model turns.json --pr
+cd contexer-demo
+echo '[{"app.js": "...the whole fixed file..."}]' > turns.json
+contexer run --contract todo-basics --agent scripted --model turns.json --no-plan --no-review
 ```
+
+The same lines work in PowerShell; a `turns.json` that Windows PowerShell
+writes as UTF-16 is read too. `--no-plan --no-review` keeps the brief and
+the review from calling your model; a check that fails would still be
+looked at by Contexer's agents if a model is set up. `contexer demo --fix`
+shows the same loop with the known fix and no file to write.
+
+Add `--pr` only in a git repository where you want a pull request: it
+pushes a branch to the repository's remote and opens a real pull request
+there.
 
 To test with a real agent, put your model key in `contexer-agent/.env` (git
 ignores it) and run `contexer run ... --agent claude-code` on a copy of a
@@ -260,7 +294,7 @@ Where things live:
 | --- | --- |
 | `src/contexer/cli/` | Commands; `term.py` is the terminal design every command uses, `runview.py` draws a run |
 | `src/contexer/graph/` | The run loop: implement, prove, repair, review, keep the best attempt |
-| `src/contexer/crew/` | Contexer's own agents: Intent, Tester, Diagnoser, Triage, Reviewer |
+| `src/contexer/crew/` | Contexer's own agents: Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee |
 | `src/contexer/verification/` | The check language and the Playwright runner |
 | `src/contexer/github/` | Pull-request hand-off and the issue flow |
 | `bench/fixtures/` | The seeded-bug benchmark apps |

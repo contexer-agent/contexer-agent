@@ -293,6 +293,22 @@ async def test_a_bug_must_quote_the_intent_it_breaks_or_be_an_outright_error(bro
     assert [f.title for f in result.findings] == ["The count is wrong after completing", "Completing a task throws"]
 
 
+async def test_the_apps_own_server_failing_behind_no_errors_may_be_reported_as_an_error(browsers: Any, tmp_path: Path) -> None:
+    """A 500 from the app's own API that the page swallows is the silent failure no_errors is there for (#211)."""
+    browser = await browsers()
+    browser._network_errors.append("POST /api/save 500")
+    model = ScriptedChatModel(
+        calls(("expect", {"kind": "no_errors"})),  # e1 fails, on the app's own server failing
+        calls(_finding("bug", "e1", "Saving a task fails on the server", violates="error")),
+        submit(summary="Done."),
+    )
+
+    result = await run_tester(INTENT, model, browser, run_dir=tmp_path / "run")
+
+    assert [f.title for f in result.findings] == ["Saving a task fails on the server"]
+    assert browser.recorder.observations[0].crashed is True
+
+
 async def test_a_console_line_about_a_refused_request_is_not_a_crash(browsers: Any, tmp_path: Path) -> None:
     """A server that answers 400 to invalid input is validation working; the browser still logs it.
 

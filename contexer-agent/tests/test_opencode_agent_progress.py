@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from contexer.agents.base import Progress, TurnWatcher
+from contexer.agents.base import Progress, TokenCounts, TurnWatcher
 from contexer.agents.opencode_agent import OpenCodeAgent
 from contexer.opencode.models import (
     ExecutionStatus,
@@ -128,13 +128,29 @@ async def test_a_watcher_follows_the_model_from_its_first_thought_to_its_tokens(
 
     session.parts[3] = _part("c1", "tool", callID="call_1", tool="edit", state={"status": "completed", "input": {"filePath": app}})
     session.parts.append(_step_finish("f1", 900, 80, reasoning=20, read=400))
-    assert await poll() == [Progress("idle"), Progress("usage", tokens=1400)]
+    # `input` leaves the cache out (1.4.3): 900 sent fresh beside 400 read from the cache; reasoning is output.
+    first = TokenCounts(input=900, cache_read=400, output=100, calls=1)
+    assert await poll() == [Progress("idle"), Progress("usage", tokens=1400, usage=first)]
 
     # A call that began and ended between two looks: it is a call, and nothing is left running.
     session.parts += [_part("s2", "step-start"), _part("c2", "tool", callID="call_2", tool="bash", state={"status": "completed", "input": {"command": "npm test"}})]
     session.parts.append(_step_finish("f2", 1500, 100))
-    assert await poll() == [Progress("tool", "bash npm test", tool="bash", target="npm test", files=1), Progress("usage", tokens=3000)]
-    assert watch.count == 2 and watch.tokens == 3000
+    assert await poll() == [Progress("tool", "bash npm test", tool="bash", target="npm test", files=1), Progress("usage", tokens=3000, usage=TokenCounts(input=2400, cache_read=400, output=200, calls=2))]  # fmt: skip
+    assert watch.count == 2 and watch.usage is not None and watch.usage.total == 3000
+
+
+async def test_two_model_calls_between_two_looks_are_said_one_by_one(tmp_path: Path) -> None:
+    """The run keeps a turn's first model call (issue 241, step 5): it can only when each call is reported."""
+    import contexer.agents.opencode_agent as module
+
+    session, seen = _Session(), []
+    watch = module._ToolWatch(tmp_path)
+    session.parts = [_step_finish("f1", 26_000, 100), _step_finish("f2", 1_000, 200, read=26_000)]
+    await watch.poll(session, "ses_1", TurnWatcher(seen.append))  # type: ignore[arg-type]
+    assert seen == [
+        Progress("usage", tokens=26_100, usage=TokenCounts(input=26_000, output=100, calls=1)),
+        Progress("usage", tokens=53_300, usage=TokenCounts(input=27_000, cache_read=26_000, output=300, calls=2)),
+    ]
 
 
 async def test_a_patch_names_the_files_it_changes(tmp_path: Path) -> None:
@@ -167,7 +183,76 @@ async def test_a_turn_says_how_many_tokens_it_used_and_a_repair_turn_only_its_ow
     seen: list[Progress] = []
     turn = await agent.run_turn(tmp_path, "Fix the failing checks", session_id="ses_1", on_progress=TurnWatcher(seen.append))
     assert turn.status == "completed" and turn.tokens == 1200
-    assert seen == [Progress("note", "OpenCode session ses_1 working"), Progress("message", "Fixed the count."), Progress("usage", tokens=1200)]
+    # The session's earlier step (5,000 in, 500 out) is an earlier turn's: one model call, and only its counts.
+    assert turn.usage == TokenCounts(input=1000, output=200, calls=1)
+    assert seen == [
+        Progress("session", session_id="ses_1"),
+        Progress("note", "OpenCode session ses_1 working"),
+        Progress("message", "Fixed the count."),
+        Progress("usage", tokens=1200, usage=turn.usage),
+    ]
+
+
+def test_a_step_counts_fresh_input_the_cache_and_output_apart() -> None:
+    """Issue 241, measured on 1.4.3: step 3 of a real session was input 764 beside cache.read 26,620."""
+    import contexer.agents.opencode_agent as module
+
+    step = {"input": 764, "output": 151, "reasoning": 40, "cache": {"read": 26620, "write": 12}}
+    counts = module._step_tokens(step)
+    assert counts == TokenCounts(input=764, cache_read=26620, cache_write=12, output=191, calls=1)
+    assert counts.total == 764 + 151 + 40 + 26620 + 12
+    assert module._step_tokens({"input": 900, "output": 100}) == TokenCounts(input=900, output=100, calls=1)
+
+
+async def test_a_turn_says_its_largest_model_call_and_an_earlier_turns_call_is_not_it(tmp_path: Path) -> None:
+    """Issue 241, step 2: a sum hides one call sent at the full size. Everything sent in it counts, cached or not."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+    fake.parts = [_step_finish("old-finish", 90_000, 500)]
+
+    async def send_prompt(session_id: str, prompt: str, wait: bool, timeout: float) -> OpenCodeExecutionResult:
+        fake.parts.append(_step_finish("first", 1000, 200))
+        fake.parts.append(_step_finish("second", 300, 50, read=26_000))
+        fake.parts.append(_step_finish("third", 700, 900, read=1_000))
+        return OpenCodeExecutionResult(session_id=session_id, status=ExecutionStatus.COMPLETED, response_text="Done.")
+
+    fake.send_prompt = send_prompt  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Fix the failing checks", session_id="ses_1")
+    assert turn.usage is not None and turn.usage.calls == 3
+    assert turn.largest_call == 26_300  # output is not part of what a call was sent
+    assert TokenCounts(input=300, cache_read=26_000, cache_write=12, output=50).sent == 26_312
+
+
+async def test_a_new_session_is_said_before_the_prompt_is_sent(tmp_path: Path) -> None:
+    """Issue 238: a turn that is cut off returns nothing, so the session is said while the turn is under way."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+    seen: list[Progress] = []
+    known_when_sent: list[bool] = []
+
+    async def send_prompt(session_id: str, prompt: str, wait: bool, timeout: float) -> OpenCodeExecutionResult:
+        known_when_sent.append(Progress("session", session_id=session_id) in seen)
+        return OpenCodeExecutionResult(session_id=session_id, status=ExecutionStatus.COMPLETED, response_text="Done")
+
+    fake.send_prompt = send_prompt  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Add delete buttons", on_progress=TurnWatcher(seen.append))
+    assert turn.session_id == "ses_1" and known_when_sent == [True]
+
+
+async def test_a_session_the_server_does_not_have_is_a_failed_turn_with_no_call(tmp_path: Path) -> None:
+    """What a resumed run takes as "this session cannot be continued" (graph/cut_off.py): failed, and nothing done."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+
+    async def get_messages(session_id: str) -> list[OpenCodeMessage]:
+        raise RuntimeError(f"Session not found: {session_id}")
+
+    fake.get_messages = get_messages  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Carry on", session_id="ses_gone")
+    assert turn.status == "failed" and turn.tool_calls == 0 and "Session not found" in (turn.error or "")
 
 
 def test_an_openrouter_key_picks_a_model_that_works_headless(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

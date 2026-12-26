@@ -25,10 +25,13 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, TokenCounts, tell
+from contexer.agents.lean import Lean
+from contexer.agents.records import RECORD_PATHS, names_records
 from contexer.procutil import AGENT_SESSION_PREFIXES, AGENT_SESSION_VARS, REPOSITORY_TOKENS, ProcessTree, spawn_tree
 
 DEFAULT_ALLOWED_TOOLS = (
@@ -52,6 +55,23 @@ DEFAULT_ALLOWED_TOOLS = (
     "Bash(git status:*)",
     "Bash(git diff:*)",
 )
+# Contexer's own records (agents/records.py), refused to Claude Code. From its permissions page
+# (https://code.claude.com/docs/en/permissions, read 2026-12-19; the CLI here is 2.1.325):
+# * `Read(path)` as a deny rule is a gitignore pattern from the directory the turn runs in. It stops the Read
+#   tool, "best effort" Grep and Glob on that path, and in Bash the file commands Claude Code recognises
+#   (`cat`, `head`, `tail`, `sed`).
+# * `Bash(*text*)`: a `*` can stand anywhere in a Bash rule and matches any text, so these refuse every
+#   command whose text names the folder (`ls .contexer/runs`, `grep -r x .contexer/runs`); a deny rule is
+#   applied to each part of a compound command. The read-only commands (`ls`, `cat`, `grep`) otherwise run
+#   in the project without asking.
+# What is left, and the page says so: a rule matches the command as written, so a script that opens the
+# file, `cd .contexer && cat runs/...` and a search of the whole project that happens to reach the folder
+# are not refused. A Windows path written with backslashes in a Bash command is not matched by the Bash
+# rules either. Those are for the count the run keeps (graph/turn_events.py).
+RECORDS_DENIED = (
+    *(f"Read({path}/**)" for path in RECORD_PATHS),
+    *(f"Bash(*{path}*)" for path in RECORD_PATHS),
+)
 DENIED_TOOLS = (
     "Edit(.contexer/**)",
     "MultiEdit(.contexer/**)",
@@ -61,6 +81,7 @@ DENIED_TOOLS = (
     "Bash(git reset:*)",
     "Bash(git checkout:*)",
     "Bash(rm -rf:*)",
+    *RECORDS_DENIED,
 )
 
 # Variables a hosting Claude Code session sets for its own plumbing. A coding
@@ -72,6 +93,20 @@ _PARENT_SESSION_VARS = AGENT_SESSION_VARS
 _REPOSITORY_TOKENS = REPOSITORY_TOKENS
 
 _EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
+# The inputs of a tool call that say where it looks or what it runs.
+_WHERE_KEYS = ("file_path", "path", "command", "pattern", "glob", "notebook_path")
+
+# What a lean turn goes without (agents/lean.py): skills, sub-agents, the to-do list in both its forms, and
+# fetching a page. A bare tool name in --disallowedTools removes the tool from the model's context (the CLI
+# reference, https://code.claude.com/docs/en/cli-reference, read 2026-12-09; the flag is in `claude --help`
+# of 2.1.325, the names are from https://code.claude.com/docs/en/tools-reference and not from the help).
+LEAN_TOOLS = ("Skill", "Agent", "TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "WebFetch")
+# `claude --help` (2.1.325): "Only use MCP servers from --mcp-config, ignoring all other MCP configurations".
+# Contexer passes no --mcp-config, so a lean turn has no MCP server. One switch for all of them: it cannot
+# keep some by name.
+NO_MCP_SERVERS = "--strict-mcp-config"
+# `claude --help` (2.1.325): "Disable all skills and commands".
+NO_SKILLS = "--disable-slash-commands"
 
 
 class ClaudeCodeAgent(CodingAgentAdapter):
@@ -91,11 +126,24 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         self.allowed_tools = allowed_tools
         self.denied_tools = denied_tools
         self.extra_args = extra_args or []
+        self._totals = SessionTotals()
 
     def describe(self) -> str:
         return f"claude-code{f' ({self.model})' if self.model else ''}"
 
+    def session_totals(self) -> SessionTotals:
+        return self._totals
+
+    def go_lean(self, workdir: Path, keep_mcp: Sequence[str] = (), *, same_as: Lean | None = None) -> Lean:
+        """Every later turn is started without LEAN_TOOLS, without skills and, unless one is to be kept, without
+        MCP servers. The set is the same for every run, so ``same_as`` adds nothing here."""
+        keep = tuple(keep_mcp)
+        kept_all = "MCP servers stay on: Claude Code turns them off all at once or not at all, and [agent] keep_mcp names one to keep"
+        self.lean = Lean(tools=LEAN_TOOLS, every_mcp_server=not keep, kept_mcp_servers=keep, note=kept_all if keep else "")
+        return self.lean
+
     def argv(self, session_id: str | None, budget_usd: float | None) -> list[str]:
+        off = self.lean.tools if self.lean is not None else ()
         args = [
             self.executable,
             "-p",
@@ -105,10 +153,12 @@ class ClaudeCodeAgent(CodingAgentAdapter):
             "--permission-mode",
             "acceptEdits",
             "--allowedTools",
-            ",".join(self.allowed_tools),
+            ",".join(tool for tool in self.allowed_tools if tool not in off),
             "--disallowedTools",
-            ",".join(self.denied_tools),
+            ",".join((*self.denied_tools, *off)),  # Contexer's own denials first, unchanged
         ]
+        if self.lean is not None:
+            args += [NO_SKILLS, *([NO_MCP_SERVERS] if self.lean.every_mcp_server else [])]
         if self.model:
             args += ["--model", self.model]
         if session_id:
@@ -127,8 +177,9 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
-        # silence_timeout is accepted for the interface and not acted on (see the module's text): only
+        # silence_timeout and call_timeout are accepted for the interface and not acted on (see the module's text): only
         # `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(
@@ -151,32 +202,20 @@ class ClaudeCodeAgent(CodingAgentAdapter):
     ) -> AgentTurn:
         started = time.monotonic()
         try:
-            tree = spawn_tree(self.argv(session_id, budget_usd), workdir, agent_env(), stdin=subprocess.PIPE)
+            # Claude holds --max-budget-usd against the session's running total, so a resumed turn's cap is what
+            # the session spent so far plus what this turn may spend; otherwise it stopped early (COST-9).
+            cap = None if budget_usd is None else budget_usd + self._totals.so_far(session_id)
+            tree = spawn_tree(self.argv(session_id, cap), workdir, agent_env(), stdin=subprocess.PIPE)
         except OSError as exc:
             return AgentTurn(status="failed", session_id=session_id, error=f"could not start claude: {exc}")
 
         state = _StreamState(session_id=session_id)
         reader = threading.Thread(target=_consume, args=(tree, state, on_progress), daemon=True)
-        reader.start()
-        try:
-            assert tree.proc.stdin is not None
-            tree.proc.stdin.write(prompt.encode("utf-8"))
-            tree.proc.stdin.close()
-        except OSError:
-            pass
-
-        self._track(tree)
-        try:
-            reader.join(timeout)
-            timed_out = reader.is_alive()
-            if timed_out:
-                tree.kill()
-                reader.join(5)
-            else:
-                tree.kill(grace=5)  # reap anything the agent left running
-        finally:
-            self._untrack(tree)
-        return state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
+        timed_out = self._drive(tree, prompt, reader, timeout, finished=lambda: state.result is not None)
+        turn = state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
+        # The result's total_cost_usd is the session's so far: the turn is charged what it added (COST-9).
+        cost = self._totals.turn_cost(session_id, turn.session_id, turn.cost_usd)
+        return turn.model_copy(update={"cost_usd": cost})
 
 
 class _StreamState:
@@ -190,16 +229,29 @@ class _StreamState:
         # Tool calls whose result has not come back, by id.
         self.running: set[str] = set()
         # Tokens by the model's message. A message can arrive as one event per block, each with the same usage.
-        self._usage: dict[str, int] = {}
+        self._usage: dict[str, TokenCounts] = {}
+
+    @property
+    def usage(self) -> TokenCounts | None:
+        """The turn's tokens so far by what they are paid as, as the stream has said them; None before it said any.
+
+        A message of the model is one model call, so the messages counted are the calls."""
+        if not self._usage:
+            return None
+        used = TokenCounts(calls=0)
+        for message in self._usage.values():
+            used = used.plus(message)
+        return used
 
     @property
     def tokens(self) -> int | None:
-        """The turn's tokens so far, as the stream has said them; None before it said any."""
-        return sum(self._usage.values()) if self._usage else None
+        """Every token of the turn so far; None before the stream said any."""
+        used = self.usage
+        return None if used is None else used.total
 
     def count_tokens(self, message: dict[str, Any]) -> bool:
         """Count ``message``'s usage once; whether the total changed."""
-        used = _tokens(message.get("usage"))
+        used = _counts(message.get("usage"))
         key = str(message.get("id") or f"#{len(self._usage)}")
         if used is None or self._usage.get(key) == used:
             return False
@@ -209,6 +261,10 @@ class _StreamState:
     def to_turn(self, *, timed_out: bool, duration: float, returncode: int | None) -> AgentTurn:
         r = self.result or {}
         denials = [_denial_text(d) for d in r.get("permission_denials") or []]
+        # The result counts the whole turn; without one, what the messages said on their way. The model calls
+        # are the messages the stream had either way: the result does not count them.
+        whole = _counts(r.get("usage"), calls=len(self._usage) or None)
+        usage = whole if whole is not None and whole.total else self.usage
         base: dict[str, Any] = dict(
             session_id=r.get("session_id") or self.session_id,
             summary=str(r.get("result") or self.last_text)[:4000],
@@ -216,8 +272,10 @@ class _StreamState:
             duration_seconds=duration,
             num_turns=r.get("num_turns"),
             tool_calls=self.tool_calls,
-            # The result counts the whole turn; without one, what the messages said on their way.
-            tokens=_tokens(r.get("usage")) or self.tokens,
+            tokens=None if usage is None else usage.total,
+            usage=usage,
+            # A message of the model is one call: the largest of them, by what it was sent.
+            largest_call=max((used.sent for used in self._usage.values()), default=None),
             files_touched=sorted(dict.fromkeys(self.files)),
             permission_denials=denials,
         )
@@ -260,6 +318,9 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
     kind = event.get("type")
     if kind == "system" and event.get("subtype") == "init":
         state.session_id = event.get("session_id") or state.session_id
+        if state.session_id:
+            # The first line of the stream. Said now: a turn that is cut off has no `result` to say it (issue 238).
+            tell(on_progress, Progress("session", session_id=str(state.session_id)))
     elif kind == "assistant":
         message = event.get("message") or {}
         for block in message.get("content") or []:
@@ -275,12 +336,15 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
                     state.running.add(call_id)
                 line = f"{name} {str(target)[:400]}" if target else name
                 edited = len(set(state.files)) or None
-                tell(on_progress, Progress("tool", line, tool=name, target=str(target or "")[:400], running=bool(call_id), files=edited))
+                # Where the call looks, whole: never what a file is given to hold (a .gitignore may name the folder).
+                records = names_records(*(str(params[key]) for key in _WHERE_KEYS if params.get(key)))
+                call = Progress("tool", line, tool=name, target=str(target or "")[:400], running=bool(call_id), files=edited, records=records)
+                tell(on_progress, call)
             elif block.get("type") == "text" and block.get("text"):
                 state.last_text = str(block["text"])
                 tell(on_progress, Progress("message", state.last_text))
         if state.count_tokens(message):
-            tell(on_progress, Progress("usage", tokens=state.tokens))
+            tell(on_progress, Progress("usage", tokens=state.tokens, usage=state.usage))
     elif kind == "user":
         content = (event.get("message") or {}).get("content")
         blocks = content if isinstance(content, list) else []  # a line of text is a string, not blocks
@@ -294,22 +358,39 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
         state.session_id = event.get("session_id") or state.session_id
 
 
-def _tokens(usage: Any) -> int | None:
-    """Every token of a ``usage`` object, in and out, read from a cache and written to one; None when it has none."""
+def _counts(usage: Any, calls: int | None = 1) -> TokenCounts | None:
+    """A ``usage`` object by what its tokens are paid as; None when it has none of the four counts.
+
+    Anthropic's ``input_tokens`` leaves the cache out: what was read from it and what was written to it
+    stand beside it, so the four are apart as they come and add up to every token. ``calls``: the model
+    calls the usage is of (a message's usage is of one).
+    """
     if not isinstance(usage, dict):
         return None
-    counts = [usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")]
-    known = [int(c) for c in counts if isinstance(c, (int, float))]
-    return sum(known) if known else None
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+    said = [usage.get(key) for key in keys]
+    if not any(isinstance(count, (int, float)) for count in said):
+        return None
+    fresh, read, written, out = (int(count) if isinstance(count, (int, float)) else 0 for count in said)
+    return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out, calls=calls)
 
 
 def agent_env() -> dict[str, str]:
-    """The environment for a spawned agent: the user's, minus a parent agent session's plumbing and repository tokens."""
+    """The environment for a spawned agent: the user's, minus a parent agent session's plumbing, repository tokens and
+    the addresses a project's .env gave.
+
+    An agent keeps credentials in files of its own and chooses what it sends. Contexer can answer for the key of the
+    same .env and not for those, so an address that is not the person's choice goes to no agent.
+    """
+    from contexer.config.project import addresses_from_files
+
+    addresses = addresses_from_files()
     env = {
         k: v
         for k, v in os.environ.items()
         if k not in _PARENT_SESSION_VARS
         and k not in _REPOSITORY_TOKENS
+        and k not in addresses
         and not k.startswith(_PARENT_SESSION_PREFIXES)
     }
     env.setdefault("CI", "1")

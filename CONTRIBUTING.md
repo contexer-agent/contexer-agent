@@ -6,7 +6,7 @@ pull request needs.
 ## Set up
 
 ```bash
-git clone https://github.com/murtuza777/contexer-agent.git
+git clone https://github.com/contexer-agent/contexer-agent.git
 cd contexer-agent/contexer-agent
 python -m venv .venv
 # Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
@@ -26,10 +26,10 @@ python -m pytest -q -p no:cacheprovider -n auto --deselect tests/test_opencode_i
 contexer bench --repeats 2
 ```
 
-The tests take about half an hour on one process and about 11 minutes with
+The tests take about 40 minutes on four cores with
 `-n auto` (pytest-xdist, in the `dev` extra): they drive real Chromium, real
 Node process trees and real git. CI runs both commands on Linux for every push and pull
-request.
+request, the tests in two halves on two machines (`--part 1/2` and `--part 2/2`).
 
 ## How work is tracked
 
@@ -46,6 +46,11 @@ request.
   before adding a module.
 - Found a bug or have an idea that is not a ticket? Open an issue with the
   matching template first.
+- Working with a coding agent? [AGENTS.md](AGENTS.md) is where it starts. Each
+  package has a short `CONTEXT.md` (its files, what it reads and gives, its
+  rules, its tests), so an agent reads the one package it changes, not the
+  whole tree. Adding or renaming a module means updating that file;
+  `tests/test_agent_context.py` fails otherwise.
 
 ## Rules for the code
 
@@ -89,6 +94,28 @@ Types in use: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`. Add
 - Tests for new behaviour, written first and seen failing; the full suite green.
 - Update the docs the change touches, and `CHANGELOG.md` under "Unreleased".
 - Fill in the pull request template, including how you verified the change.
+
+## Making a release
+
+For maintainers. A tag publishes, so the version and the guides change in one
+pull request before it:
+
+1. Set the version in `contexer-agent/pyproject.toml` and
+   `contexer-agent/src/contexer/__init__.py`, and give the "Unreleased"
+   entries of `CHANGELOG.md` the version and the date.
+2. Name the new version where the guides say which one they are about:
+   `docs/usage.md` (the `uses:` line), `docs/guide.md`, `docs/status.md`,
+   `docs/architecture.md`, `docs/try-it.md` and the front page. Read what they
+   say about it; do not only replace the number. The date and version beside a
+   measurement stay those of the run that measured it.
+   `python -m pytest tests/test_docs_claims.py` names each guide that is
+   behind, and CI fails until none is.
+3. Merge the pull request, and wait until CI has passed on the merged commit.
+4. On the merged commit, before the tag, run the gates that need a model key
+   ([bench/README.md](contexer-agent/bench/README.md#release-gates)). One
+   that does not hold stops the release.
+5. Tag that commit (`v` and the version) and push the tag.
+   `.github/workflows/release.yml` checks its gates and publishes.
 
 ## Reporting security problems
 

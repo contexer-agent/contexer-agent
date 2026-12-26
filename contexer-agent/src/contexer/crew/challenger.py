@@ -34,6 +34,7 @@ from contexer.browser.freeze import Confirmed
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.untrusted import untrusted
+from contexer.verification.checks import knows_secrets
 
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "challenger.md"
 _MAX_REASON_CHARS = 400
@@ -43,7 +44,10 @@ DEFAULT_MAX_STEPS = 3
 class Verdict(BaseModel):
     finding: int = Field(description="The number of the finding, as listed.")
     verdict: str = Field(description="'stands' or 'tester_error'.")
-    reason: str = Field("", description="For tester_error: one sentence naming the reason and the evidence.")
+    reason: str = Field(
+        "",
+        description=f"For tester_error: one sentence of at most {_MAX_REASON_CHARS} characters (more is cut) naming the reason and the evidence.",
+    )
 
 
 class Verdicts(BaseModel):
@@ -71,6 +75,7 @@ def challenger_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def challenge(
     confirmed: Sequence[Confirmed],
     intent: str,

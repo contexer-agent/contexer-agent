@@ -17,6 +17,7 @@ from contexer.graph.state import LoopState
 
 NODES: tuple[str, ...] = (
     "intent",
+    "reading",
     "approve",
     "plan",
     "baseline",
@@ -43,7 +44,14 @@ def _corrected(state: LoopState) -> bool:
 
 
 def after_intent(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "approve"
+    return "finalize" if _ended(state) else "reading"
+
+
+def after_reading(state: LoopState) -> str:
+    if _ended(state):
+        return "finalize"
+    # An answer that changes what is meant is a correction: the checks are drafted again before they are shown.
+    return "intent" if _corrected(state) else "approve"
 
 
 def after_approve(state: LoopState) -> str:
@@ -58,8 +66,10 @@ def after_approve(state: LoopState) -> str:
 def after_plan(state: LoopState) -> str:
     if _ended(state):
         return "finalize"
-    # The earlier contracts are replayed once, before the first turn. With none there is no such step.
-    return "baseline" if state.get("other_ids") and state.get("baseline") is None else "coder_turn"
+    # Once, before the first turn: the earlier contracts are replayed (with none there is nothing to replay),
+    # and the project's own commands are run, so that a failure after the change is known to be the change's.
+    checks_due = bool(state.get("other_ids") or state.get("unproven_ids")) and state.get("baseline") is None
+    return "baseline" if checks_due or state.get("baseline_commands") is None else "coder_turn"
 
 
 def after_baseline(state: LoopState) -> str:
@@ -73,7 +83,11 @@ def after_coder_turn(state: LoopState) -> str:
 
 
 def after_guard_snapshot(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "ensure_app"
+    if _ended(state):
+        return "finalize"
+    # A turn stopped in a command that did not end, with nothing changed: the files were not touched, so there is
+    # nothing to replay, and the agent goes on in a repair round (#324).
+    return "coder_turn" if state.get("go_on_after", 0) == state.get("n", 0) > 0 else "ensure_app"
 
 
 def after_ensure_app(state: LoopState) -> str:
@@ -115,11 +129,17 @@ def after_ask_user(state: LoopState) -> str:
 
 
 def after_diagnose(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "coder_turn"
+    if _ended(state):
+        return "finalize"
+    # The failing checks were replayed (the cause was not in the code) and passed, or failed for another reason: the
+    # attempt is scored again on what stands. `score` and the gate decide what that is worth.
+    again = state.get("score_again")
+    return "score" if again is not None and again == state.get("n") else "coder_turn"
 
 
 EDGES: dict[str, Callable[[LoopState], str]] = {
     "intent": after_intent,
+    "reading": after_reading,
     "approve": after_approve,
     "plan": after_plan,
     "baseline": after_baseline,
@@ -136,19 +156,20 @@ EDGES: dict[str, Callable[[LoopState], str]] = {
 
 # Where each node can lead; the graph is compiled with exactly these.
 TARGETS: dict[str, tuple[str, ...]] = {
-    "intent": ("approve", "finalize"),
+    "intent": ("reading", "finalize"),
+    "reading": ("approve", "intent", "finalize"),
     "approve": ("plan", "coder_turn", "intent", "finalize"),
     "plan": ("baseline", "coder_turn", "finalize"),
     "baseline": ("coder_turn", "finalize"),
     "coder_turn": ("guard_snapshot", "intent", "finalize"),
-    "guard_snapshot": ("ensure_app", "finalize"),
+    "guard_snapshot": ("ensure_app", "coder_turn", "finalize"),
     "ensure_app": ("test", "finalize"),
     "test": ("score", "finalize"),
     "score": ("triage", "review", "finalize"),
     "review": ("coder_turn", "finalize"),
     "triage": ("diagnose", "ask_user", "intent", "finalize"),
     "ask_user": ("diagnose", "intent", "finalize"),
-    "diagnose": ("coder_turn", "finalize"),
+    "diagnose": ("coder_turn", "score", "finalize"),
 }
 
 

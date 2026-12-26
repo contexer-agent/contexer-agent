@@ -9,9 +9,30 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from contexer.checkpoint.shadow import TOOL_LEFTOVERS, is_secret_file
+from contexer.checkpoint.shadow import TOOL_LEFTOVERS
+from contexer.secretfiles import is_secret_file
 
 logger = logging.getLogger(__name__)
+
+# Where an app usually starts, as paths from the project's root.
+ENTRY_POINT_CANDIDATES = (
+    "src/app/page.tsx",
+    "src/app/page.js",
+    "app/page.tsx",
+    "pages/index.tsx",
+    "pages/index.js",
+    "src/App.tsx",
+    "src/App.jsx",
+    "src/main.tsx",
+    "src/main.js",
+    "index.html",
+    "main.py",
+    "app.py",
+    "server.py",
+)
+# Closed folders are never entered: node_modules can hold 100,000 files, and .contexer/runs sorts first.
+# Nor are the folders a coding agent's tools write into: they are not the project, and they sort first.
+IGNORED_FOLDERS = frozenset({".git", ".venv", "venv", "node_modules", ".next", "__pycache__", "build", "dist", ".contexer", *TOOL_LEFTOVERS})
 
 
 class RepositoryContext(BaseModel):
@@ -126,37 +147,19 @@ class RepositoryInspector:
                 framework = "Python"
 
         # 3. Detect Entrypoints
-        candidate_entries = [
-            "src/app/page.tsx",
-            "src/app/page.js",
-            "app/page.tsx",
-            "pages/index.tsx",
-            "pages/index.js",
-            "src/App.tsx",
-            "src/App.jsx",
-            "src/main.tsx",
-            "src/main.js",
-            "index.html",
-            "main.py",
-            "app.py",
-            "server.py",
-        ]
-        for candidate in candidate_entries:
+        for candidate in ENTRY_POINT_CANDIDATES:
             if (path / candidate).exists():
                 entry_points.append(candidate)
 
         # 4. Enumerate key files
-        # Closed folders are never entered: node_modules can hold 100,000 files, and .contexer/runs sorts first.
-        # Nor are the folders a coding agent's tools write into: they are not the project, and they sort first.
-        ignored = {".git", ".venv", "venv", "node_modules", ".next", "__pycache__", "build", "dist", ".contexer", *TOOL_LEFTOVERS}
-        for here, folders, names in os.walk(path):
-            folders[:] = sorted(name for name in folders if name not in ignored)
-            for name in sorted(names):
+        for here, folders, files in os.walk(path):
+            folders[:] = sorted(folder for folder in folders if folder not in IGNORED_FOLDERS)
+            for file in sorted(files):
                 # This list is the "Files:" line of the coding agent's first instruction. A file that holds
                 # secrets is not named there: `.env` sorts first, and a name in that list reads as a file to open.
-                if is_secret_file(name):
+                if is_secret_file(file):
                     continue
-                key_files.append((Path(here) / name).relative_to(path).as_posix())
+                key_files.append((Path(here) / file).relative_to(path).as_posix())
             if len(key_files) >= 50:
                 break
         key_files = sorted(key_files)[:50]
@@ -201,6 +204,10 @@ def _source_excerpt(root: Path, entry_points: list[str], key_files: list[str]) -
             text = (root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if len(text) > budget:
+            from contexer.browser.tools import project_masker  # only here: it loads the browser
+
+            text = project_masker(root)(text)
         chunk = text if len(text) <= budget else text[:budget] + "\n... (truncated)"
         parts.append(f"--- {rel} ---\n{chunk}")
         used += len(chunk)

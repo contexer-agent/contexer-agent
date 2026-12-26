@@ -6,6 +6,9 @@ Three things, each in the file that agent itself reads for the project:
 * the stop hook (``contexer hook stop``), so it cannot say "done" while one fails: a Stop hook for Claude
   Code and Codex; for OpenCode, which has no hook that can refuse a stop, a project plugin that runs the
   same command when a session goes idle and sends a failure back into that session as its next prompt;
+* a deny rule for ``.contexer/`` in the agent's own permission settings (Claude Code, OpenCode), so its
+  harness refuses an edit there: a sentence asks the agent not to, a rule is enforced. The agent can still
+  reach the folder another way (a shell command), so the CI gate stays the backstop;
 * instructions: when to call Contexer, and that it may not edit ``.contexer/`` or approve a check.
 
 What a person already has in those files is kept, each thing is added once, and a file that cannot be read
@@ -52,6 +55,19 @@ AFTER_HOOK = {
     ),
 }
 
+# Deny rules for `.contexer/`. Claude Code: a `/` path in project settings is anchored at the project, and
+# an `Edit` rule also covers Write and NotebookEdit. OpenCode (`permission.edit`, pattern to action): the path
+# is relative to the repository and `*` crosses folders; the last matching rule wins, so ours go last.
+CLAUDE_DENY = "Edit(/.contexer/**)"
+OPENCODE_DENY = {".contexer/*": "deny", "*/.contexer/*": "deny"}
+OPENCODE_DENY_BLOCK = '"permission": {\n  "edit": { ".contexer/*": "deny", "*/.contexer/*": "deny" }\n}'
+NO_DENY_RULE = {
+    "codex": (
+        "Codex has no rule that refuses an edit to one folder, so only its instructions ask it to leave .contexer/ "
+        "alone; the CI gate (contexer init --ci) checks the contracts."
+    ),
+}
+
 # The start of the block Contexer adds to a file of instructions a person may also write in.
 INSTRUCTIONS_MARK = "<!-- contexer: how to work with the acceptance checks -->"
 
@@ -84,7 +100,7 @@ Status = Literal["written", "present", "unreadable", "unsupported", "manual", "f
 
 @dataclass(frozen=True)
 class Done:
-    """One thing ``init --agent`` did or could not do. ``what`` is "server", "hook" or "instructions"."""
+    """One thing ``init --agent`` did or could not do. ``what`` is "server", "hook", "permissions" or "instructions"."""
 
     what: str
     status: Status
@@ -93,9 +109,14 @@ class Done:
 
 
 def set_up(project_dir: str | Path, agent: str) -> list[Done]:
-    """Register the server, write the hook and the instructions for ``agent``, in that order."""
+    """Register the server, write the hook, the deny rules and the instructions for ``agent``, in that order."""
     project = Path(project_dir).resolve()
-    return [install_server(project, agent), install_stop_hook(project, agent), install_instructions(project, agent)]
+    return [
+        install_server(project, agent),
+        install_stop_hook(project, agent),
+        install_deny_rules(project, agent),
+        install_instructions(project, agent),
+    ]
 
 
 # -- the MCP server -------------------------------------------------------------------------------------
@@ -216,6 +237,55 @@ def _has_ours(stop: list[object]) -> bool:
             if isinstance(hook, dict) and str(hook.get("command", "")).strip().startswith(HOOK_COMMAND):
                 return True
     return False
+
+
+# -- the deny rules -------------------------------------------------------------------------------------
+
+
+def install_deny_rules(project_dir: str | Path, agent: str) -> Done:
+    """Add a rule that refuses the agent's edits under ``.contexer/`` to its own permission settings, once."""
+    project = Path(project_dir).resolve()
+    if agent == "claude-code":
+        return _deny_claude_code(project / HOOK_FILES["claude-code"])
+    if agent == "opencode":
+        return _deny_opencode(project)
+    return Done("permissions", "unsupported", None, NO_DENY_RULE.get(agent, ""))
+
+
+def _deny_claude_code(path: Path) -> Done:
+    """Append ``Edit(/.contexer/**)`` to ``permissions.deny``; every other permission a person set is kept."""
+    data = _read_json(path)
+    permissions = data.setdefault("permissions", {}) if data is not None else None
+    deny = permissions.setdefault("deny", []) if isinstance(permissions, dict) else None
+    if data is None or not isinstance(deny, list):
+        return Done("permissions", "unreadable", path)
+    if CLAUDE_DENY in deny:
+        return Done("permissions", "present", path)
+    deny.append(CLAUDE_DENY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(path, json.dumps(data, indent=2) + "\n")
+    return Done("permissions", "written", path)
+
+
+def _deny_opencode(project: Path) -> Done:
+    """Put the deny patterns last in ``permission.edit``. One word there (``"ask"``) becomes ``{"*": "ask"}``: the same rule."""
+    jsonc = project / OPENCODE_CONFIG_JSONC
+    if jsonc.exists():
+        return Done("permissions", "manual", jsonc, f"Contexer does not rewrite a file with comments. Add this to it:\n{OPENCODE_DENY_BLOCK}")
+    path = project / OPENCODE_CONFIG
+    data: dict[str, object] | None = {"$schema": OPENCODE_SCHEMA} if not path.exists() else _read_json(path)
+    permission = data.setdefault("permission", {}) if data is not None else None
+    edit = permission.get("edit", {}) if isinstance(permission, dict) else None
+    if isinstance(edit, str):
+        edit = {"*": edit}
+    if data is None or not isinstance(permission, dict) or not isinstance(edit, dict):
+        return Done("permissions", "manual", path, f"Contexer cannot read its permissions as plain JSON, so it is not rewritten. Add this to it:\n{OPENCODE_DENY_BLOCK}")
+    ordered = {pattern: action for pattern, action in edit.items() if pattern not in OPENCODE_DENY} | OPENCODE_DENY
+    if list(ordered.items()) == list(edit.items()):  # already last, in this order: nothing to write
+        return Done("permissions", "present", path)
+    permission["edit"] = ordered
+    write_whole(path, json.dumps(data, indent=2) + "\n")
+    return Done("permissions", "written", path)
 
 
 # -- the instructions -----------------------------------------------------------------------------------

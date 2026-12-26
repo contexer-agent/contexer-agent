@@ -17,6 +17,9 @@ turns that into ordinary tool calls, and ``crew/base.py`` runs it like any other
 
 What it costs: a process per call (a few seconds each), and no price Contexer can hold a run to: a
 login reports a list price, not what the plan is charged.
+
+What a second coding agent's login needs too is here as well: :class:`LoginProvider`, :class:`LoginChatModel`
+and :func:`login_of`. The one for OpenCode is ``llm/opencode_cli.py``.
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ from contexer.llm.base import (
     LLMProvider,
     LLMRateLimitError,
     LLMResponse,
+    sanitize_sensitive_text,
 )
 from contexer.llm.structured import parse_json_object
 
@@ -59,7 +63,7 @@ DEFAULT_TIMEOUT = 300.0
 INSTALL_HINT = "Claude Code is not installed (no `claude` on PATH): npm i -g @anthropic-ai/claude-code, then `claude` once to sign in."
 
 # One plain line: it travels on a command line, through the npm shim's cmd.exe on Windows.
-_SYSTEM = "You are a language model called by a program. Follow the instructions in the message exactly and add nothing else."
+SYSTEM = "You are a language model called by a program. Follow the instructions in the message exactly and add nothing else."
 _HOW_TO_CALL = (
     "# How to reply\n"
     "You cannot act yourself. You act by calling the tools above: the program runs each call and shows you its result.\n"
@@ -71,7 +75,7 @@ _HOW_TO_CALL = (
 
 @dataclass
 class CLIReply:
-    """What one ``claude -p`` call answered. ``input_tokens`` is everything it read, cached or not."""
+    """What one call answered. ``input_tokens`` is everything the model read, cached or not."""
 
     text: str
     model: str = ""
@@ -84,22 +88,30 @@ class CLIReply:
 
 Runner = Callable[[str, "str | None", float], CLIReply]
 
-# The processes of the call being awaited, so a cancelled call (Ctrl+C, an agent's timeout) stops its own.
-_LIVE: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar("contexer_claude_calls", default=None)
+# What the call being awaited has started, so a cancelled call (Ctrl+C, an agent's timeout) stops its own: anything
+# with a ``kill(grace)``.
+LIVE: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar("contexer_login_calls", default=None)
 
 
 async def _in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """``function`` in a worker thread; cancelling the wait kills the ``claude`` it started."""
+    """``function`` in a worker thread; cancelling the wait kills what it started."""
     started: list[Any] = []
-    token = _LIVE.set(started)  # `to_thread` copies the context, so the thread appends to this list
+    token = LIVE.set(started)  # `to_thread` copies the context, so the thread appends to this list
     try:
         return await asyncio.to_thread(function, *args, **kwargs)
     except asyncio.CancelledError:
-        for tree in started:
-            tree.kill(grace=0)
+        for running in list(started):
+            running.kill(grace=0)
         raise
     finally:
-        _LIVE.reset(token)
+        LIVE.reset(token)
+
+
+def agent_environment() -> dict[str, str]:
+    """The environment a coding agent's CLI is started with, for a model call as for a coding turn."""
+    from contexer.agents.claude_code import agent_env
+
+    return agent_env()
 
 
 def installed() -> str | None:
@@ -119,7 +131,7 @@ def run_claude(prompt: str, model: str | None, timeout: float = DEFAULT_TIMEOUT)
         raise LLMError(INSTALL_HINT)
     argv = [
         executable, "-p", "--output-format", "json", "--tools", "", "--no-session-persistence", "--strict-mcp-config",
-        "--disable-slash-commands", "--setting-sources", "", "--system-prompt", _SYSTEM,
+        "--disable-slash-commands", "--setting-sources", "", "--system-prompt", SYSTEM,
     ]  # fmt: skip
     if model:
         argv += ["--model", model]
@@ -132,16 +144,16 @@ def run_claude(prompt: str, model: str | None, timeout: float = DEFAULT_TIMEOUT)
             raise LLMError(f"could not start claude: {exc}") from exc
     result = _result_line(output)
     if result is None:
-        raise _failure(output.strip()[-400:] or f"exit code {returncode}")
+        raise _failure(sanitize_sensitive_text(output.strip())[-400:] or f"exit code {returncode}")
     if result.get("is_error") or str(result.get("subtype") or "success") != "success":
         raise _failure(str(result.get("result") or result.get("subtype") or "error"))
     usage = result.get("usage") or {}
-    cached, written = _int(usage.get("cache_read_input_tokens")), _int(usage.get("cache_creation_input_tokens"))
+    cached, written = whole(usage.get("cache_read_input_tokens")), whole(usage.get("cache_creation_input_tokens"))
     return CLIReply(
         text=str(result.get("result") or ""),
         model=next(iter(result.get("modelUsage") or {}), ""),
-        input_tokens=_int(usage.get("input_tokens")) + cached + written,
-        output_tokens=_int(usage.get("output_tokens")),
+        input_tokens=whole(usage.get("input_tokens")) + cached + written,
+        output_tokens=whole(usage.get("output_tokens")),
         cached_tokens=cached,
         cache_write_tokens=written,
         stop_reason=str(result.get("stop_reason") or ""),
@@ -150,11 +162,10 @@ def run_claude(prompt: str, model: str | None, timeout: float = DEFAULT_TIMEOUT)
 
 def _communicate(argv: list[str], prompt: str, cwd: Path, timeout: float) -> tuple[int, str]:
     """Run ``argv`` with ``prompt`` on stdin; the exit code and everything it printed. Its tree is killed on a timeout."""
-    from contexer.agents.claude_code import agent_env
     from contexer.procutil import spawn_tree
 
-    tree = spawn_tree(argv, cwd, agent_env(), stdin=subprocess.PIPE)
-    started = _LIVE.get()
+    tree = spawn_tree(argv, cwd, agent_environment(), stdin=subprocess.PIPE)
+    started = LIVE.get()
     if started is not None:
         started.append(tree)
     try:
@@ -180,6 +191,7 @@ def _result_line(output: str) -> dict[str, Any] | None:
 
 
 def _failure(detail: str) -> LLMError:
+    detail = sanitize_sensitive_text(detail)  # before it is cut below
     low = detail.lower()
     if any(sign in low for sign in ("not logged in", "/login", "invalid api key", "authentication", "oauth")):
         return LLMAuthenticationError(f"claude is not signed in: run `claude` once and sign in. ({detail[:200]})")
@@ -188,27 +200,33 @@ def _failure(detail: str) -> LLMError:
     return LLMError(f"claude failed: {detail[:400]}")
 
 
-def _int(value: Any) -> int:
+def whole(value: Any) -> int:
+    """A count from somebody else's JSON; 0 for anything that is not one."""
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 # -- the text call (drafting checks) -------------------------------------------------------------------
 
 
-class ClaudeCodeProvider(LLMProvider):
-    """``LLMProvider`` over the CLI: text in, text out."""
+class LoginProvider(LLMProvider):
+    """``LLMProvider`` over a coding agent's own login: text in, text out. A subclass makes the call (``_run``)."""
 
-    def __init__(self, model: str | None = None, timeout: float = DEFAULT_TIMEOUT, runner: Runner | None = None) -> None:
-        self._model = model or DEFAULT_MODEL
+    provider_id = ""
+
+    def __init__(self, model: str, timeout: float = DEFAULT_TIMEOUT) -> None:
+        self._model = model
         self._timeout = timeout
-        self._runner = runner
         # The model that answered. `default`, `sonnet` and the like are Claude Code's names for whichever
         # model they stand for today; once one has answered, that model is the one this provider is on.
         self._answered = ""
 
+    def _run(self, text: str) -> CLIReply:
+        """One call, blocking."""
+        raise NotImplementedError
+
     @property
     def name(self) -> str:
-        return PROVIDER_ID
+        return self.provider_id
 
     @property
     def model(self) -> str:
@@ -218,8 +236,7 @@ class ClaudeCodeProvider(LLMProvider):
         text = prompt if isinstance(prompt, str) else "\n".join(str(part) for part in prompt)
         if system_instruction:
             text = f"# Instructions\n{system_instruction}\n\n# Task\n{text}"
-        runner = self._runner or run_claude  # looked up at the call, so a test can replace the process
-        reply = await _in_thread(runner, text, cli_model(self._model), self._timeout)
+        reply = await _in_thread(self._run, text)
         self._answered = reply.model or self._answered
         return LLMResponse(
             text=reply.text,
@@ -231,6 +248,18 @@ class ClaudeCodeProvider(LLMProvider):
             },
         )
 
+
+class ClaudeCodeProvider(LoginProvider):
+    provider_id = PROVIDER_ID
+
+    def __init__(self, model: str | None = None, timeout: float = DEFAULT_TIMEOUT, runner: Runner | None = None) -> None:
+        super().__init__(model or DEFAULT_MODEL, timeout)
+        self._runner = runner
+
+    def _run(self, text: str) -> CLIReply:
+        runner = self._runner or run_claude  # looked up at the call, so a test can replace the process
+        return runner(text, cli_model(self._model), self._timeout)
+
     def validate_configuration(self) -> tuple[bool, str | None]:
         return (True, None) if installed() else (False, INSTALL_HINT)
 
@@ -238,32 +267,46 @@ class ClaudeCodeProvider(LLMProvider):
 # -- the tool-calling loop (Contexer's agents) ---------------------------------------------------------
 
 
-class ClaudeCodeChatModel(BaseChatModel):
-    """A chat model over the CLI whose tool calls are JSON in the reply (see the module's text)."""
+class LoginChatModel(BaseChatModel):
+    """A chat model over a coding agent's login whose tool calls are JSON in the reply (see the module's text).
 
-    model_name: str = DEFAULT_MODEL
+    A subclass makes the call (``_run``) and gives the provider's id as ``_llm_type``: ``crew/base.py: _provider``
+    names the provider by that.
+    """
+
+    model_name: str
     timeout: float = DEFAULT_TIMEOUT
-    runner: Any = Field(default=None, exclude=True)
 
-    @property
-    def _llm_type(self) -> str:
-        return PROVIDER_ID  # `crew/base.py: _provider` names the provider by this
+    def _run(self, text: str) -> CLIReply:
+        """One call, blocking."""
+        raise NotImplementedError
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Any:
         return self.bind(tools=[convert_to_openai_tool(tool) for tool in tools])
 
     def _generate(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
         tools: list[dict[str, Any]] = list(kwargs.get("tools") or [])
-        runner = self.runner or run_claude
-        reply = runner(render(messages, tools), cli_model(self.model_name), self.timeout)
+        reply = self._run(render(messages, tools))
         return ChatResult(generations=[ChatGeneration(message=_message(reply, tools, self.model_name))])
 
     async def _agenerate(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
         return await _in_thread(self._generate, messages, stop, None, **kwargs)
 
 
+class ClaudeCodeChatModel(LoginChatModel):
+    model_name: str = DEFAULT_MODEL
+    runner: Any = Field(default=None, exclude=True)
+
+    @property
+    def _llm_type(self) -> str:
+        return PROVIDER_ID
+
+    def _run(self, text: str) -> CLIReply:
+        return (self.runner or run_claude)(text, cli_model(self.model_name), self.timeout)
+
+
 def render(messages: Sequence[BaseMessage], tools: Sequence[dict[str, Any]]) -> str:
-    """The conversation as one message for the CLI: the instructions, each turn in order, then the tools and how to call them."""
+    """The conversation as one message: the instructions, each turn in order, then the tools and how to call them."""
     named = {call["id"]: call["name"] for message in messages if isinstance(message, AIMessage) for call in message.tool_calls}
     instructions = [_text(message) for message in messages if isinstance(message, SystemMessage)]
     parts = ["# Instructions\n" + "\n\n".join(instructions)] if instructions else []
@@ -292,7 +335,7 @@ def render(messages: Sequence[BaseMessage], tools: Sequence[dict[str, Any]]) -> 
 
 
 def _text(message: BaseMessage) -> str:
-    """A message's text. The CLI takes text only, so a picture is named and left out."""
+    """A message's text. Only text is passed on, so a picture is named and left out."""
     content = message.content
     if isinstance(content, str):
         return content
@@ -338,3 +381,41 @@ def _tool_calls(text: str) -> list[dict[str, Any]]:
         arguments = item.get("arguments")
         calls.append({"name": item["tool"], "args": arguments if isinstance(arguments, dict) else {}, "id": f"call_{uuid.uuid4().hex[:12]}", "type": "tool_call"})
     return calls
+
+
+# -- which login answers -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Login:
+    """What Contexer needs of a coding agent whose login answers its calls (``ProviderSpec.cli``)."""
+
+    hint: str  # what to do when it is not installed
+    reads: str  # how the names of the addresses it reads from the environment begin (`config.project.tell_not_given`)
+    installed: Callable[[], str | None]
+    models: Callable[[], list[str]]
+    model_set: Callable[[], str]
+    provider: Callable[[str], LLMProvider]
+    chat_model: Callable[[str], BaseChatModel]
+
+
+_CLAUDE_CODE = Login(
+    hint=INSTALL_HINT,
+    reads="ANTHROPIC_",
+    installed=lambda: installed(),
+    models=lambda: list(MODELS),  # the CLI's own names; it has no list to ask for
+    model_set=lambda: DEFAULT_MODEL,
+    provider=lambda model: ClaudeCodeProvider(model=model),
+    chat_model=lambda model: ClaudeCodeChatModel(model_name=model),
+)
+
+
+def login_of(cli: str) -> Login:
+    """The login behind ``cli``, the command of a coding agent."""
+    if cli == EXECUTABLE:
+        return _CLAUDE_CODE
+    from contexer.llm import opencode_cli
+
+    if cli == opencode_cli.EXECUTABLE:
+        return opencode_cli.LOGIN
+    raise ValueError(f"Contexer makes no model calls through '{cli}'")

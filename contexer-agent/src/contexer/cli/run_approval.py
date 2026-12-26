@@ -1,7 +1,8 @@
 """Asking a person to approve the checks: the one decision in a run that is theirs alone.
 
 Nothing here approves by accident. Only ``y`` approves; a stray word is asked about again; an edit made in
-the editor is shown and asked about, never taken as approval. Where there is no terminal the callers
+the editor is shown and asked about, never taken as approval. Checks drafted without seeing the app are
+asked about twice, and ``--yes`` records that the app was not seen. Where there is no terminal the callers
 approve nothing (``cli/run_cli.py``), and ``--yes`` is recorded as not reviewed by a person.
 """
 
@@ -13,12 +14,20 @@ import subprocess
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.lint import FLAG_LABEL, flag_summary
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
+# Said before the question about checks that only `--yes` had approved: a run of the same goal, a resume with --pr.
+NOBODY_READ_THEM = "They were approved by --yes, so nobody read them. With yes you approve them, in your name."
+# Asked after a yes to the first, when no page of the app was read before the checks were drafted.
+UNSEEN_QUESTION = "These checks were drafted without seeing the app, so what they name is a guess. Approve them anyway?"
+
+# The same, when the app sent the browser to a step somebody has to finish first (gate/grounding.py: Grounding.held).
+ELSEWHERE_QUESTION = "These checks were made from another page than the goal is about. Approve them anyway?"
 
 
 def read_decision(typed: str) -> tuple[str, str]:
@@ -40,18 +49,43 @@ def read_decision(typed: str) -> tuple[str, str]:
     return "correction", text
 
 
-def _ask_approval(console: Console, *, can_correct: bool = True) -> tuple[str, str]:
-    """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used."""
-    keys = "y approve · n do not approve · e edit the checks in your editor"
-    console.print(f"  [dim]{keys}{' · or type what to change' if can_correct else ''}[/]")
+def _ask_approval(console: Console, *, can_correct: bool = True, again: bool = False) -> tuple[str, str]:
+    """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used.
+
+    ``again``: a run that was built against these checks asks about them again, so only y and n are answers.
+    """
+    keys = f"y approve · n do not approve{'' if again else ' · e edit the checks in your editor'}"
+    console.print(f"  [dim]{keys}{' · or type what to change' if can_correct and not again else ''}[/]")
     while True:
         kind, text = read_decision(typer.prompt(APPROVE_QUESTION, default="", show_default=False))
         if kind == "unclear":
             console.print(f"  '{escape(text)}' is not one of the keys. Nothing was approved.")
+        elif again and kind in ("edit", "correction"):
+            console.print("  This run was built against these checks, so they are not changed here. `--resume` with --correct \"...\" changes them.")
         elif kind == "correction" and not can_correct:
             console.print("  No model is set up to redraft the checks from a sentence. `e` opens them in your editor.")
         else:
             return kind, text
+
+
+def approve_unseen(console: Console, question: str = UNSEEN_QUESTION) -> bool:
+    """The second question, for checks drafted without seeing the app. Only ``y`` approves; anything else does not.
+
+    Seen in a real run: checks drafted for an app that had not started were approved 44 seconds later, and two
+    repair rounds were spent on a button the app never had.
+    """
+    kind, _ = read_decision(typer.prompt(question, default="", show_default=False))
+    if kind != "approve":
+        console.print("  Not approved: the second answer was not y.")
+    return kind == "approve"
+
+
+def _from_another_page(contract_id: str, warning: str) -> tuple[str, str]:
+    """Why checks made from another page than the goal's stay a draft where nobody reads them, and the way on."""
+    return (
+        f"--yes does not approve checks that were made from another page than the goal is about. {warning}",
+        f"read the checks and correct them, then `contexer contract approve {contract_id}` and `contexer run --contract {contract_id}`.",
+    )
 
 
 def _not_at_a_terminal(contract_id: str) -> tuple[str, str]:
@@ -68,10 +102,20 @@ def _numbered(console: Console, lines: list[str]) -> None:
     number = 0
     for line in lines:
         if line.startswith(" "):
-            console.print(f"      [dim]{escape(line.strip())}[/]", highlight=False)
+            # A flag is not dimmed like the steps: it says this check may pass whatever the code does.
+            style = "yellow" if line.strip().startswith(FLAG_LABEL.strip()) else "dim"
+            console.print(f"      [{style}]{escape(line.strip())}[/]", highlight=False)
         else:
             number += 1
             console.print(f"  [dim]{number:>2}[/]  {escape(line)}", highlight=False)
+
+
+def say_flagged(console: Console, count: int) -> None:
+    """Where the decision is made: how many of the checks above are flagged. Nothing for none."""
+    summary = flag_summary(count)
+    if summary:
+        term.note(console, "warn", escape(summary))
+        console.print()
 
 
 def _editor_argv(command: str) -> list[str]:
@@ -86,8 +130,9 @@ def _editor_argv(command: str) -> list[str]:
 def _edit_contract(console: Console, store: ContractStore, contract_id: str) -> Contract | None:
     """Open the contract's file in the person's editor. The edited contract, or None when there is none to show.
 
-    The editor is started as a program with the file as its last argument; nothing from the project is part
-    of the command. What comes back is read like any contract file, and one that is not this contract, or has
+    The editor is started as a program with the file as its last argument, and no shell reads the command. It
+    is the person's own ``VISUAL`` or ``EDITOR``: a project's .env cannot set either (``config/project.py:
+    file_may_set``). What comes back is read like any contract file, and one that is not this contract, or has
     no check that can be run, is put back as it was. An edit never approves: the question is asked again.
     """
     path = store.path_for(contract_id)

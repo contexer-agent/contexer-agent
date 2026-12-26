@@ -16,7 +16,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.contract.claims import Claim, unshown_claims
 from contexer.contract.coverage import expects, hollow_checks, observes_nothing
+from contexer.contract.reading import Narrowed
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 
 CONTRACT_VERSION = 1
@@ -74,6 +76,9 @@ class Contract(BaseModel):
     # Parts of the goal a check was drafted for that observed nothing of them. They are not criteria: they are
     # shown apart, before approval and in the run's last line, as what Contexer does not claim.
     unobservable: list[Unobservable] = Field(default_factory=list)
+    # Where the checks are for the smaller of two readings of the goal, by the drafting model's own mark
+    # (contract/reading.py). Shown with the checks: a person who approves them settles it (store.py: open_readings).
+    narrowed: list[Narrowed] = Field(default_factory=list)
     approval: Approval | None = None
 
     # -- identity -------------------------------------------------------------
@@ -84,7 +89,8 @@ class Contract(BaseModel):
         The unchecked sentences are covered too when there are any: a person approved the checks knowing
         what they leave out, and taking a sentence off the list afterwards is a change. A contract with
         none hashes as it did before the list existed, so every earlier approval still verifies. The same
-        holds for the parts that are not checked because nothing in the app shows them.
+        holds for the parts that are not checked because nothing in the app shows them, and for the
+        smaller readings of the goal.
         """
         payload: dict[str, Any] = {
             "goal": self.goal,
@@ -94,6 +100,8 @@ class Contract(BaseModel):
             payload["unchecked"] = [u.sentence for u in self.unchecked]
         if self.unobservable:
             payload["unobservable"] = [u.description for u in self.unobservable]
+        if self.narrowed:
+            payload["narrowed"] = [n.model_dump() for n in self.narrowed]
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -136,6 +144,8 @@ class Contract(BaseModel):
             del data["unchecked"]  # a contract with nothing unchecked is the file it always was
         if not self.unobservable:
             del data["unobservable"]
+        if not self.narrowed:
+            del data["narrowed"]
         data["criteria"] = [_criterion_payload(c) for c in self.criteria]
         return data
 
@@ -144,9 +154,13 @@ class Contract(BaseModel):
         checks = [c.check for c in self.criteria]
         return [u for u in self.unchecked if not expects(checks, u.sentence)]
 
+    def unshown_claims(self) -> list[Claim]:
+        """The parts of the goal that claim what no check shows (``contract/claims.py``): worked out, never stored."""
+        return unshown_claims(self.goal, [c.check for c in self.criteria])
+
     def unchecked_lines(self) -> list[str]:
-        """One line for each sentence still unchecked, with the Intent agent's reason when it gave one."""
-        return [u.line() for u in self.still_unchecked()]
+        """One line for each sentence still unchecked, with the Intent agent's reason when it gave one, then each claim no check shows."""
+        return [u.line() for u in self.still_unchecked()] + [claim.line() for claim in self.unshown_claims()]
 
     def hollow_criteria(self) -> list[AcceptanceCriterion]:
         """The criteria whose check observes nothing of what they describe (``contract/coverage.py: hollow_checks``).

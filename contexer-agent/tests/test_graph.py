@@ -59,6 +59,7 @@ def _graph(project: Path, agent: Any, rounds: int = 2, **kwargs: Any) -> GraphCo
 def test_the_graph_has_the_nodes_the_design_names() -> None:
     assert set(NODES) == {
         "intent",
+        "reading",
         "approve",
         "plan",
         "baseline",
@@ -79,14 +80,19 @@ def test_the_graph_has_the_nodes_the_design_names() -> None:
 @pytest.mark.parametrize(
     ("node", "state", "expected"),
     [
-        ("intent", {}, "approve"),
+        ("intent", {}, "reading"),
+        ("reading", {}, "approve"),
+        ("reading", {"correction": "All five values"}, "intent"),  # the answer changes what the checks are
         ("approve", {}, "plan"),  # before the first turn
         ("approve", {"n": 1}, "coder_turn"),  # checks approved again after work began: no second brief
         ("approve", {"correction": "Deleting must ask first"}, "intent"),
-        ("plan", {}, "coder_turn"),
+        ("plan", {}, "baseline"),  # once: the project's own commands are run before the first turn (#281)
+        ("plan", {"baseline_commands": []}, "coder_turn"),
         ("coder_turn", {}, "guard_snapshot"),
         ("coder_turn", {"correction": "Deleting must ask first"}, "intent"),
         ("guard_snapshot", {}, "ensure_app"),
+        ("guard_snapshot", {"n": 2, "go_on_after": 2}, "coder_turn"),  # stopped in a command, with nothing changed (#324)
+        ("guard_snapshot", {"n": 3, "go_on_after": 2}, "ensure_app"),
         ("ensure_app", {}, "test"),
         ("ensure_app", {"app_error": "Module not found"}, "test"),  # the test node records that nothing ran
         ("test", {}, "score"),
@@ -190,7 +196,8 @@ async def test_a_run_that_needs_one_repair_succeeds_with_two_attempts(project: P
 
 
 async def test_many_rounds_do_not_hit_the_graph_step_limit(project: Path) -> None:
-    turns = [{"app.js": COUNT_BUG_JS + f"\n// try {n}\n"} for n in range(5)]
+    # Two failures in turn: the same one three times in a row would end the run early (#309).
+    turns = [{"app.js": (BROKEN_JS if n % 2 else COUNT_BUG_JS) + f"\n// try {n}\n"} for n in range(5)]
     outcome = await _graph(project, RecordingAgent(turns), rounds=4).run(contract(project))
     assert outcome.terminal == "failed_checks" and len(outcome.attempts) == 5
 
@@ -272,8 +279,8 @@ async def test_the_user_can_stop_the_run_when_asked(project: Path) -> None:
 
 
 async def test_nobody_is_asked_when_nobody_is_there(project: Path) -> None:
-    """Without an `ask` function the move is not legal, so the rules decide and the run goes on."""
-    model = AgentScript(triage=[submit(move="ask_user", reason="Unclear.")])
+    """Without an `ask` function the move is not legal: the model is told, insists, and the rules decide. The run goes on."""
+    model = AgentScript(triage=[submit(move="ask_user", reason="Unclear.")] * 3)
     agent = RecordingAgent([{"app.js": COUNT_BUG_JS}, {"app.js": GOOD_JS}])
     outcome = await _graph(project, agent, model=model).run(contract(project))
     assert outcome.terminal == "succeeded" and "ask_user" in outcome.triage[0].rejected
@@ -314,8 +321,11 @@ async def test_the_diagnoser_is_shown_the_leads_that_were_already_tried(project:
         "The checkbox handler does not set the done flag.",
     ]
     model = AgentScript(diagnoser=[submit(cause=cause, files=["app.js"], instruction=f"Fix number {n}.") for n, cause in enumerate(leads, 1)])
-    turns = [{"app.js": COUNT_BUG_JS + f"\n// try {n}\n"} for n in range(3)]
-    agent = RecordingAgent([*turns, {"app.js": GOOD_JS}])
+    turns = [{"app.js": COUNT_BUG_JS + f"\n// try {n}\n"} for n in range(2)]
+    # The third attempt fails in another way: the same failure three times in a row would end the run (#309).
+    off_by_more = COUNT_BUG_JS.replace("const left = tasks.length;", "const left = tasks.length + 1;")
+    assert off_by_more != COUNT_BUG_JS
+    agent = RecordingAgent([*turns, {"app.js": off_by_more}, {"app.js": GOOD_JS}])
     outcome = await _graph(project, agent, rounds=3, model=model).run(contract(project))
 
     assert outcome.terminal == "succeeded", outcome.reason
@@ -584,3 +594,36 @@ async def test_the_step_caps_the_project_sets_for_intent_and_triage_reach_them(p
 
     assert outcome.terminal == "succeeded", outcome.reason
     assert caps == {"intent": 7, "triage": 2}
+
+
+async def test_the_review_says_each_project_command_with_its_seconds(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DX-11: a review stood for 7 min with no line; 418 s of it were the project's own test, lint and type check."""
+    from contexer.crew import reviewer
+    from contexer.crew.reviewer import CommandRun, ProjectCommand
+    from contexer.graph.context import RunEvent
+
+    # The todo app has no package.json (a static app); the two commands it would have are given here.
+    commands = [ProjectCommand(name="test", argv=["npm", "run", "test"]), ProjectCommand(name="lint", argv=["npm", "run", "lint"])]
+    monkeypatch.setattr(reviewer, "project_commands", lambda project: commands)
+    monkeypatch.setattr(reviewer.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(reviewer, "_needs_install", lambda project: False)
+    monkeypatch.setattr(
+        reviewer, "_run", lambda project, name, shown, argv, timeout: CommandRun(name=name, command=shown, status="passed", exit_code=0, seconds=2.5)
+    )
+    events: list[RunEvent] = []
+    agent = RecordingAgent([{"app.js": GOOD_JS + "\n// done\n"}])
+    outcome = await _graph(project, agent, on_detail=events.append).run(contract(project))
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    said = [(e.kind, e.data.get("command"), e.data.get("seconds")) for e in events if e.kind.startswith("command")]
+    once = [
+        ("command-start", "npm run test", None),
+        ("command", "npm run test", 2.5),
+        ("command-start", "npm run lint", None),
+        ("command", "npm run lint", 2.5),
+    ]
+    assert said == once + once  # before the first turn, on the project as it was found (#281), and in the review
+    quiet = [e.message for e in events if e.kind == "phase-quiet" and "own commands" in e.message]
+    assert quiet == ["Running the project's own commands on the project as it is, before the first turn"]
+    # A project command is run by Contexer, not by the coding agent, and its events say so (issue 233).
+    assert {e.data.get("actor") for e in events if e.kind.startswith("command")} == {"contexer"}

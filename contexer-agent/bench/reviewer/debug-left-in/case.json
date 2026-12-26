@@ -5,6 +5,7 @@
     "categories": [
       "debug"
     ],
-    "scan": true
+    "scan": true,
+    "line": 5
   }
 }

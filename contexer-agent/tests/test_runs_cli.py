@@ -34,8 +34,36 @@ def test_lists_newest_first_with_outcomes(tmp_path: Path) -> None:
     out = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     lines = [line for line in out.splitlines() if line.startswith("2026")]
     assert lines[0].startswith("20261015-110000-bbbb") and "succeeded" in lines[0] and "$0.42" in lines[0]
-    assert lines[1].startswith("20261015-100000-aaaa") and "fail" in lines[1] and "6✓ 1✗ 0?" in lines[1]
+    assert lines[1].startswith("20261015-100000-aaaa") and "fail" in lines[1] and "6 of 7" in lines[1]
     assert len(lines) == 2
+
+
+def test_a_run_whose_checks_passed_for_one_reading_is_not_listed_as_succeeded_alone(tmp_path: Path) -> None:
+    """The last screen said "Checks passed for a model's reading of the goal"; the list a day later said "succeeded" (#371)."""
+    runs = tmp_path / ".contexer" / "runs"
+    reading = {"question": "All five values, or only the amount?", "taken": "Only the amount", "left_out": "All five values"}
+    ended = {"terminal": "succeeded", "agent": "claude-code", "contract_id": "loan", "attempts": [{}]}
+    _write(runs / "20261220-100000-aaaa" / "run.json", {**ended, "narrowed": [reading]})
+    _write(runs / "20261220-110000-bbbb" / "run.json", {**ended, "read_first": ['The text "Save" was taken out of app.tsx']})
+    _write(runs / "20261220-120000-cccc" / "run.json", ended)
+    _write(runs / "20261220-130000-dddd" / "run.json", {**ended, "terminal": "failed_checks", "narrowed": [reading]})
+    _write(runs / "20261220-140000-eeee" / "run.json", {**ended, "narrowed": "not a list of readings"})  # a file in the project
+    _write(runs / "20261220-150000-ffff" / "run.json", {**ended, "narrowed": [reading], "disputed": "delete\nthem"})
+    _write(runs / "20261220-160000-abcd" / "run.json", {**ended, "narrowed": [{"no": "reading"}], "disputed": ["not a sentence"]})
+    _write(runs / "20261220-170000-bcde" / "result.json", {"decision": {"outcome": "pass", "verified": 2}})  # `contexer verify`
+
+    result = CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+    assert out.count("Checks passed for a model's reading of the goal: Only the amount") == 1
+    assert 'Checks passed · read 1 thing before merging: The text "Save" was taken out of app.tsx' in out
+
+    rows = json.loads(CliRunner().invoke(app, ["runs", "--json", "--dir", str(tmp_path)]).output)
+    assert [row["outcome"] for row in reversed(rows)] == [
+        "succeeded", "succeeded", "succeeded", "failed_checks", "succeeded", "succeeded", "succeeded", "pass"
+    ]
+    assert [bool(row["first_line"]) for row in reversed(rows)] == [True, True, False, False, False, True, False, False]
+    assert rows[2]["first_line"] == "Checks passed; the review disputes: «delete them»"  # first, as on the last screen (#314)
 
 
 def test_no_runs_says_how_to_start(tmp_path: Path) -> None:
@@ -199,7 +227,7 @@ def test_a_run_whose_cost_is_not_known_is_not_counted_as_free(tmp_path: Path) ->
     assert stats.cost_per_success is None  # two of the three proven runs cost an amount nobody knows
 
     out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["runs", "--stats", "--dir", str(tmp_path)], env={"COLUMNS": "200"}).output).split())
-    assert "$3.50 known" in out and "2 runs with a cost that is not known" in out and "per proven run" not in out
+    assert "$3.50 known" in out and "part of the cost of 2 runs is not known" in out and "per proven run" not in out
 
     listed = re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "200"}).output)
     unknown = next(line for line in listed.splitlines() if line.startswith("20261126-100000-aaaa"))
@@ -214,3 +242,39 @@ def test_a_run_with_one_agent_of_unknown_cost_is_counted_as_not_fully_known(tmp_
     _write(tmp_path / ".contexer" / "runs" / "20261126-100000-aaaa" / "run.json", run)
     stats = run_stats(tmp_path)
     assert stats.cost_usd == 1.2 and stats.runs_with_unknown_cost == 1 and stats.cost_per_success is None
+    # DX-12: "$3.59 known · 1 run with a cost that is not known" read, for one run, as if its cost were not known.
+    out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["runs", "--stats", "--dir", str(tmp_path)], env={"COLUMNS": "200"}).output).split())
+    assert "$1.20 known · part of the cost of 1 run is not known" in out
+    assert "with a cost that is not known" not in out
+
+
+def _a_run_with_a_report(tmp_path: Path) -> tuple[str, Path]:
+    run_id = "20261204-025512-a1b2"
+    folder = tmp_path / ".contexer" / "runs" / run_id
+    _write(folder / "run.json", {"terminal": "succeeded", "agent": "claude-code", "contract_id": "landing-heading", "attempts": [{}], "cost_usd": 1.32})
+    _write(folder / "result.json", {"decision": {"outcome": "pass", "verified": 6, "refuted": 0, "unverified": 0, "stale": ["a/b", "a/c"]}})
+    (folder / "report.html").write_text("<html>", encoding="utf-8")
+    return run_id, folder / "report.html"
+
+
+def test_the_list_never_shortens_the_run_id_and_shows_the_report_from_the_project(tmp_path: Path) -> None:
+    """DX-12: at 80 and 100 columns the id `runs show`, `restore` and `--resume` ask for was cut to "20261204-025…"."""
+    run_id, _report = _a_run_with_a_report(tmp_path)
+    for columns in ("80", "100", "120"):
+        result = CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": columns})
+        assert result.exit_code == 0, result.output
+        out = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+        assert run_id in out, (columns, out)
+        assert "…" not in out  # nothing is cut off
+        # Where the report is, in one piece: in its column when the line has room, else said once under the list.
+        assert f".contexer/runs/{run_id}/report.html" in out.replace("\\", "/") or ".contexer/runs/<run>/report.html" in out, (columns, out)
+    # The report as `verify` prints it: from the project, not the whole way from the drive.
+    wide = re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "200"}).output)
+    assert f".contexer/runs/{run_id}/report.html" in wide.replace("\\", "/")
+    assert str(tmp_path) not in wide
+
+
+def test_the_list_counts_checks_as_every_other_record_does(tmp_path: Path) -> None:
+    _a_run_with_a_report(tmp_path)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "200"}).output)
+    assert "6 of 8" in out  # two earlier checks were already failing: 6 proven of 8 replayed, as the report says

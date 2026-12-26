@@ -20,7 +20,12 @@ does can change it without that showing.
 - After every turn of the coding agent, the contracts, the intent, the
   skills and `contexer.toml` are compared byte for byte with what they were
   and put back if they differ; the run ends as tampered
-  (`controller/shared.py: ContractGuard`).
+  (`controller/shared.py: ContractGuard`). The app's own code runs after
+  that check (the dev server, an install), so `finalize` compares them once
+  more, and a change found then ends the run as tampered too, with no
+  hand-over. Every replay of a run reads `contexer.toml` from the bytes the
+  guard keeps (`graph/context.py: RunContext.config`), never from the disk,
+  so a change made between two checks cannot steer a replay.
 - Approval happens at a terminal or on a pull request, never through a tool
   an agent can call: the MCP server has no tool that approves, edits or
   skips a check (`integrations/mcp_server.py`), and a run with no terminal

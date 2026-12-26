@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from contexer.agents.base import AgentTurn, Progress, tell
+from contexer.agents.base import AgentTurn, Progress, TokenCounts, tell
 from contexer.controller import RunSettings
 from contexer.graph import GraphController, turn_events
 from contexer.graph.context import RunEvent
@@ -50,12 +50,17 @@ class _Talks(RecordingAgent):
         tell(watcher, Progress("message", f"I'll fix the count.\n\nThen I run the tests with {KEY}. " + "And more. " * 60))
         tell(watcher, Progress("tool", "edit app.js", tool="edit", target="app.js", running=True, files=1))
         tell(watcher, Progress("idle"))
-        tell(watcher, Progress("usage", tokens=1400))
+        tell(watcher, Progress("usage", tokens=1400, usage=USED))
         await asyncio.sleep(0.7)  # the model is waited on, and sends nothing
         tell(watcher, Progress("tool", "bash npm test", tool="bash", target="npm test", running=True, files=1))
         await asyncio.sleep(0.7)  # a long command: the agent said what it is doing
         turn: AgentTurn = await super().run_turn(workdir, prompt, **kwargs)
-        return turn.model_copy(update={"tokens": 1400, "tool_calls": 3})
+        return turn.model_copy(update={"tokens": 1400, "usage": USED, "tool_calls": 3})
+
+
+# What the turn used: 900 sent fresh, 400 read from the cache, 100 written, in 2 model calls (issue 241).
+USED = TokenCounts(input=900, cache_read=400, output=100, calls=2)
+USED_PARTS = {"input": 900, "cache_read": 400, "cache_write": 0, "output": 100, "calls": 2}
 
 
 async def test_a_turn_tells_a_watcher_what_the_agent_does_says_and_uses(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,7 +83,7 @@ async def test_a_turn_tells_a_watcher_what_the_agent_does_says_and_uses(project:
     assert edit.message == "edit app.js" and edit.data == {"tool": "edit", "target": "app.js", "running": True, "files": 1}
     assert command.data["target"] == "npm test"
     assert written.message == "Writing app.js" and written.data == {}  # an adapter that sends a line: the event as it always was
-    assert next(e for e in turn if e.kind == "agent-usage").data == {"tokens": 1400}
+    assert next(e for e in turn if e.kind == "agent-usage").data == {"tokens": 1400, "usage": USED_PARTS}  # the parts with the total
 
     said = next(e for e in turn if e.kind == "agent-says").message
     assert said.startswith("I'll fix the count. Then I run the tests with ") and "\n" not in said  # one line
@@ -92,6 +97,11 @@ async def test_a_turn_tells_a_watcher_what_the_agent_does_says_and_uses(project:
 
     done = next(e for e in turn if e.kind == "agent-done").data
     assert done["tool_calls"] == 3 and done["tokens"] == 1400 and done["files"] == 1
+    assert done["usage"] == USED_PARTS
+
+    # run.json keeps them with the attempt, beside the total a script has always read.
+    kept = json.loads((project / ".contexer" / "runs" / outcome.run_id / "run.json").read_text(encoding="utf-8"))
+    assert kept["attempts"][0]["agent"]["tokens"] == 1400 and kept["attempts"][0]["agent"]["usage"] == USED_PARTS
 
     trace = [json.loads(line) for line in (project / ".contexer" / "runs" / outcome.run_id / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
     kinds = [line["event"] for line in trace]

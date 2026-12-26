@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 
+import pytest
 from rich.console import Console
 from rich.pager import Pager
 from typer.testing import CliRunner
@@ -48,6 +49,20 @@ def test_show_lists_the_attempts_of_a_run_one_per_line(tmp_path: Path) -> None:
     assert any(line.startswith("2 repair") and "0 of 3" in line and "undone, back to attempt 1" in line for line in lines)
     assert any(line.startswith("3 repair") and "3 of 3" in line for line in lines)
     assert "--diff" in out  # how to see a change
+
+
+def test_show_begins_with_what_the_last_screen_of_the_run_began_with(tmp_path: Path) -> None:
+    project = _project(tmp_path / "p")
+    assert f"{RUN} · succeeded" in _show(project, RUN)[1]
+    path = project / ".contexer" / "runs" / RUN / "run.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["narrowed"] = [{"question": "All five values, or only the amount?", "taken": "Only the amount", "left_out": "All five values"}]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, out = _show(project, RUN)
+    assert code == 0 and f"{RUN} · Checks passed for a model's reading of the goal: Only the amount" in out and "succeeded" not in out
+    path.write_text(json.dumps({**data, "disputed": "delete them"}), encoding="utf-8")
+    code, out = _show(project, RUN)
+    assert code == 0 and f"{RUN} · Checks passed; the review disputes: «delete them»" in out and "succeeded" not in out
 
 
 def test_diff_prints_what_the_whole_run_changed_as_plain_text_when_piped(tmp_path: Path) -> None:
@@ -136,3 +151,20 @@ def test_a_pager_that_cannot_show_colour_gets_plain_text() -> None:
     pager = _Kept()
     _print_diff(console, DIFF, pager=pager, colour=False)
     assert pager.shown == DIFF
+
+
+def test_in_a_terminal_control_characters_in_the_diff_are_shown_not_obeyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHSA-6qmp-qj4f-95j2: the agent writes the diff, and `less -R` passes ESC on to the terminal."""
+    from contexer.cli import term
+
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    hostile = DIFF + "+\x1b]52;c;aGVsbG8=\x07\x1b[2J\r\n"
+    for colour in (True, False):
+        console = Console(file=io.StringIO(), width=60, force_terminal=True, color_system="standard", legacy_windows=False)
+        pager = _Kept()
+        _print_diff(console, hostile, pager=pager, colour=colour)
+        assert "+␛]52;c;aGVsbG8=␇␛[2J" in pager.shown, repr(pager.shown)
+        assert not any(code in pager.shown for code in ("\x1b]", "\x1b[2J", "\x07", "\r")), repr(pager.shown)
+    out = io.StringIO()
+    _print_diff(Console(file=out, width=60, force_terminal=False), hostile)
+    assert "\x1b]52;c;aGVsbG8=" in out.getvalue()  # into a pipe or a file the diff is left as it is

@@ -1,0 +1,319 @@
+{
+  "version": 1,
+  "id": "opportunities-page-let-me-mark-opportunity",
+  "goal": "On the opportunities page, let me mark an opportunity as applied with a 'Mark applied' button on each result card. An applied card shows an Applied badge and an 'Undo applied' button. An 'Applied only' toggle shows just the applied ones. Applied opportunities are still marked applied after the page is reloaded.",
+  "summary": "Drafted by the Intent agent from the goal.",
+  "source": "llm",
+  "created_at": "2026-12-19T21:56:59Z",
+  "origin": "",
+  "approval": {
+    "by": "--yes (not reviewed by a person)",
+    "at": "2026-12-19T21:56:59Z",
+    "sha256": "cb91c5221ab83fb25d80c6260e6c7f4e0ad07aa51d81f4ae0889f620ec73faf3"
+  },
+  "criteria": [
+    {
+      "id": "mark-applied-undo-cards",
+      "description": "Marking opportunities applied updates each touched card and undo restores only that card.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Undo applied"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Undo applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "max": 0,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "max": 0,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "applied-only-toggle-filters-clears",
+      "description": "The Applied only toggle shows only applied opportunities and turning it off shows unapplied opportunities again.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Applied only"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Undo applied"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Applied only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "max": 0,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "applied-state-persists-after-reload",
+      "description": "Applied state stays after reload, and undone state also stays undone after reload.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Undo applied"
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "max": 0,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Applied"
+            },
+            "max": 0,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Mark applied"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    }
+  ]
+}

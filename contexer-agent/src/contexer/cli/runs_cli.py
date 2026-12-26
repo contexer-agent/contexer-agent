@@ -21,16 +21,21 @@ from typing import Any
 import typer
 from pydantic import BaseModel, Field
 from rich.console import Console
-from rich.markup import escape
 from rich.padding import Padding
 from rich.pager import Pager, SystemPager
 from rich.table import Table
 from rich.text import Text
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint.kept import KeptSecrets, every_copy
 from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.cli import measure_cli as _measure
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
+from contexer.cli.usage import PARTS, add_up, phase_words, sum_words, turns_words
+from contexer.contract import runrecord
+from contexer.contract.reading import said_of_run
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
 from contexer.evidence.rundir import RUNS_DIR, TRACE_FILE
@@ -82,20 +87,42 @@ def runs(
     if not rows:
         console.print("[dim]No runs yet. Try:[/] contexer verify --all")
         return
-    table = Table(box=None, header_style="dim", pad_edge=False)
-    for column in ("run", "kind", "outcome", "checks", "detail", "report"):
-        table.add_column(column)
-    for row in rows[:limit]:
-        style = _STYLE.get(row["outcome"], "yellow")
-        table.add_row(
-            row["run_id"],
-            row["kind"],
-            f"[{style}]{escape(row['outcome'])}[/]",
-            row["checks"],
-            escape(row["detail"]),
-            escape(row["report"]),
-        )
+    shown = rows[:limit]
+    table = _runs_table(shown, project_dir.resolve(), with_report=True)
+    if console.measure(table, options=console.options.update_width(100_000)).maximum > console.width:
+        # A path folded into a column of a few letters cannot be copied. Every report is in the same place.
+        console.print(_runs_table(shown, project_dir.resolve(), with_report=False))
+        console.print(f"[dim]Each run's report is {CONTEXER_DIR}/{RUNS_DIR}/<run>/report.html in the project.[/]")
+        return
     console.print(table)
+
+
+def _runs_table(rows: list[dict[str, Any]], project: Path, *, with_report: bool) -> Table:
+    """The list of runs. The run id is what `runs show`, `restore` and `run --resume` ask for: never shortened."""
+    table = Table(box=None, header_style="dim", pad_edge=False)
+    table.add_column("run", no_wrap=True, min_width=max(len(row["run_id"]) for row in rows))
+    for column in ("kind", "outcome", "checks"):
+        table.add_column(column, no_wrap=True)
+    table.add_column("detail", overflow="fold")  # the one column that wraps
+    if with_report:
+        table.add_column("report", no_wrap=True)
+    for row in rows:
+        first = str(row.get("first_line") or "")  # what the run's last screen said in place of "Succeeded"
+        style = "yellow" if first else _STYLE.get(row["outcome"], "yellow")
+        detail = " · ".join(part for part in (first, row["detail"]) if part)
+        cells = [escape(row["run_id"]), escape(row["kind"]), f"[{style}]{escape(row['outcome'])}[/]", escape(row["checks"]), escape(detail)]
+        table.add_row(*cells, *([escape(_from_project(row["report"], project))] if with_report else []))
+    return table
+
+
+def _from_project(path: str, project: Path) -> str:
+    """A report's path as `verify` prints it: from the project, ``.contexer/runs/<run>/report.html``."""
+    if not path:
+        return ""
+    try:
+        return Path(path).relative_to(project).as_posix()
+    except ValueError:
+        return path
 
 
 class ModelStats(BaseModel):
@@ -151,6 +178,13 @@ class RunStats(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     tokens_cached: int = 0
+    # What the coding agent's turns used, from the attempts of each run.json (issue 241). coder_usage: the parts
+    # added up where a turn says them, named as run.json names them (there cache_read is beside input, not part
+    # of it); empty when no turn does. coder_tokens: every token of every turn that said any. The last: turns
+    # that said a total and no parts (a run.json from before the parts were recorded).
+    coder_usage: dict[str, int] = Field(default_factory=dict)
+    coder_tokens: int = 0
+    coder_turns_without_parts: int = 0
     by_model: list[ModelStats] = Field(default_factory=list)
     # Runs with no model call in a trace: from before 2026-11-26, with no model, or with a trace that cannot be read.
     runs_without_model_calls: int = 0
@@ -187,7 +221,15 @@ def run_stats(project: Path) -> RunStats:
     stats.tokens_in, stats.tokens_out, stats.tokens_cached = (
         sum(int(row.get(key) or 0) for row in agents) for key in ("tokens_in", "tokens_out", "tokens_cached")
     )
+    turns = [_turn_used(row) for r in found for row in r.get("attempts") or [] if isinstance(row, dict)]
+    stats.coder_usage, stats.coder_tokens, stats.coder_turns_without_parts, _ = add_up(turns)
     return stats
+
+
+def _turn_used(attempt: dict[str, Any]) -> tuple[Any, Any]:
+    """An attempt's coding turn as run.json holds it: its usage (absent before issue 241) and its total."""
+    turn = attempt.get("agent")
+    return (turn.get("usage"), turn.get("tokens")) if isinstance(turn, dict) else (None, None)
 
 
 def _cost_unknown(run: dict[str, Any]) -> bool:
@@ -277,12 +319,17 @@ def _print_stats(console: Console, stats: RunStats, by_model: bool = False) -> N
         cost += f" · ${stats.cost_per_success:.2f} per proven run"
     if stats.spent_without_proof:
         cost += f" · ${stats.spent_without_proof:.2f} spent on runs that proved nothing"
-    if unknown:
-        cost += f" · {_count(unknown, 'run')} with a cost that is not known"
+    if unknown and cost != "not known":
+        # What is known is summed above; the sentence says it is not all of it, not that nothing is known.
+        cost += f" · part of the cost of {_count(unknown, 'run')} is not known"
     rows.append(("Cost", cost))
     if stats.tokens_in or stats.tokens_out:
         cached = _cached_share(stats.tokens_cached, stats.tokens_in, "read from cache")
         rows.append(("Agents' tokens", f"{stats.tokens_in:,} in{cached} · {stats.tokens_out:,} out"))
+    unsplit = stats.coder_tokens - sum(stats.coder_usage.get(name, 0) for name in PARTS)
+    coder = sum_words(stats.coder_usage, stats.coder_turns_without_parts, unsplit, exact=True)
+    if coder:
+        rows.append(("Coding agent", coder))
     rows.append(("Review", f"{stats.runs_with_high_note} run(s) with a high-severity note"))
     rows.append(("Typical run", term.duration(stats.median_seconds)))
     term.fields(console, rows)
@@ -344,7 +391,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         return None
     report = run_dir / "report.html"
     decision = (result or {}).get("decision") or {}
-    checks = f"{decision.get('verified', 0)}✓ {decision.get('refuted', 0)}✗ {decision.get('unverified', 0)}?"
+    checks = _proven_of(decision) if decision else ""
     if run is not None:
         attempts = len(run.get("attempts") or [])
         cost = run.get("cost_usd", 0)
@@ -356,6 +403,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
             "run_id": run_dir.name,
             "kind": f"run ({run.get('agent', '')})",
             "outcome": str(run.get("terminal", "")),
+            "first_line": said_of_run(run),
             "checks": checks,
             "detail": detail,
             "report": str(report) if report.exists() else "",
@@ -365,10 +413,21 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         "run_id": run_dir.name,
         "kind": "verify",
         "outcome": str(decision.get("outcome", "")),
+        "first_line": "",  # of a run; every row has the same keys
         "checks": checks,
         "detail": contracts or ((result or {}).get("error") or ""),
         "report": str(report) if report.exists() else "",
     }
+
+
+def _proven_of(decision: dict[str, Any]) -> str:
+    """``6 of 8``: the checks proven of every check replayed, as the terminal and the report count them.
+
+    The total is ``GateDecision.total``: earlier checks that were already failing before the run, or could not be judged, are in it.
+    """
+    counts = [int(decision.get(key) or 0) for key in ("verified", "refuted", "unverified", "advisory")]
+    aside = sum(len(found) for key in ("stale", "not_judged") if isinstance(found := decision.get(key), list))
+    return f"{counts[0]} of {sum(counts) + aside}"
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -396,19 +455,34 @@ def show(
     project = Path(given).resolve()
     # The name is checked before it is joined to a path: a run is never named by a path.
     data = _load(project / CONTEXER_DIR / RUNS_DIR / run / "run.json") if _RUN_ID.fullmatch(run) else None
-    if data is None:
+    # A run that was killed wrote no run.json; its checkpoint is what is left, and what a resume reads.
+    resumes = _resume_line(project, run, data) if _RUN_ID.fullmatch(run) and not diff else ""
+    left = _asking_line(project, run) if _RUN_ID.fullmatch(run) and not diff else ""
+    if data is None and not resumes:
         _stop(console, f"No agent run named {escape(run)} in this project. `contexer runs` lists them.")
-    assert data is not None
+    data = data or {}
     attempts = [row for row in data.get("attempts") or [] if isinstance(row, dict)]
     if not diff:
         if attempt is not None:
             _stop(console, f"`--attempt` goes with `--diff`: `contexer runs show {run} --diff --attempt {attempt}`.")
-        term.header(console, "runs show", f"{run} · {data.get('terminal', '')}")
-        if not attempts:
+        term.header(console, "runs show", f"{run} · {said_of_run(data) or data.get('terminal') or 'no outcome written'}")
+        if not data:
+            console.print("  [dim]The run is still going, or was ended before it could write an outcome.[/]")
+        elif not attempts:
             console.print("  [dim]The run made no attempt.[/]")
-            return
-        term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row))) for row in attempts])
-        console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
+        folder = project / CONTEXER_DIR / RUNS_DIR / run
+        term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
+        where = phase_words(data.get("phases"), float(data.get("duration_seconds") or 0.0), data.get("limit_waits"))
+        if where:  # where the run's time went (#261)
+            console.print(f"  [dim]Time · {escape(where)}[/]")
+        for line in _not_found_lines(folder, attempts):
+            console.print(f"  [dim]{escape(line)}[/]")
+        if left:  # its files are not in the project (#370)
+            term.note(console, "warn", escape(f"If it is not running: {left}"))  # a run that went on after a stop has a run.json too
+        if resumes:
+            term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
+        if attempts:
+            console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
         return
     if attempt is None:
         text = str(data.get("diff") or "")
@@ -420,19 +494,65 @@ def show(
     _print_diff(console, text)
 
 
+def _resume_line(project: Path, run: str, data: dict[str, Any] | None) -> str:
+    """Where `contexer run --resume` would continue this run from; '' for a run that reached its own end."""
+    if data is not None and data.get("terminal") not in ("cancelled", "internal_error"):
+        return ""
+    from contexer.graph.resume_point import resume_point  # the graph and its checkpoint, only when asked
+
+    return resume_point(project, run)
+
+
+def _asking_line(project: Path, run: str) -> str:
+    """That this run was killed while the project held the code as it was found, and how to undo that; '' for any other."""
+    from contexer.graph.resume_point import asking_line  # as above
+
+    return asking_line(project, run)
+
+
 def _stop(console: Console, sentence: str) -> None:
     term.note(console, "fail", sentence)
     raise typer.Exit(code=2)
 
 
-def _attempt_line(row: dict[str, Any]) -> str:
-    """``repair · 2 of 3 checks proven · 1 file changed``, and where the files went when the attempt was undone."""
-    counts = [int(row.get(key) or 0) for key in ("verified", "refuted", "unverified")]
-    parts = [str(row.get("kind") or ""), f"{counts[0]} of {sum(counts)} checks proven", _count(len(row.get("changed_files") or []), "file") + " changed"]
+def _attempt_line(row: dict[str, Any], folder: Path | None = None) -> str:
+    """``repair · 2 of 3 checks proven · 1 file changed``, and where the files went when the attempt was undone.
+
+    The count is the one the terminal and the report give: from the attempt's own replay in ``folder`` when it
+    is there, so earlier checks that were already failing are in the total. ``run.json`` alone leaves them out.
+    """
+    replayed = _load(folder / f"attempt-{row.get('n')}" / "run-result.json") if folder is not None else None
+    decision = (replayed or {}).get("decision")
+    if isinstance(decision, dict):
+        proven = _proven_of(decision)
+    else:
+        counts = [int(row.get(key) or 0) for key in ("verified", "refuted", "unverified")]
+        proven = f"{counts[0]} of {sum(counts)}"
+    parts = [str(row.get("kind") or ""), f"{proven} checks proven", _count(len(row.get("changed_files") or []), "file") + " changed"]
     back = row.get("reverted_to")
     if back is not None:
         parts.append(f"undone, back to {'attempt ' + str(back) if back else 'the files as they were found'}")
+    parts.append(turns_words([_turn_used(row)]))  # what its coding turn used; nothing for a turn that did not say
     return " · ".join(part for part in parts if part)
+
+
+def _not_found_lines(folder: Path, attempts: list[dict[str, Any]]) -> list[str]:
+    """For the last attempt that was replayed: the targets its checks did not find, with the closest things the page had (#257).
+
+    Checks that missed the same target are one line. The text was masked and cut where the replay made it.
+    """
+    for row in reversed(attempts):
+        replayed = _load(folder / f"attempt-{row.get('n')}" / "run-result.json")
+        if replayed is None:
+            continue
+        missed: dict[str, list[str]] = {}
+        for outcome in replayed.get("contracts") or []:
+            for result in ((outcome or {}).get("verification") or {}).get("criteria_results") or []:
+                near = str(((result or {}).get("check_result") or {}).get("near") or "")
+                if near and not result.get("passed"):
+                    missed.setdefault(" ".join(near.split()), []).append(str(result.get("criterion_id") or ""))
+        return [f"attempt {row.get('n')} · {', '.join(ids[:6])}{' and ' + str(len(ids) - 6) + ' more' if len(ids) > 6 else ''}: {near}" for near, ids in missed.items()]
+    return []
 
 
 def _attempt_diff(console: Console, project: Path, run: str, attempts: list[dict[str, Any]], n: int) -> str:
@@ -461,7 +581,8 @@ def _attempt_diff(console: Console, project: Path, run: str, attempts: list[dict
 def _print_diff(console: Console, text: str, pager: Pager | None = None, colour: bool | None = None) -> None:
     """A diff: as it is into a pipe or a file, coloured and through the system pager in a terminal.
 
-    Lines are never wrapped or cut, so what is printed can be applied as a patch.
+    Lines are never wrapped or cut, so what is printed can be applied as a patch. In a terminal the agent's
+    control characters are shown, not obeyed (``term.inert``): `less -R` would pass them on.
     """
     if not console.is_terminal:
         console.out(text.rstrip("\n"), highlight=False)
@@ -472,11 +593,11 @@ def _print_diff(console: Console, text: str, pager: Pager | None = None, colour:
         # Without a PAGER, Windows pages with `more`, which prints colour codes as text.
         colour = os.name != "nt" or bool(os.environ.get("PAGER"))
     if not colour:
-        (pager or SystemPager()).show(text)
+        (pager or SystemPager()).show(term.inert(text))
         return
     shown = Text(no_wrap=True)
     for line in text.splitlines():
-        shown.append(line + "\n", style=_diff_style(line))
+        shown.append(term.inert(line) + "\n", style=_diff_style(line))
     with console.pager(pager, styles=True):
         console.print(shown, soft_wrap=True, highlight=False, end="")
 
@@ -506,6 +627,7 @@ class _Plan:
     unfinished: list[str] = field(default_factory=list)
     left: list[tuple[str, str]] = field(default_factory=list)
     runs: int = 0
+    looks: int = 0  # folders of `contexer look`, counted apart: `contexer runs` does not list them
 
 
 @runs_app.command("prune")
@@ -527,7 +649,7 @@ def prune(
     if _is_link(root) or _is_link(root.parent):
         term.note(console, "fail", f"[red]Nothing was removed:[/] {escape(str(root))} is a link, and prune does not follow links.")
         raise typer.Exit(code=1)
-    if not root.is_dir():
+    if not root.is_dir() and not any(_copies_left(project, root)):
         console.print("[dim]No runs yet; nothing to remove.[/]")
         return
     # The lock is held from the listing to the last removal, so no run starts in a folder that is being emptied.
@@ -546,8 +668,9 @@ def prune(
 
 def _prune(console: Console, project: Path, root: Path, keep: int, include_unfinished: bool, *, dry_run: bool, yes: bool) -> int:
     shadow = ShadowRepo(project)
-    plan = _plan(root, keep, include_unfinished)
-    term.header(console, "runs prune", f"keeping the newest {keep} of {plan.runs}")
+    plan = _plan(root, keep, include_unfinished) if root.is_dir() else _Plan()
+    looks = f" runs and {keep} of {plan.looks} looks" if plan.looks else ""
+    term.header(console, "runs prune", f"keeping the newest {keep} of {plan.runs}{looks}")
     rows: list[tuple[str, str]] = []
     sizes = {path: _size(path) for path in plan.remove}
     for path in plan.remove:
@@ -557,6 +680,8 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             snapshots = 0
         outcome = (_summarise(path) or {}).get("outcome", "")
         rows.append((path.name, " · ".join(filter(None, [_bytes(sizes[path]), _count(snapshots, "snapshot"), escape(outcome)]))))
+    orphans, elsewhere = _copies_left(project, root)
+    rows += [(run, "a copy of secret files, its run folder is gone") for run in orphans]
     if rows:
         term.section(console, "Dry run: would remove" if dry_run else "To remove", _bytes(sum(sizes.values())) + " in run folders")
         term.fields(console, rows)
@@ -569,6 +694,16 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
         )
     for name, why in plan.left:
         term.note(console, "warn", f"Left {escape(name)}: {why}.")
+    for run in [*(path.name for path in plan.remove), *orphans]:
+        _say_only_copies(console, project, shadow, run)
+    for where, run, folder, names in elsewhere:
+        term.note(
+            console,
+            "warn",
+            (f"Left {run} of {escape(where)}, whose folder is not there: moved, renamed, or on a disk that is not connected. " if where
+             else f"Left {run} of another project; the list that says which cannot be read. ")
+            + f"It holds {escape(_names(names)) or 'secret files'}. Contexer never deletes it; if you do not need it, delete {escape(str(folder))}",
+        )
     if not rows:
         term.note(console, "pass", "Nothing to remove.")
         return 0
@@ -591,12 +726,21 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
                 raise OSError("it is no longer a plain folder in the runs folder")
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
+            KeptSecrets(project, path.name).drop()
+            runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
             continue
         removed += 1
         folders += sizes[path]
+    for run in orphans:
+        try:
+            KeptSecrets(project, run).drop()
+            removed += 1
+        except OSError as exc:
+            failed += 1
+            term.note(console, "fail", f"[red]Could not remove the copy of {run}:[/] {escape(str(exc))}")
     if removed:
         try:
             shadow.collect()
@@ -610,6 +754,60 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             f"[dim](run folders {_bytes(folders)}, snapshots {_bytes(snapshots)})[/]",
         )
     return 1 if failed else 0
+
+
+def _copies_left(project: Path, root: Path) -> tuple[list[str], list[tuple[str, str, Path, list[str]]]]:
+    """The copies of secret files that no run folder leads to: this project's runs whose folder a person deleted, and those
+    of projects that are not where they were. Those may be somewhere else with no other copy, so they are only named."""
+    copies, own = every_copy(), KeptSecrets(project, "any").folder.parent
+    orphans = [run for _where, run, folder, _names in copies if folder.parent == own and _RUN_ID.fullmatch(run) and not os.path.lexists(root / run)]
+    return orphans, [copy for copy in copies if copy[2].parent != own and not (copy[0] and os.path.lexists(copy[0]))]
+
+
+def _say_only_copies(console: Console, project: Path, shadow: ShadowRepo, run: str) -> None:
+    """Name every version of a secret file that only ``run`` still has, with the command that writes it back."""
+    kept = KeptSecrets(project, run)
+    said: set[str] = set()
+    for number in (0, *kept.versions()):
+        files = kept.files(number)
+        if files is None and (number or kept.folder.is_dir()):
+            term.note(console, "warn", f"{run} keeps copies of secret files, and the list that names them cannot be read. They are in {escape(str(kept.folder))}")
+        differs = {path: found for path, found in kept.compare(number).items() if found[0] != "same" and "missed" not in (files or {})[path]}
+        back = [path for path, (how, _why) in differs.items() if how != "lost"]
+        said |= set(back)
+        if back:
+            term.note(
+                console,
+                "warn",
+                f"{run} keeps {escape(_names(back))} as {'before the run' if not number else f'a restore found it (version {number})'}; "
+                f"in the project it is missing or different now. To put it back, do not prune yet: `contexer restore {run} --secrets{f' --kept {number}' if number else ''}`",
+            )
+        for path, (how, why) in differs.items():
+            if how == "lost":
+                term.note(console, "warn", f"{run} keeps a copy of {escape(path)} ({escape(why)}){escape(kept.where(path, number))}")
+    try:
+        refs = shadow.run_refs(run)
+        lost = {ref: shadow.lost_secrets(commit) for ref in refs if (commit := shadow.resolve(ref))}
+    except SnapshotError:
+        return
+    for ref, paths in lost.items():
+        if set(paths) - said:
+            said |= set(paths)
+            term.note(
+                console,
+                "warn",
+                f"A snapshot of {run} that an earlier version made holds {escape(_names(paths))}, missing in the project now. "
+                f"To write it back, do not prune yet: `contexer restore {run} {_flag(ref.rpartition('/')[2])} --secrets`",
+            )
+
+
+def _flag(name: str) -> str:
+    """The option of `contexer restore` that names a snapshot."""
+    return f"--attempt {name}" if name.isdigit() else f"--{name}"
+
+
+def _names(paths: list[str]) -> str:
+    return ", ".join(paths[:6]) + (f" and {len(paths) - 6} more" if len(paths) > 6 else "")
 
 
 def _plan(root: Path, keep: int, include_unfinished: bool) -> _Plan:
@@ -626,13 +824,20 @@ def _plan(root: Path, keep: int, include_unfinished: bool) -> _Plan:
             plan.left.append((name, "it is not a run folder"))
         else:
             found.append(path)
-    plan.runs = len(found)
-    for path in found[keep:]:
+    looks = [path for path in found if _is_look(path)]
+    runs = [path for path in found if path not in looks]
+    plan.runs, plan.looks = len(runs), len(looks)
+    for path in [*runs[keep:], *looks[keep:]]:
         if not include_unfinished and _unfinished(path):
             plan.unfinished.append(path.name)
         else:
             plan.remove.append(path)
     return plan
+
+
+def _is_look(run_dir: Path) -> bool:
+    """Whether `contexer look` made the folder: a run keeps a look too, beside what it writes of itself."""
+    return (run_dir / "look.json").is_file() and _summarise(run_dir) is None and not _unfinished(run_dir)
 
 
 def _unfinished(run_dir: Path) -> bool:
@@ -706,24 +911,124 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" + ("" if number == 1 else "s")
 
 
+# -- row, compare: what a run was sent and proved, and two sets of runs side by side (measure_cli.py) ------------
+
+runs_app.command("row")(_measure.row)
+runs_app.command("compare")(_measure.compare)
+
+
 def restore(
     run_id: str = typer.Argument(..., help="The run, as `contexer runs` lists it."),
     attempt: int | None = typer.Option(None, "--attempt", "-a", min=0, help="An attempt (0 is the project before the run)."),
     stopped: bool = typer.Option(False, "--stopped", help="The unfinished work of a run you stopped."),
     undo: bool = typer.Option(False, "--undo", help="The files as they were before the last restore from this run."),
     before_resume: bool = typer.Option(False, "--before-resume", help="The files as they were when the run was last resumed."),
+    secrets: bool = typer.Option(
+        False, "--secrets", help="Only the files that hold secrets (.env, .npmrc, keys), as before the run. What is there is kept first."
+    ),
+    kept_as: int | None = typer.Option(None, "--kept", min=1, help="With --secrets: what an earlier restore wrote over, by the number it printed."),
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False),
 ) -> None:
-    """Put the files back to a snapshot a run took. Ignored files such as .env and node_modules are not touched."""
-    if sum((attempt is not None, stopped, undo, before_resume)) != 1:
-        raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo")
-    console = Console()
-    name = "stopped" if stopped else "undo" if undo else "before-resume" if before_resume else str(attempt)
-    shadow = ShadowRepo(project_dir.resolve())
-    commit = shadow.resolve(f"{run_id}/{name}")
-    if commit is None:
-        console.print(f"[red]No snapshot '{escape(name)}' for run {escape(run_id)}.[/] `contexer runs` lists the runs.")
+    """Put the files back to a snapshot a run took.
+
+    Files that hold secrets are in no snapshot and are touched only with --secrets: the run copied them before its
+    first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched.
+    """
+    chosen = sum((attempt is not None, stopped, undo, before_resume, kept_as is not None))
+    if chosen > 1 or not (chosen or secrets) or (kept_as is not None and not secrets):
+        raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo; or --secrets, alone or with --kept N")
+    console, project = Console(), project_dir.resolve()
+    if not project.is_dir():
+        raise typer.BadParameter(f"{project} is not a folder")
+    name = "stopped" if stopped else "undo" if undo else "before-resume" if before_resume else "" if attempt is None else str(attempt)
+    try:
+        with run_lock(project, "contexer restore"):  # a run writes these files, and prune deletes what this keeps
+            _restore(console, project, run_id, name, secrets, kept_as or 0)
+    except RunLocked as exc:
+        term.note(console, "fail", f"[red]Nothing was restored:[/] {escape(str(exc))}")
+        raise typer.Exit(code=2) from None
+
+
+def _restore(console: Console, project: Path, run_id: str, name: str, secrets: bool, number: int) -> None:
+    """``name``: the snapshot, or '' for the run's own copy of the secret files, of which ``number`` is the version."""
+    shadow, run = ShadowRepo(project), escape(run_id)
+    commit = shadow.resolve(f"{run_id}/{name or 0}")
+    try:
+        kept = KeptSecrets(project, run_id)
+    except ValueError:
+        console.print(f"[red]'{run}' is not a run.[/] `contexer runs` lists the runs.")
+        raise typer.Exit(code=1) from None
+    if secrets and not name and kept.files(number) is not None:
+        _restore_secrets(console, kept, number, run)
+        return
+    if secrets and (number or commit is None or not shadow.holds_secrets(commit)):
+        wanted = f" as version {number}" if number else f" in '{name}'" if name else ""
+        also = f" From before the run: `contexer restore {run} --secrets`" if wanted and kept.files() is not None else ""
+        said = f"Run {run} has no copy of secret files{wanted}."
+        if kept.files() is None and kept.folder.is_dir():
+            said = f"The list of what run {run} copied cannot be read. The copies are in {escape(str(kept.folder))}"
+        console.print(f"[red]{said}[/]{also}")
         raise typer.Exit(code=1)
+    if commit is None:
+        console.print(f"[red]No snapshot '{name}' for run {run}.[/] `contexer runs` lists the runs.")
+        raise typer.Exit(code=1)
+    if secrets:
+        _write_lost(console, shadow, commit)
+        return
+    in_use = shadow.open_databases(commit)
+    if in_use:
+        what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
+        term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
+        raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
-    shadow.restore(commit)
-    console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
+    left = shadow.restore(commit)
+    if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
+        from contexer.graph.context import ASKING_FILE
+
+        (project / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
+    console.print(f"[green]✓[/] Files restored to {run} {name}. Undo: `contexer restore {run} --undo`")
+    if left:  # opened after the question above
+        what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
+        term.note(console, "warn", what)
+    differs = [path for path, (how, _why) in kept.compare().items() if how in ("missing", "changed")]
+    if differs:
+        what = f"Not touched, and not as before the run: {escape(_names(differs))}. To put back what was there: `contexer restore {run} --secrets`"
+        term.note(console, "warn", what)
+    lost = shadow.lost_secrets(commit)
+    if lost:
+        what = f"This snapshot, made by an earlier version, also holds {escape(_names(lost))}, missing in the project now. "
+        term.note(console, "warn", f"{what}Not written back; to do it: `contexer restore {run} {_flag(name)} --secrets`")
+
+
+def _restore_secrets(console: Console, kept: KeptSecrets, number: int, run: str) -> None:
+    """Make the secret files as the run kept them. By name: what one holds is never shown."""
+    versions = kept.versions()
+    found = kept.put(number, over=True)
+    back = [path for path, (how, _why) in found.items() if how == "back"]
+    if back:
+        console.print(f"[green]✓[/] Secret files put back: {escape(_names(back))}.")
+    for made in [new for new in kept.versions() if new not in versions]:  # also when a write failed: it may be the only one
+        console.print(f"What was there is kept: `contexer restore {run} --secrets --kept {made}`")
+    left = [(path, why) for path, (how, why) in found.items() if how not in ("same", "back")]
+    for path, why in left:
+        term.note(console, "fail", f"[red]Not put back:[/] {escape(path)} ({escape(why)}){escape(kept.where(path, number))}")
+    if left:
+        raise typer.Exit(code=1)
+    if not back:
+        console.print("[green]✓[/] The secret files are already as they were; nothing was written.")
+
+
+def _write_lost(console: Console, shadow: ShadowRepo, commit: str) -> None:
+    """Write back the secret files that a snapshot of an earlier version holds and that are missing."""
+    try:
+        written, left = shadow.write_lost_secrets(commit), shadow.lost_secrets(commit)
+    except SnapshotError as exc:
+        term.note(console, "fail", f"[red]Could not write them back:[/] {escape(str(exc))}")
+        raise typer.Exit(code=1) from None
+    if written:
+        console.print(f"[green]✓[/] Written back: {escape(_names(written))}")
+    elif not left:
+        console.print("[green]✓[/] Every secret file of that snapshot is in the project; none was written over.")
+    if left:
+        term.note(console, "fail", f"[red]Not written back:[/] {escape(_names(left))} (a link leads out of the project)")
+        raise typer.Exit(code=1)

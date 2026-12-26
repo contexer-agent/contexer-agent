@@ -12,9 +12,13 @@ from typing import Any
 
 import httpx
 
+from contexer.addresses import without_credentials, without_credentials_in
+from contexer.llm.base import LLMError
 from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint
 
 ANTHROPIC_VERSION = "2023-06-01"
+# Seconds one request to a provider may take, unless the caller cannot wait that long (`contexer doctor`).
+REQUEST_TIMEOUT = 30.0
 
 
 class DiscoveryError(Exception):
@@ -46,21 +50,26 @@ def _headers(spec: ProviderSpec, api_key: str | None) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"}
 
 
-def _get(url: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None) -> Any:
+def _get(
+    url: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None, timeout: float = REQUEST_TIMEOUT
+) -> Any:
+    shown = without_credentials(url)
     try:
-        with httpx.Client(timeout=30, transport=transport) as client:
+        with httpx.Client(timeout=timeout, transport=transport) as client:
             response = client.get(url, headers=_headers(spec, api_key))
-    except httpx.HTTPError as exc:
-        raise ProviderUnreachable(f"could not reach {spec.label} at {url}: {exc}") from exc
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:  # InvalidURL is not an HTTPError: a malformed address
+        raise ProviderUnreachable(f"could not reach {spec.label} at {shown}: {without_credentials_in(str(exc))}") from exc
+    if response.status_code in (401, 403) and not api_key:
+        raise DiscoveryError(f"{spec.label} wants a key and no key was sent: set {spec.key_env} or run `contexer setup --provider {spec.id}`.")
     if response.status_code in (401, 403):
-        raise DiscoveryError(f"{spec.label} rejected the key (HTTP {response.status_code}). Check it at {spec.keys_url or url}.")
+        raise DiscoveryError(f"{spec.label} rejected the key (HTTP {response.status_code}). Check it at {spec.keys_url or shown}.")
     if response.status_code >= 400:
         detail = response.text.strip().replace(api_key or "\0", "••••")[:200]
-        raise DiscoveryError(f"{spec.label} answered HTTP {response.status_code} for {url}: {detail}")
+        raise DiscoveryError(f"{spec.label} answered HTTP {response.status_code} for {shown}: {detail}")
     try:
         return response.json()
     except ValueError as exc:
-        raise DiscoveryError(f"{spec.label} did not answer with JSON at {url}") from exc
+        raise DiscoveryError(f"{spec.label} did not answer with JSON at {shown}") from exc
 
 
 def list_models(
@@ -68,6 +77,7 @@ def list_models(
     api_key: str | None = None,
     base_url: str | None = None,
     transport: httpx.BaseTransport | None = None,
+    timeout: float = REQUEST_TIMEOUT,
 ) -> list[ModelInfo]:
     """The provider's models, newest first when it says when they were created.
 
@@ -76,22 +86,25 @@ def list_models(
     and a request needs the name of a deployment.
     """
     if spec.cli:
-        from contexer.llm import agent_cli
+        from contexer.llm.agent_cli import login_of
 
-        return [ModelInfo(id=name) for name in agent_cli.MODELS]  # the CLI's own names; it has no list to ask for
+        try:
+            return [ModelInfo(id=name) for name in login_of(spec.cli).models()]
+        except LLMError as exc:
+            raise DiscoveryError(str(exc)) from exc
     root = (base_url or spec.endpoint()).rstrip("/")
     if not root:
         raise DiscoveryError(f"{spec.label} needs a base URL")
     if is_azure(root):
         root = normalize_endpoint(root)
         try:
-            return _azure_deployments(root, spec, api_key, transport)
+            return _azure_deployments(root, spec, api_key, transport, timeout)
         except ProviderUnreachable:
             raise  # a dropped connection is not "this resource names no deployments"
         except DiscoveryError:
-            _get(f"{root}/models", spec, api_key, transport)  # still says whether the key is good
+            _get(f"{root}/models", spec, api_key, transport, timeout)  # still says whether the key is good
             return []
-    return _newest_first(_get(f"{root}/models", spec, api_key, transport))
+    return _newest_first(_get(f"{root}/models", spec, api_key, transport, timeout))
 
 
 # The newest API version that lists deployments with only the resource's key. Seen to answer on
@@ -101,11 +114,11 @@ AZURE_DEPLOYMENTS_API = "2023-03-15-preview"
 
 
 def _azure_deployments(
-    root: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None
+    root: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None, timeout: float = REQUEST_TIMEOUT
 ) -> list[ModelInfo]:
     """The deployments of the Azure resource whose OpenAI-compatible root is ``root`` (``.../openai/v1``)."""
     resource = root[: -len("/v1")]
-    models = _newest_first(_get(f"{resource}/deployments?api-version={AZURE_DEPLOYMENTS_API}", spec, api_key, transport))
+    models = _newest_first(_get(f"{resource}/deployments?api-version={AZURE_DEPLOYMENTS_API}", spec, api_key, transport, timeout))
     for model in models:
         model.base = str(model.raw.get("model") or "") or None
     return models
@@ -117,6 +130,18 @@ def _newest_first(payload: Any) -> list[ModelInfo]:
     return sorted(models, key=lambda m: -(m.created or 0))
 
 
+def suggested_model(spec: ProviderSpec) -> str:
+    """The model to offer first: the catalog's, or the one a coding agent is set to. '' when nobody chose one."""
+    if not spec.cli:
+        return spec.default_model
+    from contexer.llm.agent_cli import login_of
+
+    try:
+        return login_of(spec.cli).model_set()
+    except LLMError as exc:
+        raise DiscoveryError(str(exc)) from exc
+
+
 def check_key(
     spec: ProviderSpec,
     api_key: str | None,
@@ -125,10 +150,11 @@ def check_key(
 ) -> None:
     """Raise :class:`DiscoveryError` unless the provider accepts ``api_key`` (local servers need none)."""
     if spec.cli:
-        from contexer.llm import agent_cli
+        from contexer.llm.agent_cli import login_of
 
-        if not agent_cli.installed():
-            raise DiscoveryError(agent_cli.INSTALL_HINT)
+        login = login_of(spec.cli)
+        if not login.installed():
+            raise DiscoveryError(login.hint)
         return  # whether it is signed in shows at the first real call
     if spec.id == "openrouter":
         # OpenRouter's model list is public, so it cannot tell a good key from a bad one.

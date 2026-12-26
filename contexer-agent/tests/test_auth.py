@@ -202,6 +202,45 @@ async def test_signed_in_failures_keep_no_trace_unless_asked(tmp_path: Path) -> 
     assert asked.trace is not None
 
 
+SIGN_IN_FORM = (
+    "<!doctype html><meta charset='utf-8'><label>Email <input></label><label>Password <input type=password></label>"
+)
+
+
+async def test_a_signed_out_check_that_types_a_secret_keeps_no_trace_unless_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found in an audit: a check that signs in with its own steps ran signed out, so it was traced. The trace
+    kept the password `fill` typed, the input's value in each snapshot and the login request's body."""
+    (tmp_path / "index.html").write_text(SIGN_IN_FORM, encoding="utf-8")
+    monkeypatch.setenv("CONTEXER_TEST_PASSWORD", "hunter2-in-a-trace")
+    types_a_secret = Check.model_validate(
+        {
+            "login": False,
+            "steps": [{"action": "fill", "target": {"label": "Password"}, "value": "${CONTEXER_TEST_PASSWORD}"}],
+            "expect": [{"kind": "visible", "target": {"text": "Not on the page"}}],
+        }
+    )
+    types_nothing_secret = Check.model_validate(
+        {
+            "steps": [{"action": "fill", "target": {"label": "Email"}, "value": "ada@example.com"}],
+            "expect": [{"kind": "visible", "target": {"text": "Not on the page"}}],
+        }
+    )
+    with StaticAppServer(tmp_path) as server:
+        on_failure = CheckRunner(expect_timeout=0.5, trace="on-failure", replay_failed=False)
+        secret, plain = await on_failure.run(
+            server.url, [("secret", types_a_secret), ("plain", types_nothing_secret)], tmp_path / "e1"
+        )
+        explicit = CheckRunner(expect_timeout=0.5, trace="on", replay_failed=False)
+        [asked] = await explicit.run(server.url, [("asked", types_a_secret)], tmp_path / "e2")
+
+    assert not secret.passed and secret.trace is None
+    assert not list((tmp_path / "e1").glob("secret*.trace.zip"))
+    assert not plain.passed and plain.trace is not None and Path(plain.trace).is_file()  # no secret: traced as before
+    assert asked.trace is not None and Path(asked.trace).is_file()  # --trace on is the person's own choice
+
+
 def test_members_fixture_contract_is_approved() -> None:
     [contract] = ContractStore(FIXTURE / "app").list()
     assert contract.status == "approved"

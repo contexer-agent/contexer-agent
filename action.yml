@@ -2,7 +2,7 @@ name: Contexer acceptance gate
 description: >-
   Replay a project's approved acceptance contracts in a real browser and block the
   merge when behaviour regresses. Posts a contexer/acceptance commit status and
-  uploads an evidence report (screenshots, traces, expected vs actual).
+  uploads an evidence report (screenshots, expected vs actual).
 author: murtuza777
 branding:
   icon: check-circle
@@ -16,7 +16,10 @@ inputs:
     description: Verify an app that is already running at this URL instead of starting it.
     default: ""
   post-status:
-    description: "Post a contexer/acceptance commit status (needs the statuses: write permission)."
+    description: >-
+      Post a contexer/acceptance commit status (needs the statuses write permission). The project's app runs
+      in this job, so its code can reach a token of this job. Set "false" in a job that can only read and
+      post from a second job with the status action, as the workflow `contexer init --ci` writes does.
     default: "true"
   github-token:
     description: Token used to post the commit status.
@@ -24,11 +27,21 @@ inputs:
   python-version:
     description: Python used to run Contexer.
     default: "3.12"
+  upload-traces:
+    description: >-
+      "true" uploads the Playwright traces with the evidence. A trace holds what a check typed, the cookies
+      and the request bodies, and anyone who can read the workflow run can download the artifact.
+    default: "false"
 
 outputs:
   outcome:
     description: pass, fail, needs_action or error.
-    value: ${{ steps.gate.outputs.outcome }}
+    # Never pass for a step that failed: the app can write outcome=pass and end the step's shell, and with
+    # `continue-on-error` in the caller's workflow nothing else would show it.
+    value: ${{ (steps.gate.outputs.outcome == 'pass' && steps.gate.outcome != 'success') && 'error' || steps.gate.outputs.outcome || 'error' }}
+  description:
+    description: One line that says why, for the commit status. Empty when the replay did not finish.
+    value: ${{ !(steps.gate.outputs.outcome == 'pass' && steps.gate.outcome != 'success') && steps.gate.outputs.description || '' }}
 
 runs:
   using: composite
@@ -45,11 +58,14 @@ runs:
         echo "PLAYWRIGHT_VERSION=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_ENV"
         echo "Contexer installed in $((SECONDS - start))s"
 
-    - name: Cache Chromium
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # Saved right after the install, before the project's app runs: a cache saved at the end of the job could hold
+    # a browser the app changed, for every later gate. The key is not the one older versions of this action saved.
+    - name: Restore Chromium
+      id: chromium
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
-        key: contexer-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+        key: contexer-gate-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
 
     - name: Install Chromium
       shell: bash
@@ -63,31 +79,67 @@ runs:
         fi
         echo "Chromium ready in $((SECONDS - start))s"
 
+    - if: steps.chromium.outputs.cache-hit != 'true'
+      name: Save Chromium
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: contexer-gate-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
+
+    # No token here: this step starts the project's app, and code of the same user can read this environment.
     - name: Replay approved contracts
       id: gate
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
-        GITHUB_TOKEN: ${{ inputs.github-token }}
+        # A token set for the whole job or workflow would be inherited. Empty here, not unset in the script: the
+        # shell's own environment would still hold it.
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
+        CONTEXER_GITHUB_TOKEN: ""
         # Inputs reach the script as variables: written into it, a quote in one would end the string.
         CONTEXER_URL: ${{ inputs.url }}
-        POST_STATUS: ${{ inputs.post-status }}
       run: |
         args=(replay --dir . --json)
         if [ -n "$CONTEXER_URL" ]; then args+=(--url "$CONTEXER_URL"); fi
-        if [ "$POST_STATUS" = "true" ]; then args+=(--github); fi
+        result="$RUNNER_TEMP/contexer-result.json"
         set +e
-        contexer "${args[@]}" > "$RUNNER_TEMP/contexer-result.json"
+        contexer "${args[@]}" > "$result"
         code=$?
         set -e
-        outcome=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['decision']['outcome'])" "$RUNNER_TEMP/contexer-result.json" 2>/dev/null || echo error)
-        echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+        # What the app wrote for the runner is dropped: it would set the environment and the PATH of the later
+        # steps, and this step's outputs. -P: a json.py in the project is not imported.
+        : > "$GITHUB_ENV"
+        : > "$GITHUB_PATH"
+        python -P -X utf8 -c "import sys; from pathlib import Path; from contexer.github import action_output; sys.stdout.write(action_output(Path(sys.argv[1]).read_text(encoding='utf-8')))" "$result" > "$GITHUB_OUTPUT" || echo "outcome=error" > "$GITHUB_OUTPUT"
         exit $code
 
+    # Always, so a replay that crashed, was cancelled or was not reached is posted as an error. This keeps the
+    # token out of the replay's environment and no more: a process the app left running, a file it changed (the
+    # Python or the script below) or its use of sudo can still reach a token of this job. A second job
+    # (status/action.yml) is what keeps it away from the app.
+    - name: Post the commit status
+      if: always() && inputs.post-status == 'true'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        CONTEXER_OUTCOME: ${{ steps.gate.outputs.outcome }}
+        CONTEXER_DESCRIPTION: ${{ steps.gate.outputs.description }}
+        CONTEXER_RESULT: ${{ steps.gate.outcome }}
+        CONTEXER_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        BASH_ENV: ""
+      run: |
+        python=python
+        command -v python > /dev/null || python=python3  # setting Python up may be what failed
+        "$python" -I "${{ github.action_path }}/status/post.py"
+
+    # Traces stay out unless asked: the second line excludes them, and is empty (so skipped) with upload-traces "true".
     - name: Upload evidence report
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: contexer-report
-        path: ${{ inputs.working-directory }}/.contexer/runs/
+        path: |
+          ${{ inputs.working-directory }}/.contexer/runs/
+          ${{ inputs.upload-traces != 'true' && format('!{0}/.contexer/runs/**/*.trace.zip', inputs.working-directory) || '' }}
         if-no-files-found: ignore

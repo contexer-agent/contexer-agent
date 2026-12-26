@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Sequence
@@ -28,18 +29,29 @@ MAX_ANALYSIS_ATTEMPTS = 2
 # Below this share of executable criteria, a reply is retried: the rest would
 # fall back to LLM judgment of a static snapshot, which cannot see behaviour.
 MIN_CHECK_COVERAGE = 0.5
+# ``GoalAnalyzer.last_error`` when there was no model to ask: not a failure of one, and said differently.
+NO_DRAFTING_MODEL = "no drafting model is configured"
 
 CHECK_DSL_GUIDE = """\
 Each criterion should carry an executable "check" that a headless browser runs against the live app.
 A check is {"steps": [<step>, ...], "expect": [<expectation>, ...]}.
 
 Locators (exactly one key; prefer the first ones because they do not depend on implementation details):
-  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (case-insensitive substring)
+  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (whole words of it, any case:
+                                             "Save A" is not "Unsave A"; an exact name wins)
   {"text": "Free shipping"}                  visible text
   {"label": "Email"}  or  {"placeholder": "Search"}
   {"test_id": "cart-count"}                  data-testid attribute; use it for state with no visible label
                                              (counters, result lists). The implementer will be told to add it.
   {"css": "body"}                            last resort; never invent class names
+A control that repeats on every item (a button in each card) is pressed, and read, inside its item: add
+"within", the one element it is in: {"role": "button", "name": "Save", "within": {"role": "article", "name": "Card 2"}}.
+If two lists have such an item, add the whole heading above the list you mean, but only when the page has that
+heading once and nothing but the list follows it:
+"within": {"role": "listitem", "name": "Atorvastatin 20 mg", "under": "Current medicines"}.
+If the goal adds a control to rows that are no list items or table rows, put the row's own name in its name, which
+the implementer will use: {"role": "button", "name": "Edit Car loan"}. Then expect a text only that row has.
+A control already on the page keeps its name, as does one the goal names.
 
 Steps:
   {"action": "click" | "hover" | "check" | "uncheck", "target": <locator>}
@@ -60,22 +72,36 @@ Expectations (all must hold):
   {"kind": "visible", "target": L}     {"kind": "hidden", "target": L}
   {"kind": "checked", "target": L}     {"kind": "unchecked", "target": L}   checkbox / radio / switch state
   {"kind": "count", "target": L, "min": 3}               ("max" also allowed)
+  {"kind": "count", "target": L, "within": L2, "min": 1, "max": 1}
+                                             the count inside EVERY element L2 matches ("each card shows its date
+                                             once": L2 is the card, L the date). It fails when L2 matches nothing.
+  {"kind": "order", "target": L, "by": "text" | "number" | "date", "direction": "ascending" | "descending"}
+                                             every visible element L matches is in that order, top to bottom ("sorted by
+                                             company name": L is the company name in each row, not the whole row). Add
+                                             "attribute": "datetime" to compare an attribute instead of the text. It
+                                             fails on fewer than two elements. Use it when the goal states an order.
+                                             L matches every item of the list (a test id or a role that each item
+                                             has), never the text of one item: {"text": "Zeta Labs"} cannot pass.
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}
   {"kind": "css", "target": {"css": "body"}, "property": "background-color", "changed": true}
   {"kind": "url", "contains": "/checkout"}    {"kind": "title", "contains": "Shop"}
-  {"kind": "no_errors"}                       no uncaught exceptions or console errors
+  {"kind": "no_errors"}                       no uncaught exceptions, console errors or failed requests to the app
 Comparators: "equals", "contains" (case-insensitive), "matches" (regex), "changed" (vs. before the steps ran).
 
-Rules:
+Rules (a program flags a check that breaks many of these):
 - Every check runs alone, in a fresh browser, on the freshly loaded app. Include every step that creates the state it
   checks (add the items, fill the form) — never rely on another check having run first.
 - When the project configures a sign-in flow, every check starts already signed in: never add login steps or type
   credentials. For behaviour of signed-out visitors (a redirect to the login page), add "login": false to the check.
 - Checks share the app's server. If the app saves data through an API or database, records an earlier check created
-  may still be listed: give the items a check creates unique names (include the criterion id) and assert on those
-  names, not on an empty list or a total of saved records. Exact counts stay right for state kept in the page.
+  may still be listed: give the items a check creates unique names and assert on those names, not on an empty list
+  or a total of saved records. Exact counts stay right for state kept in the page.
+- Begin those names with a neutral tag, a letter and a digit no other check uses, as in "q7 alpha". They share
+  no word with the goal and are never the criterion id: a count of "Starred" in the task "starred-item" counts its name.
+- To prove "X comes first": add two items, act on the one that sorts first in the alphabet, not the other, expect
+  ascending order (which must not hold before).
 - A check starts from the project's default data unless it names other starting data the project lists:
   {"data": "no-reports", "steps": [...], "expect": [...]}. Use only a name you were given, and only for a behaviour
   that needs that state. Never expect two states of one page (a filled list and its empty message) in one check.
@@ -86,12 +112,32 @@ Rules:
 - Expect exact values ("equals") when the goal implies one, so an off-by-one or a stale value fails.
 - Assert only what the goal states or the current UI already shows. Do not invent behaviour the goal leaves open
   (for example the order of items, or wording that appears nowhere in the UI or source).
+- Name only elements, test ids and attributes that are in the current UI or that the goal names. Never invent an
+  attribute that states the result (data-sorted="true", data-order-valid="true", data-sort-order="company-asc"): the
+  implementer passes that check by writing the attribute, whatever the page shows. Expect what a person would see
+  instead: the text of the first and last items, a count, a sentence on the page.
+- Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
+- Never expect what was already true before the steps ran (a text that is in the name of the button the check
+  presses, a heading the page had): expect what the steps changed.
+- An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
+  say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
+  To say what choosing it does, select it by its label and expect what the page then shows.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
-    filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
+    filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; and turn it on
+      with nothing that matches. Expectations are read after the last step, so a filter is proved by a check that
+      ends with it on: one item gone and one still there. While the filter is on, never act inside an item the
+      filter hides;
+    a change with a way back (hide and unhide, add and remove): check the change; the way back, read right after
+      the way back, before anything else is pressed; the change done to two items in one check; and that an item
+      the steps did not touch stayed as it was;
+    a state the goal says is kept (after a reload): check it after each kind of change: change it, open the page
+      again (goto), expect it; and change it, undo it, open the page again, expect the undone state;
+    a mark on one item (a "Hidden" badge): expect it inside that item, not anywhere on the page, where a button or
+      a heading may hold the word: {"kind": "count", "target": {"text": "Hidden"}, "within": {"role": "listitem", "name": "Card A"}, "min": 1};
     removing or editing one of several items: expect the others to stay and any counts or totals to update;
     forms: one check per rule with a value that breaks it, the valid path, and the error clearing after a fix;
-    every interaction check also expects no uncaught exceptions or console errors ({"kind": "no_errors"}).
+    every interaction check also expects no uncaught exceptions, console errors or failed requests to the app ({"kind": "no_errors"}).
 - Omit "check" only when a criterion cannot be checked mechanically (e.g. "looks modern").
 
 Illustrative criterion (its names are made up; take real names from the current UI or the goal):
@@ -113,6 +159,8 @@ class GoalAnalyzer:
         self.last_error: str | None = None
         # The model that actually answered: a router or fallback may differ from the one asked for.
         self.drafted_by: str | None = None
+        # What a person is told when the draft was drafted once more after its replay (``gate/redraft.py``); '' when not.
+        self.redraft_line: str = ""
 
     async def analyze(
         self,
@@ -132,7 +180,7 @@ class GoalAnalyzer:
         goal nobody typed came from (a GitHub issue); such a goal is quoted as data.
         """
         best: GoalAnalysis | None = None
-        self.last_error = None if self.llm_provider else "no drafting model is configured"
+        self.last_error = None if self.llm_provider else NO_DRAFTING_MODEL
         for attempt in range(1, MAX_ANALYSIS_ATTEMPTS + 1) if self.llm_provider else ():
             try:
                 # First ask for JSON mode (routers drop it for models without support);
@@ -249,6 +297,130 @@ class GoalAnalyzer:
             acceptance_criteria=criteria,
             generated_by="llm",
         )
+
+    async def correct_targets(
+        self,
+        goal: str,
+        missed: Sequence[tuple[str, Check, str, str]],
+        ui_snapshot: str = "",
+        secrets: Sequence[str] = (),
+        origin: str = "",
+    ) -> dict[str, Check]:
+        """One more turn for checks whose step found nothing on the app: criterion id -> the check as the model corrected it.
+
+        ``missed`` is, for each check: its id, the check, the step that found nothing in the check's own words,
+        and the closest elements the page has (``verification/near.py``). That last line is text from the page
+        and goes in as data, like the page itself. What comes back is validated against the check language and
+        is a proposal: whether it is used, and whether it is any better, is decided by the caller in code
+        (``gate/redraft.py``). Raises what the provider raises; a reply that is not the JSON asked for is ``{}``.
+        """
+        assert self.llm_provider is not None
+        page = untrusted("page", ui_snapshot)
+        ui_section = f"Current UI of the running application (ARIA roles and accessible names, test ids, placeholders):\n{page}\n\n" if page else ""
+        listed: list[str] = []
+        for criterion_id, check, step, near in missed:
+            listed += [
+                f"- id: {json.dumps(criterion_id)}",
+                f"  check: {json.dumps(check.model_dump(mode='json', exclude_none=True))}",
+                f"  the step that found nothing: {step}",
+                "  what the page has instead:",
+                untrusted("page", near) or "  (nothing close was found)",
+            ]
+        prompt = (
+            "You are a Senior QA Architect. You drafted browser checks for the goal below. They were tried on the "
+            "running app, and in the checks listed here a step could not find its target: the check names "
+            "something the page does not have.\n\n"
+            f"{UNTRUSTED_RULE}\n\n"
+            f"User Goal: {quoted_goal(goal, origin)}\n\n"
+            f"{ui_section}"
+            "Checks to correct:\n" + "\n".join(listed) + "\n\n"
+            "Return each of these checks with the same id, the same steps and the same expectations, in the same "
+            "order, with the same values. Change only locators: give every step a target that is in the Current UI "
+            "(same role, name, placeholder or test id as listed there), and where an expectation reads the same "
+            "element, the same new locator. Something the goal adds, which is not on the page yet, keeps its name. "
+            "If nothing on the page is what a step means, leave that check out. A program compares what you return "
+            "with the check it replaces, runs it on the app, and keeps it only if more of its steps find their target.\n\n"
+            "Locators (exactly one key; \"name\" only together with \"role\"; a \"within\" a target has stays, with its \"under\", renamed if needed):\n"
+            '  {"role": "button", "name": "Add to cart"}   {"text": "Free shipping"}   {"label": "Email"}\n'
+            '  {"placeholder": "Search"}   {"test_id": "cart-count"}\n\n'
+            "Respond ONLY with a JSON object:\n"
+            '{"checks": [{"id": "<the same id>", "check": {"steps": [...], "expect": [...]}}, ...]}'
+        )
+        prompt = Masker(secrets).text(prompt)
+        try:
+            response = await asyncio.wait_for(
+                self.llm_provider.generate(prompt=prompt, system_instruction="You are a QA architect. Return ONLY valid JSON."),
+                timeout=self.timeout,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError(f"the model did not answer within {self.timeout:.0f}s") from exc
+        try:
+            data = parse_json_object(response.text, expect_key="checks")
+        except ValueError:
+            return {}
+        asked = {criterion_id for criterion_id, _check, _step, _near in missed}
+        corrected: dict[str, Check] = {}
+        found = data.get("checks")
+        for item in found if isinstance(found, list) else []:
+            if not isinstance(item, dict) or str(item.get("id")) not in asked:
+                continue
+            check = _parse_check(str(item["id"]), item.get("check"))
+            if check is not None:
+                corrected.setdefault(str(item["id"]), check)
+        return corrected
+
+    async def answer_flags(
+        self,
+        goal: str,
+        found: str,
+        ui_snapshot: str = "",
+        secrets: Sequence[str] = (),
+        origin: str = "",
+    ) -> list[tuple[str, str, Check]]:
+        """One more turn for what code read in the draft: the checks the model changes or adds, as id, description, check.
+
+        ``found`` is the round as ``contract/sendback.py: ask_text`` writes it: the expectations that cannot
+        fail and what no check does. What comes back is validated against the check language and is a
+        proposal: what of it is kept is decided by the caller in code (``contract/sendback.py: settle``).
+        Raises what the provider raises; a reply that is not the JSON asked for is ``[]``.
+        """
+        assert self.llm_provider is not None
+        page = untrusted("page", ui_snapshot)
+        ui_section = f"Current UI of the running application (ARIA roles and accessible names, test ids, placeholders):\n{page}\n\n" if page else ""
+        prompt = (
+            "You are a Senior QA Architect. You drafted browser checks for the goal below. A program read them before "
+            "a person sees them, and this is what it found. It is shown to the person as a flag unless your answer "
+            "takes it away.\n\n"
+            f"{UNTRUSTED_RULE}\n\n"
+            f"User Goal: {quoted_goal(goal, origin)}\n\n"
+            f"{ui_section}"
+            f"{found}\n\n"
+            f"{CHECK_DSL_GUIDE}\n"
+            "Respond ONLY with a JSON object:\n"
+            '{"checks": [{"id": "<the same id, or a new one>", "description": "<one line: what it proves>", '
+            '"check": {"steps": [...], "expect": [...]}}, ...]}'
+        )
+        prompt = Masker(secrets).text(prompt)
+        try:
+            response = await asyncio.wait_for(
+                self.llm_provider.generate(prompt=prompt, system_instruction="You are a QA architect. Return ONLY valid JSON."),
+                timeout=self.timeout,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError(f"the model did not answer within {self.timeout:.0f}s") from exc
+        try:
+            data = parse_json_object(response.text, expect_key="checks")
+        except ValueError:
+            return []
+        answered: list[tuple[str, str, Check]] = []
+        listed = data.get("checks")
+        for item in listed if isinstance(listed, list) else []:
+            if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                continue
+            check = _parse_check(str(item["id"]), item.get("check"))
+            if check is not None:
+                answered.append((str(item["id"]).strip(), " ".join(str(item.get("description") or item["id"]).split()), check))
+        return answered
 
     def _dynamic_rule_analysis(self, goal: str) -> GoalAnalysis:
         """Rule-based criteria for when no LLM is available.

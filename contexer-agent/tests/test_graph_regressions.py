@@ -44,6 +44,7 @@ from tests.loop_helpers import (
     contract,
     copy_todo,
     fast_runner,
+    wait_in_run,
 )
 
 pytestmark = pytest.mark.anyio
@@ -223,9 +224,7 @@ async def test_a_check_that_was_already_failing_does_not_fail_the_run_and_is_sai
 # -- no baseline ------------------------------------------------------------------------------------
 
 
-async def test_without_a_baseline_an_earlier_failure_counts_as_it_does_today(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    new, earlier = _split(project)
-    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+def _app_that_does_not_start_at_first(monkeypatch: pytest.MonkeyPatch) -> None:
     real, calls = nodes.open_app, []
 
     def not_at_first(*args: Any, **kwargs: Any) -> Any:
@@ -235,15 +234,49 @@ async def test_without_a_baseline_an_earlier_failure_counts_as_it_does_today(pro
         return real(*args, **kwargs)
 
     monkeypatch.setattr(nodes, "open_app", not_at_first)
-    run = _Run(project, RecordingAgent([{"app.js": COUNT_BUG_JS + "\n// built\n"}]), rounds=0)
+
+
+async def test_without_a_baseline_an_earlier_failure_is_not_judged_and_not_charged_to_the_change(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    new, earlier = _split(project)
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    _app_that_does_not_start_at_first(monkeypatch)
+    run = _Run(project, RecordingAgent([{"app.js": COUNT_BUG_JS + "\n// built\n"}, {"app.js": GOOD_JS}]), rounds=2)
     outcome = await run.controller.run(new, [earlier])
 
-    assert _saved(outcome)["baseline"] == {"ran": False, "passed": [], "failing": []}
-    assert run.said("could not be replayed before the first turn")
-    # Nothing says the check was broken before, so it blocks; and nothing says this change broke it.
-    assert outcome.terminal == "failed_checks"
-    assert outcome.stale == [] and outcome.regressions == {}
-    assert COUNT in {sig_label(s) for s in outcome.attempts[0].signatures}
+    saved = _saved(outcome)
+    assert saved["baseline"] == {"ran": False, "passed": [], "failing": [], "why": "The dev server did not start"}
+    [told] = run.said("could not be replayed before the first turn")
+    assert "The dev server did not start" in told and "counts against this change" not in told
+    # #304: nothing says the check passed before, so nothing says this change broke it. It is not judged:
+    # no repair turn, no signature, and the goal's own checks decide the run.
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert len(run.agent.prompts) == 1, run.agent.prompts[1:]
+    assert outcome.stale == [] and outcome.regressions == {} and outcome.not_judged == [COUNT]
+    assert COUNT not in {sig_label(s) for s in outcome.attempts[0].signatures}
+    assert outcome.final is not None and outcome.final.decision.proven_count() == "3 of 4 checks"
+    assert "Every check proven" not in outcome.reason and "could not be judged" in outcome.reason and COUNT in outcome.reason
+
+
+async def test_without_a_baseline_a_repair_for_the_goals_own_check_does_not_name_the_earlier_ones(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    new, earlier = _split(project)
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    _app_that_does_not_start_at_first(monkeypatch)
+    run = _Run(project, RecordingAgent([{"app.js": BROKEN_JS}, {"app.js": COUNT_BUG_JS + "\n// done\n"}]))
+    outcome = await run.controller.run(new, [earlier])
+
+    # Attempt 1 broke the page: the goal's checks failed, and both earlier ones with them.
+    first = run.attempt_result(outcome, 1)
+    assert first.decision.outcome == "fail" and sorted(first.decision.not_judged) == [COUNT, DELETE]
+    assert {sig_label(s) for s in outcome.attempts[0].signatures} == {f"{NEW}/add-shows-task", f"{NEW}/loads-clean"}
+    assert len(run.agent.prompts) == 2  # one repair, for the goal's own checks
+    repair = run.agent.prompts[1]
+    assert f"{NEW}/add-shows-task" in repair
+    assert "complete-decrements" not in repair and "delete-removes-right-task" not in repair
+    assert "regression" not in repair.lower()
+    assert not [f for f in facts._failures(first) if f.label.startswith(EARLIER)]
+    # The repair made the goal's checks pass. The earlier one that still fails is named, and not proven.
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert outcome.not_judged == [COUNT] and "could not be judged" in outcome.reason
 
 
 async def test_a_run_with_no_other_contract_replays_nothing_before_the_first_turn(project: Path) -> None:
@@ -291,7 +324,7 @@ async def test_a_run_stopped_after_the_baseline_keeps_it_and_does_not_replay_it_
     stuck = _StuckOnFirstTurn()
     first = _Run(project, stuck)
     task = asyncio.create_task(first.controller.run(new, [earlier]))
-    await asyncio.wait_for(stuck.started.wait(), 60)
+    await wait_in_run(stuck.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -312,8 +345,12 @@ async def test_a_run_stopped_after_the_baseline_keeps_it_and_does_not_replay_it_
 
 def test_the_baseline_is_taken_once_and_only_when_there_are_earlier_contracts() -> None:
     assert EDGES["plan"]({"other_ids": ["earlier"]}) == "baseline"  # type: ignore[typeddict-item]
-    assert EDGES["plan"]({"other_ids": ["earlier"], "baseline": {"ran": True}}) == "coder_turn"  # type: ignore[typeddict-item]
-    assert EDGES["plan"]({"other_ids": []}) == "coder_turn"  # type: ignore[typeddict-item]
+    # The project's own commands are run in the same node, once (#281): here they have been.
+    assert EDGES["plan"]({"other_ids": ["earlier"], "baseline_commands": []}) == "baseline"  # type: ignore[typeddict-item]
+    assert EDGES["plan"]({"other_ids": ["earlier"], "baseline": {"ran": True}, "baseline_commands": []}) == "coder_turn"  # type: ignore[typeddict-item]
+    assert EDGES["plan"]({"other_ids": [], "baseline_commands": []}) == "coder_turn"  # type: ignore[typeddict-item]
+    # A contract that never passed may work all the same: it is replayed there too (#319).
+    assert EDGES["plan"]({"other_ids": [], "unproven_ids": ["noted"], "baseline_commands": []}) == "baseline"  # type: ignore[typeddict-item]
     assert EDGES["baseline"]({}) == "coder_turn"  # type: ignore[typeddict-item]
     assert set(TARGETS["baseline"]) == {"coder_turn", "finalize"}
 
@@ -392,3 +429,40 @@ def test_the_view_names_a_regression_and_the_attempt_that_broke_it() -> None:
     text = console.export_text()
     assert "1 earlier check broke" in text
     assert "Regression: old/b, broken in attempt 1" in text
+
+
+# -- DX-12: every record of one run gives the same count ----------------------------------------------
+
+
+async def test_the_terminal_the_report_and_runs_show_give_one_count_and_the_report_the_runs_start(project: Path) -> None:
+    """Seen on a real run: "1 of 1" in the terminal, "6 of 8" in the report and "6 of 6" in `runs show`."""
+    import re
+
+    from typer.testing import CliRunner
+
+    from contexer.cli import app as cli
+    from contexer.cli import term
+
+    new, earlier = _split(project)
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")  # one earlier check fails before the run
+    run = _Run(project, RecordingAgent([{"app.js": COUNT_BUG_JS + "\n// done\n"}]))
+    outcome = await run.controller.run(new, [earlier])
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert outcome.final is not None and outcome.final.decision.proven_count() == "3 of 4 checks"
+
+    out = io.StringIO()
+    view = RunView(term.plain_console(out))
+    for event in run.details:
+        view.handle(event)
+    assert "3 of 4 checks proven" in out.getvalue(), out.getvalue()
+
+    report = (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+    assert "3 of 4 checks proven" in report
+
+    shown = CliRunner().invoke(cli, ["runs", "show", outcome.run_id, "--dir", str(project)], env={"COLUMNS": "200"})
+    assert shown.exit_code == 0, shown.output
+    assert "3 of 4 checks proven" in re.sub(r"\x1b\[[0-9;]*m", "", shown.output)
+
+    # The report's start is the run's, beside the run's duration: not the last replay's.
+    started = _saved(outcome)["started_at"]
+    assert started and f"<dt>Started</dt><dd>{started}</dd>" in report

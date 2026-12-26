@@ -12,6 +12,7 @@ from contexer.agents.base import Progress, TurnWatcher, span, tell
 def test_a_callback_that_takes_lines_is_told_the_tool_calls_and_nothing_else() -> None:
     lines: list[str] = []
     for progress in (
+        Progress("session", session_id="ses_1"),  # for the run, which keeps it; not a line
         Progress("note", "OpenCode session ses_1 working"),
         Progress("busy", "Thinking"),
         Progress("message", "I'll fix the counter."),

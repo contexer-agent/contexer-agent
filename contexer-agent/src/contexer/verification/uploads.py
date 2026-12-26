@@ -15,7 +15,7 @@ import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 
-from contexer.checkpoint.shadow import left_out
+from contexer.checkpoint.shadow import ignored_by_git, left_out
 
 # Twice the 10 MB a health app in a field test accepts, so a check can show that the app refuses a file
 # over its own limit; and well under the 50 MB Playwright takes for a file passed to it from memory.
@@ -53,9 +53,10 @@ def upload_value(value: str) -> str:
 
 
 _SECRET = (
-    "a check may not upload a file that holds a secret or local data (.env, a database, a folder of installed "
-    "code or of Contexer's own)"
+    "a check may not upload a file that holds a secret or local data (.env, .npmrc, a key, a database, "
+    "anything under .git/, a folder of installed code or of Contexer's own)"
 )
+_IGNORED = "a check may not upload a file git ignores: it can hold local data or a secret, and a clean checkout does not have it"
 
 
 def upload_file(project_root: Path | None, value: str) -> tuple[Path, str]:
@@ -77,6 +78,8 @@ def upload_file(project_root: Path | None, value: str) -> tuple[Path, str]:
     resolved = file.relative_to(root).as_posix()
     if left_out(resolved):  # a link inside the project to its .env
         raise UploadRefused(_SECRET)
+    if ignored_by_git(root, [resolved]):  # `.env.test` by a name no rule knows, a local export of real data
+        raise UploadRefused(_IGNORED)
     if file.stat().st_size > MAX_UPLOAD_BYTES:
         raise UploadRefused(f"the file is larger than the {size_text(MAX_UPLOAD_BYTES)} a check may upload")
     return file, path_in_project

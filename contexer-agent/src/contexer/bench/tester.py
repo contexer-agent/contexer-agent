@@ -128,6 +128,8 @@ class LiveTester:
         self.model_label = describe_model(model)
         run = RunDir.create(project_dir)
         session = VerificationSession(project_dir, run, verifier=Verifier(llm_provider=None, runner=CheckRunner()))
+        if session.routes_error is not None:
+            return Exploration(error=session.routes_error)
         state = await session.signed_in_state(app)
         if session.sign_in_error is not None:
             return Exploration(error=f"could not sign in: {session.sign_in_error}")
@@ -137,12 +139,14 @@ class LiveTester:
             storage_state=state,
             reset=session.reset_before_each(app),
             timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
+            network_errors=session.network_errors,
+            routes=session.routes,
         )
         try:
             await browser.start()
         except Exception as exc:
             return Exploration(error=f"the app could not be opened in the browser: {str(exc).splitlines()[0]}")
-        async with browser:
+        try:  # not `async with`: that starts a second browser, and the first is then never closed
             tested = await run_tester(
                 goal,
                 model,  # type: ignore[arg-type]
@@ -151,6 +155,8 @@ class LiveTester:
                 max_steps=self.max_steps or DEFAULT_MAX_STEPS,
                 secrets=credential_secrets(session.auth.as_check()) if session.auth is not None else [],
             )
+        finally:
+            await browser.close()
         if self.keep_dir is not None and tested.transcript is not None and tested.transcript.is_file():
             import shutil
 
@@ -354,7 +360,7 @@ async def _run_variant(agent: TesterAgent, goal: str, variant: Variant, repeat: 
     if hasattr(agent, "variant_label"):
         agent.variant_label = f"{variant.app}-{variant.kind}-{variant.name}-{repeat + 1}"  # type: ignore[attr-defined]
     try:
-        with open_app(work, log_path=RunDir.create(work).server_log) as running:
+        with open_app(work, log_path=RunDir.create(work).server_log, strict=True) as running:
             exploration = await agent.explore(goal, running, work)
             replayed = await _replay(work, running, goal, exploration.findings)
     except AppStartError as exc:
@@ -404,7 +410,7 @@ async def _run_variant(agent: TesterAgent, goal: str, variant: Variant, repeat: 
 
 async def _replay_on_good(workspace: Workspace, goal: str, findings: list[Finding]) -> list[Replay]:
     work = workspace.materialise()
-    with open_app(work, log_path=RunDir.create(work).server_log) as running:
+    with open_app(work, log_path=RunDir.create(work).server_log, strict=True) as running:
         return await _replay(work, running, goal, findings)
 
 

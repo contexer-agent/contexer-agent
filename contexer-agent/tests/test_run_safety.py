@@ -130,6 +130,35 @@ def test_a_turns_file_that_cannot_be_used_is_named_in_the_error(tmp_path: Path, 
         ScriptedAgent.from_file("")
 
 
+@pytest.mark.parametrize("value", [{"x": 1}, 1, ["a"], True])
+def test_a_turns_file_with_a_value_that_is_not_text_names_the_file_and_the_key(tmp_path: Path, value: object) -> None:
+    """``{"app.js": {"x": 1}}`` passed the check and the run ended in "Internal error (TypeError: data must be
+    str, not dict)"."""
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"ok.js": "x"}, {"ok.js": None, "app.js": value}]), encoding="utf-8")
+
+    with pytest.raises(ValueError) as info:
+        ScriptedAgent.from_file(turns)
+
+    message = str(info.value)
+    assert str(turns) in message and '"app.js"' in message and "turn 2" in message and "text or null" in message
+
+
+def test_a_run_with_a_value_that_is_not_text_stops_with_the_sentence(tmp_path: Path) -> None:
+    project = copy_todo(tmp_path)
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": {"x": 1}}]), encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app, ["run", "--contract", "todo-basics", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--yes"]
+    )
+
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 2, result.output
+    assert '"app.js"' in shown and "text or null" in shown
+    assert "Internal error" not in shown and "Traceback" not in result.output
+
+
 def test_the_command_says_which_run_is_working_here(tmp_path: Path) -> None:
     project = copy_todo(tmp_path)
     turns = tmp_path / "turns.json"

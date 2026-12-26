@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
 from contexer.config.project import AppSettings
 
 HOST = "127.0.0.1"
@@ -41,19 +42,36 @@ class StartPlan:
     ready_timeout: float = 120.0
     # The name the browser uses for the app ([app] host). The app still listens on HOST.
     host: str = HOST
+    # Said when the app does not answer: [app] start names no port and none is set (start_port_hint).
+    port_hint: str = ""
 
     @property
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/"
 
 
+def start_port_hint(settings: AppSettings) -> str:
+    """What to say about ``[app] start`` when it names no port: '' when it has ``{port}`` or ``[app] port`` is set.
+
+    Contexer then picks a free port, passes it as ``PORT`` and waits for the app there. A command that
+    listens on a port of its own (``node server.js 3987``) is never found: each turn waited the whole
+    ``ready_timeout`` while the server's log said "listening" (REL-26).
+    """
+    if not settings.start or "{port}" in settings.start or settings.port is not None:
+        return ""
+    return (
+        "[app] start has no {port} and there is no [app] port, so Contexer waits on a free port it passes as PORT; "
+        "put {port} in the command, or set [app] port to the port the app listens on"
+    )
+
+
 def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> StartPlan:
     project = Path(project_dir).resolve()
     settings = settings or AppSettings()
     pkg = _read_package_json(project)
-    manager = package_manager(project, pkg)
+    manager, named_in = _manager(project, pkg)
     # Runs when node_modules is missing, or after an agent changes dependencies.
-    install = _install_argv(manager, project) if pkg is not None and settings.install else None
+    install = _install_argv(manager, project, named_in) if pkg is not None and settings.install else None
 
     if settings.start:
         port = settings.port or free_port()
@@ -69,6 +87,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             ready_path=settings.ready_path,
             ready_timeout=settings.ready_timeout,
             host=settings.host,
+            port_hint=start_port_hint(settings),
         )
 
     if pkg is None:
@@ -136,18 +155,58 @@ def _port_args(framework: str, port: int) -> list[str]:
     return []  # PORT / HOST environment variables only
 
 
+_LOCKFILES = (
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("bun.lockb", "bun"),
+    ("bun.lock", "bun"),
+    ("package-lock.json", "npm"),
+    ("npm-shrinkwrap.json", "npm"),
+)
+
+
 def package_manager(project: Path, pkg: dict | None) -> str:
+    """The package manager of ``project``: what its ``packageManager`` or lockfile names, or its workspace's; else npm."""
+    return _manager(project, pkg)[0]
+
+
+def _manager(project: Path, pkg: dict | None) -> tuple[str, Path]:
+    """The package manager, and the folder that names it: the project, or the top of the workspace that lists it.
+
+    A workspace has one lockfile and one ``packageManager``, at its top. npm in a folder of a pnpm or yarn
+    workspace fails on what only they read (``workspace:*``), or installs versions nobody pinned. A lockfile above a
+    folder that no workspace lists says nothing of it: the repository's tooling can have one of its own.
+    """
+    if own := _named_by(project, pkg):
+        return own, project
+    for folder in _above_in_the_repository(project):
+        above = _package_json_above(folder)
+        named = _named_by(folder, above)
+        if named and lists_folder(folder, above, named, project):
+            return named, folder
+        if named == "pnpm" and (folder / PNPM_WORKSPACE).exists():
+            break  # pnpm looks no further up than this file
+    return "npm", project
+
+
+def _named_by(folder: Path, pkg: dict | None) -> str | None:
     declared = str((pkg or {}).get("packageManager") or "")
-    for name in ("pnpm", "yarn", "bun", "npm"):
-        if declared.startswith(name):
-            return name
-    if (project / "pnpm-lock.yaml").exists():
-        return "pnpm"
-    if (project / "yarn.lock").exists():
-        return "yarn"
-    if (project / "bun.lockb").exists() or (project / "bun.lock").exists():
-        return "bun"
-    return "npm"
+    named = next((name for name in ("pnpm", "yarn", "bun", "npm") if declared.startswith(name)), None)
+    return named or next((name for file, name in _LOCKFILES if (folder / file).exists()), None)
+
+
+def _above_in_the_repository(project: Path) -> list[Path]:
+    """The folders above ``project`` up to the one that holds ``.git``; none when no folder does."""
+    folders = [project, *project.parents]
+    top = next((n for n, folder in enumerate(folders) if (folder / ".git").exists()), 0)
+    return folders[1 : top + 1]
+
+
+def _package_json_above(folder: Path) -> dict | None:
+    try:
+        return _read_package_json(folder)
+    except StartPlanError:  # not this app's file: the lockfiles still say
+        return None
 
 
 def _run_script_argv(manager: str, script: str, extra: list[str]) -> list[str]:
@@ -157,14 +216,31 @@ def _run_script_argv(manager: str, script: str, extra: list[str]) -> list[str]:
     return [exe, "run", script, *extra]
 
 
-def _install_argv(manager: str, project: Path) -> list[str]:
-    """Install exactly what the lockfile pins, as CI does, and never rewrite it."""
+def _install_argv(manager: str, project: Path, named_in: Path) -> list[str]:
+    """Install exactly what the lockfile pins, as CI does, and never rewrite it.
+
+    It runs in ``project``. In a folder its workspace lists, the package manager finds the top itself and installs
+    all of it, so what is above the project can change too. ``named_in``: that top, or the project (``_manager``).
+    """
     exe = _resolve(manager)
     if manager == "npm" and (project / "package-lock.json").exists():
         return [exe, "ci"]
-    if manager == "pnpm" and (project / "pnpm-lock.yaml").exists():
+    if manager == "pnpm" and (named_in / "pnpm-lock.yaml").exists():
         return [exe, "install", "--frozen-lockfile"]
     return [exe, "install"]
+
+
+def node_install(project: Path) -> tuple[str, str, Path] | None:
+    """The package manager of ``project``, the command that installs what its lockfile pins, and the folder that
+    names the manager (a workspace's top, or the project). None with no package.json."""
+    if not (project / "package.json").is_file():
+        return None
+    try:
+        pkg = _read_package_json(project)
+    except StartPlanError:  # said where the start is planned; the lockfile still names the manager
+        pkg = None
+    manager, named_in = _manager(project, pkg)
+    return manager, " ".join([manager, *_install_argv(manager, project, named_in)[1:]]), named_in
 
 
 def _resolve(executable: str) -> str:
@@ -185,7 +261,7 @@ def _read_package_json(project: Path) -> dict | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # not JSON, or not UTF-8
         raise StartPlanError(f"Unreadable package.json: {exc}") from exc
     return data if isinstance(data, dict) else None
 

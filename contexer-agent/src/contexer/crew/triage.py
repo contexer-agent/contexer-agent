@@ -6,9 +6,12 @@ judgment, and keeps the answer inside limits a model cannot move:
 * code builds the list of legal moves first (:func:`legal_moves`). No repair
   is legal when no round or money is left; nobody is asked when nobody is
   there. The model is shown only that list;
-* an answer outside the list, an answer that is not a move at all, a model
-  error and a spent budget all end the same way: the 0.4 rules decide
-  (:func:`rule_move`), and what the model said is kept in ``rejected``;
+* an answer outside the list, or one that is not a move at all, is sent back
+  to the model with the list while it has a step left (``AgentSpec.check``).
+  What it answers after that passes the same filter: when its last answer is
+  still outside the list, and on a model error or a spent budget, the 0.4
+  rules decide (:func:`rule_move`), and what the model said is kept in
+  ``rejected``;
 * no move can end a run as ``succeeded``. That is decided by the gate, in
   code, from checks replayed in a browser. Triage is only asked after it
   said no.
@@ -25,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from contexer.crew.base import AgentSpec, run_agent
 from contexer.crew.budget import Budget
+from contexer.crew.session_cost import SessionCost, session_choice
 from contexer.crew.untrusted import untrusted
 
 Move = Literal["repair_same_session", "fresh_approach", "rollback_and_retry", "ask_user", "stop"]
@@ -66,7 +70,7 @@ class AttemptView(BaseModel):
     failing: list[str] = Field(default_factory=list)
     # Of those, the ones that failed in exactly the same way as in the attempt before.
     repeated: list[str] = Field(default_factory=list)
-    # Set when this attempt scored lower than an earlier one and the files were put back to that one.
+    # Set when this attempt was worse than an earlier one and the files were put back to that one.
     reverted_to: int | None = None
 
 
@@ -79,11 +83,25 @@ class Situation(BaseModel):
     best_attempt: int | None = None
     # Whether the coding agent gave a session that can be continued.
     has_session: bool = True
+    # What continuing that session would carry, where the agent said its model calls apart (session_cost.py).
+    # None: not known, and the session is judged as it was before issue 241.
+    session: SessionCost | None = None
     # Whether a person is there to answer.
     can_ask: bool = False
     asked: int = 0
     # The latest failures, as text. It quotes the app, so it is untrusted.
     findings: str = ""
+    # What code knows of the change (#304). The contract being built: a failing check of any other is an earlier one.
+    goal_contract: str = ""
+    # Whether the earlier checks were replayed before the first turn. None: there were none.
+    baseline_ran: bool | None = None
+    # Of the latest failing checks: the earlier ones that passed in that replay, and so were broken by the change.
+    regressions: list[str] = Field(default_factory=list)
+    # Earlier checks that fail and are not judged: that replay did not run, or it did and they fail on the code as it
+    # was found too (#370). Not counted, not to be repaired.
+    not_judged: list[str] = Field(default_factory=list)
+    # The files the change touched so far.
+    changed_files: list[str] = Field(default_factory=list)
 
 
 class TriageDecision(BaseModel):
@@ -105,7 +123,9 @@ class _Choice(BaseModel):
     """Triage's answer."""
 
     move: str = Field(description="One of the moves listed as allowed in the task, spelled exactly.")
-    reason: str = Field(description="One line: why this move, naming what in the history shows it.")
+    reason: str = Field(
+        description=f"One line of at most {_MAX_REASON_CHARS} characters (more is cut): why this move, naming what in the history shows it."
+    )
 
 
 def triage_prompt() -> str:
@@ -119,8 +139,9 @@ def legal_moves(situation: Situation) -> list[Move]:
         return ["stop"]
     latest = situation.attempts[-1]
     moves: list[Move] = []
-    # After a revert the session remembers code that is no longer there.
-    if situation.has_session and latest.reverted_to is None:
+    # After a revert the session remembers code that is no longer there. A session whose history costs more
+    # than a fresh start is not offered either: the rule can take this move away, and nothing gives it back.
+    if situation.has_session and latest.reverted_to is None and _too_costly(situation) is None:
         moves.append("repair_same_session")
     moves.append("fresh_approach")
     best = situation.best_attempt
@@ -132,8 +153,15 @@ def legal_moves(situation: Situation) -> list[Move]:
     return moves
 
 
+def _too_costly(situation: Situation) -> str | None:
+    """Why the session is not worth continuing, by the rule in ``session_cost.py``; None when it is, or is not known."""
+    choice = session_choice(situation.session)
+    return choice.reason if choice is not None and choice.fresh else None
+
+
 def rule_move(situation: Situation) -> TriageDecision:
-    """The 0.4 rules: the same failure again, or a revert, means a fresh session; otherwise the same one."""
+    """The rules: the same failure again, a revert, or a session that costs more than a fresh start means a
+    fresh session; otherwise the same one."""
     legal = legal_moves(situation)
     attempt = situation.attempts[-1].n if situation.attempts else 0
     if legal == ["stop"]:
@@ -145,6 +173,9 @@ def rule_move(situation: Situation) -> TriageDecision:
     if latest.reverted_to is not None:
         reason = f"Attempt {latest.n} was reverted to attempt {latest.reverted_to}; the next repair starts a fresh session."
         return TriageDecision(move="fresh_approach", reason=reason, attempt=attempt)
+    costly = _too_costly(situation)
+    if costly is not None and situation.has_session:
+        return TriageDecision(move="fresh_approach", reason=costly, attempt=attempt)
     if "repair_same_session" in legal:
         return TriageDecision(move="repair_same_session", reason="A first failure of this kind: repair it in the same session.", attempt=attempt)
     return TriageDecision(move="fresh_approach", reason="There is no session to continue.", attempt=attempt)
@@ -167,7 +198,20 @@ async def triage(
     legal = legal_moves(situation)
     if model is None or (budget is not None and budget.exhausted()):
         return fallback
-    spec = AgentSpec(name="triage", system_prompt=triage_prompt(), output_schema=_Choice, max_steps=max_steps, timeout=120.0, max_output_tokens=1000)
+    def not_legal(answer: BaseModel) -> str:
+        """Said to the model while it can still choose again. The filter below is what holds, whatever it then answers."""
+        chosen = answer.move.strip() if isinstance(answer, _Choice) else ""
+        return "" if chosen in legal else f"the move {_refused(chosen, legal)}. Choose one of the allowed moves, spelled exactly"
+
+    spec = AgentSpec(
+        name="triage",
+        system_prompt=triage_prompt(),
+        output_schema=_Choice,
+        max_steps=max_steps,
+        timeout=120.0,
+        max_output_tokens=1000,
+        check=not_legal,
+    )
     ran = await run_agent(spec, model, [], _task(situation, legal), run_dir=run_dir, secrets=list(secrets), budget=budget)
     usage = {"steps": ran.steps, "tokens_in": ran.tokens_in, "tokens_out": ran.tokens_out, "cost_usd": ran.cost_usd}
     usage |= {"tokens_cached": ran.tokens_cached, "model": ran.model}
@@ -176,11 +220,56 @@ async def triage(
         return fallback.model_copy(update={"rejected": why[:_MAX_REASON_CHARS], **usage})
     chosen = ran.output.move.strip()
     if chosen not in legal:
-        known = "not allowed now" if chosen in MOVES else "not a move"
-        why = f"Triage answered '{chosen[:60]}', which is {known} (allowed: {', '.join(legal)}); the rules decided."
+        # The last answer it was allowed, after the corrections: a model never widens what code allows.
+        why = f"Triage answered {_refused(chosen, legal)}; the rules decided."
         return fallback.model_copy(update={"rejected": why, **usage})
     reason = " ".join(ran.output.reason.split())[:_MAX_REASON_CHARS]
     return TriageDecision(move=chosen, reason=reason, source="model", attempt=fallback.attempt, **usage)  # type: ignore[arg-type]
+
+
+_MAX_KNOWN_NAMES = 12
+
+
+def _named(names: Sequence[str]) -> str:
+    left = len(names) - _MAX_KNOWN_NAMES
+    return ", ".join(names[:_MAX_KNOWN_NAMES]) + (f", and {left} more" if left > 0 else "")
+
+
+def _known(situation: Situation) -> list[str]:
+    """What code knows of the change: whose checks fail, whether a baseline ran, the files touched. Nothing when it knows nothing."""
+    lines: list[str] = []
+    if situation.goal_contract:
+        lines.append(f"The goal's contract is `{situation.goal_contract}`; a failing check of any other contract is an earlier one.")
+    if situation.baseline_ran:
+        broke = f" The change broke: {_named(situation.regressions)}." if situation.regressions else ""
+        aside = (
+            f" Failing on the code as it was found too, on the data there is now, so not counted and not to be repaired: {_named(situation.not_judged)}."
+            if situation.not_judged
+            else ""
+        )
+        lines.append(
+            "The earlier checks were replayed before the first turn: only one that passed then is known to be broken by the change." + broke + aside
+        )
+    elif situation.baseline_ran is not None:
+        aside = f" Failing and not judged: {_named(situation.not_judged)}." if situation.not_judged else ""
+        lines.append(
+            "The earlier checks could not be replayed before the first turn: an earlier check that fails is not judged, "
+            "not counted and not to be repaired." + aside
+        )
+    if situation.changed_files:
+        lines.append(f"Files the change touched: {_named(situation.changed_files)}.")
+    return ["", "## What is known of the change", *lines] if lines else []
+
+
+def triage_task(situation: Situation) -> str:
+    """The task Triage is given for ``situation``: the attempts, the limits, the failures and the moves allowed now."""
+    return _task(situation, legal_moves(situation))
+
+
+def _refused(chosen: str, legal: Sequence[str]) -> str:
+    """``'ask_user', which is not allowed now (allowed: ...)``: one wording for the model and for the record."""
+    known = "not allowed now" if chosen in MOVES else "not a move"
+    return f"'{chosen[:60]}', which is {known} (allowed: {', '.join(legal)})"
 
 
 def _task(situation: Situation, legal: list[Move]) -> str:
@@ -197,10 +286,14 @@ def _task(situation: Situation, legal: list[Move]) -> str:
         if attempt.repeated:
             line += f"; failed in exactly the same way as the attempt before: {', '.join(attempt.repeated)}"
         if attempt.reverted_to is not None:
-            line += f"; scored lower than attempt {attempt.reverted_to}, so the files were put back to attempt {attempt.reverted_to}"
+            line += f"; was worse than attempt {attempt.reverted_to}, so the files were put back to attempt {attempt.reverted_to}"
         lines.append(line)
     best = situation.best_attempt
     lines += ["", f"Best attempt so far: {best if best is not None else 'none'}.", f"Limits: {'; '.join(limits)}."]
+    costly = _too_costly(situation)
+    if costly is not None and situation.has_session:
+        lines.append(f"The session that did the work is not offered again. {costly}")
+    lines += _known(situation)
     if situation.findings.strip():
         lines += ["", "## The latest failures", untrusted("failures", situation.findings.strip()[:_MAX_FINDINGS_CHARS])]
     lines += ["", "## The moves allowed now", *[f"- `{move}`: {_MOVE_MEANS[move]}" for move in legal]]

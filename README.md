@@ -1,16 +1,16 @@
 # Contexer
 
 [![PyPI](https://img.shields.io/pypi/v/contexer-agent.svg)](https://pypi.org/project/contexer-agent/)
-[![CI](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml)
-[![Acceptance gate](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml)
+[![CI](https://github.com/contexer-agent/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/contexer-agent/contexer-agent/actions/workflows/ci.yml)
+[![Acceptance gate](https://github.com/contexer-agent/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/contexer-agent/contexer-agent/actions/workflows/acceptance-gate.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-**The engineer that owns "done" for your coding agent.**
+**An autonomous agent harness for coding agents that owns "done".**
 
 Contexer does not write code. It sits on top of the coding agent you already
-use (Claude Code, Codex, OpenCode) and does what a senior engineer does for
-a junior one:
+use (Claude Code, Codex, OpenCode) and runs the loop around it until the work
+is proven:
 
 1. It turns a goal into checks, and you approve them.
 2. It briefs the agent: which files, what to reuse, what must not change.
@@ -44,7 +44,7 @@ contexer init --agent claude-code     # or: codex, opencode
 | It adds | What that does |
 | --- | --- |
 | An MCP server (`contexer mcp`) | The agent can read the approved checks and have them replayed in a browser |
-| A stop hook | The agent cannot end its turn while an approved check fails (Claude Code and Codex; OpenCode has no hook that can refuse a stop) |
+| A stop hook | The agent is sent back to work while an approved check fails, up to three times in a row (`[hook] max_blocks`); after that the stop goes through and you are told the work is not proven (Claude Code and Codex; in OpenCode, which has no hook that can refuse a stop, a plugin replays the checks when the session goes idle and sends a failure back as the next prompt) |
 | Instructions | When to call Contexer, and that it may not edit the checks |
 
 No tool lets the agent approve, edit or skip a check. Approval stays with
@@ -53,7 +53,9 @@ you, in a terminal.
 ### Let Contexer drive the agent
 
 ```bash
-contexer setup                 # your own model key, tested with one real request
+contexer setup                 # your own model key, tested with one real request;
+                               # or no second key: --provider opencode uses a model your OpenCode
+                               # is signed in to, --provider claude-code your Claude Code login
 contexer run "Users can add a task and complete it, and the count updates"
 ```
 
@@ -95,7 +97,7 @@ Users can add, complete and delete tasks, and the remaining count stays correct
   ✗ Completing a task lowers the remaining count and raises no errors · complete-decrements · proven
       expected: text of [data-testid="remaining-count"] equals "1 left"
       actual:   "2 left"
-      expected: no uncaught exceptions or console errors
+      expected: no uncaught exceptions, console errors or failed requests to the app
       actual:   refesh is not defined
       uncaught exception: refesh is not defined
   ✓ Deleting a task removes that task and keeps the others · delete-removes-right-task · proven
@@ -112,6 +114,34 @@ with the verdict, expected and actual for every refuted check, the
 screenshot each check was judged on, and for `contexer run` every attempt
 and the final diff. [Using Contexer](contexer-agent/docs/usage.md) shows the
 live view of a run.
+
+## Data and flaky checks
+
+Every check starts in a fresh browser, but all checks share the app's
+server, so what one check saves is still there for the next. `[app] reset`
+in `contexer.toml` runs a command, such as your seed script, before every
+check to put the data back. `[app.data]` names other starting data, and a
+check picks one with `"data": "<name>"`:
+
+```toml
+[app]
+reset = "npm run db:reset"        # before every check; {url} and {port} are filled in
+
+[app.data]
+no-reports = "npm run db:empty"   # instead of reset, before a check that says "data": "no-reports"
+```
+
+A check whose reset fails is not run and counts as unverified, never as
+refuted. `contexer run` tries the reset once before the coding agent starts,
+and stops there if it fails.
+
+A check that fails is run once more after the reset; if it then passes, it
+counts as passed and is marked flaky: `verify`, `replay` and the CI gate
+show it with its first failure and name it in the decision, a `contexer run`
+that succeeds names it in its last line, and a pull request from that run is
+opened as a draft.
+[Using Contexer](contexer-agent/docs/usage.md#flaky-checks) says where else
+a flaky check shows.
 
 ## Why
 
@@ -153,41 +183,46 @@ The reasons behind these rules are written down in
 and against harmless variants (refactors, restyles, slow APIs) that must
 still pass.
 
-| Contracts | Seeded bugs caught | False-failing checks on correct code |
-| --- | --- | --- |
-| Hand-written (7 apps, 40 bugs) | **40/40** caught with proof | **0/278** (44 clean runs) |
-| Drafted from one-line goals by a pinned free model (`nemotron-3-ultra:free`, 7 apps) | **33/40** (82%) | **0/164** |
-| Drafted by `openrouter/free`, which picks a random free model per request | 25–83% per run | 0 in every run |
+| Contracts | Seeded bugs caught | False-failing checks on correct code | Measured |
+| --- | --- | --- | --- |
+| Hand-written (8 apps, 46 bugs) | **46/46** caught with proof | **0/326** (52 clean runs) | 2026-12-22, 0.11.0 |
+| Drafted from one-line goals by a pinned free model (`nemotron-3-ultra:free`, 7 apps) | **33/40** (82%) | **0/164** | 2026-10-26, 0.2.0 |
+| Drafted by `openrouter/free`, which picks a random free model per request | 25–83% per run | 0 in every run | 2026-10-15 and 16, 0.1.0 |
 
 The hand-written row measures the runner's reliability, since the contracts
 and the bugs have the same author. The drafted rows measure what you get
-from a one-line goal, which is why a person approves every contract. Zero
-false failures in 44 clean runs does not rule out a true rate of up to 8%.
+from a one-line goal, which is why a person approves every contract; they
+have not been measured again since. Zero false failures in 52 clean runs does
+not rule out a true rate of up to 7%.
 Method, intervals and per-run tables are in
 [bench/RESULTS.md](contexer-agent/bench/RESULTS.md).
 
 ## Status
 
-Version 0.9.1, with about 2,300 tests and CI on Linux, macOS and Windows.
+Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
 
-- **Coding agents:** Claude Code, Codex and OpenCode, started by Contexer or
-  calling it through MCP.
+- **Coding agents:** Claude Code and OpenCode, started by Contexer or calling
+  it through MCP. Codex is built the same way and tested against its protocol
+  with a stand-in program; it has not been run against a real account.
 - **Contexer's own agents:** Intent, Planner, Tester, Challenger, Triage,
-  Diagnoser and Reviewer, on any of 15 model providers with your key. All
+  Diagnoser and Reviewer, and after a review that left notes the Prover and
+  the Referee, on any of 17 model providers with your key, or on your coding agent's login. All
   are read-only, and none decides whether the work is done. With no model
   configured, fixed rules decide each next step and a run still works.
 - **Your app:** static files, Vite, Next.js, or a start command in
   `contexer.toml`; apps behind a login; apps that keep data on a server.
 - **GitHub:** a merge gate, a pull request with the evidence, and a workflow
   that takes a labelled issue to a pull request.
-- **Limits you set:** repair rounds, one budget in dollars, a model and a
-  step cap per agent. A run says what it can cost at most before it starts.
+- **Limits you set:** repair rounds, a time limit per turn, a model and a step
+  cap per agent, and one budget in dollars. The budget works with Claude Code
+  only: OpenCode and Codex report no cost, so a run with `--max-usd` is refused
+  with them ([#263](https://github.com/contexer-agent/contexer-agent/issues/263)).
 
 What is not proven yet:
 
 - **Web apps only**, in Chromium. No visual-design checks.
-- **Set up inside an agent was run in Claude Code only**, not in Codex or
-  OpenCode.
+- **Set up inside an agent was run in Claude Code, and once in OpenCode**
+  (1.4.3, one model, one fixture); not in Codex.
 - **The two-job issue workflow has not been run on GitHub.**
 - **Two models have been tried for Contexer's own agents:** `gpt-5.4` on the
   benchmark, and the open DeepSeek V4.1 Flash on a real app, where it also
@@ -233,6 +268,4 @@ Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE). Contexer adapts parts of
-[AgentForge](https://github.com/MohitGoyal09/AgentForge) (MIT); see
-[THIRD_PARTY_NOTICES](contexer-agent/THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE).

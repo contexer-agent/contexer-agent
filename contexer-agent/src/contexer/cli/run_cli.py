@@ -16,49 +16,72 @@ from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
+from contexer import procutil
 from contexer.agents import CodingAgentAdapter, create_agent
+from contexer.agents.lean import Lean
 from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
-from contexer.cli import term
+from contexer.cli import live_site, term
 from contexer.cli.gate_cli import (
     compiler_llm,
-    preview_draft,
+    from_origin,
+    headed_refusal,
+    id_for_a_goal,
     print_checklist,
     print_draft_preview,
     print_drafted_by,
+    print_drafted_from,
+    print_readings,
+    sign_in_remedy,
+    try_draft,
     warn_if_weak_draft,
+    why_not_tried,
 )
+from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.run_approval import (
+    ELSEWHERE_QUESTION,
+    NOBODY_READ_THEM,
     _ask_approval,
     _edit_contract,
+    _from_another_page,
     _not_at_a_terminal,
     _numbered,
+    approve_unseen,
+    say_flagged,
 )
 from contexer.cli.run_resources import (
     AgentSettingError,
+    AttemptsRefused,
     EscalationRefused,
     _estimate,
     _limits_line,
     _run_budget_note,
     agent_hint,
     agent_line,
+    agent_not_installed,
     bill_line,
     choose_agent,
     coding_cost,
     coding_spend,
+    coding_tokens,
     crew_model,
     crew_models,
     escalate_after_for,
     escalation_agent,
+    lean_row,
+    lean_turn,
     model_origin,
+    next_steps,
+    repair_rounds,
     run_budget,
 )
 from contexer.cli.runview import RunView
-from contexer.cli.test_cli import is_interactive
+from contexer.cli.term import escape
+from contexer.cli.test_cli import GET_A_MODEL, ask_reading, is_interactive
+from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
     ProjectConfigError,
@@ -66,24 +89,56 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.history import approved_in_last_commit
+from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.contract.reading import Narrowed, between_two, left_open_lines
+from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
+from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
+from contexer.crew.to_read import A_MODELS
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
-from contexer.gate import RunResult
-from contexer.gate.session import VerificationSession
+from contexer.gate import GateDecision, RunResult
+from contexer.gate.decision import flaky_policy, running_in_ci
+from contexer.gate.grounding import Grounding, read_goal_pages
+from contexer.gate.models import records_read_line
+from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
-from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff
+from contexer.github.handoff import (
+    Handoff,
+    HandoffError,
+    HandoffPlan,
+    hand_off,
+    nothing_passed,
+    own_checks,
+    own_work,
+    plan_handoff,
+    write_token_exposed,
+)
 from contexer.github.issues import ISSUE_ORIGIN, visible_text
 from contexer.github.issues import issue_goal as shown_issue_goal
+from contexer.github.status import summarize_stop
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
+from contexer.graph.resume_point import FilesNotPutBack, left_asking, settle_left_asking
+from contexer.intent.store import IntentStore
 from contexer.llm import discovery
+from contexer.oneline import one_line
 from contexer.riskscan import scan_project
+from contexer.verification.checks import masked_first
+from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
+
+LeanOption = typer.Option(
+    None,  # `contexer run` and `contexer issue build` take it; unset, `[agent] lean` in contexer.toml decides
+
+    "--lean/--no-lean",
+    help="For this run, the coding agent goes without what its turn cannot use: MCP servers (but \\[agent] keep_mcp) "
+    "and its tools for skills, to-do lists, sub-agents and web fetching. Fewer tokens at every step. Off unless asked for.",
+)
 
 
 def run(
@@ -93,7 +148,12 @@ def run(
     url: str | None = typer.Option(None, "--url", "-u", help="Use an app you already run."),
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code (default), codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
-    rounds: int | None = typer.Option(None, "--rounds", min=0, help="Maximum repair rounds (default 2)."),
+    attempts: int | None = typer.Option(
+        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+    ),
+    rounds: int | None = typer.Option(
+        None, "--rounds", min=0, help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
+    ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Approve the checklist without asking; the approval is recorded as not reviewed by a person."),
     no_replay: bool = typer.Option(False, "--no-replay", help="Skip re-checking other approved contracts."),
@@ -102,6 +162,8 @@ def run(
         False, "--json", help="Print the run as one JSON event per line and nothing else (needs --yes). For CI and other tools."
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Keep every tool call of the coding agent in the output."),
+    headed: bool = typer.Option(False, "--headed", help="Open the browser's window, to watch the checks being replayed."),
+    lean: bool | None = LeanOption,
     pr: bool = typer.Option(
         False, "--pr", help="Commit the result to a new branch and open a pull request with the evidence."
     ),
@@ -114,9 +176,15 @@ def run(
         help="With --pr or --issue: also push one screenshot per check to a branch of its own and show them in the "
         "pull request. They show your app's data to everyone who can read the repository.",
     ),
+    draft_anyway: bool = typer.Option(
+        False,
+        "--draft-anyway",
+        help="With --pr or --issue: open the draft pull request even when none of the goal's checks passed. "
+        "Without it such a run stays on a local branch, and at a terminal you are asked.",
+    ),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     resume: str | None = typer.Option(
-        None, "--resume", metavar="RUN", help="Continue a run that was stopped."
+        None, "--resume", metavar="RUN", help="Continue a run that was stopped. With --pr, the checks are shown and approved again first."
     ),
     max_usd: float | None = typer.Option(
         None,
@@ -138,6 +206,13 @@ def run(
         "--plain",
         help="No colour, nothing redrawn, marks as words (ok:, not ok:): one line per event, for a CI log, a pipe or a screen reader.",
     ),
+    allow_write_token: bool = typer.Option(
+        False,
+        "--allow-write-token",
+        help="In GitHub Actions, with --pr or --issue: run the coding agent in a job whose token can push. The agent, "
+        "and code it writes, can then read that token.",
+    ),
+    allow_remote: bool = live_site.AllowRemoteOption,
 ) -> None:
     """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
     # With --json nothing is printed but events; an error then goes to stderr (term.error).
@@ -153,10 +228,16 @@ def run(
             "give a GOAL, --contract ID, --issue N or --resume RUN: exactly one of them says what to run",
             '`contexer run "what should be true when the work is done"`, or `contexer run --help` for the others.',
         )
+    named = ContractStore(project_dir).id_of(goal) if goal else None
+    if named:  # an id read as a goal drafts, and builds, something else (#339)
+        refuse(*id_for_a_goal("run", named, project_dir))
     try:
         one_engine(engine)
     except typer.BadParameter as exc:
         refuse(exc.message, "drop --engine, or unset CONTEXER_ENGINE, and run again.")
+    no_window = headed_refusal(headed)
+    if no_window:
+        refuse(*no_window)
     if correct and not resume:
         refuse(
             "--correct goes with --resume RUN: it corrects a run that was stopped",
@@ -167,12 +248,18 @@ def run(
             "--screenshots goes with --pr or --issue N: the pull request is where they are shown",
             "add --pr, or drop --screenshots.",
         )
+    if draft_anyway and not (pr or issue is not None):
+        refuse(
+            "--draft-anyway goes with --pr or --issue N: it is about the pull request of a run where no check passed",
+            "add --pr, or drop --draft-anyway.",
+        )
     if json_output and plain:
         refuse(
             "--plain and --json are two forms of output",
             "choose one: --json for a tool that reads events, --plain for a log a person reads.",
         )
-    if json_output and not (yes or resume):
+    if json_output and not (yes or (resume and not pr)):
+        # A resume that ends in a pull request asks for the checks to be approved again.
         refuse(
             "--json cannot stop to ask for an approval",
             "add --yes, or approve the checks first (`contexer contract approve ID`) and pass --contract ID.",
@@ -203,11 +290,22 @@ def run(
             )
         for warning in handoff_plan.warnings:  # said now: the pull request is opened many minutes from here
             term.note(console, "warn", escape(warning))
+        exposed = _write_token_exposed(handoff_plan, allow_write_token)
+        if exposed:
+            remedy = (
+                "build in a job whose token cannot push (`contexer init --issues` writes such a workflow for issues), "
+                "or pass --allow-write-token to run the agent beside this token on purpose."
+            )
+            summarize_stop(f"{exposed} Nothing was started. To go on, {remedy}")
+            refuse(f"{exposed[0].lower()}{exposed[1:].rstrip('.')}", remedy)
     load_project_env(project)  # model keys for the drafting model and the coding agent
     try:
         config = load_project_config(project)
     except ProjectConfigError as exc:
         refuse(str(exc), "correct contexer.toml, then run again.")
+    left = _left_by_a_kill(project, resume or "")  # before a draft is paid for; the run asks once more when it starts
+    if left:
+        refuse(left, "do one of these first.")
     store = ContractStore(project)
     chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
     try:
@@ -218,14 +316,24 @@ def run(
         if chosen_agent == "scripted":  # the agent's name was right; its file of turns was not
             refuse(str(exc), 'write the turns as a JSON list of file writes, for example [{"app.js": "..."}], and name the file with --model.')
         refuse(str(exc), "--agent takes claude-code, codex or opencode; `contexer doctor` shows which are installed.")
+    missing = agent_not_installed(agent.name, config.agent, agent_name)  # before anything is drafted or spent
+    if missing:
+        refuse(*missing)
     agent_note = model_origin(agent, config.agent, agent_name, model)
+    try:
+        limit = repair_rounds(config.agent, rounds=rounds, attempts=attempts)
+    except AttemptsRefused as exc:
+        refuse(exc.why, exc.remedy)
     settings = RunSettings(
-        max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
+        max_repair_rounds=limit,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
         silence_timeout=config.agent.silence_timeout,
+        call_timeout=config.agent.call_timeout,
         command_timeout=config.review.command_timeout,
+        prove_notes=config.review.prove_notes,
         judged_policy=config.gate.judged,
+        flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
         replay_others=not no_replay,
         review=not no_review,
         plan=not no_plan,
@@ -236,6 +344,14 @@ def run(
         settings.escalate_after = escalate_after_for(config.agent, settings.max_repair_rounds)
     except EscalationRefused as exc:
         refuse(exc.why, exc.remedy)
+    # Decided once, before the first turn. A resumed run keeps what it was started with (graph/resume_point.py).
+    from contexer.graph.resume_point import started_lean  # the checkpoint is read only for a resume
+
+    started = Lean.from_json(started_lean(project, resume)) if resume else None
+    if resume and lean is not None and lean != (started is not None):
+        was = "lean" if started is not None else "not lean"
+        term.note(console, "warn", f"{escape(resume)} was started {was} and stays so: a set of tools that changed inside a session would lose the provider's cache.")
+    lean_turn(agent, stronger, project, config.agent, lean, resuming=bool(resume), started=started)
     crew_budget = run_budget(config, max_usd)
     model_for_crew = crew_model(
         project,
@@ -257,23 +373,52 @@ def run(
     if cannot_keep:
         why, _, remedy = cannot_keep.partition(". ")  # the sentence that says what, then the one that says what to do
         refuse(why, remedy or "remove the limit, or set what it needs, and run again.")
-    draft_id: str | None = None
+    drafting: Any = None
+    if (goal or issue is not None) and model_for_crew is None:
+        # No model for the Intent agent: the drafting model alone writes the checks, the 0.4 way. With neither,
+        # nothing can: said now, before the issue is read, the app is started or a browser opened. Such a run
+        # used to save checks from fixed rules and ask for them to be approved.
+        drafting = compiler_llm(project)
+        if drafting is None:
+            refuse(
+                "no model is configured, so nothing can draft checks from the goal",
+                f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
+                "`contexer run --contract ID`.",
+            )
+    tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
     contract: Contract | None = None
-    graph_preview: RunResult | None = None
-    graph_analyzer: GoalAnalyzer | None = None
-    if issue is not None:
-        goal, draft_id = issue_goal(console, handoff_plan, issue, store)
     if contract_id:
         try:
             contract = store.load(contract_id)
         except ContractError as exc:
             refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
-    elif goal and model_for_crew is None:
+    # With --yes nobody reads the checks that are drafted or not approved yet; a resume can have some to approve too.
+    unread = yes and (contract is None or contract.status != "approved")
+    # An approved contract, or a person at the prompt: only an address that cannot be read is refused.
+    not_there = live_site.refusal(url, allow_remote) if tries_draft else live_site.unread_refusal(url, allow_remote or not unread)
+    if not_there:
+        refuse(*not_there)
+    if not tries_draft:
+        live_site.say_real(console, url)
+    draft_id: str | None = None
+    graph_preview: RunResult | None = None
+    graph_analyzer: GoalAnalyzer | None = None
+    grounding: Grounding | None = None  # what a draft made here was grounded on
+    if issue is not None:
+        goal, draft_id = issue_goal(console, handoff_plan, issue, store)
+    if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
+        found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output)
+        contract = _from_issue(store, found, issue) if found is not None else None
+    if goal and contract is None and model_for_crew is None:
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
-        drafting = compiler_llm(project)
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
-        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue)
+        read: list[Grounding] = []
+        try:
+            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, read)
+        except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
+            refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
+        grounding = read[0] if read else Grounding()
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():
@@ -281,12 +426,12 @@ def run(
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     if model_for_crew is not None:
         # The estimate's count of model calls, against what is left of a free daily allowance.
-        ceiling = _estimate(settings, crew_budget, True, contract is None and not resume).model_calls
+        ceiling = _estimate(settings, crew_budget, True, contract is None and not resume, project=project).model_calls
         check_free_quota(console, None, agent, yes, crew=model_for_crew, needed=ceiling)
     if contract is not None and contract.status != "approved":
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(agent, agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer)
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding)
     outcome = execute_graph(
         console,
         project,
@@ -302,15 +447,23 @@ def run(
         goal=goal,
         contract_id=draft_id,
         resume=resume,
+        reapprove=pr,  # a resume that ends in a pull request shows the checks and asks again
         correction=correct,
         origin=ISSUE_ORIGIN.format(number=issue) if issue is not None else "",
         json_output=json_output,
         verbose=verbose,
         escalation=stronger,
         agent_note=agent_note,
+        headed=headed,
     )
+    from contexer.llm.agent_cli import ClaudeCodeChatModel
+
+    outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in called)
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
-    _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots)
+    _finish(
+        console, outcome, final, handoff_plan, pr, issue, open_report, json_output,
+        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway, project=project,
+    )  # fmt: skip
 
 
 def _finish(
@@ -323,17 +476,31 @@ def _finish(
     open_report: bool,
     json_output: bool = False,
     screenshots: bool = False,
+    yes: bool = False,
+    draft_anyway: bool = False,
+    project: Path | None = None,
 ) -> None:
     """Hand the result off if asked, print it, and exit with the outcome's code."""
     handoff: Handoff | None = None
     handoff_error: str | None = None
     if handoff_plan is not None and contract is not None and outcome.terminal not in _NO_HANDOFF:
+        ask = not yes and not json_output
+        # Only when something could be pushed, and first: a no here leaves nothing to ask about the files.
+        unproven = bool(outcome.changed_files) and handoff_plan.remote is not None and nothing_passed(outcome, contract)
+        publish_unproven = draft_anyway or (unproven and _publish_unproven(console, own_checks(outcome, contract)[1], ask=ask))
+        publish_own = (not unproven or publish_unproven) and _publish_own_work(console, own_work(handoff_plan, outcome), ask=ask)
         with console.status("[dim]Committing the work to a branch and opening a pull request...[/dim]"):
             try:
-                handoff = hand_off(handoff_plan, outcome, contract, issue=issue, screenshots=screenshots)
+                handoff = hand_off(
+                    handoff_plan, outcome, contract, issue=issue, screenshots=screenshots, own_work_allowed=publish_own,
+                    unproven_allowed=publish_unproven,
+                )  # fmt: skip
             except HandoffError as exc:
                 handoff_error = str(exc)
-    _render(console, outcome, handoff, handoff_error, pr)
+    _render(console, outcome, handoff, handoff_error, pr, next_step=issue is None)
+    left = left_line(project, outcome, contract) if project is not None else ""
+    if left:
+        term.fields(console, [("Contract", escape(left))])
     # Only when OTEL_EXPORTER_OTLP_ENDPOINT is set in the environment; a failure is a sentence, never an exit code.
     sent = export_trace(Path(outcome.run_dir, TRACE_FILE), run_id=outcome.run_id, terminal=outcome.terminal) if outcome.run_dir else ""
     if sent:
@@ -349,12 +516,28 @@ def _finish(
                 "exit_code": outcome.exit_code,
                 "attempts": len(outcome.attempts),
                 "best_attempt": outcome.best_attempt,
+                # The count the terminal, the report and `runs show` give: proven of every check replayed.
+                "checks_proven": outcome.final.decision.verified if outcome.final is not None else None,
+                "checks": outcome.final.decision.total if outcome.final is not None else None,
                 "cost_usd": coding_cost(outcome),
                 "crew_cost_usd": outcome.crew_cost_usd,
                 "review_notes": len(outcome.review),
                 # What a run that succeeded does not know (a project command that did not finish, a coding turn
                 # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
                 "caveats": outcome.caveats,
+                # The sentence of the goal the run's review disputes, '' for none: it changes no exit code (#314).
+                "disputed": outcome.disputed,
+                # Where the checks are for the smaller of two readings of the goal: the ones nobody was asked about, the
+                # ones a person approved, and the other choices of the draft. Empty for none; none changes the exit code (#371).
+                "narrowed": [reading.model_dump() for reading in outcome.narrowed],
+                "approved_readings": [reading.model_dump() for reading in outcome.approved_readings],
+                "assumed": outcome.assumed,
+                # What a person has to read before merging, one short line each; empty for nothing (#355).
+                "read_first": outcome.read_first,
+                # The coding agent's tool calls that named a path under Contexer's own records (#301).
+                "records_read": outcome.records_read,
+                # The approved contract a run that did not succeed leaves in the project; null otherwise (#319).
+                "contract_left": contract_left(outcome, contract) or None,
                 "report": str(Path(outcome.run_dir, "report.html")),
                 "pull_request": handoff.url if handoff is not None else None,
                 "draft": handoff.draft if handoff is not None else None,
@@ -398,6 +581,24 @@ def _take_lock(console: Console, activity: Any, agent: CodingAgentAdapter, proje
     return stack
 
 
+def _left_by_a_kill(project: Path, resumed: str) -> str:
+    """Why nothing may start while a killed run's files are not back (#370), or ''. Changes nothing.
+
+    Asked under the run lock: a run that is working has the same marker for the seconds it asks the code as it was found,
+    and that one is refused as a run that is working (``_take_lock``).
+    """
+    if left_asking(project, resumed) is None:
+        return ""
+    try:
+        with run_lock(project):
+            settle_left_asking(project, resumed, look_only=True)
+    except FilesNotPutBack as exc:
+        return str(exc)
+    except (RunLocked, SnapshotError):  # said when the run takes the lock and its first snapshot
+        return ""
+    return ""
+
+
 def _snapshot_failed(console: Console, activity: Any, exc: Exception) -> NoReturn:
     """Contexer snapshots the project with git. When that fails there is nothing safe to go on with."""
     activity.stop()
@@ -430,8 +631,25 @@ def _asker(
 
     def approve(request: dict[str, Any]) -> dict[str, Any]:
         title = "The checks changed" if request.get("changed") else "Checks drafted from the goal"
+        if request.get("again"):
+            # A resume that ends in a pull request: the run's folder is in the project, so the approval is asked again.
+            title = "Approve these checks again"
         term.section(console, title, "what will count as done")
+        pages = request.get("drafted_from")
+        approved_by = str(request.get("approved_by") or "")  # of a resume: who said yes to these checks before
+        # No page of the app was read: said first, with why, and a yes is asked about a second time.
+        unseen = (isinstance(pages, list) and not pages) or approved_by == AUTOMATIC_APPROVAL_UNSEEN
+        no_app = str(request.get("no_app") or "")
+        # A page the goal names was answered with another one; held: a yes is asked about again, and --yes is none.
+        elsewhere = str(request.get("drafted_warning") or "")
+        held = bool(request.get("drafted_held"))
+        if isinstance(pages, list):  # absent when these checks were not drafted in this run
+            print_drafted_from(console, [str(page) for page in pages], elsewhere)
+        if unseen and no_app:
+            term.note(console, "warn", escape(no_app))
+            console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
+        print_readings(console, [Narrowed.model_validate(reading) for reading in request.get("narrowed", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
             console.print()
@@ -449,28 +667,38 @@ def _asker(
             console.print()
             console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
             term.bullets(console, [escape(line) for line in not_checked], indent=4)
-        no_app = str(request.get("no_app") or "")
-        if no_app:
+        if no_app and not unseen:
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
+        say_flagged(console, int(request.get("flagged") or 0))
         contract_id = str(request.get("contract_id") or "")
+        if held and (yes or not is_interactive()):
+            why, next_step = _from_another_page(contract_id, elsewhere)
+            term.note(console, "warn", escape(f"Not approved: {why} Or {next_step}"))
+            return {"approve": False, "why": f"The checks were not approved, so nothing was built: {why}"}
         if yes:
-            return {"approve": True, "by": AUTOMATIC_APPROVAL}
+            return {"approve": True, "by": AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL}
         if not is_interactive():
             why, next_step = _not_at_a_terminal(contract_id)
             term.note(console, "warn", escape(f"Not approved: {why}. Next: {next_step}"))
             return {"approve": False}
+        if approved_automatically(approved_by):
+            console.print(f"  {NOBODY_READ_THEM}")
         path = store.path_for(contract_id) if store is not None else None
         drafted: bytes | None = None
         while True:
-            kind, text = _ask_approval(console)
+            kind, text = _ask_approval(console, again=bool(request.get("again")))
             if kind == "correction":
                 return {"correction": text}
             if kind == "reject" and path is not None and drafted is not None and path.read_bytes() != drafted:
                 # The run puts back what defines done when nobody approved the change; said here, as what it is.
                 path.write_bytes(drafted)
                 console.print("  The edit was not approved, so the contract is back as it was drafted.")
+            if kind == "approve" and unseen and not approve_unseen(console):
+                kind = "reject"
+            if kind == "approve" and held and not approve_unseen(console, ELSEWHERE_QUESTION):
+                kind = "reject"
             if kind != "edit":
                 return {"approve": kind == "approve"}
             if path is None or store is None or not path.is_file():
@@ -480,7 +708,8 @@ def _asker(
             edited = _edit_contract(console, store, contract_id)
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
-                _numbered(console, edited.describe_lines())
+                _numbered(console, flagged_lines(edited))
+                print_readings(console, edited.narrowed)
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -490,11 +719,16 @@ def _asker(
                     console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
                     term.bullets(console, [escape(line) for line in edited.unobservable_lines()], indent=4)
                 console.print()
+                say_flagged(console, len(contract_flags(edited)))
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
         activity.stop()
         if request.get("kind") == "approve":
             return approve(request)
+        if request.get("kind") == "reading":
+            # Before the checks are shown: the answer decides what they are.
+            term.section(console, "Before the checks", "the goal can be read two ways")
+            return {"answers": [ask_reading(Narrowed.model_validate(reading)) for reading in request.get("readings", [])]}
         attempt = request.get("attempt")
         term.section(console, f"A question after attempt {attempt}", "the run is waiting for you")
         console.print(f"  {escape(str(request.get('question') or 'How should this continue?'))}")
@@ -522,6 +756,10 @@ class _CtrlC:
     stop that is under way ends with the project whole and the run lock released.
 
     At a question to the person Ctrl+C leaves the question, as it does anywhere, and the run stops in order.
+
+    SIGTERM (``kill``, CI cancelling a job, a hook host at its limit) and SIGHUP (the terminal closed) stop
+    the run the same way: by default they end Contexer on the spot, and on POSIX the dev server and the
+    agent, each a session of its own, would go on running. A SIGHUP that ``nohup`` ignores stays ignored.
     """
 
     def __init__(self, console: Console, activity: Any) -> None:
@@ -531,20 +769,26 @@ class _CtrlC:
         self.stopping = False
         self._task: asyncio.Task[Any] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._installed = False
-        self._before: Any = None
+        self._before: dict[int, Any] = {}
 
     def install(self) -> None:
         try:
-            self._before = signal.signal(signal.SIGINT, self._pressed)
-            self._installed = True
+            for sig in [int(signal.SIGINT), *procutil.termination_signals()]:
+                before = signal.getsignal(sig)
+                if sig != signal.SIGINT and before == signal.SIG_IGN:
+                    continue
+                signal.signal(sig, self._pressed)
+                self._before[sig] = before
         except ValueError:  # not the main thread: Ctrl+C does not arrive here
             pass
 
     def remove(self) -> None:
-        if self._installed:
-            signal.signal(signal.SIGINT, self._before if self._before is not None else signal.default_int_handler)
-            self._installed = False
+        for sig, before in self._before.items():
+            if before is None:
+                before = signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL
+            signal.signal(sig, before)
+        self._before = {}
+        procutil.STOPPING.clear()  # after the handlers: no press can set it again
 
     async def watch(self, run: Coroutine[Any, Any, RunOutcome]) -> RunOutcome:
         """Run ``run`` as the task the first press cancels."""
@@ -561,7 +805,9 @@ class _CtrlC:
 
         return asked
 
-    def _pressed(self, _signum: int, _frame: Any) -> None:
+    def _pressed(self, signum: int, _frame: Any) -> None:
+        if signum == getattr(signal, "SIGHUP", None):
+            procutil.leave_the_terminal()  # the terminal is gone: what the stop says must not fail on it
         if self.asking:
             self.stopping = True
             raise KeyboardInterrupt
@@ -573,13 +819,14 @@ class _CtrlC:
             term.note(
                 self.console,
                 "warn",
-                "Still putting the project back. Ctrl+C does not cut that short, so the project is never left half restored.",
+                "Still stopping, and the project is put back. Ctrl+C does not cut that short, so the project is never left half restored.",
             )
             return
         self.stopping = True
         self.activity.stop()
         term.note(self.console, "warn", "Stopping: the agent is stopped, its unfinished work is kept, and the project is put back.")
         self._loop.call_soon_threadsafe(self._task.cancel)
+        procutil.STOPPING.set()  # a wait for the app holds the loop: it looks here (procutil.leave_if_stopping)
 
 
 def execute_graph(
@@ -597,6 +844,7 @@ def execute_graph(
     goal: str | None = None,
     contract_id: str | None = None,
     resume: str | None = None,
+    reapprove: bool = False,
     correction: str | None = None,
     on_progress: Callable[[str, str], None] | None = None,
     origin: str = "",
@@ -605,8 +853,11 @@ def execute_graph(
     verbose: bool = False,
     escalation: CodingAgentAdapter | None = None,
     agent_note: str = "",
+    headed: bool = False,
 ) -> RunOutcome:
     """One run: it can wait for an approval or an answer, be stopped, and be resumed.
+
+    ``headed``: the browser that replays the checks has a window, for a person who wants to watch it.
 
     ``escalation`` is the same coding agent on ``[agent] escalate_model`` (``run_resources.escalation_agent``).
     ``agent_note`` is where the coding agent's model came from (``run_resources.model_origin``): the header
@@ -627,10 +878,17 @@ def execute_graph(
         [
             ("Agent", agent_line(agent, agent_note) + _then_model(escalation, settings)),
             ("Model", decides),
+            # Who does what, before anything starts (issue 233): the tool calls that follow are the coding agent's.
+            (
+                "Roles",
+                f"{escape(agent.name)} writes the code [dim]·[/] Contexer guides it and checks the result, and never edits "
+                "your code [dim]·[/] Chromium replays the checks",
+            ),
             ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
+            ("Lean", lean_row(agent.lean)),  # what the coding agent goes without for this run; no row when it is not lean
             (
                 "Estimate",
-                escape(_estimate(settings, budget, model is not None, contract is None and not resume, model, models).describe()),
+                escape(_estimate(settings, budget, model is not None, contract is None and not resume, model, models, project).describe()),
             ),
         ],
     )
@@ -643,6 +901,7 @@ def execute_graph(
         drafts=contract is None and not resume,
         max_attempts=settings.max_repair_rounds + 1,
         budget_usd=settings.budget_usd,
+        agent=agent.describe(),
     )
 
     def on_detail(event: RunEvent) -> None:
@@ -661,8 +920,11 @@ def execute_graph(
                 "engine": "graph",
                 "goal": subject,
                 "resume": resume,
+                "attempts": settings.max_repair_rounds + 1,
                 "repair_rounds": settings.max_repair_rounds,
                 "model": describe_model(model) if model is not None else None,
+                # What a lean run turned off in the coding agent, as names; null when the run is not lean.
+                "lean": agent.lean.as_json() if agent.lean is not None else None,
             }
         )
     controller = GraphController(
@@ -679,12 +941,13 @@ def execute_graph(
         budget=budget,
         models=models,
         escalation=escalation,
+        runner=CheckRunner(trace="on-failure", headless=not headed),
     )
     held = _take_lock(console, activity, agent, project, resume or "")
     stop.install()
     try:
         if resume:
-            outcome = asyncio.run(stop.watch(controller.resume(resume, correction=correction)))
+            outcome = asyncio.run(stop.watch(controller.resume(resume, correction=correction, reapprove=reapprove)))
         elif contract is not None:
             outcome = asyncio.run(stop.watch(controller.run(contract, others)))
         else:
@@ -693,6 +956,9 @@ def execute_graph(
             )
     except SnapshotError as exc:
         _snapshot_failed(console, activity, exc)
+    except FilesNotPutBack as exc:
+        activity.stop()
+        _fail(console, "Not started", str(exc), "do one of these first.", code=2)
     except ResumeError as exc:
         activity.stop()
         _fail(console, "Cannot resume", str(exc), "`contexer runs` lists the runs of this project and how each ended.", code=2)
@@ -727,6 +993,56 @@ def _then_model(escalation: CodingAgentAdapter | None, settings: RunSettings) ->
 
 # How a run ended when nothing is committed or pushed: the files were put back, not finished.
 _NO_HANDOFF = ("tampered", "cancelled", "internal_error")
+
+
+def _publish_unproven(console: Console, checks: int, *, ask: bool) -> bool:
+    """Whether the person said a run in which none of the goal's checks passed may be pushed as a draft (#310).
+
+    Asked once, at a terminal only. With --yes, --json or nobody there the answer is no, unless --draft-anyway
+    said yes before the run: the hand-over then keeps the work on a local branch and its note has the command
+    that pushes it (``github/handoff.py: nothing_passed``).
+    """
+    if not ask or not is_interactive():
+        return False
+    console.print()
+    said = f"None of this goal's {checks} checks passed" if checks != 1 else "This goal's one check did not pass"
+    term.note(console, "warn", f"[bold yellow]{said}[/]")
+    console.print(
+        "  A pull request would publish code that fails its own checks, as a draft whose title says so.\n"
+        "  With no, the work stays on a local branch and nothing is pushed."
+    )
+    return typer.confirm("Open the draft pull request anyway?", default=False)
+
+
+def _publish_own_work(console: Console, files: list[str], *, ask: bool) -> bool:
+    """Whether the person said the files they had untracked before the run may be pushed, whole (#305).
+
+    Asked once, at a terminal only. With --yes, --json or nobody there the answer is no: the hand-over then
+    keeps the work on a local branch and its note says how to go on (``github/handoff.py: own_work``).
+    """
+    if not files or not ask or not is_interactive():
+        return False
+    one = len(files) == 1
+    named = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    console.print()
+    term.note(console, "warn", f"[bold yellow]{'A file' if one else 'Files'} of yours that {'is' if one else 'are'} not in git[/]")
+    console.print(
+        f"  {escape(named)} {'was' if one else 'were'} in the project before the run, untracked, and the run changed "
+        f"{'it' if one else 'them'}.\n  A pull request would publish all of {'it' if one else 'them'}, not only the changed "
+        "lines. With no, the work stays on a local branch."
+    )
+    return typer.confirm(f"Push {'it' if one else 'them'} in the pull request?", default=False)
+
+
+def _write_token_exposed(plan: HandoffPlan, allowed: bool) -> str | None:
+    """As `contexer issue build` asks it, before anything is spent (GHSA-xxrm-f8cp-6hrj). Only in GitHub Actions."""
+    if allowed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    token = github_token()
+    if plan.repo is None or token is None:
+        return None
+    with GitHubClient(plan.repo, token) as client:
+        return write_token_exposed(client, allowed=False)
 
 
 def issue_goal(console: Console, plan: HandoffPlan | None, number: int, store: ContractStore) -> tuple[str, str]:
@@ -769,7 +1085,12 @@ def _draft(
     drafting: Any = None,
     contract_id: str | None = None,
     origin: str = "",
+    read: list[Grounding] | None = None,
 ) -> tuple[Contract, RunResult | None, GoalAnalyzer]:
+    """Draft the checks the 0.4 way. ``read``, when given, is filled with what of the app the draft was grounded on.
+
+    Raises ``SignInFailed`` when the app runs and ``[auth]`` does not sign in: the caller says it in its own form.
+    """
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
     async def compile_contract() -> tuple[Contract, RunResult | None]:
@@ -778,12 +1099,20 @@ def _draft(
         cid = contract_id or store.unique_id(goal)
         try:
             with open_app(project, url) as app:
-                await session.observe(app)
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin)
-                return drafted, await preview_draft(session, app, drafted)
-        except AppStartError:
+                await session.observe_to_draft(app)
+                grounding = await read_goal_pages(session, app, goal)
+                if read is not None:
+                    read.append(grounding)
+                drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
+                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
+        except AppStartError as exc:
             # nothing runs yet: the checks define the contract
-            return await session.compile(goal, analyzer, cid, origin=origin), None
+            drafted = from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin)
+            if why_not_tried(drafted):
+                return drafted, None
+            why = str(exc).partition("\n")[0]
+            not_started = GateDecision(outcome="error", reasons=[f"the app did not start ({why})"])
+            return drafted, session.result(None, [], not_started, require_approval=False)
 
     with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
         contract, preview = asyncio.run(compile_contract())
@@ -799,9 +1128,15 @@ def _approve(
     yes: bool,
     preview: RunResult | None = None,
     analyzer: GoalAnalyzer | None = None,
+    grounding: Grounding | None = None,
 ) -> Contract:
-    print_checklist(console, contract)
-    print_draft_preview(console, preview)
+    unseen = grounding is not None and not grounding.pages  # drafted just now, and no page of the app was read
+    held = grounding is not None and grounding.held  # drafted just now, from another page than the goal is about
+    seen = (grounding.ui_snapshot if grounding is not None else "") or None
+    if grounding is not None:  # None: these checks were not drafted just now
+        print_drafted_from(console, grounding.pages, grounding.warning)
+    print_checklist(console, contract, seen=seen)
+    print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "", why_not_tried(contract) if grounding is not None else "")
     if analyzer is not None:
         print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error if analyzer else None)
@@ -814,13 +1149,21 @@ def _approve(
             f"review {store.path_for(contract.id)}, then `contexer contract approve {contract.id}`.",
             code=2,
         )
+    if grounding is not None and held and (yes or not is_interactive()):
+        store.save(contract)
+        _fail(console, "Not approved", *_from_another_page(contract.id, grounding.warning), code=2)
     console.print()
+    say_flagged(console, len(contract_flags(contract, seen)))
     store.save(contract)
     if not yes and not is_interactive():
         _fail(console, "Not approved", *_not_at_a_terminal(contract.id), code=2)
     while not yes:
         # No Intent agent in this path, so a sentence cannot redraft the checks: the keys are y, n and e.
         kind, _ = _ask_approval(console, can_correct=False)
+        if kind == "approve" and unseen and not approve_unseen(console):
+            kind = "reject"
+        if kind == "approve" and held and not approve_unseen(console, ELSEWHERE_QUESTION):
+            kind = "reject"
         if kind == "approve":
             break
         if kind == "reject":
@@ -834,10 +1177,15 @@ def _approve(
         edited = _edit_contract(console, store, contract.id)
         if edited is not None:
             contract = edited
-            print_checklist(console, contract)
+            print_checklist(console, contract, seen=seen)
             console.print()
-    approved = store.approve(contract.id, by=AUTOMATIC_APPROVAL if yes else None)
+            say_flagged(console, len(contract_flags(contract, seen)))
+    if not approved_in_last_commit(store.project_dir, contract.id):  # approved, and not built yet (#319)
+        note_approval(store.project_dir, contract, IntentStore(store.project_dir).digest(contract.goal))
+    approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
+    for line in drop_replaced(store, approved):
+        term.note(console, "info", escape(line))
     return approved
 
 
@@ -894,13 +1242,79 @@ def check_free_quota(
 
 
 
+def _listed(numbers: list[int]) -> str:
+    """``2``, ``2 and 3``, ``2, 3 and 4``."""
+    shown = [str(n) for n in numbers]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def attempts_line(outcome: RunOutcome) -> str:
+    """How many attempts, which one is kept, and which repairs changed no file: ``3 · attempt 3 kept · attempts 2 and 3 changed no file, so the change is attempt 1's``.
+
+    Seen on a real app (REL-20): "Attempts 3, attempt 3 kept", where attempts 2 and 3 changed nothing and an
+    earlier check had gone away by itself. The attempt whose files are kept is the one that made them.
+    """
+    line = str(len(outcome.attempts))
+    best = outcome.best_attempt
+    if best:
+        line += f" · attempt {best} kept"
+    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not (a.changed_files or a.outside_changes)]
+    if not unchanged:
+        return line
+    line += f" · attempt{'s' if len(unchanged) > 1 else ''} {_listed(unchanged)} changed no file"
+    by_n = {a.n: a for a in outcome.attempts}
+    made = by_n.get(best) if best else None
+    while made is not None and made.n > 1 and not made.changed_files:
+        before = by_n.get(made.n - 1)  # the turn began from its files, or from those they were put back to
+        made = by_n.get(before.reverted_to) if before is not None and before.reverted_to is not None else before
+    if made is not None and made.n != best and made.changed_files:
+        line += f", so the change is attempt {made.n}'s"
+    return line
+
+
+def _what_settles(reading: Narrowed, contract_id: str) -> str:
+    """What a person does about a reading no person settled, whether it is what they meant or not."""
+    return (
+        f"{reading.nobody()} If you meant {'something else' if reading.settled else 'that'}, say so in the goal and run it again; if not, "
+        f"`contexer contract approve {contract_id}` settles it."
+    )
+
+
+def _assumed_rows(assumed: list[str]) -> list[tuple[str, str]]:
+    """What the draft took without asking. A choice between two readings is written out: only a person sees that it leaves something out."""
+    named, others = between_two(assumed)
+    rows = [f"{escape(line)} [dim](a model's words, taken without asking)[/]" for line in named]
+    if others:
+        count = f"{others} smaller choice{'' if others == 1 else 's'}"
+        rows.append(f"[dim]{f'and {count} more' if named else f'{count} the goal does not settle'}, listed in the report[/]")
+    return [("Assumed" if index == 0 else " ", row) for index, row in enumerate(rows)]
+
+
+def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
+    """What reading the diff found: the notes themselves, the ones that need a person first."""
+    order = {"high": 0, "medium": 1, "low": 2}
+    rows: list[tuple[str, str]] = []
+    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
+        where = f"{note.file}:{note.line}" if note.file and note.line else note.file
+        style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
+        # A model's sentence is one line here and marked as its own, whatever a program did with it: all of it is in the report.
+        said = f"{A_MODELS}: {one_line(masked_first(note.explanation))}" if note.source == "reviewer" else note.explanation
+        text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said)
+        rows.append(("Review" if index == 0 else " ", text))
+    if len(outcome.review) > 4:
+        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    return rows
+
+
 def _render(
     console: Console,
     outcome: RunOutcome,
     handoff: Handoff | None = None,
     handoff_error: str | None = None,
     pr: bool = False,
+    next_step: bool = False,
 ) -> None:
+    """The end of a run. ``next_step``: a success that was not handed off says what to do with the change."""
     style = term.TERMINAL_STYLE.get(outcome.terminal, "yellow")
     mark = "pass" if outcome.terminal == "succeeded" else "fail" if style == "red" else "warn"
     if outcome.terminal == "succeeded" and outcome.caveats:
@@ -908,15 +1322,31 @@ def _render(
         # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
         style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
+    if outcome.first_line:
+        # The checks passed, and Contexer's own review says a sentence of the goal is not met: a model's word, the exit
+        # code is the checks' (#314). Or they passed for one reading of the goal and nobody was asked which is meant
+        # (#371), or something has to be read before merging (#355). The first words are not "Succeeded".
+        style, mark, title = "yellow", "warn", outcome.first_line
+    # The last two are a line of their own; what was proven comes under it, so that neither is read past.
+    alone = not outcome.dispute_line and outcome.passed_line
     console.print()
-    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")
+    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/]" + ("" if alone else f" [dim]·[/] {escape(outcome.reason)}"))
 
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[str, str]] = [("Checks", escape(outcome.reason))] if alone else []
+    left_open = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
+    for index, (reading, said) in enumerate(left_open):
+        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
+    for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
+        rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
+    review = _review_rows(outcome)
+    if outcome.passed_line and outcome.read_first:
+        rows += review  # right under the line that counts them
+    if outcome.attempts or outcome.terminal == "succeeded":  # before the first turn nothing was built on them
+        rows += _assumed_rows(outcome.assumed)
     # A graph run has already shown each attempt as it happened; the summary does not say it twice.
     listed = [] if outcome.engine == "graph" else outcome.attempts
     if outcome.engine == "graph" and len(outcome.attempts) > 1:
-        kept = f" · attempt {outcome.best_attempt} kept" if outcome.best_attempt else ""
-        rows.append(("Attempts", f"{len(outcome.attempts)}{kept}"))
+        rows.append(("Attempts", attempts_line(outcome)))
     if outcome.escalated_at is not None:
         first = escape(outcome.agent_model or "the agent's default model")
         rows.append(("Coding model", f"{first}, then {escape(outcome.escalate_model or '')} from attempt {outcome.escalated_at}"))
@@ -943,23 +1373,39 @@ def _render(
     elif handoff_error:
         rows.append(("Pull request", f"[red]not opened:[/] {escape(handoff_error)}"))
     elif pr and outcome.terminal not in _NO_HANDOFF:
-        rows.append(("Pull request", "[dim]none: the run left no changes[/]"))
-    # What reading the diff found: the notes themselves, the ones that need a person first.
-    order = {"high": 0, "medium": 1, "low": 2}
-    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
-        where = f"{note.file}:{note.line}" if note.file and note.line else note.file
-        style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
-        text = f"[{style}]{note.severity}[/] {escape(where)} [dim]·[/] {escape(note.explanation)}" if where else f"[{style}]{note.severity}[/] {escape(note.explanation)}"
-        rows.append(("Review" if index == 0 else " ", text))
-    if len(outcome.review) > 4:
-        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+        outside = ", ".join(outcome.outside_changes[:6])
+        why = f"the run changed only what no commit holds: {escape(outside)}" if outside else "the run left no changes"
+        rows.append(("Pull request", f"[dim]none: {why}[/]"))
+    if not (outcome.passed_line and outcome.read_first):
+        rows += review
+    # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
+    for note in outcome.review:
+        if note.check is not None:
+            rows.append(("Review's check", f"[yellow]{escape(note.check.summary())}[/]"))
+            rows += [(" ", f"[dim]{escape(' '.join(line.split()))}[/]") for line in note.check.lines()]
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
+    where = phase_words(outcome.phases, outcome.duration_seconds, outcome.limit_waits)
+    if where:  # the baseline, the coding turns, the replays and the review, each with its time (#261)
+        rows.append(("Time", escape(where)))
+        paced = limit_hint(outcome.limit_waits, outcome.check_pace)
+        if paced:  # part of that time was waiting for the app's rate limit (#302)
+            rows.append((" ", f"[dim]{escape(paced)}[/]"))
+    used = coding_tokens(outcome)
+    if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
+        rows.append(("Coding agent", escape(used)))
+    read = records_read_line(outcome.records_read)
+    if read:  # its calls named .contexer/runs or .contexer/shadow.git, refused or not (#301)
+        rows.append(("Records", f"[yellow]{escape(read)}[/]"))
     bill = bill_line(outcome)
     if bill:
         rows.append(("Contexer's agents", escape(bill)))
     hint = agent_hint(outcome)
     if hint:
         rows.append(("Next", f"[yellow]{escape(hint)}[/]"))
+    elif next_step and handoff is None and not handoff_error and not pr:
+        # A success that was not handed off: where the change is, how to see it, what to commit with it.
+        for index, step in enumerate(next_steps(outcome)):
+            rows.append(("Next" if index == 0 else " ", escape(step)))
     term.fields(console, rows)

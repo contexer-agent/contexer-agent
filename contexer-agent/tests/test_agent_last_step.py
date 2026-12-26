@@ -26,7 +26,7 @@ from contexer.crew.planner import TaskBrief, plan_task
 from contexer.crew.transcript import read_transcript
 from contexer.llm.catalog import PROVIDERS
 from contexer.llm.chat import chat_model
-from tests.fakes import ScriptedChatModel, calls, says, submit
+from tests.fakes import ScriptedChatModel, cached, calls, says, submit
 
 pytestmark = pytest.mark.anyio
 
@@ -260,3 +260,71 @@ async def test_a_planner_that_reads_until_its_last_step_hands_in_a_brief(tmp_pat
     assert model.offered[:3] == [["read_file", "grep", "submit"]] * 3 and model.offered[3] == ["submit"]
     [sent] = [line for line in _events(tmp_path / "run", "planner") if line["event"] == "last_step"]
     assert sent["step"] == 4
+
+
+# -- #154: an agent can be asked to hand in once its calls have carried enough tokens -----------------
+
+
+def _heavy_reads(count: int, tokens: int = 600) -> list[AIMessage]:
+    return [calls(("look", {"page": f"p{i}"}), tokens=(tokens, 10)) for i in range(count)]
+
+
+async def test_past_its_token_mark_an_agent_is_told_its_next_step_is_its_last(tmp_path: Path) -> None:
+    model = ScriptedChatModel(*_heavy_reads(2), submit(summary="two pages read", bugs=0))
+    result = await run_agent(_spec(max_steps=10, hand_in_at_tokens=1_000), model, [look], "Go.", run_dir=tmp_path)
+
+    # 610 tokens after the first call, 1,220 after the second: the third offers only `submit`.
+    assert result.status == "ok" and result.output == Verdict(summary="two pages read", bugs=0)
+    assert result.steps == 3 and model.offered[-1] == ["submit"]
+    assert not _notices(model.seen[1]) and len(_notices(model.seen[2])) == 1
+    [sent] = [line for line in _events(tmp_path) if line["event"] == "last_step"]
+    assert sent["step"] == 3
+
+
+async def test_an_agent_that_does_not_hand_in_at_its_token_mark_stops_there(tmp_path: Path) -> None:
+    model = ScriptedChatModel(*_heavy_reads(10))
+    result = await run_agent(_spec(max_steps=10, hand_in_at_tokens=1_000), model, [look], "Go.", run_dir=tmp_path)
+
+    assert result.status == "step_limit" and result.output is None
+    assert len(model.seen) == 3  # not one call after the one it was told was its last
+    assert "1,000 tokens" in result.error and "without handing in an answer" in result.error
+
+
+async def test_without_a_token_mark_the_step_cap_alone_decides(tmp_path: Path) -> None:
+    model = ScriptedChatModel(*_heavy_reads(4, tokens=50_000), submit(summary="read", bugs=0))
+    result = await run_agent(_spec(max_steps=5), model, [look], "Go.", run_dir=tmp_path)
+
+    assert result.status == "ok" and result.steps == 5
+    assert model.offered[:4] == [["look", "submit"]] * 4
+
+
+# -- the transcript's last line says how the run ended (#247) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("limits", "told"),
+    [
+        ({"max_steps": 3}, "steps"),  # read until the cap: the answer was asked for
+        ({"max_steps": 10, "hand_in_at_tokens": 1_000}, "tokens"),  # past its token mark
+        ({"max_steps": 10}, ""),  # handed in of its own accord
+    ],
+)
+async def test_the_end_line_tells_a_forced_hand_in_from_a_chosen_one(tmp_path: Path, limits: dict[str, Any], told: str) -> None:
+    model = ScriptedChatModel(*_heavy_reads(2), submit(summary="two pages read", bugs=0))
+    result = await run_agent(_spec(**limits), model, [look], "Go.", run_dir=tmp_path)
+
+    end = _events(tmp_path)[-1]
+    assert end["event"] == "end" and end["told_to_hand_in"] == told == result.told_to_hand_in
+
+
+async def test_the_end_line_says_how_much_of_the_input_was_read_from_the_cache(tmp_path: Path) -> None:
+    model = ScriptedChatModel(
+        calls(("look", {"page": "p0"}), tokens=(100, 5)),
+        cached(calls(("look", {"page": "p1"}), tokens=(180, 5)), 96),
+        cached(submit(summary="two pages read", bugs=0), 170),
+    )
+    result = await run_agent(_spec(max_steps=10), model, [look], "Go.", run_dir=tmp_path)
+
+    end = _events(tmp_path)[-1]
+    assert end["tokens_cached"] == 266 == result.tokens_cached
+    assert end["tokens_in"] == result.tokens_in  # the cached part is a part of this, not on top of it

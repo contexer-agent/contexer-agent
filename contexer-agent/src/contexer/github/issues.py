@@ -35,8 +35,11 @@ from pydantic import ValidationError
 
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING
+from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, smaller_choices
 from contexer.gate.models import RunResult
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
+from contexer.oneline import drawn
+from contexer.verification.checks import masked_first
 
 if TYPE_CHECKING:
     from contexer.crew.intent import Question
@@ -104,11 +107,21 @@ _UNSEEN_CATEGORIES = frozenset({"Cf", "Co", "Cn"})
 _VARIATION_SELECTORS = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
+def _drawn(char: str) -> bool:
+    """Whether a character of a line draws something: not invisible, and not a control character but tab."""
+    category = unicodedata.category(char)
+    return category not in _UNSEEN_CATEGORIES and (category != "Cc" or char == "\t")
+
+
 def visible_text(text: str) -> str:
-    """``text`` without what GitHub does not show: HTML comments and invisible characters."""
+    """``text`` without what GitHub does not show: HTML comments, invisible characters and control characters.
+
+    A control character (ESC, BEL, a C1 control) draws nothing on the page, and in a terminal it moves the
+    cursor or erases lines: the approval screen prints this text (GHSA-6qmp-qj4f-95j2). Lines are split
+    first, so a carriage return still ends a line.
+    """
     shown = _VARIATION_SELECTORS.sub("", _HTML_COMMENT.sub("", text))
-    cleaned = "".join(ch for ch in shown if unicodedata.category(ch) not in _UNSEEN_CATEGORIES)
-    lines = [line.rstrip() for line in cleaned.splitlines()]
+    lines = ["".join(ch for ch in line if _drawn(ch)).rstrip() for line in shown.splitlines()]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
@@ -177,7 +190,7 @@ def issue_discussion(comments: list[dict[str, Any]], may_write: Callable[[str], 
         body = str(comment.get("body") or "").lstrip()
         if not login or author.get("type") == "Bot" or body.startswith("<!-- contexer:") or body.lower().startswith("/contexer"):
             continue
-        text = visible_text(body)[:MAX_COMMENT_CHARS]
+        text = masked_first(visible_text(body))[:MAX_COMMENT_CHARS]
         if not text:
             continue
         if login not in allowed:
@@ -224,11 +237,12 @@ def draft_comment(
         "### Contexer: what \"done\" means for this issue",
         "",
     ]
-    if intent is not None and (intent.behaviours or intent.assumptions):
+    assumed = smaller_choices(intent.assumptions, contract.narrowed) if intent is not None else []
+    if intent is not None and (intent.behaviours or assumed):
         lines += ["### What Contexer understood", ""]
         lines += [f"- {_md(line)}" for line in intent.behaviours]
-        if intent.assumptions:
-            lines += ["", "Assumed without asking:", "", *[f"- {_md(line)}" for line in intent.assumptions]]
+        if assumed:
+            lines += ["", "Assumed without asking:", "", *[f"- {_md(line)}" for line in assumed]]
         lines.append("")
     if answers:
         lines += ["Answers applied: " + "; ".join(f"@{a.by}: {_md(a.text)}" for a in answers), ""]
@@ -261,6 +275,12 @@ def draft_comment(
         lines.append(f"| {mark} | {_md(criterion.description)} | {today.get(criterion.id, '—')} |")
     executable = sum(1 for c in contract.criteria if c.check)
     lines += ["", f"{executable} of {len(contract.criteria)} checks are executable in the browser."]
+    covers = [line for reading in contract.narrowed if not reading.settled for line in reading.covers()]
+    if covers:  # beside the checks: whoever approves them has read for which reading of the goal they are (#371)
+        lines += ["", READING_HEADING, "", *[f"- {_md(line)}" for line in covers], "", "Approving the checks approves this reading."]
+    closed = [reading.closed_line() for reading in contract.narrowed if reading.settled]
+    if closed:
+        lines += ["", CLOSED_HEADING, "", *[f"- {_md(line)}" for line in closed]]
     left_out = contract.unchecked_lines()
     if left_out:  # what approving these checks leaves out of the goal
         lines += ["", UNCHECKED_HEADING, "", *[f"- {_md(line)}" for line in left_out]]
@@ -281,12 +301,20 @@ def draft_comment(
         "<details><summary>The contract (JSON)</summary>",
         "",
         "```json",
-        json.dumps(contract.model_dump(mode="json", exclude={"approval"}), indent=2, ensure_ascii=False),
+        json.dumps(_as_data(contract), indent=2, ensure_ascii=False),
         "```",
         "",
         "</details>",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _as_data(contract: Contract) -> dict[str, Any]:
+    """The contract for the comment. ``narrowed`` only when there is a reading in it: an older Contexer refuses a key it does not know."""
+    data = contract.model_dump(mode="json", exclude={"approval"})
+    if not data["narrowed"]:
+        del data["narrowed"]
+    return data
 
 
 def find_draft(comments: list[dict[str, Any]], own: str = "") -> tuple[dict[str, Any], Contract, bool]:
@@ -351,4 +379,4 @@ def _preview_marks(preview: RunResult | None) -> dict[str, str]:
 
 
 def _md(text: str) -> str:
-    return " ".join(str(text).split()).replace("|", "\\|")
+    return " ".join(drawn(str(text)).split()).replace("|", "\\|")

@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from contexer.checkpoint import ShadowRepo
 from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
+from contexer.contract import runrecord
 
 OLD, MID, NEW = "20261101-100000-aaaa", "20261102-100000-bbbb", "20261103-100000-cccc"
 
@@ -156,17 +157,23 @@ def test_a_stopped_run_is_kept_until_it_is_asked_for(tmp_path: Path) -> None:
     (stopped / "run.json").write_text(json.dumps({"terminal": "cancelled"}), encoding="utf-8")
     (stopped / "checkpoint.sqlite").write_bytes(b"")
     ShadowRepo(project).snapshot(f"{OLD}/stopped")
+    # What a resume is checked against, kept outside the project (#225): it goes with the run, not before.
+    runrecord.keep_guard(project, OLD, {".contexer/contracts/todo.json": "abc"})
+    record = runrecord.record_path(project, OLD)
+    assert record.is_file()
 
     code, out = _prune(project, "--keep", "1", "--yes")
     assert code == 0, out
     assert _folders(project) == [OLD, NEW]
     assert f"Kept {OLD}" in out and "--resume" in out and "--include-unfinished" in out
     assert ShadowRepo(project).resolve(f"{OLD}/stopped")
+    assert record.is_file()
 
     code, out = _prune(project, "--keep", "1", "--yes", "--include-unfinished")
     assert code == 0, out
     assert _folders(project) == [NEW]
     assert ShadowRepo(project).resolve(f"{OLD}/stopped") is None
+    assert not record.exists()
 
 
 def test_a_run_killed_before_it_wrote_an_outcome_counts_as_unfinished(tmp_path: Path) -> None:
@@ -231,6 +238,21 @@ def test_read_only_files_in_a_run_folder_are_removed(tmp_path: Path) -> None:
     code, out = _prune(project, "--keep", "2", "--yes")
     assert code == 0, out
     assert _folders(project) == [MID, NEW]
+
+
+def test_looks_are_counted_apart_from_runs(tmp_path: Path) -> None:
+    """`contexer look` leaves a folder each time, which `contexer runs` does not list: three of them cost a run its evidence."""
+    project = _project(tmp_path)
+    looks = [f"2026110{day}-120000-dddd" for day in (4, 5, 6)]
+    for look in looks:
+        folder = project / ".contexer" / "runs" / look
+        folder.mkdir()
+        (folder / "look.json").write_text("{}", encoding="utf-8")
+    (project / ".contexer" / "runs" / OLD / "look.json").write_text("{}", encoding="utf-8")  # a run that measured is a run
+    code, out = _prune(project, "--keep", "2", "--yes")
+    assert code == 0, out
+    assert _folders(project) == [MID, NEW, *looks[1:]]
+    assert "keeping the newest 2 of 3 runs and 2 of 3 looks" in out
 
 
 def test_nothing_to_remove_and_no_runs_at_all(tmp_path: Path) -> None:

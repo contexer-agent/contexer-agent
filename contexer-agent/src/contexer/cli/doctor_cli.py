@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,20 +14,26 @@ from typing import TYPE_CHECKING, Literal
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.padding import Padding
 from rich.table import Table
 
 from contexer import __version__
+from contexer.addresses import without_credentials
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.github.api import github_token
 from contexer.llm import discovery
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities
 
 if TYPE_CHECKING:
-    from contexer.config.project import AuthSettings, ProjectConfig
+    import httpx
+
+    from contexer.config.project import AuthSettings, ProjectConfig, ServiceSettings
+    from contexer.llm.chat import ModelChoice
 
 Status = Literal["ok", "warn", "fail"]
+# Seconds doctor waits for the provider's model list: a provider that is not there must not make doctor slow.
+PROVIDER_TIMEOUT = 8.0
 _MARK = {"ok": "pass", "warn": "warn", "fail": "fail"}
 
 
@@ -40,12 +47,17 @@ class Finding:
 
 def doctor(
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project to check as well.", file_okay=False),
+    start: bool = typer.Option(
+        False, "--start", help="Also start the app and its [\\[app.services]] once, load the first page, and stop them."
+    ),
 ) -> None:
     """Check Python, Chromium, git, Node, a drafting model, coding agents and the project setup."""
     console = Console()
     term.header(console, "doctor", f"version {__version__}")
     with console.status("[dim]Checking the browser, tools, models and the project...[/]"):
         findings = environment_findings() + project_findings(project_dir.resolve())
+        if start and not any(f.status == "fail" and f.area in ("Project", "contexer.toml", "App", "Services") for f in findings):
+            findings += start_findings(project_dir.resolve())
     table = Table.grid(padding=(0, 2))
     table.add_column(no_wrap=True)
     table.add_column(no_wrap=True)
@@ -70,7 +82,7 @@ def doctor(
 def environment_findings() -> list[Finding]:
     from contexer.cli.gate_cli import compiler_llm
     from contexer.config.settings import OPENROUTER_FREE_ROUTER
-    from contexer.observer.browser import INSTALL_COMMAND, chromium_status
+    from contexer.observer.browser import DOES_NOT_START, INSTALL_COMMAND, LINUX_DEPS_HINT, SLOW_HINT, chromium_status
 
     findings: list[Finding] = []
     py = sys.version_info
@@ -79,7 +91,9 @@ def environment_findings() -> list[Finding]:
     )
 
     ok, detail = asyncio.run(chromium_status())
-    findings.append(Finding("Browser", "ok" if ok else "fail", detail, INSTALL_COMMAND))
+    # The two hints say themselves what helps, and it is not a download.
+    fix = "" if detail in (LINUX_DEPS_HINT, SLOW_HINT) else INSTALL_COMMAND + (" (downloads it again)" if detail.startswith(DOES_NOT_START) else "")
+    findings.append(Finding("Browser", "ok" if ok else "fail", detail, fix))
 
     git = _version(["git", "--version"])
     findings.append(
@@ -184,14 +198,21 @@ def project_findings(project: Path) -> list[Finding]:
             if plan.install_argv and not (project / "node_modules").is_dir():
                 install = f" (after `{' '.join([Path(plan.install_argv[0]).stem, *plan.install_argv[1:]])}`)"
             findings.append(Finding("App", "ok", f"{project.name}: starts with `{plan.display}`{install}"))
+            if plan.port_hint and re.search(r"(?<![\w.-])\d{4,5}(?![\w.])", settings.app.start or ""):
+                findings.append(Finding("App port", "warn", plan.port_hint[0].upper() + plan.port_hint[1:] + "."))
         except StartPlanError as exc:
             findings.append(
                 Finding("App", "fail", str(exc), 'Add [app] start = "<command with {port}>" to contexer.toml')
             )
+    if settings.app.services:
+        findings.append(_services_finding(project, settings.app.services))
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
     load_project_env(project)  # a model key kept in the project's .env, as a run reads it
+    chosen_agent = _chosen_agent_finding(settings)
+    if chosen_agent is not None:
+        findings.append(chosen_agent)
     opencode = _opencode_finding(settings)
     if opencode is not None:
         findings.append(opencode)
@@ -202,7 +223,7 @@ def project_findings(project: Path) -> list[Finding]:
 
         first = settings.agent.model or "the coding agent's own default"
         try:
-            after = escalate_after_for(settings.agent, settings.agent.max_repair_rounds)
+            after = escalate_after_for(settings.agent, settings.agent.repair_rounds)
             findings.append(
                 Finding(
                     "Coding models",
@@ -238,6 +259,49 @@ def project_findings(project: Path) -> list[Finding]:
     return findings
 
 
+def _services_finding(project: Path, services: list[ServiceSettings]) -> Finding:
+    """The `[[app.services]]` a run starts before the app, each in a line. Nothing is started here."""
+    from contexer.appserver.services import ServiceError, describe_service, service_folder
+
+    for service in services:
+        try:
+            service_folder(project, service)
+        except ServiceError as exc:
+            return Finding("Services", "fail", str(exc), "Fix cwd under [[app.services]] in contexer.toml")
+    listed = "; ".join(describe_service(service) for service in services)
+    return Finding("Services", "ok", f"started before the app, stopped after it: {listed}")
+
+
+_FIX_THE_INSTALL = "Run the install in the project until it works, then run `contexer doctor --start` again"
+
+
+def start_findings(project: Path) -> list[Finding]:
+    """`doctor --start`: start the services and the app as a run would, load the first page once, and stop them.
+
+    Only when asked: it installs dependencies when they are missing and runs the project's own commands. A
+    setup that reads well and does not start (a worker nobody started, a port in use) is found here, before
+    a run is paid for.
+    """
+    import asyncio
+
+    from contexer.appserver import AppStartError, open_app
+    from contexer.observer.playwright import PlaywrightObserver
+
+    try:
+        with open_app(project) as running:
+            seen = asyncio.run(PlaywrightObserver().observe(running.url, screenshot=False))
+            started = [service.name for service in running.services.services] if running.services is not None else []
+            install = [Finding("Install", "warn", running.install_problem, _FIX_THE_INSTALL)] if running.install_problem else []
+    except AppStartError as exc:
+        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again")]
+    with_services = f" with {', '.join(started)}" if started else ""
+    if not seen.success:
+        why = " ".join(str(seen.error or "the page did not load").split("Call log")[0].split())
+        return [Finding("Starts", "fail", f"the app started{with_services}, and its first page did not load: {why}"), *install]
+    title = f' ("{seen.page_title}")' if seen.page_title else ""
+    return [Finding("Starts", "ok", f"the app started{with_services} and its first page loaded{title}; everything was stopped again"), *install]
+
+
 def _settings_finding() -> Finding:
     """What `contexer setup` saved: the provider and model, and the coding agent with the model saved for it."""
     from contexer.config.user import contexer_home, load_user_settings
@@ -249,6 +313,22 @@ def _settings_finding() -> Finding:
     if saved.agent:
         building = f" · coding agent {saved.agent}" + (f" on {saved.agent_model}" if saved.agent_model else "")
     return Finding("Settings", "ok", f"{saved.provider} · {saved.model or 'default model'}{building} (saved in {contexer_home()})")
+
+
+def _chosen_agent_finding(settings: ProjectConfig) -> Finding | None:
+    """The coding agent a run here would use when its command is not on the PATH; None when it is there.
+
+    A failure when someone chose it (`contexer setup`, contexer.toml, CONTEXER_AGENT): `contexer run` refuses
+    to start with it. A warning when it is only the default, which --agent can replace.
+    """
+    from contexer.cli.run_resources import agent_chosen_by, agent_not_installed, choose_agent
+
+    missing = agent_not_installed(choose_agent(settings.agent, None, None)[0], settings.agent, None)
+    if missing is None:
+        return None
+    why, remedy = missing
+    status: Status = "fail" if agent_chosen_by(settings.agent, None) else "warn"
+    return Finding("Coding agent", status, why, remedy[0].upper() + remedy[1:].rstrip("."))
 
 
 def _opencode_finding(settings: ProjectConfig) -> Finding | None:
@@ -275,11 +355,11 @@ def _opencode_finding(settings: ProjectConfig) -> Finding | None:
 
 
 def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
-    from dotenv import dotenv_values
+    from contexer.config.project import load_project_env, with_app_values
 
     secrets = auth.as_check().secrets()
-    env_file = project / ".env"
-    known = set(os.environ) | (set(dotenv_values(env_file)) if env_file.is_file() else set())
+    load_project_env(project)  # read as a run reads it, so what the sign-in will not find is missing here too
+    known = with_app_values()
     missing = [name for name in secrets if name not in known]
     if missing:
         return Finding(
@@ -292,11 +372,11 @@ def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
         return Finding(
             "Sign-in",
             "warn",
-            f"[auth] signs in at {auth.url} with credentials written in contexer.toml",
+            f"[auth] signs in at {without_credentials(auth.url)} with credentials written in contexer.toml",
             'Use a test account and reference it as value = "${CONTEXER_TEST_PASSWORD}"',
         )
     using = f" with {', '.join(secrets)}" if secrets else ""
-    return Finding("Sign-in", "ok", f"[auth] signs in at {auth.url}{using}")
+    return Finding("Sign-in", "ok", f"[auth] signs in at {without_credentials(auth.url)}{using}")
 
 
 def _agent_findings(project: Path, settings: ProjectConfig) -> list[Finding]:
@@ -356,11 +436,56 @@ def _record(provider: str, model: str) -> ModelCapabilities:
         return ModelCapabilities(provider=provider, model=model)
 
 
+def ask_provider(choice: ModelChoice, transport: httpx.BaseTransport | None = None) -> list[discovery.ModelInfo] | None:
+    """The provider's model list: the one free request `contexer models` makes, with a short wait. No model is called.
+
+    None for a provider with no address to ask (`claude-code` is a CLI with its own login, and doctor starts
+    no `claude`). Raises ``discovery.DiscoveryError`` when the provider cannot be reached or refuses the key.
+    """
+    if choice.spec.cli:
+        return None
+    return discovery.list_models(choice.spec, choice.api_key, choice.base_url or None, transport, timeout=PROVIDER_TIMEOUT)
+
+
 def _model_findings(provider: str, model: str) -> list[Finding]:
-    """Each capability of the configured model and where it is known from (no model request is made)."""
-    record = _record(provider, model)
+    """Whether the configured model's provider answers, then each capability of the model and where it is known from.
+
+    The provider is asked once for its model list, and the model's record is read from that answer. A
+    provider that does not answer is a warning, not a tick beside the model: seen on 0.9.0, a saved local
+    model that was not running had every line green, and the run then ended as if the goal were at fault.
+    """
+    from contexer.llm.base import LLMError
+    from contexer.llm.chat import resolve_model
+
+    reached: list[Finding] = []
+    try:
+        choice = resolve_model(provider, model or None)  # the key and the endpoint a run would use
+    except (ValueError, LLMError):  # a provider outside the catalog, or one with no key or endpoint yet
+        record = ModelCapabilities(provider=provider, model=model)
+    else:
+        listed: list[discovery.ModelInfo] | None
+        try:
+            listed = ask_provider(choice)
+            if listed is not None:
+                reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {without_credentials(choice.base_url)}"))
+        except discovery.DiscoveryError as exc:
+            listed = []  # it was asked once: the record below does not ask again
+            cannot = isinstance(exc, discovery.ProviderUnreachable) or "rejected the key" in str(exc)
+            reached.append(
+                Finding(
+                    "Provider",
+                    "warn",
+                    str(exc),
+                    "`contexer run` and `contexer test` cannot draft or test until it answers: start it, or correct "
+                    "the address or the key with `contexer setup`"
+                    if cannot
+                    else "it does not list its models, which some gateways do not; a run may still work: "
+                    "`contexer setup` tests one real request",
+                )
+            )
+        record = model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url, models=listed)
     rows = record.rows()[1:]  # tool calling has its own line: it is the one that can stop the agents
-    return [_tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
+    return [*reached, _tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
 
 
 def _tool_calling_finding(record: ModelCapabilities) -> Finding:

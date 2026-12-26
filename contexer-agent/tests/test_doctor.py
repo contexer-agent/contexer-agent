@@ -69,7 +69,7 @@ def _flat(output: str) -> str:
     return " ".join(output.split())
 
 
-def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: Path) -> None:
+def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
     (tmp_path / "contexer.toml").write_text(SIGN_IN, encoding="utf-8")
     missing = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
@@ -77,8 +77,27 @@ def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: P
     assert "DOCTOR_EMAIL, DOCTOR_PASSWORD" in _flat(missing.output) and "not set" in _flat(missing.output)
 
     (tmp_path / ".env").write_text("DOCTOR_EMAIL=a\nDOCTOR_PASSWORD=b\n", encoding="utf-8")
+    monkeypatch.setattr("contexer.config.project._env_loaded", set())  # a second command is a new process: each reads the file once
     ready = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
     assert "signs in at /login with DOCTOR_EMAIL, DOCTOR_PASSWORD" in _flat(ready.output)
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ('[app]\nprot = 5173\nrest = "exit 1"\n', "[app] rest is not a setting; did you mean reset?"),
+        ('[apps]\nreset = "exit 1"\n', "[apps] is not a section; did you mean [app]?"),
+        (SIGN_IN.replace("[auth]", "[login]"), "[login] is not a section; did you mean [auth]?"),
+        ("[limits]\nmax_usd = 2\n", "[limits] max_usd is not a setting; did you mean [agents] max_usd?"),
+    ],
+)
+def test_doctor_fails_on_a_misspelt_name_in_contexer_toml_and_names_it(tmp_path: Path, text: str, named: str) -> None:
+    """It said "Ready" with exit 0, and the reset never ran, the checks ran signed out and no limit applied."""
+    (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    (tmp_path / "contexer.toml").write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    assert result.exit_code == 1, result.output
+    assert named in _flat(result.output) and "Ready" not in result.output
 
 
 def test_doctor_says_which_model_opencode_would_build_with_and_where_it_came_from(
@@ -143,3 +162,133 @@ def test_doctor_warns_about_credentials_written_into_contexer_toml(tmp_path: Pat
     (tmp_path / "contexer.toml").write_text(SIGN_IN.replace("${DOCTOR_EMAIL}", "a@b.co").replace("${DOCTOR_PASSWORD}", "pw"), encoding="utf-8")
     result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
     assert "credentials written in contexer.toml" in _flat(result.output)
+
+
+# -- whether the provider answers (DX-17) --------------------------------------------------------------
+
+
+def _asking(monkeypatch: pytest.MonkeyPatch, handler) -> list[str]:
+    """Doctor's one request to the provider goes to ``handler`` instead of the network. Returns the addresses asked."""
+    import httpx
+
+    from contexer.cli import doctor_cli
+
+    asked: list[str] = []
+    real = doctor_cli.ask_provider
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return handler(request)
+
+    monkeypatch.setattr(doctor_cli, "ask_provider", lambda choice: real(choice, httpx.MockTransport(answer)))
+    return asked
+
+
+def _ollama(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "llama3")
+
+
+def test_doctor_warns_when_the_saved_provider_does_not_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from contexer.cli import doctor_cli
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed", request=request)
+
+    _ollama(monkeypatch, tmp_path)
+    asked = _asking(monkeypatch, refuse)
+
+    findings = {f.area: f for f in doctor_cli._model_findings("ollama", "llama3")}
+
+    provider = findings["Provider"]
+    assert provider.status == "warn"
+    assert "could not reach Ollama (local) at http://localhost:11434/v1" in provider.detail
+    assert "contexer setup" in provider.fix and "contexer run" in provider.fix
+    assert asked == ["http://localhost:11434/v1/models"]  # one request, and the model's record did not ask again
+    assert findings["Tool calling"].status == "ok"  # what is not known stays assumed, as before
+    assert doctor_cli.PROVIDER_TIMEOUT <= 10  # doctor stays quick when nothing answers
+
+
+def test_doctor_says_the_provider_answers_and_reads_the_model_from_that_one_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from contexer.cli import doctor_cli
+
+    _ollama(monkeypatch, tmp_path)
+    asked = _asking(monkeypatch, lambda _request: httpx.Response(200, json={"data": [{"id": "llama3", "context_length": 8192}]}))
+
+    findings = {f.area: f for f in doctor_cli._model_findings("ollama", "llama3")}
+
+    assert findings["Provider"].status == "ok" and "http://localhost:11434/v1" in findings["Provider"].detail
+    assert "8,192 tokens" in findings["Context window"].detail
+    assert len(asked) == 1
+
+
+def test_doctor_warns_when_the_provider_refuses_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from contexer.cli import doctor_cli
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-not-a-real-key-0000")
+    _asking(monkeypatch, lambda _request: httpx.Response(401, json={"error": "invalid key"}))
+
+    provider = {f.area: f for f in doctor_cli._model_findings("groq", "llama-x")}["Provider"]
+
+    assert provider.status == "warn" and "Groq rejected the key (HTTP 401)" in provider.detail
+    assert "gsk-not-a-real-key-0000" not in provider.detail + provider.fix
+
+
+def test_doctor_asks_nothing_of_a_provider_with_no_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `claude-code` provider is a CLI and a login: there is no address to ask, and doctor starts no `claude`."""
+    import httpx
+
+    from contexer.cli import doctor_cli
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "claude-code")
+    asked = _asking(monkeypatch, lambda _request: httpx.Response(500))
+
+    areas = [f.area for f in doctor_cli._model_findings("claude-code", "default")]
+
+    assert "Provider" not in areas and asked == []
+
+
+def test_the_whole_doctor_is_ready_with_a_warning_that_names_the_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed", request=request)
+
+    (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    _ollama(monkeypatch, tmp_path)
+    _asking(monkeypatch, refuse)
+
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    out = _flat(result.output)
+
+    assert result.exit_code == 0, result.output  # a warning: replaying approved checks needs no model
+    assert "ollama · llama3" in out and "could not reach Ollama (local) at http://localhost:11434/v1" in out
+
+
+def test_doctor_warns_about_a_start_command_with_no_port(tmp_path: Path) -> None:
+    """REL-26: `start = "node server.js 3987"` was waited on at a free port for the whole ready_timeout, each turn."""
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\n', encoding="utf-8")
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    shown = _flat(result.output)
+    assert "{port}" in shown and "[app] port" in shown
+
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\nport = 3987\n', encoding="utf-8")
+    assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)
+
+    # `npm run dev` reads PORT, which Contexer sets: nothing to warn about.
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "npm run dev"\n', encoding="utf-8")
+    assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)

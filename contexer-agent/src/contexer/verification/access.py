@@ -183,7 +183,7 @@ def _unique(paths: list[str]) -> list[str]:
 
 def _origin(address: str) -> tuple[str, str]:
     split = urlsplit(address)
-    return split.scheme, split.netloc
+    return split.scheme, split.netloc.rpartition("@")[2]  # a browser may leave the user name out of an address
 
 
 def _parsed(text: str) -> Any:

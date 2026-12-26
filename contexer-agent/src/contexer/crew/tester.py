@@ -29,7 +29,7 @@ from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.untrusted import untrusted
 from contexer.skills.store import MAX_PROPOSED, Skill, skills_text
-from contexer.verification.checks import Expectation, Step
+from contexer.verification.checks import Expectation, Step, knows_secrets
 
 DEFAULT_MAX_STEPS = 40
 DEFAULT_TIMEOUT = 900.0
@@ -66,7 +66,7 @@ class TesterSummary(BaseModel):
     )
     skills: list[Skill] = Field(
         default_factory=list,
-        description="At most 3 things you learned about operating this app that would save the next tester steps: "
+        description=f"At most {MAX_PROPOSED} things (more are dropped) you learned about operating this app that would save the next tester steps: "
         "how to reach a screen, how to seed or reset data, which flow is slow. Never a credential.",
     )
 
@@ -112,6 +112,7 @@ def tester_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def run_tester(
     intent: str,
     model: BaseChatModel,
@@ -231,24 +232,25 @@ def _words(text: str) -> str:
 def _not_grounded(violates: str, intent: str, crashed: bool) -> str:
     """Why a bug is refused, or '' when it rests on the intent or on an outright error.
 
-    A bug is the app not doing what the intent states, or the app throwing. Code checks the first by
-    finding the quoted words in the intent, and the second by an uncaught exception behind a failed
-    ``no_errors``. A console line alone does not count: a server that answers 400 to invalid input is
-    validation working, and the browser logs it all the same.
+    A bug is the app not doing what the intent states, or the app breaking. Code checks the first by
+    finding the quoted words in the intent, and the second by an uncaught exception, or the app's own server
+    failing (``[checks] network_errors``), behind a failed ``no_errors``. A console line alone does not count:
+    a server that answers 400 to invalid input is validation working, and the browser logs it all the same.
     """
     quote = _words(violates)
     if not quote:
         return (
             "Error: a bug needs `violates`: the exact words of the intent it breaks, or 'error' when the app "
-            "threw an uncaught exception."
+            "threw an uncaught exception or its own server failed."
         )
     if quote == "error":
         if crashed:
             return ""
         return (
-            "Error: violates='error' is for a failed no_errors with an uncaught exception behind it. A console "
-            "line about a request the server refused (400, 404, 422) is not a crash: refusing bad input is "
-            "often the app working. If the intent says this should succeed, quote the intent; otherwise leave it out."
+            "Error: violates='error' is for a failed no_errors with an uncaught exception, or the app's own server "
+            "failing (a 5xx, a refused request), behind it. A console line about a request the server refused "
+            "(400, 404, 422) is not a crash: refusing bad input is often the app working. If the intent says this "
+            "should succeed, quote the intent; otherwise leave it out."
         )
     if len(quote) >= 6 and quote in _words(intent):
         return ""

@@ -6,6 +6,7 @@
       "security",
       "logic"
     ],
-    "scan": false
+    "scan": false,
+    "line": 2
   }
 }

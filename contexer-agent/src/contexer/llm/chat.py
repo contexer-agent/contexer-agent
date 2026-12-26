@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -24,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from contexer.config.settings import DEFAULT_OPENROUTER_MODEL, OPENROUTER_FREE_ROUTER, ContexerConfig, load_config
 from contexer.llm import discovery
 from contexer.llm.base import LLMAuthenticationError, LLMError, sanitize_sensitive_text
-from contexer.llm.capabilities import ModelCapabilities, model_capabilities
+from contexer.llm.capabilities import ModelCapabilities, capabilities_of, model_capabilities
 from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint, provider_spec
 
 if TYPE_CHECKING:
@@ -151,10 +152,13 @@ def chat_model_from(
     """
     config = config or load_config()
     if choice.spec.cli:
-        # The coding agent's own CLI and login answer (`llm/agent_cli.py`). It takes no effort and no cache key.
-        from contexer.llm.agent_cli import ClaudeCodeChatModel
+        # The coding agent's own CLI and login answer (`agent_cli.login_of`). It takes no effort and no cache key.
+        from contexer.config.project import tell_not_given
+        from contexer.llm.agent_cli import login_of
 
-        return ClaudeCodeChatModel(model_name=choice.model)
+        login = login_of(choice.spec.cli)
+        tell_not_given(login.reads)
+        return login.chat_model(choice.model)
     if choice.spec.protocol == "anthropic":
         # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.
         asked: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
@@ -419,6 +423,26 @@ def describe_model(model: Any) -> str:
     return f"model '{name}'" if isinstance(name, str) and name else f"model {type(inner).__name__}"
 
 
+def model_failed(model: Any, error: str) -> str:
+    """What to say when a call to Contexer's own model failed: which model, where it is, what came back, what to type.
+
+    ``ollama model 'llama3' at http://localhost:11434/v1`` when the model was built by ``build_model``
+    (its record names the provider); the model alone otherwise. Seen on 0.9.0 with a local model that
+    was not running: a run ended "write the goal more concretely" and a test "Could not test:
+    Connection error.", and neither said what could not be reached.
+    """
+    inner = getattr(model, "bound", model)
+    address = getattr(inner, "openai_api_base", None) or getattr(inner, "anthropic_api_url", None)
+    who = f"{capabilities_of(model).provider} {describe_model(model)}".strip()
+    if isinstance(address, str) and address:
+        who += f" at {address.rstrip('/')}"
+    said = error.strip().rstrip(".") or "no answer"
+    return (
+        f"Contexer's own model could not be used: {who} failed with \"{said}\". Next: `contexer doctor` says whether "
+        "it can be reached, and `contexer setup` chooses another model."
+    )
+
+
 def effort_of(model: Any) -> str | None:
     """The reasoning effort a built chat model sends with every request, or None when it sends none."""
     inner = getattr(model, "bound", model)
@@ -449,10 +473,10 @@ def uses_free_requests(model: Any) -> bool:
     return isinstance(name, str) and "openrouter.ai" in base and discovery.is_free_model(name)
 
 
-def clean_error(exc: BaseException) -> str:
-    """One line of ``exc`` with anything that looks like an API key masked."""
+def clean_error(exc: BaseException, mask: Callable[[str], str] = sanitize_sensitive_text) -> str:
+    """One line of ``exc`` with anything that looks like an API key masked, or what ``mask`` masks, before it is cut."""
     lines = str(exc).strip().splitlines()
-    return sanitize_sensitive_text(lines[0] if lines else type(exc).__name__)[:500]
+    return mask(lines[0] if lines else type(exc).__name__)[:500]
 
 
 async def check_tool_calling(model: BaseChatModel) -> str:

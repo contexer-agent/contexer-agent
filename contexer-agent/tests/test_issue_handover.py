@@ -20,6 +20,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from contexer import __version__
 from contexer.cli import app, init_cli
 from contexer.cli.issue_cli import HANDOVER_FILE, PATCH_FILE, Handover
 from contexer.github.issues import find_draft
@@ -246,7 +247,7 @@ def test_the_job_that_builds_has_no_permission_that_writes() -> None:
     assert build["permissions"]["contents"] == "read"
     checkout, contexer = build["steps"]
     assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["persist-credentials"] is False
-    assert contexer["uses"] == "murtuza777/contexer-agent/issue@main" and contexer["with"]["hand-over"] is True
+    assert contexer["uses"] == f"contexer-agent/contexer-agent/issue@v{__version__}" and contexer["with"]["hand-over"] is True
     assert "github-token" not in contexer["with"]  # the job's own token, which can only read
     assert "secrets.GITHUB_TOKEN" not in json.dumps(build) and "github.token" not in json.dumps(build)
 
@@ -258,7 +259,7 @@ def test_the_job_that_publishes_has_the_write_token_and_runs_nothing_of_the_proj
     assert publish["permissions"] == {"contents": "write", "issues": "write", "pull-requests": "write"}
     assert "secrets." not in json.dumps(publish)  # no model key: nothing here calls a model
     assert not any("run" in step for step in publish["steps"])
-    assert _uses(publish["steps"]) == ["actions/checkout", "murtuza777/contexer-agent/issue/publish"]
+    assert _uses(publish["steps"]) == ["actions/checkout", "contexer-agent/contexer-agent/issue/publish"]
     checkout = publish["steps"][0]
     assert checkout["with"] == {"persist-credentials": False}  # the default branch as it is, never the change
     # It runs when the first job failed too (a run that did not pass still opens a draft), not when it found nothing to do.
@@ -285,7 +286,9 @@ def test_the_publish_action_installs_contexer_and_runs_only_it() -> None:
 
 def test_the_issue_action_leaves_its_work_as_an_artifact_only_when_asked() -> None:
     action = _action("issue")
-    assert action["inputs"]["hand-over"]["default"] == "false"  # a workflow written before the split works as it did
+    # Not flipped: a workflow written before the split still drafts, and its build stops and says how to split
+    # (tests/test_write_token.py).
+    assert action["inputs"]["hand-over"]["default"] == "false"
     steps = action["runs"]["steps"]
     upload = next(step for step in steps if step.get("name") == "Upload what the publishing job needs")
     assert "inputs.hand-over == 'true'" in upload["if"] and "always()" in upload["if"]
@@ -293,6 +296,31 @@ def test_the_issue_action_leaves_its_work_as_an_artifact_only_when_asked() -> No
     assert upload["with"]["path"].startswith("${{ runner.temp }}/")
     run = next(step for step in steps if step.get("name") == "Contexer")
     assert 'if [ "$CONTEXER_HAND_OVER" = "true" ]; then args+=(--hand-over "$RUNNER_TEMP/contexer-hand-over"); fi' in run["run"]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.replace("#", " ").split())
+
+
+def test_the_token_advice_says_what_a_personal_token_on_the_publish_job_starts() -> None:
+    """A personal or app token makes the push and the pull request start the repository's own workflows. They
+    have its secrets and run the agent's change before anyone has read it. The advice used to recommend one,
+    so that CI would run; it now says what one starts."""
+    usage = (REPO / "contexer-agent" / "docs" / "usage.md").read_text(encoding="utf-8")
+    texts = {
+        "issue/publish/action.yml": _action("issue", "publish")["inputs"]["github-token"]["description"],
+        "issue/action.yml": _action("issue")["inputs"]["github-token"]["description"],
+        "init_cli.ISSUES_WORKFLOW": init_cli.ISSUES_WORKFLOW,
+        "docs/usage.md": usage.split("## Hand it issues", 1)[1].split("\n## ", 1)[0],
+    }
+    for name, text in texts.items():
+        flat = _flat(text)
+        assert "personal or app token" in flat, name
+        assert "workflows" in flat and "secrets" in flat and "unreviewed" in flat, name
+        assert "pass a personal or app token for that" not in flat, name
+        assert "To have your CI and the acceptance gate run on them" not in flat, name
+    for name in ("init_cli.ISSUES_WORKFLOW", "docs/usage.md"):
+        assert "required reviewers" in _flat(texts[name]), name
 
 
 def test_init_writes_the_two_job_workflow(tmp_path: Path) -> None:

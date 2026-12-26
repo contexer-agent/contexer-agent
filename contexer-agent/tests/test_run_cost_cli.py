@@ -106,6 +106,17 @@ def test_the_bill_names_each_agent_and_says_when_it_is_an_estimate() -> None:
     assert bill_line(outcome.model_copy(update={"agents": []})) == ""
 
 
+def test_a_claude_code_login_is_not_told_to_set_rates_it_cannot_act_on() -> None:
+    """COST-9: on a Claude Code login nothing is billed per call, so advice about per-token rates is wrong."""
+    outcome = RunOutcome(
+        run_id="r", contract_id="c", agent="claude-code", terminal="succeeded",
+        agents=[AgentUsage(agent="intent", steps=1, tokens_in=3346, tokens_out=523)], crew_cost_usd=None, crew_on_plan=True,
+    )  # fmt: skip
+    line = bill_line(outcome)
+    assert "input_usd_per_mtok" not in line
+    assert "plan" in line
+
+
 def test_a_run_says_what_it_can_use_at_most_before_it_starts(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: None)
     turns = tmp_path / "turns.json"
@@ -201,6 +212,17 @@ def test_the_summary_says_the_coding_agents_cost_is_unknown_instead_of_nothing()
     mixed = shown([attempt(1, 0.4), attempt(2, None)], 0.4)
     assert "$0.40 agent spend" in mixed and "1 turn with no cost reported" in mixed
 
+    # Claude Code reports a list price; on a Claude plan that is not what is billed (COST-9).
+    on_plan = RunOutcome(run_id="r", contract_id="c", agent="claude-code", terminal="succeeded", engine="graph", attempts=[attempt(1, 1.32)], cost_usd=1.32, run_dir=".")
+    console = Console(record=True, width=200, force_terminal=False, color_system=None)
+    _render(console, on_plan)
+    text = " ".join(console.export_text().split())
+    assert "$1.32 agent spend at list price" in text
+    named = on_plan.model_copy(update={"agent": "claude-code (opus)"})  # what describe() gives with a model
+    console = Console(record=True, width=200, force_terminal=False, color_system=None)
+    _render(console, named)
+    assert "$1.32 agent spend at list price" in " ".join(console.export_text().split())
+
 
 def test_the_summary_says_what_the_review_found_not_only_how_many() -> None:
     from rich.console import Console
@@ -218,3 +240,54 @@ def test_the_summary_says_what_the_review_found_not_only_how_many() -> None:
     text = console.export_text()
     assert "Review" in text and "src/Symptoms.tsx:41" in text and "no longer asks for confirmation" in text
     assert text.index("high") < text.index("low")  # the one that needs a person first
+
+
+# -- #149: a project that turned proving off is not shown the Prover's and the Referee's calls ---------
+
+
+def test_the_estimate_leaves_out_the_prover_and_the_referee_when_proving_is_off() -> None:
+    from contexer.crew.estimate import estimate_run
+
+    for rounds, reviews in ((0, 1), (2, 2)):  # the pass, and the pass after the one repair a review may ask for
+        proving = estimate_run(rounds=rounds, has_model=True, drafts_checks=False, review=True)
+        not_proving = estimate_run(rounds=rounds, has_model=True, drafts_checks=False, review=True, prove=False)
+        # The Prover's steps and the Referee's with each review, and the Checker's once in the run (#314).
+        assert proving.model_calls - not_proving.model_calls == reviews * (8 + 2) + 4
+        assert not_proving.tokens < proving.tokens
+    unreviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=False, plan=False)
+    reviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=True, plan=False, prove=False)
+    assert reviewed.model_calls - unreviewed.model_calls == 12  # the Reviewer's steps alone
+
+
+@pytest.mark.parametrize(
+    ("prove", "script", "counted"),
+    [
+        (True, "vitest run", True),
+        (False, "vitest run", False),
+        (True, None, False),  # no test script: no note can be proven, so no Prover is asked
+        (True, "karma start --single-run", False),  # a runner not known to run one file proves nothing
+    ],
+)
+def test_the_estimate_line_follows_prove_notes_in_contexer_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prove: bool, script: str | None, counted: bool
+) -> None:
+    from tests.fakes import AgentScript
+
+    project = copy_todo(tmp_path / "app")
+    # The project's `test` script, as package.json would give it (the app has none: one would be started with npm).
+    monkeypatch.setattr("contexer.crew.reviewer._test_script", lambda _project: script or "")
+    rates = "[agents]\ninput_usd_per_mtok = 2.0\noutput_usd_per_mtok = 10.0\n"
+    (project / "contexer.toml").write_text(rates + f"\n[review]\nprove_notes = {str(prove).lower()}\n", encoding="utf-8")
+    monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: AgentScript())
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS + "// x\n"}]), encoding="utf-8")
+    result = CliRunner().invoke(
+        app, ["run", "--contract", "todo-basics", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--yes", "--no-plan"]
+    )
+    assert result.exit_code == 0, result.output
+    shown = " ".join(result.output.split())
+    # Two repair rounds: Triage and the Diagnoser twice (2 * 16), and two reviews of 12 Reviewer steps,
+    # each with the Prover's 8 and the Referee's 2 only when the project proves notes. The Checker's 4, once
+    # in the run, follow the setting alone: a browser check needs no test script (#314).
+    calls = 2 * (1 + 15) + 2 * (12 + (8 + 2 if counted else 0)) + (4 if prove else 0)
+    assert f"at most {calls} model call(s)" in shown

@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report it privately:
-[open a private security advisory](https://github.com/murtuza777/contexer-agent/security/advisories/new).
+[open a private security advisory](https://github.com/contexer-agent/contexer-agent/security/advisories/new).
 Do not open a public issue or pull request for it.
 
 Include what you found, how to reproduce it, and the version or commit. You
@@ -49,7 +49,7 @@ is sent, and before the app's log is kept, three kinds of value are replaced:
   variable name (the model provider keys, `GITHUB_TOKEN`, `GH_TOKEN`,
   `CONTEXER_GITHUB_TOKEN`, `CODEX_API_KEY`, the Langfuse keys);
 - anything shaped like an OpenRouter, OpenAI-style (`sk-...`) or Google
-  (`AIza...`) key.
+  (`AIza...`) key, or like a GitHub token (`ghp_...`, `github_pat_...`).
 
 This covers the dev server's log (in `server.log`, `result.json`, the report
 and every prompt that quotes it), the task each of Contexer's agents is
@@ -63,6 +63,16 @@ password or a key the app displays would otherwise reach the coding agent
 and its provider. A password that is also an ordinary word is replaced
 wherever that word stands in the prompt.
 
+What a check saw (the value it read, the page's errors, the page's outline
+when a step could not act, the page as it was first loaded) is masked where
+the check result is made, before anything reads it. So the same replacement
+holds in every place that text goes: the answer of `contexer_verify` and of
+the stop hook to Claude Code, Codex or OpenCode, the pull request's body,
+the commit message, the issue comment, the Actions job summary,
+`result.json` and `report.html`, the run's checkpoint (`checkpoint.sqlite`,
+which keeps the prompts of a run, masked), and the fix prompt of
+`contexer test`.
+
 Nothing else is recognised. A secret of your app under another variable name
 (`DATABASE_URL`, `STRIPE_SECRET_KEY`), a key of another shape (AWS, a GitHub
 `ghp_...` token, a JWT), or a value that is encoded or split over lines
@@ -74,7 +84,18 @@ a test environment that holds no real secret. The details are in
 ## Using Contexer safely
 
 - Use a dedicated test account for `[auth]`, never a real one.
+- Before a run in a checkout you do not trust, read the coding agent's own
+  configuration in it (`opencode.json`, `.claude/settings.json`,
+  `.codex/config.toml`): the agent reads it, and it can include the address
+  its model is called at.
 - Run the app Contexer starts with test data and test keys only: what it
   prints and shows can reach the model provider.
 - Keep keys in the environment or `~/.contexer/`, not in the repository.
-- Give CI the smallest GitHub token permissions the workflow needs.
+- Give CI the smallest GitHub token permissions the workflow needs. In the
+  merge gate, keep `statuses: write` on the job that posts the status, not on
+  the one that runs the app (`contexer init --ci` writes it so). The verdict
+  still comes from the machine the app ran on: the gate does not protect
+  against a change written to deceive it.
+- In the issue workflow, keep the job's own token on the publish job. A
+  personal or app token there makes the pull request's CI run the agent's
+  unreviewed change with the repository's secrets.

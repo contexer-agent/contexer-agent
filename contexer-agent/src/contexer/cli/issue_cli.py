@@ -24,19 +24,19 @@ from typing import Any, Literal, NoReturn
 import typer
 from pydantic import BaseModel, Field
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
-from contexer.browser.tools import sign_in_secrets
-from contexer.cli import run_cli
+from contexer.browser.tools import project_secrets, sign_in_secrets
+from contexer.cli import run_cli, run_resources
 from contexer.cli.gate_cli import compiler_llm, preview_draft
 from contexer.cli.run_cli import (
     RUN_AGENTS,
     EscalationRefused,
     _draft,
     _render,
+    agent_not_installed,
     check_free_quota,
     choose_agent,
     crew_models,
@@ -47,27 +47,33 @@ from contexer.cli.run_cli import (
     one_engine,
     run_budget,
 )
+from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
 from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
+from contexer.contract.reading import Narrowed, left_open_lines, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
 from contexer.crew.intent import IntentResult, Question, run_intent
 from contexer.evidence import RunDir
 from contexer.gate import RunResult
-from contexer.gate.session import VerificationSession
+from contexer.gate.decision import flaky_policy, running_in_ci
+from contexer.gate.grounding import Grounding, read_goal_pages
+from contexer.gate.session import SignInFailed, VerificationSession, unset_sign_in_values
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
     Handoff,
     HandoffError,
     _intent,
+    _md,
     _plain,
     hand_off,
     make_patch,
     plan_handoff,
     publish_patch,
+    write_token_exposed,
 )
 from contexer.github.issues import (
     DEFAULT_LABEL,
@@ -83,7 +89,9 @@ from contexer.github.issues import (
     issue_goal,
     status_comment,
 )
+from contexer.github.status import summarize_stop
 from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
+from contexer.verification.checks import masking
 from contexer.verification.models import AcceptanceCriterion
 
 issue_app = typer.Typer(
@@ -102,6 +110,17 @@ HandOverOption = typer.Option(
     "--hand-over",
     help="Post and push nothing: leave it in this folder for `contexer issue publish`, which a job with the write token runs.",
     file_okay=False,
+)
+AllowWriteTokenOption = typer.Option(
+    False,
+    "--allow-write-token",
+    help="In GitHub Actions, build without --hand-over in a job whose token can push. The coding agent, and code "
+    "it writes, can then read that token.",
+)
+# How to build with no token in reach, said when a build is refused for one (GHSA-xxrm-f8cp-6hrj).
+_ONE_JOB_REFUSED = (
+    "Nothing was built. Run `contexer init --issues` again for the two-job workflow, or set `hand-over: \"true\"` "
+    "and add a job that runs the issue/publish action. To keep one job on purpose, set `allow-write-token: \"true\"`."
 )
 
 HANDOVER_FILE = "handover.json"
@@ -156,14 +175,22 @@ def draft(
         origin = ISSUE_ORIGIN.format(number=number)
         contract_id = store.unique_id(f"issue {number} {issue.get('title', '')}")
         answers: list[Answer] = []
+        read: list[Grounding] = []
         if model is not None:
             # The Intent agent writes what it understood, the checks, and its questions.
             answers = _answers(client, number)
-            discussion = _discussion(console, client, number, origin)
-            with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
-                contract, preview, result = asyncio.run(
-                    _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
-                )
+            discussion = _discussion(console, client, number, origin, project)
+            goal = issue_goal(issue)
+            earlier = _earlier_readings(client, number, goal)
+            with console.status("[dim]Drafting the checks from the issue...[/dim]"):
+                try:
+                    contract, preview, result = asyncio.run(
+                        _draft_with_intent(
+                            project, store, goal, origin, contract_id, url, model, answers, discussion, read=read, earlier=earlier
+                        )
+                    )
+                except SignInFailed as exc:  # a build would stop on it too (#337)
+                    _stop(console, client, number, _no_sign_in(exc), 3, hand_over, "draft", posted.get("id"))
             note = ""
             if result.status != "ok":
                 note = f"The Intent agent did not finish ({result.error or result.status}). Reply `/contexer draft` to try again."
@@ -177,7 +204,10 @@ def draft(
             )  # fmt: skip
         else:
             drafting = compiler_llm(project)
-            contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin)
+            try:
+                contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin, read)
+            except SignInFailed as exc:
+                _stop(console, client, number, _no_sign_in(exc), 3, hand_over, "draft", posted.get("id"))
             contract = contract.model_copy(update={"origin": origin})
             if not contract.nothing_tests_the_goal():  # as `_draft` leaves it: what a build would refuse is not written
                 store.save(contract)
@@ -188,6 +218,8 @@ def draft(
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
+        if read and read[0].warning:  # whoever approves reads that the checks are of another page than the issue's (#342)
+            left.note = " ".join(part for part in (left.note, read[0].warning) if part)  # `publish` cuts it at 600 characters
         if hand_over is not None:
             _leave(hand_over, left)
             console.print(f"[green]✓[/] Drafted {len(contract.criteria)} checks for issue #{number}; left in {escape(str(hand_over))} to be posted")
@@ -204,13 +236,20 @@ def build(
     project_dir: Path = DirOption,
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code, codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
-    rounds: int | None = typer.Option(None, "--rounds", min=0, help="Maximum repair rounds (default 2)."),
+    attempts: int | None = typer.Option(
+        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+    ),
+    rounds: int | None = typer.Option(
+        None, "--rounds", min=0, help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
+    ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     approved_at: str | None = typer.Option(
         None, "--approved-at", help="When the approval was given (ISO time). Checks that changed after it are not built."
     ),
     hand_over: Path | None = HandOverOption,
+    allow_write_token: bool = AllowWriteTokenOption,
+    lean: bool | None = run_cli.LeanOption,
 ) -> None:
     """Approve the checks drafted on an issue in BY's name, build them, and open a pull request that closes it."""
     console = Console()
@@ -237,6 +276,17 @@ def build(
                 "`permissions: contents: read` and leave the write permissions to the job that publishes.",
                 3, hand_over,
             )  # fmt: skip
+        exposed = write_token_exposed(client, allowed=allow_write_token) if hand_over is None else None
+        if exposed:
+            # In one job the agent would run beside the token that pushes and publishes. Refused before anything
+            # is approved or spent, and said where a person looks: the terminal, the job summary and the issue.
+            refused = f"{exposed} {_ONE_JOB_REFUSED}"
+            summarize_stop(refused)
+            _stop(console, client, number, refused, 3)
+        unset = unset_sign_in_values(config.auth) if _in_actions() else []
+        if unset:  # the run would stop on it, and tell people to set what this job is not to have (#337)
+            why = f"Could not sign in with the [auth] flow in contexer.toml: {', '.join(unset)} not set. Nothing was built."
+            _stop(console, client, number, f"{why} {_WITHHELD}", 2, hand_over)
         try:
             draft_at, contract, edited = find_draft(client.comments(number), own=client.identity())
             if changed_after(draft_at, approved_at):
@@ -250,17 +300,25 @@ def build(
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
             # OpenCode with no model to build with is a ValueError too: the issue is told, and nothing is built.
             agent = create_agent(chosen_agent, chosen_model, compiler=config.compiler)
+            missing = agent_not_installed(agent.name, config.agent, agent_name)
+            if missing:  # as `contexer run` refuses it: exit code 2, like the refusals below
+                why, remedy = missing
+                _stop(console, client, number, f"{why[0].upper()}{why[1:]}. Nothing was built: {remedy}", 2, hand_over)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
             crew = run_cli.crew_model(project)
             models = crew_models(project, config, default_provider=config.compiler.provider, agents=RUN_AGENTS) if crew is not None else {}
         except (IssueFlowError, HandoffError, ValueError) as exc:
             _stop(console, client, number, str(exc), 3, hand_over)
-        repair_rounds = rounds if rounds is not None else config.agent.max_repair_rounds
+        try:  # as `contexer run` does: one limit, said once
+            repair_rounds = run_resources.repair_rounds(config.agent, rounds=rounds, attempts=attempts)
+        except run_resources.AttemptsRefused as exc:
+            _stop(console, client, number, str(exc), 2, hand_over)
         try:  # as `contexer run` does: a second coding model that could never take a turn is refused, not ignored
             stronger = escalation_agent(config.agent, chosen_agent, agent, rounds=repair_rounds)
             switch_after = escalate_after_for(config.agent, repair_rounds)
         except EscalationRefused as exc:
             _stop(console, client, number, str(exc), 2, hand_over)
+        run_resources.lean_turn(agent, stronger, project, config.agent, lean)  # as `contexer run` does: once, before the first turn
         # Before anything is spent or approved, as `contexer run` does: a dollar limit that would count
         # unknown spend as 0 is refused, and the issue is told why.
         crew_budget = run_budget(config)
@@ -285,8 +343,11 @@ def build(
             budget_usd=budget if budget is not None else config.agent.budget_usd,
             turn_timeout=config.agent.turn_timeout,
             silence_timeout=config.agent.silence_timeout,
+            call_timeout=config.agent.call_timeout,
             command_timeout=config.review.command_timeout,
+            prove_notes=config.review.prove_notes,
             judged_policy=config.gate.judged,
+            flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
         )
         outcome = execute_graph(
@@ -323,7 +384,8 @@ def build(
             raise typer.Exit(code=outcome.exit_code)
         if outcome.terminal not in ("tampered", "cancelled"):
             try:
-                handoff = hand_off(plan, outcome, contract, issue=number)
+                # A run in which no check passed is still handed over here: the draft is what the issue is told about (#310).
+                handoff = hand_off(plan, outcome, contract, issue=number, unproven_allowed=True)
             except HandoffError as exc:
                 handoff_error = str(exc)
         live.finish(*_result_headline(outcome, handoff, handoff_error))
@@ -339,6 +401,7 @@ def event(
     agent_name: str | None = typer.Option(None, "--agent", help="Coding agent for builds."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
     hand_over: Path | None = HandOverOption,
+    allow_write_token: bool = AllowWriteTokenOption,
 ) -> None:
     """In GitHub Actions: draft or build for the issue or comment that triggered the workflow."""
     name, payload = _event()
@@ -358,7 +421,8 @@ def event(
             _writers_only(project_dir.resolve(), number, who, hand_over)
         draft(number, project_dir, None, hand_over)
     else:
-        build(number, who, project_dir, agent_name, model, None, None, None, _said_at(payload), hand_over)
+        # No --lean here: a build from an event is lean when the project's [agent] lean says so.
+        build(number, who, project_dir, agent_name, model, None, None, None, None, _said_at(payload), hand_over, allow_write_token, None)
 
 
 @issue_app.command("publish")
@@ -541,7 +605,19 @@ def _answers(client: GitHubClient, number: int) -> list[Answer]:
     return kept
 
 
-def _discussion(console: Console, client: GitHubClient, number: int, origin: str) -> list[ContextSource]:
+def _earlier_readings(client: GitHubClient, number: int, goal: str) -> list[Narrowed]:
+    """The readings of the goal the last draft on the issue took: a draft that says nothing of them must not lose them.
+
+    None once the issue was edited: they were readings of another goal.
+    """
+    try:
+        _comment, contract, _edited = find_draft(client.comments(number), own=client.identity())
+    except (GitHubError, IssueFlowError):
+        return []
+    return contract.narrowed if contract.goal == goal.strip() else []
+
+
+def _discussion(console: Console, client: GitHubClient, number: int, origin: str, project: Path) -> list[ContextSource]:
     """The issue's comments for the Intent agent, as a run gives them to it: people with write access only, quoted."""
 
     def may_write(login: str) -> bool:
@@ -551,7 +627,8 @@ def _discussion(console: Console, client: GitHubClient, number: int, origin: str
             return False
 
     try:
-        source = issue_source(origin, issue_discussion(client.comments(number), may_write))
+        with masking(project_secrets(project)):  # a long comment is cut, and a long discussion
+            source = issue_source(origin, issue_discussion(client.comments(number), may_write))
     except GitHubError:
         console.print(f"[dim]The comments on issue #{number} could not be read; the checks are drafted without them.[/]")
         return []
@@ -568,8 +645,10 @@ async def _draft_with_intent(
     model: Any,
     answers: list[Answer],
     sources: Sequence[ContextSource] = (),
+    read: list[Grounding] | None = None,
+    earlier: Sequence[Narrowed] = (),
 ) -> tuple[Contract, RunResult | None, IntentResult]:
-    """Draft an issue's checks with the Intent agent, on the app as it is when it runs."""
+    """Draft an issue's checks with the Intent agent, on the app as it is when it runs. ``read``: as in ``run_cli._draft``."""
     run_dir = RunDir.create(project)
     session = VerificationSession(project, run_dir)
     intents = IntentStore(project)
@@ -590,6 +669,7 @@ async def _draft_with_intent(
             secrets=sign_in_secrets(session.auth),
             start_data=starting_data(project, session.reset, session.data),
             data_names=list(session.data),
+            narrowed=earlier,
         )
         contract = Contract(
             id=contract_id,
@@ -600,12 +680,15 @@ async def _draft_with_intent(
             origin=origin,
             unchecked=result.unchecked,
             unobservable=result.unobservable,
+            narrowed=result.narrowed,  # shown beside the checks: whoever approves them on the issue settles it
         )
         return contract, result
 
     try:
         with open_app(project, url) as app:
-            seen = await session.observe(app)
+            seen = await session.observe_to_draft(app)
+            if read is not None:
+                read.append(await read_goal_pages(session, app, goal, first_only=True))
             summary = app.repo_context.format_summary() if app.repo_context is not None else ""
             contract, result = await drafted(seen.ui_snapshot, summary)
             preview = await preview_draft(session, app, contract)
@@ -673,7 +756,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     if outcome.terminal == "succeeded" and decision is not None:
         # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
         beside = decision.not_proven(names=3)
-        headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
+        said = f"⚠️ {sentence(outcome.first_line)}" if outcome.first_line else "✅ Done:"  # as the last screen begins (#371)
+        headline = f"{said} {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
         if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
             headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
         if outcome.unobservable:  # and what was never a check is not among the proven ones
@@ -682,9 +766,14 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
         headline = "⏹️ Stopped before the run ended"
     else:
         headline = f"⚠️ Not done: {outcome.reason[:200]}"
-    # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
-    unknown = " ".join(f"⚠️ {line}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
-    footer = "\n\n".join(part for part in (unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
+    # What the run does not know (the project's tests did not finish, the coding turn was stopped): under "Done", and
+    # where a run that proved its goal was left to a person (#370). No other run has any.
+    # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
+    unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats)
+    lines = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
+    left_open = " ".join(f"⚠️ {_md(said)} {reading.nobody()}" for reading, said in lines)
+    covers = " ".join(f"ℹ️ Covers: {_md(reading.without())}" for reading in outcome.approved_readings)
+    footer = "\n\n".join(part for part in (left_open, covers, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer
 
 
@@ -705,6 +794,25 @@ def _issue(console: Console, client: GitHubClient, number: int) -> dict:
         raise typer.Exit(code=3) from exc
 
 
+# Setting them in this job is not the advice: the coding agent runs in it and could read them.
+_WITHHELD = (
+    "The issue workflow is not given sign-in values, on purpose: the coding agent runs in the same job and could read "
+    "them. So an issue of an app whose contexer.toml has [auth] cannot be drafted or built here yet. On your own "
+    "machine, with the values set, `contexer run --issue N` does both."
+)
+
+
+def _in_actions() -> bool:
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def _no_sign_in(failed: SignInFailed) -> str:
+    """What the issue is told when the app could not be signed in to, so nothing was drafted (#337)."""
+    if failed.unset and _in_actions():
+        return f"{failed} Nothing was drafted. {_WITHHELD}"
+    return f"{failed} Nothing was drafted. {failed.advice}"
+
+
 def _stop(
     console: Console,
     client: GitHubClient,
@@ -713,14 +821,22 @@ def _stop(
     code: int,
     hand_over: Path | None = None,
     command: Literal["draft", "build"] = "build",
+    comment_id: Any = None,
 ) -> NoReturn:
-    """Say why on the issue and exit. With a hand-over the reason is left for the job that can post."""
+    """Say why on the issue and exit. With a hand-over the reason is left for the job that can post.
+
+    ``comment_id``: the comment that says the work is under way. It then says why it stopped, in place of a second one.
+    """
     console.print(f"[red]{escape(message)}[/]")
     if hand_over is not None:
         _leave(hand_over, Handover(command=command, issue=number, stopped=message))
         raise typer.Exit(code=code)
     try:
-        client.comment(number, status_comment("Contexer stopped", [], f"{message}\n\n{_run_link()}".strip()))
+        body = status_comment("Contexer stopped", [], f"{message}\n\n{_run_link()}".strip())
+        if comment_id is None:
+            client.comment(number, body)
+        else:
+            client.edit_comment(int(comment_id), body)
     except GitHubError:
         pass
     raise typer.Exit(code=code)

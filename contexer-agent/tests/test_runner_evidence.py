@@ -1,9 +1,11 @@
 """Runner evidence (screenshots, traces) and how failed steps are classified."""
 
+import re
 from pathlib import Path
 
 import pytest
 
+from contexer.controller.prompts import _cut
 from contexer.verification.checks import Check
 from contexer.verification.models import CriterionResult
 from contexer.verification.runner import CheckRunner
@@ -134,3 +136,73 @@ async def test_role_name_also_matches_what_the_user_sees(tmp_path: Path) -> None
     assert by_text.passed, by_text.failure_report()
     assert by_name.passed
     assert not missing.passed  # matching what users see must not make absent elements appear
+
+
+# -- what a failed text expectation shows of the text it compared (#280) --------------------------------------
+
+# Seen on a live app: the card's company comes after 117 characters of badges, where the text used to be cut.
+CARD = (
+    "jobs.example AI Match: Good Fit Job Remote 2026-12-01 High 2026-12-01 Nearby match Remote-friendly "
+    "Frontend Developer Globex Industries Springfield Full time"
+)
+KEY = "sk-" + "a1B2" * 8
+WORDS = " ".join(f"word{n:04d}" for n in range(200))  # 1,799 characters
+
+
+@pytest.fixture
+def card_url(tmp_path: Path):
+    site = tmp_path / "cards"
+    site.mkdir()
+    (site / "index.html").write_text(
+        '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body>'
+        f'<article data-testid="card">{CARD}</article>'
+        f'<p data-testid="long">{KEY} {WORDS}</p>'
+        f'<input aria-label="Notes" value="{WORDS}">'
+        "</body></html>",
+        encoding="utf-8",
+    )
+    with StaticAppServer(site) as server:
+        yield server.url
+
+
+def text_of(test_id: str, **compared: str) -> Check:
+    return check({"expect": [{"kind": "text", "target": {"test_id": test_id}, **compared}]})
+
+
+async def test_a_failed_text_expectation_shows_the_part_that_was_compared(runner: CheckRunner, card_url: str) -> None:
+    contains, matches = await runner.run(
+        card_url,
+        [("contains", text_of("card", contains="Acme Works")), ("matches", text_of("card", matches="Acme (Works|Ltd)"))],
+    )
+    for result in (contains, matches):
+        assert not result.passed
+        assert result.outcomes[0].actual == f'"{CARD}"'  # the company the check compared is in what it saw
+    assert "Globex Industries" in contains.summary() and "Globex Industries" in contains.failure_report()
+
+
+async def test_a_very_long_text_is_cut_at_a_word_and_says_of_how_many_characters(runner: CheckRunner, card_url: str) -> None:
+    [result] = await runner.run(card_url, [("long", text_of("long", contains="not on the page"))])
+    actual = result.outcomes[0].actual
+    whole = len(KEY) + 1 + len(WORDS)
+    shown = re.fullmatch(r'"(.+)…" \(of ([\d,]+) characters\)', actual)
+    assert shown is not None, actual
+    assert shown.group(2) == f"{whole:,}" == "1,835"
+    assert 250 < len(shown.group(1)) <= 320
+    assert re.search(r" word\d{4}$", shown.group(1))  # the last word shown is whole
+    assert KEY not in result.model_dump_json()  # still masked
+    assert _cut(actual) == actual  # a repair prompt carries the line whole: its own cut does not cut it again
+
+
+async def test_other_values_and_a_text_that_passed_are_shown_as_short_as_before(runner: CheckRunner, card_url: str) -> None:
+    passed, value, changed = await runner.run(
+        card_url,
+        [
+            ("passed", text_of("long", contains="word0199")),
+            ("value", check({"expect": [{"kind": "value", "target": {"label": "Notes"}, "equals": "x"}]})),
+            ("changed", check({"expect": [{"kind": "text", "target": {"test_id": "long"}, "changed": True}]})),
+        ],
+    )
+    said = passed.outcomes[0].actual  # 117 characters of the masked text: the key is masked before the cut
+    assert passed.passed and said.endswith('word0010 wor..."') and len(said) == 117 + len('"..."') and KEY[:8] not in said
+    assert not value.passed and value.outcomes[0].actual == f'"{WORDS[:117]}..."'
+    assert not changed.passed and len(changed.outcomes[0].actual) < 260

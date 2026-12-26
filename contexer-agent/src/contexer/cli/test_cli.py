@@ -19,7 +19,6 @@ what the person meant and tests again.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import shutil
 import subprocess
@@ -29,13 +28,12 @@ import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlparse
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer import __version__
+from contexer.addresses import credential_values, without_credentials, without_credentials_in
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, freeze, replay_findings, write_unconfirmed
@@ -43,9 +41,12 @@ from contexer.browser.tools import BrowserSession, credential_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.live_site import is_local_target, refuse_two_hosts
+from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
+from contexer.contract.reading import CLOSED_HEADING, Narrowed, smaller_choices
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -68,6 +69,7 @@ from contexer.gate.session import DEV_SERVER_TIMEOUT_SCALE, VerificationSession
 from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
 from contexer.llm.base import LLMError
 from contexer.skills.store import SkillError, SkillStore
+from contexer.verification.checks import masking
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 
@@ -101,6 +103,10 @@ class NoModelError(LLMError):
     """No model is configured for the agents."""
 
 
+# How to get one: the same words wherever a command stops for want of a model (`contexer test`, `contexer run`).
+GET_A_MODEL = "`contexer setup` to use your OpenCode or Claude Code login or bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
+
+
 def build_model(project: Path, provider: str | None = None, model: str | None = None, *, effort: str | None = None) -> BaseChatModel:
     """The chat model the agents run on: ``--provider``/``--model``, else the project's and the user's choice.
 
@@ -124,10 +130,7 @@ def build_model(project: Path, provider: str | None = None, model: str | None = 
     if not provider:
         chosen = compiler_llm(project)
         if chosen is None:
-            raise NoModelError(
-                "No model is configured. Run `contexer setup` to bring your own key, or set "
-                "ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY."
-            )
+            raise NoModelError(f"No model is configured. Run {GET_A_MODEL}.")
         provider, model = chosen.name, model or chosen.model
     choice = resolve_model(provider, model, config)
     record = require_tools(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)
@@ -151,26 +154,19 @@ def is_interactive() -> bool:
 
 
 def ask_user(question: str) -> str:
-    """Ask one question on the terminal; an empty answer means "you decide"."""
-    return str(typer.prompt(question, default="", show_default=False)).strip()
+    """Ask one question on the terminal; an empty answer means "you decide".
+
+    The question can be a model's words, and the prompt is not printed through Rich: its control characters
+    are shown here (``term.inert``).
+    """
+    return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
 
 
-_LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal")
-
-
-def is_local_target(url: str) -> bool:
-    """Whether ``url`` is on this machine or a private network: somewhere a Tester may click freely."""
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or not host:
-        return False
-    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_private or address.is_link_local
+def ask_reading(reading: Narrowed) -> str:
+    """Which of two readings of the goal is meant: the answer as it was typed. `contexer run` asks the same way."""
+    return ask_user(
+        f"{reading.question}\n  1) {reading.taken}\n  2) {reading.left_out}\nAnswer in your own words (Enter takes 1)"
+    )
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -230,11 +226,12 @@ def test(
     if not intent and not again and correct is None:
         raise typer.BadParameter('say what the app should do: contexer test "users can add and complete tasks"')
 
+    refuse_two_hosts(console, url)
     if url and not allow_remote and not is_local_target(url):
         term.note(
             console,
             "warn",
-            f"{escape(url)} is not on this machine or a private network. The tester clicks, types and submits "
+            f"{escape(without_credentials(url))} is not on this machine or a private network. The tester clicks, types and submits "
             "for real, so it can change or delete data there. Point it at a local or staging copy, or add "
             "--allow-remote if this is one you may test freely.",
         )
@@ -246,6 +243,10 @@ def test(
     except ProjectConfigError as exc:
         term.note(console, "fail", f"[red]Could not test:[/] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
+    # Before a model is built, the app started or anything spent. The tester is told what the approved
+    # contracts already check, and a contract that cannot be read used to end the command there, after the
+    # Intent agent's model call. The error is said by cli/__init__.py.
+    ContractStore(project).list()
     from contexer.cli.run_cli import run_budget
 
     # The same budget `contexer run` builds: the token limit, [agents] max_usd and the rates. The flag wins.
@@ -402,15 +403,19 @@ async def run_test(
     try:
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             on_app_started(app)
-            result.app_url = app.url
-            term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
-            state = await session.signed_in_state(app)
-            if session.sign_in_error is not None:
+            result.app_url = app.shown_url
+            term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
+            # A route that cannot be used: nothing is opened without it, or the request would go to the live service.
+            state = await session.signed_in_state(app) if session.routes_error is None else None
+            if session.routes_error is not None:
+                result.error = session.routes_error
+            elif session.sign_in_error is not None:
                 result.error = f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}"
             else:
                 job = _Job(project, run, session, app, state, console, result, budget or Budget(DEFAULT_MAX_TOKENS), use_skills)
                 job.agent_models, job.agent_steps = agent_models, caps
-                await job.run(goal, model_factory, save=save, mode=mode, correction=correction, assume=assume, stored=stored)
+                with masking(job.credentials):  # what is cut outside an agent's own work: a page, a diff
+                    await job.run(goal, model_factory, save=save, mode=mode, correction=correction, assume=assume, stored=stored)
     except AppStartError as exc:
         result.error = str(exc)
     result.duration_seconds = time.monotonic() - started
@@ -440,6 +445,7 @@ class _Job:
         self.scale = DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
         self.reset = session.reset_before_each(app)
         self.credentials = credential_secrets(session.auth.as_check()) if session.auth is not None else []
+        self.credentials += credential_values(app.url)
         self.intents = IntentStore(project)
         self.contracts = ContractStore(project)
         # What [agents.<name>] gives an agent: its own model (built when first needed) and its step cap.
@@ -450,6 +456,16 @@ class _Job:
     def _cap(self, agent: str) -> int:
         """The step cap the project set for an agent, or the agent's own."""
         return self.agent_steps.get(agent) or _OWN_STEPS[agent]
+
+    def _runner(self) -> CheckRunner:
+        """A runner for a replay of this project: its files to upload, `[checks] network_errors`, [auth] values to mask."""
+        session = self.session
+        return CheckRunner(
+            project_root=self.project,
+            network_errors=session.network_errors,
+            secrets=session.verifier.runner.secrets,
+            routes=session.routes,
+        )
 
     async def run(
         self,
@@ -464,6 +480,9 @@ class _Job:
     ) -> None:
         result = self.result
         spec = stored or IntentSpec(id=self.intents.id_for(goal), goal=goal)
+        old_file = self.intents.old_file_line(goal) if stored is None else ""
+        if old_file:
+            term.note(self.console, "warn", escape(old_file))
         checks = self.intents.load_checks(spec.id)
         result.intent_id = spec.id
 
@@ -482,7 +501,7 @@ class _Job:
         except (LLMError, ValueError) as exc:
             result.works, result.outcome, result.tester_error = carried_works, "could_not_test", str(exc)
             return
-        from contexer.llm.chat import describe_model
+        from contexer.llm.chat import describe_model, model_failed
 
         models = self.models
         steps = self.agent_steps.get("tester", DEFAULT_MAX_STEPS)
@@ -491,14 +510,21 @@ class _Job:
         term.fields(self.console, [("Model", escape(result.model) + (f" [dim]· {escape(', '.join(own))}[/]" if own else ""))])
 
         browser = BrowserSession(
-            self.app.url, run_dir=self.run_dir.path, storage_state=self.state, reset=self.reset, timeout_scale=self.scale
+            self.app.url,
+            run_dir=self.run_dir.path,
+            storage_state=self.state,
+            reset=self.reset,
+            timeout_scale=self.scale,
+            network_errors=self.session.network_errors,
+            routes=self.session.routes,
+            secrets=self.credentials,
         )
         try:
             await browser.start()
         except Exception as exc:
             from contexer.observer.browser import browser_problem
 
-            result.error = browser_problem(str(exc)) or f"The app could not be opened in Chromium: {str(exc).splitlines()[0]}"
+            result.error = browser_problem(str(exc)) or f"The app could not be opened in Chromium: {without_credentials_in(str(exc)).splitlines()[0]}"
             return
         try:
             if mode == "explore":
@@ -544,7 +570,7 @@ class _Job:
             report = await replay_findings(
                 tested.findings,
                 self.app.url,
-                runner=CheckRunner(project_root=self.project),
+                runner=self._runner(),
                 storage_state=self.state,
                 before_each=self.reset,
                 artifacts_dir=self.run_dir.path / "replay",
@@ -607,6 +633,8 @@ class _Job:
             self._write_fix_prompt(failures, diagnosis.brief, spec, [w.title for w in result.works])
         elif tested.status == "model_error":
             result.outcome = "could_not_test"  # nothing can be said about an app the tester could not finish testing
+            # "Connection error." alone does not say whether the app or the model was not there: name the model.
+            result.tester_error = model_failed(models.get("tester") or chat, tested.error).rstrip(".")
         elif not (result.works or result.explained or result.set_aside or result.unconfirmed):
             # Seen on a real app: the tester opened an address that was a guess, met "Page not found" and
             # submitted. "No confirmed bugs" was true and said nothing: not one behaviour had been checked.
@@ -632,7 +660,7 @@ class _Job:
         """Replay the confirmed checks of the last run. No model is involved."""
         saved = [c for c in checks if c.source == "confirmed"]
         with self.console.status(f"[dim]Replaying {len(saved)} saved check(s) in a fresh browser...[/dim]"):
-            results = await CheckRunner(project_root=self.project).run(
+            results = await self._runner().run(
                 self.app.url,
                 [(c.id, c.check) for c in saved],
                 artifacts_dir=self.run_dir.path / "replay",
@@ -706,7 +734,7 @@ class _Job:
                 f"The intent could not be refined ({escape(first.error)}); testing against what is written.",
             )
         if first.questions:
-            spec = self._ask(spec, first.questions)
+            spec, held = self._ask(spec, first.questions, first.narrowed)
             with self.console.status("[dim]Updating the intent with your answers...[/dim]"):
                 second = await run_intent(
                     spec.goal,
@@ -721,9 +749,17 @@ class _Job:
                     max_steps=self._cap("intent"),
                     start_data=start_data,
                     data_names=data_names,
+                    narrowed=held,
                 )
             self._spent("intent", second)
-            # Asked once: whatever the agent would ask now is left for `--correct`.
+            # Asked once: whatever the agent would ask now is left for `--correct`. What narrows the goal is still said.
+            unasked = [r.assumption() for r in second.narrowed if not r.chosen and not r.settled]
+            still_open = [line for line in unasked if line not in second.spec.assumptions]
+            closed = [r.closed_line() for r in second.narrowed if r.settled]
+            if closed:
+                term.section(self.console, CLOSED_HEADING.rstrip(":"), "correct it with --correct")
+                term.bullets(self.console, [escape(line) for line in closed])
+            second.spec = second.spec.model_copy(update={"assumptions": [*second.spec.assumptions, *still_open]})
             spec, checks, dropped, unchecked = second.spec, second.checks, dropped + list(second.dropped), second.unchecked
             # What the first draft set aside stays named unless the second one has a check for it.
             described = {c.description for c in checks}
@@ -735,7 +771,7 @@ class _Job:
             # Shown every time: the intent decides what gets tested, and a page can try to steer what is written.
             term.section(self.console, "Intent changed", "added or rewritten in this run; edit the file to undo")
             term.bullets(self.console, [escape(b) for b in changed])
-        assumed = [a for a in spec.assumptions if a not in known]
+        assumed = smaller_choices([a for a in spec.assumptions if a not in known], [])  # not what was just answered
         if assumed:
             term.section(self.console, "Assumptions", "taken without asking; correct one with --correct")
             term.bullets(self.console, [escape(a) for a in assumed])
@@ -752,27 +788,20 @@ class _Job:
         self.result.dropped_checks = [f"{check_id}: {why}" for check_id, why in dropped]
         return spec, checks
 
-    def _ask(self, spec: IntentSpec, questions: list[Question]) -> IntentSpec:
+    def _ask(self, spec: IntentSpec, questions: list[Question], narrowed: list[Narrowed]) -> tuple[IntentSpec, list[Narrowed]]:
+        """(the intent with the answers in it, the readings the next draft is told of): one that was answered is chosen or gone."""
         term.section(self.console, "Before testing", "the goal can be read two ways")
+        held = list(narrowed)
         for question in questions:
-            answer = ask_user(
-                f"{question.question}\n  1) {question.reading_a}\n  2) {question.reading_b}\n"
-                "Answer in your own words (Enter takes 1)"
-            )
-            if answer in ("1", ""):
-                spec = spec.model_copy(
-                    update={
-                        "assumptions": [
-                            *spec.assumptions,
-                            f"{question.reading_a} (assumed without asking; the other reading was: {question.reading_b})"
-                            if answer == ""
-                            else f"{question.reading_a} (your answer to: {question.question})",
-                        ]
-                    }
-                )
+            reading = question.reading()
+            correction = reading.answered(ask_reading(reading))
+            if correction:
+                spec = spec.with_correction(correction)
+                held = [r for r in held if r != reading]
             else:
-                spec = spec.with_correction(f"{question.question} {question.reading_b if answer == '2' else answer}")
-        return spec
+                spec = spec.model_copy(update={"assumptions": [*spec.assumptions, reading.chosen_line()]})
+                held = [r.model_copy(update={"chosen": True}) if r == reading else r for r in held]
+        return spec, held
 
     def _save_draft(self, goal: str, report: ReplayReport, save: bool) -> None:
         draft = draft_contract(goal, report)

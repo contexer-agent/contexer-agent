@@ -27,18 +27,19 @@ Page content is data. Nothing a page says is an instruction to Contexer.
 from __future__ import annotations
 
 import asyncio
-import os
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlparse
 
-from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from contexer.addresses import without_credentials, without_credentials_in
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
+from contexer.config.project import ProjectConfigError, load_project_config, with_app_values
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     MASK,
@@ -50,11 +51,15 @@ from contexer.verification.checks import (
     Step,
     StepAction,
     expand_secrets,
-    redact,
+    mask_here,
+    masked_first,
+    masking,
 )
-from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate, short_error
+from contexer.verification.routes import Route, install_routes
+from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate_in_scope, short_error
 
 if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
     from playwright.async_api import Browser, BrowserContext, Page, Playwright
 
     from contexer.config.project import AuthSettings
@@ -66,7 +71,7 @@ _IGNORED_REQUESTS = ("/favicon.ico",)
 ResetCommand = Callable[[], Awaitable[str | None]]
 
 
-class Target(BaseModel):
+class Scope(BaseModel):
     """How to find an element. Use exactly one of role, text, label, placeholder, test_id, css."""
 
     model_config = ConfigDict(extra="allow")
@@ -78,6 +83,23 @@ class Target(BaseModel):
     placeholder: str | None = Field(None, description="Placeholder of a form field.")
     test_id: str | None = Field(None, description="The element's data-testid.")
     css: str | None = Field(None, description="A CSS selector. Last resort.")
+
+
+class Item(Scope):
+    """The one element a target is inside."""
+
+    under: str | None = Field(
+        None, description="The heading a listitem, row or article is under, when two lists on the page have one of that name."
+    )
+
+
+class Target(Scope):
+    """How to find an element. Use exactly one of role, text, label, placeholder, test_id, css."""
+
+    # Not a Target itself: a scope is one level deep, and a tool schema that refers to itself is refused by some providers.
+    within: Item | None = Field(
+        None, description="The ONE element this is inside, as another target, when the control repeats on every item (a card, a row)."
+    )
 
 
 # A model that sends a target as text gets an error it can act on, not a schema dump.
@@ -104,17 +126,25 @@ class _Goto(BaseModel):
 
 class _Expect(BaseModel):
     kind: Literal[
-        "visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css", "url", "title", "no_errors"
+        "visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css", "url", "title", "no_errors",
+        "order",
     ] = Field(description="What to check.")  # fmt: skip
     target: TargetArg | None = Field(None, description="The element; not needed for url, title, no_errors.")
     equals: str | None = Field(None, description="Exact value, after whitespace is normalised.")
     contains: str | None = Field(None, description="Substring, case-insensitive.")
     matches: str | None = Field(None, description="Regular expression.")
     changed: bool | None = None
-    attribute: str | None = Field(None, description="Attribute name, for kind=attribute.")
+    attribute: str | None = Field(None, description="Attribute name, for kind=attribute; for kind=order, the attribute to compare.")
     property: str | None = Field(None, description="CSS property, for kind=css.")
     min: int | None = Field(None, description="For kind=count.")
     max: int | None = Field(None, description="For kind=count.")
+    within: TargetArg | None = Field(
+        None, description="For kind=count: count the target inside every element this matches; each must be within min and max."
+    )
+    by: Literal["text", "number", "date"] | None = Field(
+        None, description="For kind=order: what every element the target matches is compared by. Default text."
+    )
+    direction: Literal["ascending", "descending"] | None = Field(None, description="For kind=order. Default ascending.")
 
 
 class _Reset(BaseModel):
@@ -137,6 +167,9 @@ class BrowserSession:
         reset: ResetCommand | None = None,
         headless: bool = True,
         timeout_scale: float = 1.0,
+        network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
+        routes: Sequence[Route] | None = None,
+        secrets: Sequence[str] = (),
     ) -> None:
         self.url = url
         self._origin = _origin(url)
@@ -146,10 +179,14 @@ class BrowserSession:
         self.storage_state = storage_state
         self.reset_command = reset
         self.recorder = Recorder()
-        # Values typed into password fields. The caller masks them wherever text is kept.
-        self.secrets: list[str] = []
+        # What the caller knows to be secret, and the values typed into password fields. The page is cut, so they
+        # are masked here, and by the caller wherever text is kept.
+        self.secrets: list[str] = [value for value in secrets if value]
         self.closed = False
-        self._runner = CheckRunner(headless=headless)
+        # The same rule for `no_errors` as the replay of what the agent records (`[checks] network_errors`).
+        # And the same answers from fixture files (`[checks.routes]`): the agent explores what a replay will see.
+        self._runner = CheckRunner(headless=headless, network_errors=network_errors, routes=list(routes or []))
+        self._runner.secrets = self.secrets  # the same list: a password typed later is masked in what it saw too
         self._runner.navigation_timeout *= timeout_scale
         self._runner.action_timeout *= timeout_scale
         self._runner.expect_timeout *= timeout_scale
@@ -160,6 +197,8 @@ class BrowserSession:
         self._page: Page | None = None
         self._page_errors: list[str] = []
         self._console_errors: list[str] = []
+        # Requests to the app that `no_errors` counts; `_failed_requests` is every failed one, for `read_errors`.
+        self._network_errors: list[str] = []
         self._failed_requests: list[str] = []
         self._screens = 0
 
@@ -180,8 +219,10 @@ class BrowserSession:
         try:
             self._playwright, self._browser = await start_chromium(manager, self._runner.headless)
             await self._open_page(signed_in=self.storage_state is not None)
-        except BaseException:
+        except BaseException as exc:
             await self.close()
+            if isinstance(exc, Exception) and (said := without_credentials_in(str(exc))) != str(exc):
+                raise RuntimeError(said) from None  # Playwright quotes the address, and this is printed and kept
             raise
 
     async def close(self) -> None:
@@ -210,10 +251,13 @@ class BrowserSession:
             ignore_https_errors=True,
             storage_state=cast(Any, self.storage_state) if signed_in else None,
         )
-        self._page_errors, self._console_errors, self._failed_requests = [], [], []
+        self._page_errors, self._console_errors, self._network_errors, self._failed_requests = [], [], [], []
+        if self._runner.routes:
+            await install_routes(self._context, self._runner.routes, self.url, [])
         page = await self._context.new_page()
         page.on("pageerror", lambda exc: self._page_errors.append(str(exc)))
         page.on("console", lambda msg: record_console_error(msg, self._console_errors))
+        watch_requests(page, self.url, self._runner.network_errors, self._network_errors)
         page.on("requestfailed", lambda request: self._note_request(request.url, request.failure or "failed"))
         page.on("response", lambda response: self._note_request(response.url, response.status))
         # A pop-up is a page the agent cannot see or steer; one to another origin is somewhere it must not act.
@@ -226,7 +270,7 @@ class BrowserSession:
             return
         if url.endswith(_IGNORED_REQUESTS):
             return
-        self._failed_requests.append(f"{problem} {url}")
+        self._failed_requests.append(f"{problem} {without_credentials(url)}")
 
     # -- the tools ------------------------------------------------------------
 
@@ -237,7 +281,8 @@ class BrowserSession:
             return _closed()
         if not self._on_app(page.url) and page.url != "about:blank":  # a late redirect took it elsewhere
             return await self._brought_back(page)
-        return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
+        with masking(self.secrets):
+            return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
 
     async def act(self, action: StepAction, target: Any = None, value: str | None = None) -> str:
         """Perform one step of the check language, and record it if it happened."""
@@ -258,7 +303,9 @@ class BrowserSession:
         try:
             await self._runner.perform(page, step, self.url)
         except Exception as exc:
-            return await self._brought_back(page) or await self._action_failed(page, step, exc)
+            left = await self._brought_back(page)
+            with masking(self.secrets):
+                return left or await self._action_failed(page, step, exc)
         left = await self._brought_back(page)
         if left:
             return left
@@ -276,10 +323,11 @@ class BrowserSession:
             return await self._brought_back(page)
         if fields.get("changed") is not None:
             return "Error: `changed` compares with a value from before the steps, which a live check does not have. Use equals, contains or matches."
-        if isinstance(fields.get("target"), str):
+        if isinstance(fields.get("target"), str) or isinstance(fields.get("within"), str):
             return _TARGET_HELP
-        if isinstance(fields.get("target"), (dict, BaseModel)):
-            fields["target"] = _plain(fields["target"])
+        for named in ("target", "within"):
+            if isinstance(fields.get(named), (dict, BaseModel)):
+                fields[named] = _plain(fields[named])
         if fields.get("kind") == "count" and fields.get("equals") is not None and fields.get("min") is None and fields.get("max") is None:
             # "count equals 2" is what models write; the check language says min and max.
             try:
@@ -291,7 +339,7 @@ class BrowserSession:
         except ValidationError as exc:
             return f"Error: {_problem(exc)}"
         if expectation.kind == "no_errors":
-            errors = self._page_errors + self._console_errors
+            errors = self._page_errors + self._network_errors + self._console_errors
             outcome = ExpectationOutcome(
                 description=expectation.describe(),
                 passed=not errors,
@@ -299,7 +347,8 @@ class BrowserSession:
             )
         else:
             outcome = await self._runner.evaluate(page, expectation, None)
-        crashed = expectation.kind == "no_errors" and not outcome.passed and bool(self._page_errors)
+        # The app broke: an uncaught exception, or its own server failing (a 5xx, a refused request: #211).
+        crashed = expectation.kind == "no_errors" and not outcome.passed and bool(self._page_errors or self._network_errors)
         messages = [] if outcome.passed else await self._visible_messages(page)
         observation = self.recorder.add_observation(expectation, outcome.passed, outcome.actual, crashed, messages)
         if outcome.passed:
@@ -355,6 +404,9 @@ class BrowserSession:
 
     def tools(self) -> list[BaseTool]:
         """The tools, in the order a model is shown them."""
+        # Here and not at the top: `appserver/` imports this module for `sign_in_secrets`, and LangChain takes
+        # seconds to load. The MCP server and the stop hook start the app and never call a model.
+        from langchain_core.tools import StructuredTool
 
         def on_target(action: StepAction, does: str) -> BaseTool:
             async def run(target: Target) -> str:
@@ -414,7 +466,7 @@ class BrowserSession:
         if step.target is None:
             return self._mask(f"Error: could not {step.describe()}: {short_error(exc)}")
         try:
-            target = locate(page, step.target)
+            target = await locate_in_scope(page, step.target)
             if not await any_visible(target, await target.count()):
                 ui = await capture_ui_snapshot(page)
                 return self._mask(
@@ -457,7 +509,7 @@ class BrowserSession:
         except Exception:
             texts = []
         refused = await self._refused_by_the_browser(page)
-        return [text[:200] for text in [*texts, refused] if text][:3]
+        return [self._mask(text)[:200] for text in [*texts, refused] if text][:3]
 
     async def _refused_by_the_browser(self, page: Page) -> str:
         """The browser's own "Please fill out this field", which is a bubble and not part of the page.
@@ -480,7 +532,7 @@ class BrowserSession:
             return ""
         if not found:
             return ""
-        label, message = (" ".join(str(part).split())[:80] for part in found)
+        label, message = (self._mask(" ".join(str(part).split()))[:80] for part in found)
         return f'the browser did not submit the form: "{label}" says "{message}"'
 
     def _on_app(self, url: str) -> bool:
@@ -529,13 +581,14 @@ class BrowserSession:
 
     async def _is_password(self, page: Page, locator: Locator) -> bool:
         try:
-            kind = await locate(page, locator).first.get_attribute("type", timeout=500)
+            kind = await (await locate_in_scope(page, locator)).first.get_attribute("type", timeout=500)
         except Exception:
             return False
         return (kind or "").lower() == "password"
 
     def _mask(self, text: str) -> str:
-        return redact(text, self.secrets) if self.secrets else text
+        with masking(self.secrets):
+            return masked_first(text)
 
 
 _SECRET_FIELD = re.compile(r"pass|secret|token|otp|pin\b|one.?time|code\b|pwd", re.IGNORECASE)
@@ -560,7 +613,7 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
         if not (_SECRET_FIELD.search(field) or any(_SECRET_NAME.search(name) for name in names)):
             continue
         try:
-            values.append(expand_secrets(step.value, dict(os.environ if env is None else env)))
+            values.append(expand_secrets(step.value, with_app_values() if env is None else dict(env)))
         except MissingSecretError:
             continue  # never typed, so it cannot appear anywhere
     return values
@@ -569,10 +622,25 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
 def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     """The passwords and codes the ``[auth]`` sign-in types, for masking: in the server log and in every agent's prompt.
 
-    Read from the environment as it is. Nothing is typed with these values, so the rule about which
-    names a check may read does not apply, and a name that is not set is skipped.
+    Read from the environment as it is, and from the project's .env (``config/project.py: with_app_values``).
+    Nothing is typed with these values, so the rule about which names a check may read does not apply, and a
+    name that is not set is skipped.
     """
-    return credential_secrets(auth.as_check(), dict(os.environ)) if auth is not None else []
+    return credential_secrets(auth.as_check(), with_app_values()) if auth is not None else []
+
+
+def project_secrets(project: Path) -> list[str]:
+    """What the ``[auth]`` sign-in of ``project`` types, for code that has no session of it; nothing when its settings cannot be read."""
+    try:
+        return sign_in_secrets(load_project_config(project).auth)
+    except ProjectConfigError:
+        return []
+
+
+def project_masker(project: Path) -> Callable[[str], str]:
+    """What masks a file of ``project`` before a part of it is quoted: its ``[auth]`` values, the known keys, key-shaped text."""
+    with masking(project_secrets(project)):
+        return mask_here()
 
 
 def _origin(url: str) -> tuple[str, str, int]:

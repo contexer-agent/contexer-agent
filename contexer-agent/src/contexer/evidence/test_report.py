@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.addresses import ShownAddress
 from contexer.evidence.report import _CSS, _data_uri, _e
 from contexer.evidence.rundir import RunDir
 
@@ -103,7 +104,7 @@ class ExplorationResult(BaseModel):
     # Behaviour the intent does not settle, as the tester's questions. Not findings.
     questions: list[str] = Field(default_factory=list)
     model: str = ""
-    app_url: str = ""
+    app_url: ShownAddress = ""
     project_dir: str = ""
     run_id: str = ""
     run_dir: str = ""

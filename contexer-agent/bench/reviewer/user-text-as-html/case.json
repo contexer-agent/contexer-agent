@@ -5,6 +5,7 @@
     "categories": [
       "security"
     ],
-    "scan": false
+    "scan": false,
+    "line": 3
   }
 }

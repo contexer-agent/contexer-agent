@@ -109,10 +109,31 @@ def status_description(decision: GateDecision) -> str:
         counts += f", {decision.advisory} advisory"
     if decision.outcome == "pass" and decision.stale:
         counts += f", {len(decision.stale)} already failing before"
+    if decision.outcome == "pass" and decision.not_judged:
+        counts += f", {len(decision.not_judged)} not judged"
+    if decision.install_unfinished:
+        counts += ", the app's install did not finish"
+    if decision.flaky and (decision.outcome == "pass" or decision.flaky_fails):
+        # A success still, or a failure because of them ([gate] flaky): the checks that failed once on this commit
+        # are named either way, last, as the names may be cut.
+        counts += f", {len(decision.flaky)} flaky ({', '.join(decision.flaky)})"
     text = f"{head}: {counts}"
     if decision.outcome in ("needs_action", "error") and decision.reasons:
         text = f"{head}: {decision.reasons[0]}"
     return text if len(text) <= 140 else text[:137] + "..."
+
+
+def action_output(result_json: str) -> str:
+    """``result_json`` as the gate action's step outputs: the outcome, and one line that says why.
+
+    The action posts the status in a later step or job, which gets these two and not the file. One line each,
+    whatever a reason holds: a line break in it would add an output of its own.
+    """
+    try:
+        decision = GateDecision.model_validate(json.loads(result_json)["decision"])
+    except (ValueError, KeyError, TypeError):
+        return "outcome=error\n"
+    return f"outcome={decision.outcome}\ndescription={' '.join(status_description(decision).split())}\n"
 
 
 def step_summary(result: RunResult) -> str:
@@ -120,8 +141,10 @@ def step_summary(result: RunResult) -> str:
     d = result.decision
     icon = {"pass": "✅", "fail": "❌", "needs_action": "⚠️", "error": "❌"}[d.outcome]
     lines = [f"## {icon} Contexer acceptance gate: {d.headline()}", ""]
-    if d.reasons and d.outcome != "pass":
+    if d.reasons:
         lines += ["**Why**", ""] + [f"- {_md(r)}" for r in d.reasons[:15]] + [""]
+    if d.caveats:  # flaky passes: they change no outcome
+        lines += ["**Caveats**", ""] + [f"- {_md(c)}" for c in d.caveats[:15]] + [""]
     for outcome in result.contracts:
         contract = outcome.contract
         lines += [f"### {_md(contract.goal)}", f"`{contract.id}` · {contract.status}", ""]
@@ -129,6 +152,10 @@ def step_summary(result: RunResult) -> str:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             mark = {"verified": "✅", "refuted": "❌", "unverified": "❔"}[r.verdict]
             how = "proven" if r.proven else ("LLM-judged" if r.method == "judgment" else "heuristic")
+            if r.passed and r.check_result is not None and r.check_result.flaky:
+                mark, how = "⚠️", "proven, flaky"
+            if r.passed and r.check_result is not None and r.check_result.stubbed:
+                how += ", stubbed"  # answered from a fixture file, not by the live service
             lines.append(f"| {mark} | `{r.criterion_id}` {_md(r.description)} | {how} | {_md(r.evidence)[:160]} |")
         lines.append("")
     lines.append("Full evidence (screenshots, traces, expected vs actual) is in the `contexer-report` artifact.")
@@ -136,12 +163,25 @@ def step_summary(result: RunResult) -> str:
 
 
 def write_step_summary(result: RunResult) -> Path | None:
+    return append_step_summary(step_summary(result))
+
+
+def append_step_summary(markdown: str) -> Path | None:
+    """Add MARKDOWN to the job summary of this GitHub Actions step. None outside Actions."""
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return None
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write(step_summary(result))
+        fh.write(markdown)
     return Path(path)
+
+
+def summarize_stop(message: str) -> None:
+    """Say in the job summary why Contexer stopped: the first thing a person opens in a failed workflow run."""
+    try:
+        append_step_summary(f"### Contexer stopped\n\n{message}\n")
+    except OSError:
+        pass  # the terminal and the issue still say it
 
 
 def _md(text: str) -> str:

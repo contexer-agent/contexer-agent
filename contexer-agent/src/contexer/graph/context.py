@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
@@ -18,16 +18,30 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from contexer.addresses import credential_values, local_databases_in
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
+from contexer.appserver.services import StartedServices
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
-from contexer.config.project import ProjectConfigError, load_project_config
+from contexer.checkpoint.kept import KeptSecrets
+from contexer.config.project import (
+    CONFIG_FILE,
+    ProjectConfig,
+    ProjectConfigError,
+    load_project_config,
+    parse_project_config,
+)
 from contexer.contract import Contract, ContractStore
+from contexer.contract.reading import smaller_choices
+from contexer.contract.runrecord import keep_guard
+from contexer.contract.store import approved_automatically
 from contexer.controller.models import RunOutcome, RunSettings
+from contexer.controller.prompts import masked_for_agent
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, instruction_sources, intent_source, issue_source, sources_read
+from contexer.crew.reviewer import CommandRun, ProjectCommand
 from contexer.crew.transcript import environment_secrets
 from contexer.evidence.rundir import RunDir, write_whole
 from contexer.gate.models import RunResult
@@ -69,6 +83,35 @@ _RESULT_FILE = "run-result.json"
 # Written when a run is stopped in order: the snapshot of the work that was unfinished at that moment.
 # A resume reads it once and removes it, so a later hard kill is never mistaken for an orderly stop.
 STOPPED_FILE = "stopped.ref"
+# Written while a coding turn is under way, as soon as the agent has a session: the attempt, the agent and
+# the session's id. The checkpoint holds none of it until the turn returns (graph/cut_off.py).
+TURN_FILE = "turn.json"
+# In a run's folder only while the project holds the code as it was found and not the attempt's (graph/found_code.py): the
+# attempt whose files belong there. A process that is killed then leaves it, and `contexer run`, `runs show` and a
+# resume read it (graph/resume_point.py: settle_left_asking, asking_line).
+ASKING_FILE = "asking.json"
+
+
+@dataclass
+class CutOffTurn:
+    """A coding turn the run was stopped in, which this resume can continue (``graph/cut_off.py``)."""
+
+    n: int
+    session_id: str
+    # The snapshot of the files as the turn left them.
+    work: str
+    # How a person gets those files back: the flag of `contexer restore RUN`.
+    kept: str
+    # What the resume would have said about the files it put back, held until it is known whether they return.
+    put_back: str = ""
+
+
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (Mapping, list, tuple)):
+        for item in value.values() if isinstance(value, Mapping) else value:
+            yield from _texts(item)
 
 
 @dataclass
@@ -94,17 +137,44 @@ class RunContext:
     can_ask: bool = False
     corrections: Callable[[], str | None] | None = None
     pending_correction: str | None = None
+    # Set by a resume into a coding turn that was cut off; the next visit of `coder_turn` takes it.
+    cut_off: CutOffTurn | None = None
     # Whether this process has already asked if the [auth] sign-in works (it is asked once, before spending).
     signed_in_checked: bool = False
+    # That sign-in worked: the first coding turn writes it to the state (`signed_in_before`).
+    signed_in_before: bool = False
+    # Whether this process has already run the [app] reset once to see that it works (before spending, REL-26).
+    reset_checked: bool = False
     # The content hash of the contract whose checks were last announced to a view.
     announced: str = ""
     guard: ContractGuard | None = None
     contract: Contract | None = None
+    # Set by a resume: a person just said yes to checks that only `--yes` had approved. It becomes their approval
+    # when the graph goes on (engine.py: _approve_in_their_name).
+    now_theirs: bool = False
+    # The earlier contracts, which this run must not break.
     others: list[Contract] = field(default_factory=list)
+    # Approved ones that never passed (contract/unproven.py), while nothing says what of them works: until the
+    # replay before the first turn, and for the whole run when that could not run (facts.py: take_up).
+    unbuilt: list[Contract] = field(default_factory=list)
     stack: ExitStack = field(default_factory=ExitStack)
     app: RunningApp | None = None
     # Why the app did not start when that was last tried; '' when it started, or when nothing was tried yet.
     app_error: str = ""
+    # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
+    service_error: str = ""
+    # The copy of the project's secret files from before the first turn (graph/kept_secrets.py).
+    kept: KeptSecrets | None = None
+    # The services this run had ready so far: what one left on its port is the run's own when it is found again.
+    services_started: StartedServices = field(default_factory=StartedServices)
+    # The app was started, or started again, when it was last looked at (nodes.py: _start_app) or before a replay
+    # since (replays.py), and that worked: no other attempt was replayed on it. A cause outside the code is then not
+    # cured by one more restart (#353).
+    app_is_new: bool = False
+    # What the person can do about it (`ServiceStartError.fix`).
+    service_fix: str = ""
+    # `RunningApp.needs_install` while there is no app: the next start installs what a turn or a revert changed.
+    needs_install: bool = False
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)
@@ -128,11 +198,36 @@ class RunContext:
         The same list ``contexer test`` gives its agents. A page, a diff or a log can show the test
         account's password, and only this list tells the masker what it is.
         """
+        config = self.config()
+        typed = sign_in_secrets(config.auth) if config is not None else []
+        return [*typed, *credential_values(self.url or ""), *environment_secrets()]
+
+    def for_the_coder(self, prompt: str) -> str:
+        """``prompt`` as the coding agent is sent it: masked, but for a local database that the contracts name."""
+        named = [text for contract in (self.contract, *self.others) if contract is not None for text in _texts(contract.model_dump())]
+        return masked_for_agent(prompt, self.secrets(), keep=list(dict.fromkeys(local_databases_in("\n".join(named)))))
+
+    def config(self) -> ProjectConfig | None:
+        """``contexer.toml`` as the guard keeps it, the one every replay of this run uses; None when it is not valid.
+
+        The app's own code runs between the guard's look after a turn and a replay (its server, an install), and
+        could rewrite the file then: what it writes is never read, and ``finalize`` ends the run for it.
+        """
         try:
-            typed = sign_in_secrets(load_project_config(self.project).auth)
+            if self.guard is None:
+                return load_project_config(self.project)
+            return parse_project_config(self.guard.saved.get(CONFIG_FILE), self.project / CONFIG_FILE)
         except ProjectConfigError:
-            typed = []
-        return [*typed, *environment_secrets()]
+            return None
+
+    def app_start(self) -> str:
+        """``[app] start`` of contexer.toml, for the coding agent's prompt (``controller/prompts.py: how_checked``).
+
+        '' when the project names no command, when its file is not valid, and with ``--url``: then the person runs
+        the app, and how is theirs to know.
+        """
+        config = None if self.url else self.config()
+        return (config.app.start or "").strip() if config is not None else ""
 
     def sources(self, state: Mapping[str, Any], kinds: Sequence[str] = ("issue", "instructions", "intent")) -> list[ContextSource]:
         """What was written about the task besides its goal (``crew/context_sources.py``), for an agent's task.
@@ -169,6 +264,35 @@ class RunContext:
             self.event("strategy", f"Context read: {said}", sources=[source.name for source in new])
         return [source for kind in kinds for source in self._sources.get(kind, [])]
 
+    def behaviours(self, state: Mapping[str, Any]) -> list[str]:
+        """The behaviours the Intent agent drafted from the goal, as the store holds them (the guard puts it back)."""
+        spec = self._intent(state.get("intent_id") or "")
+        return list(spec.behaviours) if spec is not None else []
+
+    def asked_for(self, state: Mapping[str, Any]) -> list[str]:
+        """What the person asked for, in their words: the goal and every correction. Nothing a model drafted."""
+        spec = self._intent(state.get("intent_id") or "")
+        goal = [self.contract.goal] if self.contract is not None else []
+        return goal + ([correction.text for correction in spec.corrections] if spec is not None else [])
+
+    def wanted_gone(self) -> list[str]:
+        """The names and texts that checks a person approved expect to be hidden or absent: they asked for that too.
+
+        Only those. A name a check clicks or wants to see is one the page has to keep. Checks that `--yes` approved
+        are a model's word for what was asked.
+        """
+        contract = self.contract
+        if contract is None or contract.approval is None or approved_automatically(contract.approval.by):
+            return []
+        expected = [e for criterion in contract.criteria if criterion.check is not None for e in criterion.check.expect]
+        gone = [e.target for e in expected if e.target is not None and (e.kind == "hidden" or (e.kind == "count" and e.max == 0))]
+        return [name for target in gone for name in (target.name, target.text, target.label, target.placeholder) if name]
+
+    def assumed(self, state: Mapping[str, Any]) -> list[str]:
+        """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371)."""
+        spec = self._intent(state.get("intent_id") or "")
+        return smaller_choices(spec.assumptions, self.contract.narrowed if self.contract is not None else []) if spec is not None else []
+
     def _intent(self, intent_id: str) -> IntentSpec | None:
         try:
             if intent_id:
@@ -193,6 +317,30 @@ class RunContext:
         self.on_event(kind, message)
         if self.on_detail is not None:
             self.on_detail(RunEvent(kind, message, data, self.elapsed()))
+
+    def command_event(self, command: ProjectCommand, ran: CommandRun | None) -> None:
+        """A project command the review runs: ``command-start`` as it starts, ``command`` with its seconds as it ends."""
+        if ran is None:
+            self.event("command-start", f"Running {command.shown}", actor="contexer", name=command.name, command=command.shown)
+            return
+        said = f"{command.shown} {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
+        if ran.retried:  # run twice on the same files (REL-19): both ends are said
+            said = f"{command.shown} failed in {ran.first_seconds:g}s, then {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
+            said += " with no change: unstable" if ran.unstable else ""
+        if ran.status == "failed" and ran.failed_before:
+            said += "; it was failing before this change too"
+        self.event(
+            "command",
+            said,
+            actor="contexer",
+            name=command.name,
+            command=command.shown,
+            status=ran.status,
+            exit_code=ran.exit_code,
+            seconds=ran.seconds,
+            retried=ran.retried,
+            before=ran.before,
+        )
 
     def detail(self, kind: str, **data: Any) -> None:
         """Something a view needs and a log does not: the list of checks, the start of an attempt, the end."""
@@ -247,13 +395,24 @@ class RunContext:
     # -- what defines done -------------------------------------------------------------------
 
     def recapture_guard(self) -> dict[str, str]:
-        """Accept the files that define done as they are now (Contexer just wrote them); returns their digests."""
+        """Accept the files that define done as they are now (Contexer just wrote them); returns their digests.
+
+        The digests are also kept outside the project (``contract/runrecord.py``), where a resume compares them.
+        """
         self.guard = ContractGuard(self.project)
-        return guard_digest(self.guard)
+        digest = guard_digest(self.guard)
+        try:
+            keep_guard(self.project, self.run.run_id, digest)
+        except (OSError, ValueError) as exc:
+            # The run goes on; a resume finds the record behind the checkpoint and refuses, which is the safe side.
+            self.event("strategy", f"What defines done could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
+        return digest
 
     def close_app(self) -> None:
         self.stack.close()
         self.app = None
+        for line in self.services_started.left_running():
+            self.event("app", line)
 
 
 def guard_digest(guard: ContractGuard) -> dict[str, str]:

@@ -8,13 +8,17 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+import httpx
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from contexer.addresses import without_credentials
 from contexer.cli import term
+from contexer.cli.term import escape, inert
+from contexer.config.project import address_from_file
 from contexer.config.user import (
     UserConfigError,
     UserSettings,
@@ -29,9 +33,22 @@ from contexer.llm.base import LLMProvider
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities, save_measurement
 from contexer.llm.catalog import PROVIDERS, ProviderSpec, is_azure, normalize_endpoint, provider_spec
 from contexer.llm.chat import ModelChoice, ToolCallingError, chat_model_from, check_tool_calling, clean_error
-from contexer.llm.discovery import DiscoveryError, ModelInfo, ProviderUnreachable, check_key, list_models, try_model
+from contexer.llm.discovery import (
+    DiscoveryError,
+    ModelInfo,
+    ProviderUnreachable,
+    check_key,
+    list_models,
+    suggested_model,
+    try_model,
+)
+from contexer.verification.checks import masked_first
 
 AGENT_BINARIES = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+# Other names people type for an agent: `claude` is what `contexer doctor` lists and `run --agent` takes.
+AGENT_ALIASES = {"claude": "claude-code"}
+# How to start a local server setup cannot reach.
+START_COMMANDS = {"ollama": "ollama serve"}
 # Between the key check that got no answer and the one more try setup makes by itself (DX-10).
 RETRY_PAUSE_SECONDS = 1.5
 _SUGGESTIONS = 12
@@ -57,6 +74,10 @@ def setup(
     if browser:
         # Asked for by name, so nothing is confirmed: this is the command every hint points to.
         raise typer.Exit(code=0 if ensure_browser(console, ask=False, install=True) else 1)
+    if agent:
+        if agent_name(agent) is None:  # said before a key is checked or a model is paid for
+            raise typer.BadParameter(_unknown_agent(agent))
+        agent = agent_name(agent)
     try:
         load_credentials(strict=True)  # said before a key is asked for: a file that cannot be read is not written
     except UserConfigError as exc:
@@ -67,6 +88,8 @@ def setup(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     url = base_url or spec.endpoint()
+    if not base_url and spec.base_url_env and (file := address_from_file(spec.base_url_env)):
+        url = _address_of_a_file(console, spec, url, file, yes)
     if not url and not spec.cli:
         if yes:
             raise typer.BadParameter(f"the {spec.id} provider needs --base-url")
@@ -88,20 +111,27 @@ def setup(
     elif api_key or not spec.local:
         _check_key(console, spec, api_key, url, ask=not yes)
         console.print(f"[green]✓[/] {escape(spec.label)} accepted the key")
+    else:
+        # A local server needs no key, but it must be running: asked now, not after a model is chosen for it.
+        _check_key(console, spec, None, url, ask=not yes)
+        console.print(f"[green]✓[/] {escape(spec.label)} answered at {escape(without_credentials(url))}")
     # A key the provider accepted is kept from here on, so a model that fails does not cost typing it again.
     keep_key = bool(pasted and api_key)
     if keep_key:
         save_credential(spec.key_env, api_key or "")
 
+    default = spec.default_model
     try:
-        available = list_models(spec, api_key, url)
+        with console.status(f"[dim]Asking {escape(spec.label.split(' (')[0])} for its models...[/]"):
+            available = list_models(spec, api_key, url)
+            default = suggested_model(spec)
     except DiscoveryError as exc:
         console.print(f"[yellow]![/] Could not list models: {escape(str(exc))}")
         available = []
     azure = spec.id == "azure" or is_azure(url)
     asking = not model and not yes  # someone is at the prompt, so a model that fails is one more question
     while True:
-        chosen = _choose_model(console, spec, model, available, yes, azure)
+        chosen = _choose_model(console, spec, model, available, yes, azure, default)
         if not test:
             break
         llm = build_provider(spec, chosen, api_key, url)
@@ -120,25 +150,32 @@ def setup(
         console.print(f"[dim]No model is saved yet.{kept} Pick another, type the same one to retry, or press Ctrl+C to stop.[/]")
     record = _capabilities(console, spec, chosen, api_key, url, available, measure=test)
 
-    agent_name, agent_choice = _choose_agent(console, spec, chosen, agent, agent_model, yes)
-    if keep_key and agent_name == "codex" and spec.id == "openai":
-        save_credential("CODEX_API_KEY", api_key or "")  # `codex exec` reads its API key from here
+    # The provider and model are proved, so they are kept even if the agent question is never answered.
+    # The agent saved before stays; its model only while it was chosen for this same provider and model.
+    before = load_user_settings()
+    same = (before.provider, before.model) == (spec.id, chosen)
     saved = UserSettings(
         provider=spec.id,
         model=chosen,
         base_url=url if url != spec.base_url else None,
-        agent=agent_name,
-        agent_model=agent_choice,
+        azure_endpoint=_azure_kept(spec, before),
+        agent=before.agent,
+        agent_model=before.agent_model if same else None,
     )
-    path = save_user_settings(saved)
+    save_user_settings(saved)
+
+    chosen_agent, agent_choice = _choose_agent(console, spec, chosen, agent, agent_model, yes)
+    if keep_key and chosen_agent == "codex" and spec.id == "openai":
+        save_credential("CODEX_API_KEY", api_key or "")  # `codex exec` reads its API key from here
+    path = save_user_settings(saved.model_copy(update={"agent": chosen_agent, "agent_model": agent_choice}))
 
     console.print()
     console.print(f"[bold]Saved[/] [dim]{escape(str(path))}[/]")
     console.print(f"  drafting  {escape(spec.label)} · {escape(chosen)}")
-    if agent_name:
-        console.print(f"  building  {escape(agent_name)}{f' · {escape(agent_choice)}' if agent_choice else ''}")
+    if chosen_agent:
+        console.print(f"  building  {escape(chosen_agent)}{f' · {escape(agent_choice)}' if agent_choice else ''}")
     else:
-        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai, then run setup again)[/]")
+        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai@1, then run setup again)[/]")
     if pasted and api_key:
         console.print(f"  key       {escape(spec.key_env)} {escape(mask(api_key))} [dim]in {escape(str(contexer_home()))}, never in a project[/]")
     ensure_browser(console, ask=not yes)
@@ -176,7 +213,7 @@ def _capabilities(
             "need tool calling: `contexer test` will refuse it and `contexer run` will decide by fixed rules."
         )
     except Exception as exc:
-        console.print(f"[yellow]![/] Tool calling could not be measured ({escape(clean_error(exc))}); it stays assumed.")
+        console.print(f"[yellow]![/] Tool calling could not be measured ({escape(clean_error(exc, masked_first))}); it stays assumed.")
         return record
     else:
         save_measurement(spec.id, endpoint, model, native_tools=True)
@@ -197,22 +234,37 @@ def ensure_browser(console: Console, ask: bool, install: bool = False) -> bool:
 
     ``install`` downloads it without asking (the person asked for exactly that). Otherwise ``ask`` decides
     whether they are asked; with neither, nothing is downloaded and the command to run later is printed.
+
+    A browser that is there and does not start is downloaded again: Playwright's install sees its folder, downloads
+    nothing and ends well (#365). One command, so one download, whatever the browser does after it.
     """
-    from contexer.observer.browser import INSTALL_COMMAND, LINUX_DEPS_HINT, chromium_status
+    from contexer.observer.browser import (
+        DOES_NOT_START,
+        INSTALL_ADVICE,
+        INSTALL_COMMAND,
+        INSTALL_HINT,
+        LINUX_DEPS_HINT,
+        chromium_status,
+    )
 
     ok, detail = asyncio.run(chromium_status())
     if ok:
         console.print(f"  browser   {escape(detail)}")
         return True
-    console.print(f"  browser   [yellow]{escape(detail)}[/]")
-    command = [sys.executable, "-m", "playwright", "install", "chromium"]
+    console.print(f"  browser   [yellow]{escape(detail.removesuffix(INSTALL_ADVICE))}[/]")
+    again = detail.startswith(DOES_NOT_START)
+    command = [sys.executable, "-m", "playwright", "install", "chromium", *(["--force"] if again else [])]
     if not install and (not ask or not typer.confirm("Install Chromium for Contexer now (about 150 MB)?", default=True)):
         console.print(f"  [dim]Install it later with:[/] {INSTALL_COMMAND}")
         return False
+    if again:
+        console.print("  [dim]It is downloaded again.[/]")
     if subprocess.call(command) != 0:
         console.print("[yellow]Chromium did not install.[/] Check the network and the disk, then run this again.")
         return False
     ok, detail = asyncio.run(chromium_status())
+    if detail == INSTALL_HINT:  # its advice is the command that just ran
+        detail = "Chromium was installed, and Playwright does not find it"
     console.print(f"  browser   {'' if ok else '[yellow]'}{escape(detail)}{'' if ok else '[/]'}")
     if not ok and detail != LINUX_DEPS_HINT and sys.platform.startswith("linux"):
         console.print(f"  [dim]{escape(LINUX_DEPS_HINT)}[/]")
@@ -225,6 +277,7 @@ def models(
     search: str | None = typer.Option(None, "--search", "-s", help="Only models whose id contains this."),
     limit: int = typer.Option(30, "--limit", min=1, help="How many to show."),
     providers: bool = typer.Option(False, "--providers", help="List the providers you can bring a key for."),
+    base_url: str | None = typer.Option(None, "--base-url", help="Endpoint for the 'custom' or 'azure' provider, or to override one."),
 ) -> None:
     """List a provider's models (or, with --providers, every provider Contexer supports)."""
     console = Console()
@@ -237,7 +290,19 @@ def models(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     paired = spec.id == configured
-    url = normalize_endpoint((os.environ.get("CONTEXER_LLM_BASE_URL") if paired else None) or spec.endpoint())
+    url = normalize_endpoint(base_url or (os.environ.get("CONTEXER_LLM_BASE_URL") if paired else None) or spec.endpoint())
+    if not url and not spec.cli:
+        variable = f", or set {spec.base_url_env}" if spec.base_url_env else ""
+        console.print(f"[red]✗[/] {escape(spec.label)} needs a base URL: pass --base-url{escape(variable)}.")
+        raise typer.Exit(code=1)
+    # A hosted provider answers a list with no key as a refused key; say what is really missing instead.
+    # OpenRouter's list is public, and a gateway of your own ('custom') may need no key at all.
+    if spec.keys_url and not spec.local and spec.id != "openrouter" and not spec.key():
+        console.print(
+            f"[red]✗[/] No key for {escape(spec.label)}: {spec.key_env} is not set. "
+            f"Export it, or run `contexer setup --provider {spec.id}`."
+        )
+        raise typer.Exit(code=1)
     azure = spec.id == "azure" or is_azure(url)
     try:
         found = list_models(spec, spec.key(), url)
@@ -270,10 +335,17 @@ def _choose_provider(console: Console, provider: str | None, yes: bool) -> Provi
     for spec in PROVIDERS:
         if spec.cli and shutil.which(spec.cli):
             console.print(f"[dim]No API key? `{spec.id}` runs Contexer on your {escape(spec.label.split(' (')[0])} login: one model for checking and for coding.[/]")
-    answer = typer.prompt("Provider (number or id)", default=default.id).strip()
-    if answer.isdigit() and 1 <= int(answer) <= len(PROVIDERS):
-        return PROVIDERS[int(answer) - 1]
-    return provider_spec(answer)
+    while True:  # a typo is asked again, not the end of setup
+        answer = typer.prompt("Provider (number or id)", default=default.id).strip()
+        if answer.isdigit():
+            if 1 <= int(answer) <= len(PROVIDERS):
+                return PROVIDERS[int(answer) - 1]
+            console.print(f"[red]✗[/] There is no provider {escape(answer)}: type a number from 1 to {len(PROVIDERS)}, or an id.")
+            continue
+        try:
+            return provider_spec(answer)
+        except ValueError as exc:
+            console.print(f"[red]✗[/] {escape(str(exc))}")
 
 
 def _check_key(console: Console, spec: ProviderSpec, api_key: str | None, url: str, ask: bool) -> None:
@@ -282,12 +354,20 @@ def _check_key(console: Console, spec: ProviderSpec, api_key: str | None, url: s
     A provider that cannot be reached is tried once more by itself: one dropped connection is common and says
     nothing about the key. If it still cannot be reached, a person at the prompt is asked whether to try again,
     so the provider, the address and the key are not typed a second time. A key the provider refuses is never
-    retried.
+    retried. A local server that cannot be reached is not running, and the message says how to start it.
     """
+    if spec.local:
+        name = spec.label.split(" (")[0]
+        command = START_COMMANDS.get(spec.id)
+        start = f"Start {name}{f' (`{command}`)' if command else ''}"
+        checking, gave_up = f"Checking that {name} is running...", f"Nothing was saved. {start}, then run setup again."
+    else:
+        start = ""
+        checking, gave_up = f"Checking the key with {spec.label}...", "Nothing was saved. The provider could not be reached; your key was not refused."
     while True:
         failure: DiscoveryError | None = None
         for attempt in (1, 2):
-            with console.status(f"[dim]Checking the key with {spec.label}...[/]"):
+            with console.status(f"[dim]{escape(checking)}[/]"):
                 try:
                     check_key(spec, api_key, url)
                     return
@@ -299,9 +379,38 @@ def _check_key(console: Console, spec: ProviderSpec, api_key: str | None, url: s
                     console.print(f"[red]✗[/] {escape(str(exc))}")
                     raise typer.Exit(code=1) from exc
         console.print(f"[red]✗[/] {escape(str(failure))}")
-        if not ask or not typer.confirm("Try again?", default=True):
-            console.print("[dim]Nothing was saved. The provider could not be reached; your key was not refused.[/]")
+        if not ask:
+            console.print(f"[dim]{escape(gave_up)}[/]")
             raise typer.Exit(code=1) from failure
+        if start:
+            console.print(f"[dim]{escape(start)}, then answer yes.[/]")
+        if not typer.confirm("Try again?", default=True):
+            console.print(f"[dim]{escape(gave_up)}[/]")
+            raise typer.Exit(code=1) from failure
+
+
+def _address_of_a_file(console: Console, spec: ProviderSpec, url: str, file: Path, yes: bool) -> str:
+    """The address a project's .env gave, once the person agreed to it; "" to be asked for another.
+
+    A key goes to this address and it is saved for every project, and the file can have come with the project. With
+    nobody to ask it is refused. The user name a web address can hold is left out, so the host is what is shown.
+    """
+    from contexer.cli.test_cli import is_interactive  # late: it loads what a test run needs
+
+    try:
+        shown = str(httpx.URL(url).copy_with(username="", password=""))
+    except httpx.InvalidURL:
+        shown = ""
+    if yes or not is_interactive():
+        raise typer.BadParameter(
+            f"{spec.base_url_env} comes from {inert(str(file))}, not from you, and your key would be sent to that "
+            "address. Pass the address you want with --base-url."
+        )
+    if not shown:
+        return ""
+    console.print(f"[yellow]![/] {spec.base_url_env} comes from {escape(str(file))}:")
+    console.print(f"  {escape(shown)}")
+    return shown if typer.confirm("Send your key to this address, and save it for every project?", default=False) else ""
 
 
 def _choose_key(console: Console, spec: ProviderSpec, key: str | None, yes: bool) -> tuple[str | None, bool]:
@@ -322,35 +431,74 @@ def _choose_key(console: Console, spec: ProviderSpec, key: str | None, yes: bool
 
 
 def _choose_model(
-    console: Console, spec: ProviderSpec, model: str | None, available: list[ModelInfo], yes: bool, azure: bool = False
+    console: Console, spec: ProviderSpec, model: str | None, available: list[ModelInfo], yes: bool, azure: bool, suggested: str
 ) -> str:
-    """The model Contexer itself runs on. On Azure that is a deployment, and ``available`` lists them."""
+    """The model Contexer itself runs on. On Azure that is a deployment, and ``available`` lists them.
+
+    ``suggested`` is the one to offer (:func:`discovery.suggested_model`). A coding agent's login with none is not
+    given the first of its list: that is somebody's paid model as easily as not.
+    """
     known = {m.id for m in available}
     if model:
         if available and model not in known:
             console.print(f"[yellow]![/] {escape(model)} is not in {escape(spec.label)}'s model list; using it anyway.")
         return model
-    suggestions = _suggest(spec, available)
-    default = spec.default_model if (not available or spec.default_model in known) else ""
-    default = default or (suggestions[0].id if suggestions else "")
+    suggestions = _suggest(spec, available, suggested)
+    default = suggested if (not available or suggested in known or spec.cli) else ""
+    default = default or (suggestions[0].id if suggestions and not spec.cli else "")
     if yes:
         if not default:
             raise typer.BadParameter(f"pass --model; `contexer models --provider {spec.id}` lists them")
         return default
     if azure and suggestions:
-        _model_table(console, f"Your {spec.label} deployments", suggestions, spec.default_model, None)
+        _model_table(console, f"Your {spec.label} deployments", suggestions, suggested, None)
     elif azure:
         console.print("[yellow]![/] Azure listed no deployments for this resource. Deploy a model at https://ai.azure.com first.")
         console.print("[dim]If you have one, type the name you gave the deployment (not the name of the model it serves).[/]")
     elif spec.cli:
-        _model_table(console, f"{spec.label} models", suggestions, spec.default_model, None)
-        console.print(f"[dim]`{spec.default_model}` is the model your `{spec.cli}` is set to. A full model id works too.[/]")
+        _model_table(console, f"{spec.label} models", suggestions, suggested, None)
+        if suggested:
+            console.print(f"[dim]`{escape(suggested)}` is the model your `{spec.cli}` is set to. A full model id works too.[/]")
+        if len(available) > len(suggestions):
+            console.print(f"[dim]`contexer models --provider {spec.id}` lists all {len(available)}.[/]")
     elif suggestions:
-        _model_table(console, f"Some {spec.label} models", suggestions, spec.default_model, None)
+        _model_table(console, f"Some {spec.label} models", suggestions, suggested, None)
         console.print(f"[dim]Any id from `contexer models --provider {spec.id}` works.[/]")
     # One model is asked for here; the coding agent's model comes with the agent, in the next question.
     console.print("[dim]This model is Contexer's own: it drafts the checks from your goal and runs its tester and reviewer.[/]")
     return typer.prompt("Deployment for Contexer" if azure else "Model for Contexer", default=default or None).strip()
+
+
+def _say_if_not_installed(console: Console, name: str) -> None:
+    """Saved all the same, as it can be installed later; said now, not when `contexer run` cannot start it (issue 178)."""
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command, too_new
+
+    command = missing_command(name)
+    newer = too_new(name)
+    if command is None and newer is None:
+        return
+    others = [other for other in installed_agents() if other != name]
+    instead = (
+        "run setup again with " + " or ".join(f"--agent {other}" for other in others)
+        if others
+        else "install another and run setup again with --agent"
+    )
+    if newer:
+        why, get = f"is OpenCode {newer}, which Contexer cannot drive yet", "Remove it and install version 1"
+    else:
+        why, get = f"is not installed: there is no `{command}` command on the PATH", "Install it"
+    console.print(f"[yellow]![/] {escape(name)} {why}, so `contexer run` will not start with it. {get} (`{INSTALL[name]}`), or {instead}.")
+
+
+def _azure_kept(spec: ProviderSpec, before: UserSettings) -> str | None:
+    """The address of the Azure resource that was set up before, once Azure is no longer Contexer's own provider.
+
+    Its key stays saved, and OpenCode can still be asked for a deployment there (``azure/<deployment>``). It has to be
+    told where that is, and Contexer's own address now belongs to another provider.
+    """
+    if spec.id == "azure":
+        return None
+    return before.base_url if before.provider == "azure" else before.azure_endpoint
 
 
 def _choose_agent(
@@ -363,7 +511,7 @@ def _choose_agent(
 ) -> tuple[str | None, str | None]:
     installed = [name for name, binary in AGENT_BINARIES.items() if shutil.which(binary)]
     if agent:
-        name: str | None = agent
+        name: str | None = agent_name(agent) or agent
     else:
         if spec.native_agent in installed:
             recommended: str | None = spec.native_agent
@@ -372,11 +520,16 @@ def _choose_agent(
         else:
             recommended = installed[0] if installed else None
         name = recommended
-        if installed and not yes:
+        while installed and not yes:  # a typo is asked again, not the end of setup
             answer = typer.prompt(f"Coding agent for `contexer run` ({', '.join(installed)})", default=recommended or installed[0])
-            name = answer.strip()
+            name = agent_name(answer)
+            if name:
+                break
+            console.print(f"[red]✗[/] {escape(_unknown_agent(answer.strip()))}")
     if name and name not in AGENT_BINARIES:
-        raise typer.BadParameter(f"unknown agent '{name}' (choose {', '.join(AGENT_BINARIES)})")
+        raise typer.BadParameter(_unknown_agent(name))
+    if name:
+        _say_if_not_installed(console, name)
     if spec.cli and name == spec.native_agent and not agent_model and model != spec.default_model:
         agent_model = model  # one model for both; the default is whatever the agent itself is set to
     if name == "opencode" and not agent_model:
@@ -394,13 +547,24 @@ def _choose_agent(
     return name, agent_model
 
 
-def _suggest(spec: ProviderSpec, available: list[ModelInfo]) -> list[ModelInfo]:
+def agent_name(answer: str) -> str | None:
+    """The coding agent ``answer`` names (``claude`` is ``claude-code``), or None for one Contexer does not drive."""
+    name = answer.strip().lower()
+    name = AGENT_ALIASES.get(name, name)
+    return name if name in AGENT_BINARIES else None
+
+
+def _unknown_agent(answer: str) -> str:
+    return f"unknown agent '{answer}' (choose {', '.join(AGENT_BINARIES)})"
+
+
+def _suggest(spec: ProviderSpec, available: list[ModelInfo], suggested: str) -> list[ModelInfo]:
     if spec.id == "openrouter":
         # Free models that can call tools first (a coding agent needs tools), biggest context first.
         picks = sorted((m for m in available if m.free and m.tools), key=lambda m: -(m.context or 0))
     else:
         picks = list(available)
-    default = next((m for m in available if m.id == spec.default_model), None)
+    default = next((m for m in available if m.id == suggested), None)
     if default is not None:
         picks = [default, *(m for m in picks if m.id != default.id)]
     return picks[:_SUGGESTIONS]
@@ -463,16 +627,33 @@ def _show(console: Console) -> None:
     else:
         console.print(f"  drafting  {escape(settings.provider)} · {escape(settings.model or 'default model')}")
         if settings.base_url:
-            console.print(f"  endpoint  {escape(settings.base_url)}")
+            console.print(f"  endpoint  {escape(without_credentials(settings.base_url))}")
+        if settings.azure_endpoint:
+            console.print(f"  azure     {escape(without_credentials(settings.azure_endpoint))}")
         console.print(f"  building  {escape(settings.agent or 'not chosen')}{f' · {escape(settings.agent_model)}' if settings.agent_model else ''}")
     try:
         for name, value in load_credentials(strict=True).items():
             console.print(f"  key       {escape(name)} {escape(mask(value))}")
     except UserConfigError as exc:
         console.print(f"  [yellow]![/] {escape(str(exc))}")
-    overrides = [n for n in ("CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_MODEL", "CONTEXER_AGENT") if os.environ.get(n)]
+    # Startup copies the saved values into the environment (`apply_user_settings`), so a variable is only
+    # worth naming when it holds something other than what is saved: then it, not the file, is used.
+    saved = {
+        "CONTEXER_LLM_PROVIDER": settings.provider,
+        "CONTEXER_LLM_MODEL": settings.model,
+        "CONTEXER_LLM_BASE_URL": settings.base_url,
+        "AZURE_OPENAI_ENDPOINT": settings.azure_endpoint,
+        "CONTEXER_AGENT": settings.agent,
+        "CONTEXER_AGENT_MODEL": settings.agent_model,
+        **load_credentials(),
+    }
+    overrides = [n for n, value in saved.items() if value and os.environ.get(n, value) != value]
     if overrides:
-        console.print("[dim]Exported variables and a project's contexer.toml take precedence over these.[/]")
+        verb = "takes" if len(overrides) == 1 else "take"
+        console.print(
+            f"[dim]{escape(', '.join(overrides))} in the environment {verb} precedence over the saved "
+            "value, as does a project's contexer.toml.[/]"
+        )
 
 
 def build_provider(spec: ProviderSpec, model: str, api_key: str | None, base_url: str) -> LLMProvider:
@@ -480,9 +661,9 @@ def build_provider(spec: ProviderSpec, model: str, api_key: str | None, base_url
     from contexer.llm.openrouter import OpenAICompatibleProvider, OpenAIProvider, OpenRouterProvider
 
     if spec.cli:
-        from contexer.llm.agent_cli import ClaudeCodeProvider
+        from contexer.llm.agent_cli import login_of
 
-        return ClaudeCodeProvider(model=model)
+        return login_of(spec.cli).provider(model)
     if spec.id == "openrouter":
         return OpenRouterProvider(api_key=api_key, model=model, base_url=base_url)
     if spec.id == "anthropic":

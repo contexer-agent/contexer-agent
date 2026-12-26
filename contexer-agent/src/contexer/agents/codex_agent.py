@@ -9,8 +9,17 @@
   2/5"), so they are kept as context, never treated as the end of a turn.
 * Sandbox: ``workspace-write`` with network access (adding a package needs
   it) and approvals ``never``, because a non-interactive run cannot answer a
-  prompt. Codex has no per-path deny rule, so protecting ``.contexer/`` rests
-  on Contexer's own contract hashing and snapshot diff.
+  prompt. ``--sandbox workspace-write`` has no per-path deny rule, so protecting
+  ``.contexer/`` rests on Contexer's own contract hashing and snapshot diff.
+* Reads of Contexer's own records (``.contexer/runs``, ``.contexer/shadow.git``)
+  are not refused here: they are counted from the commands the turn reports
+  (``agents/records.py``). Codex's configuration reference
+  (https://developers.openai.com/codex/config-reference, read 2026-12-19) has
+  permission profiles that can deny a read by path (``default_permissions`` and
+  ``[permissions.<name>.filesystem]`` with ``"deny"``), and says not to combine
+  them with ``sandbox_mode``, which is what this adapter passes. Moving to a
+  profile changes the sandbox every Codex turn runs in, and was not done
+  without a Codex to try it on.
 * Codex reports tokens, not cost, so a spending budget cannot be enforced for
   it; the repair-round and wall-clock limits still bound a run.
 * Contexer runs the user's own ``codex`` with whatever login it has
@@ -32,8 +41,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, TokenCounts, tell
 from contexer.agents.claude_code import agent_env
+from contexer.agents.records import names_records
 from contexer.procutil import ProcessTree, spawn_tree
 
 _CHANGE_VERBS = {"add": "Created", "delete": "Deleted", "update": "Edited"}
@@ -58,9 +68,13 @@ class CodexAgent(CodingAgentAdapter):
         self.model = model
         self.network = network
         self.extra_args = extra_args or []
+        self._totals = SessionTotals()
 
     def describe(self) -> str:
         return f"codex{f' ({self.model})' if self.model else ''}"
+
+    def session_totals(self) -> SessionTotals:
+        return self._totals
 
     def argv(self, workdir: Path, session_id: str | None) -> list[str]:
         args = [
@@ -94,9 +108,10 @@ class CodexAgent(CodingAgentAdapter):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
         # budget_usd is accepted for the interface; Codex reports no cost to enforce it with.
-        # silence_timeout too, and is not acted on (see the module's text): only `timeout` ends a turn here.
+        # silence_timeout and call_timeout too, and they are not acted on (see the module's text): only `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(self._run_blocking, Path(workdir), prompt, session_id, timeout, on_progress)
         except asyncio.CancelledError:
@@ -119,34 +134,22 @@ class CodexAgent(CodingAgentAdapter):
         except OSError as exc:
             return AgentTurn(status="failed", session_id=session_id, error=f"could not start codex: {exc}")
 
-        state = _CodexStream(workdir, session_id)
+        # `turn.completed` carries the thread's tokens so far: the stream counts a resumed turn as the
+        # difference from the totals it is given (COST-9), so what it tells a watcher is the turn's too.
+        state = _CodexStream(workdir, session_id, self._totals)
         reader = threading.Thread(target=_consume, args=(tree, state, on_progress), daemon=True)
-        reader.start()
-        try:
-            assert tree.proc.stdin is not None
-            tree.proc.stdin.write(prompt.encode("utf-8"))
-            tree.proc.stdin.close()
-        except OSError:
-            pass
-
-        self._track(tree)
-        try:
-            reader.join(timeout)
-            timed_out = reader.is_alive()
-            if timed_out:
-                tree.kill()
-                reader.join(5)
-            else:
-                tree.kill(grace=5)  # reap anything the agent left running
-        finally:
-            self._untrack(tree)
+        finished = lambda: state.completed or state.failure is not None  # noqa: E731
+        timed_out = self._drive(tree, prompt, reader, timeout, finished=finished)
         return state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
 
 
 class _CodexStream:
-    def __init__(self, workdir: Path, session_id: str | None) -> None:
+    def __init__(self, workdir: Path, session_id: str | None, totals: SessionTotals | None = None) -> None:
         self.workdir = workdir
         self.session_id = session_id
+        # The thread this turn continues (None: a new one), and what each thread had used by its last turn.
+        self._resumed = session_id
+        self._totals = totals or SessionTotals()
         self.completed = False
         self.failure: str | None = None
         self.errors: list[str] = []
@@ -156,23 +159,27 @@ class _CodexStream:
         self.noise: list[str] = []
         # Commands and tool calls that began and have not ended, by item id.
         self.running: set[str] = set()
-        # Codex says a turn's tokens once, when the turn is over.
+        # Codex says a turn's tokens once, when the turn is over: every one of them, and by what they are paid as.
         self.tokens: int | None = None
+        self.usage: TokenCounts | None = None
 
     def handle(self, event: dict[str, Any], on_progress: ProgressFn | None) -> None:
         kind = event.get("type")
         if kind == "thread.started":
             self.session_id = event.get("thread_id") or self.session_id
+            if self.session_id:
+                # Said now: a turn that is cut off never reaches `turn.completed` (issue 238).
+                tell(on_progress, Progress("session", session_id=str(self.session_id)))
         elif kind in ("item.started", "item.completed"):
             self._item(kind, event.get("item") or {}, on_progress)
         elif kind == "turn.completed":
             self.completed = True
-            usage = event.get("usage") or {}
-            # Cached input is part of the input, and reasoning part of the output: the two are the whole.
-            counts = [usage.get(k) for k in ("input_tokens", "output_tokens")]
-            if any(isinstance(c, (int, float)) for c in counts):
-                self.tokens = sum(int(c) for c in counts if isinstance(c, (int, float)))
-                tell(on_progress, Progress("usage", tokens=self.tokens))
+            thread_so_far = _counts(event.get("usage"))
+            if thread_so_far is not None:
+                thread = str(self.session_id) if self.session_id else None
+                self.usage = self._totals.turn_counts(self._resumed, thread, thread_so_far)
+                self.tokens = int(self._totals.turn_cost(self._resumed, thread, thread_so_far.total) or 0)
+                tell(on_progress, Progress("usage", tokens=self.tokens, usage=self.usage))
         elif kind == "turn.failed":
             self.failure = str((event.get("error") or {}).get("message") or "the turn failed")
         elif kind == "error":
@@ -186,9 +193,12 @@ class _CodexStream:
         edited = len(set(self.files)) or None
         if item_type == "command_execution" and kind == "item.started":
             self.tool_calls += 1
-            command = str(item.get("command") or "")[:100]
+            whole = str(item.get("command") or "")
+            command = whole[:100]
             self._begin(item_id)
-            tell(on_progress, Progress("tool", f"$ {command}", tool="shell", target=command, running=bool(item_id), files=edited))
+            # Codex reads files with shell commands, so this is where a read of Contexer's records shows (#301).
+            call = Progress("tool", f"$ {command}", tool="shell", target=command, running=bool(item_id), files=edited, records=names_records(whole))
+            tell(on_progress, call)
         elif item_type == "file_change" and kind == "item.completed":
             self.tool_calls += 1
             for change in item.get("changes") or []:
@@ -232,6 +242,7 @@ class _CodexStream:
             duration_seconds=duration,
             tool_calls=self.tool_calls,
             tokens=self.tokens,
+            usage=self.usage,
             files_touched=sorted(dict.fromkeys(self.files)),
         )
         if timed_out:
@@ -242,6 +253,28 @@ class _CodexStream:
             return AgentTurn(status="completed", **base)
         detail = (self.errors or self.noise or [f"exit code {returncode}"])[-1]
         return AgentTurn(status="failed", error=f"no result from codex ({detail[:300]})", **base)
+
+
+def _counts(usage: Any) -> TokenCounts | None:
+    """A ``turn.completed`` usage by what it is paid as; None when it has neither input nor output.
+
+    Codex counts as OpenAI does: ``cached_input_tokens`` is a part of ``input_tokens`` and
+    ``reasoning_output_tokens`` a part of ``output_tokens``, so input and output are the whole, and the
+    input sent fresh is what is left of it without the cached part. Codex does not say how many model
+    calls a turn made.
+    """
+    if not isinstance(usage, dict):
+        return None
+
+    def said(key: str) -> int | None:
+        value = usage.get(key)
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    sent, written = said("input_tokens"), said("output_tokens")
+    if sent is None and written is None:
+        return None
+    cached = min(max(0, said("cached_input_tokens") or 0), sent or 0)
+    return TokenCounts(input=(sent or 0) - cached, cache_read=cached, output=written or 0)
 
 
 def _consume(tree: ProcessTree, state: _CodexStream, on_progress: ProgressFn | None) -> None:

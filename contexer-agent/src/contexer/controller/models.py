@@ -8,10 +8,11 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
+from contexer.contract.reading import Narrowed, disputed_line, first_line, passed_line
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
-from contexer.gate.models import JudgedPolicy, RunResult
+from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
 
 TerminalState = Literal[
     "succeeded",
@@ -37,13 +38,19 @@ class RunSettings(BaseModel):
     # Seconds a turn may go with nothing from the coding agent before it is ended early
     # ([agent] silence_timeout); 0: only turn_timeout ends a turn.
     silence_timeout: float = 240.0
+    # Seconds one command of the coding agent may run when it named no timeout ([agent] call_timeout); 0: not timed.
+    call_timeout: float = 600.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
+    # [gate] flaky: "fail" ends a run whose checks all pass, one of them only on a second replay, as failed.
+    flaky_policy: FlakyPolicy = "pass"
     replay_others: bool = True
     # Read the project before the first coding turn and add a brief to the first instruction (crew/planner.py).
     plan: bool = True
     # Read the diff of a passing attempt before the run ends (crew/reviewer.py).
     review: bool = True
+    # Ask a model for a unit test for the review's notes, and run it ([review] prove_notes; crew/proofs.py).
+    prove_notes: bool = True
     # Seconds each of the project's own commands (test, lint, typecheck) may take in that review
     # ([review] command_timeout). One that takes longer is stopped and said: it proves nothing.
     command_timeout: float = DEFAULT_COMMAND_TIMEOUT
@@ -60,9 +67,17 @@ class Attempt(BaseModel):
     fresh_session: bool
     # The model the coding agent was told to use for this attempt. None: its own default, or an older run.json.
     model: str | None = None
+    # Seconds between the end of the session's turn before this one and the start of this one. None: the turn
+    # started a session, or an older run.json. Beside `agent.first_call.cache_read` it says how long the
+    # provider's cache lasted (issue 241, step 5).
+    idle_seconds: float | None = None
     agent: AgentTurn
     snapshot: str
     changed_files: list[str] = Field(default_factory=list)
+    # What this attempt's turn changed that no snapshot holds, by name (checkpoint/outside.py). The run's list is on RunOutcome.
+    outside_changes: list[str] = Field(default_factory=list)
+    # The [[app.services]] that outlived their command and ran as they were before the restart for this attempt, by name.
+    kept_services: list[str] = Field(default_factory=list)
     outcome: str
     verified: int = 0
     refuted: int = 0
@@ -72,6 +87,9 @@ class Attempt(BaseModel):
     reverted_to: int | None = None
     note: str = ""
     result_dir: str = ""
+    # Contexer's own [auth] sign-in failed after this attempt, so no check ran (#286). A repair turn that
+    # follows was sent for that, and what it changed is named in the review.
+    could_not_sign_in: bool = False
 
 
 class RunOutcome(BaseModel):
@@ -95,6 +113,9 @@ class RunOutcome(BaseModel):
     started_at: str = ""
     diff: str = ""
     changed_files: list[str] = Field(default_factory=list)  # project-relative, baseline → what was left
+    # Those of them that the first snapshot did not hold: the run made them. A changed file that is not here was
+    # in the project before the run, in git or not (the hand-over asks before it publishes one that was not, #305).
+    created_files: list[str] = Field(default_factory=list)
     run_dir: str = ""
     contexer_version: str = __version__
     # Which loop drove the run. "classic" is what a run.json written before 0.5.0 holds (and what one without
@@ -108,22 +129,50 @@ class RunOutcome(BaseModel):
     review: list[ReviewNote] = Field(default_factory=list)
     # The project's own commands as that review ran them: each with how it ended, its seconds and its time limit.
     commands: list[CommandRun] = Field(default_factory=list)
+    # The same commands as they ended on the project as it was found, before the first turn (#281). One that
+    # failed then is not the change's to fix. Empty: the review was off, the project has none, or an older run.json.
+    commands_before: list[CommandRun] = Field(default_factory=list)
     # What a run that succeeded does not know, in plain sentences that are also the end of `reason`: a project
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
-    # Every check was still proven; these say what was not.
+    # Every check was still proven; these say what was not. A run that proved its goal and is left to a person
+    # for an earlier check (#370) has them too.
     caveats: list[str] = Field(default_factory=list)
+    # The sentence of the goal the review of a run that succeeded disputes (crew/reviewer.py: disputing_note); ''
+    # when none. A model's word: `terminal` and the exit code are the checks', and unchanged by it (#314).
+    disputed: str = ""
+    # Files the app can load that no snapshot holds (node_modules packages, env files, local databases) and that
+    # changed during a coding turn (checkpoint/outside.py). The checks may rest on them, and the pull request
+    # leaves them out: the reason says so, and the pull request is a draft.
+    outside_changes: list[str] = Field(default_factory=list)
     # What Contexer's own agents cost in this run. None: the provider reports no price and no rates are configured.
     crew_cost_usd: float | None = None
     # True when any of it was worked out from tokens and the configured rates.
     crew_cost_estimated: bool = False
+    # True when Contexer's own agents ran on a Claude Code login, which is billed by its plan and not per call.
+    crew_on_plan: bool = False
     # The hash of the checks as they were last approved in this run. The hand-off commits no contract that differs.
     approved_hash: str = ""
     # Sentences the goal states in quotes that no approved check expects (contract/coverage.py). A run that
     # ends "every check proven" with any of these has not proven the whole goal, and its reason says so.
     unchecked: list[str] = Field(default_factory=list)
+    # What code flagged in the checks as they were approved (contract/lint.py: approval_flags): "[check id] flag"
+    # for one check, "across these checks, ..." for all of them. A flag never refuses an approval, and `--yes`
+    # reads none: a later reader sees here that the run was built against, say, two checks that cannot both
+    # pass (#312). Empty: nothing was flagged, or an older run.json.
+    approved_flags: list[str] = Field(default_factory=list)
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
+    # Where the checks are for the smaller of two readings of the goal and nobody was asked which is meant
+    # (contract/store.py: open_readings): a run that succeeded says it in its first line, `passed_line`, and its
+    # pull request is a draft. `approved_readings` are the ones a person chose or approved with the checks, said
+    # calmly. `assumed` are the other choices of the draft. Empty: there was none, or an older run.json.
+    narrowed: list[Narrowed] = Field(default_factory=list)
+    approved_readings: list[Narrowed] = Field(default_factory=list)
+    assumed: list[str] = Field(default_factory=list)
+    # What a person has to read before merging a run that succeeded, one short line each, facts first
+    # (crew/to_read.py: to_read). It is in `passed_line` too, and changes no verdict and no exit code.
+    read_first: list[str] = Field(default_factory=list)
     # The earlier contracts replayed before the first turn: whether that ran, and the checks ("contract/check")
     # that passed and failed then. None: there was no earlier contract, so nothing was replayed.
     baseline: dict[str, Any] | None = None
@@ -131,6 +180,45 @@ class RunOutcome(BaseModel):
     # not proven), and earlier checks it broke -> the attempt that broke each.
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
+    # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
+    # run (`baseline["why"]`), so nothing says whether they passed before; or they passed then and fail now on the
+    # code as it was found too (#370; `reason` says which). Not counted, not repaired, not proven.
+    not_judged: list[str] = Field(default_factory=list)
+    # For the next run: each check of the second kind -> the run that could not judge it, this one or an earlier one.
+    # One of an earlier run is here when it passes now too (graph/facts.py: left_unjudged); `stale` has those that fail.
+    not_judged_since: dict[str, str] = Field(default_factory=dict)
+    # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
+    # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
+    # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.
+    phases: dict[str, float] = Field(default_factory=dict)
+    # Seconds of a phase ("baseline", "replays") the checks spent waiting for the app's rate limit: the wait a
+    # 429 asked for, a check held for one, the pause learned from one (#302). Empty: no replay met a limit.
+    # `check_pace` is that learned pause between checks, in seconds; 0 when none was learned.
+    limit_waits: dict[str, float] = Field(default_factory=dict)
+    check_pace: float = 0.0
+    # Checks a rule doubted during the run, by their steps alone (graph/doubt.py): "contract/check" -> the fact.
+    # No coding turn was spent on one, and none was passed or dropped for it. Empty: none, or an older run.json.
+    doubted_checks: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def dispute_line(self) -> str:
+        """``Checks passed; the review disputes: «the sentence»`` for a run that succeeded and is disputed; '' otherwise."""
+        return disputed_line(self.disputed) if self.terminal == "succeeded" else ""
+
+    @property
+    def passed_line(self) -> str:
+        """For which reading of the goal a run that succeeded did, and what a person has to read first; '' when there is neither."""
+        return passed_line(self.narrowed, self.read_first) if self.terminal == "succeeded" else ""
+
+    @property
+    def first_line(self) -> str:
+        """What stands in place of "Succeeded", one of the two above; '' when the run says "Succeeded" or did not."""
+        return first_line(self.narrowed, self.read_first, self.disputed) if self.terminal == "succeeded" else ""
+
+    @property
+    def records_read(self) -> int:
+        """The coding agent's tool calls, over every attempt, that named a path under Contexer's own records (#301)."""
+        return sum(a.agent.records_read for a in self.attempts)
 
     @property
     def exit_code(self) -> int:

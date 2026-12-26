@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,7 +18,7 @@ from contexer.verification.models import (
     GoalAnalysis,
     VerificationResult,
 )
-from contexer.verification.runner import CheckRunner
+from contexer.verification.runner import CheckRunner, ReplayWatcher
 
 if TYPE_CHECKING:
     from contexer.workflow.inspector import RepositoryContext
@@ -71,13 +71,15 @@ class Verifier:
         storage_state: dict[str, Any] | None = None,
         before_each: Callable[[], Awaitable[str | None]] | None = None,
         timeout_scale: float = 1.0,
+        on_progress: ReplayWatcher | None = None,
     ) -> VerificationResult:
         """Verify the application at ``observation.url`` against ``analysis``.
 
         ``artifacts_dir`` receives per-check screenshots (and traces, if the
         runner records them). ``storage_state``, ``before_each`` and
         ``timeout_scale`` are passed to the runner (signed-in state; the
-        ``[app] reset`` before each check; longer waits for a dev server).
+        ``[app] reset`` before each check; longer waits for a dev server), and so is
+        ``on_progress``, which is told the browser and each check as it is replayed.
         """
         if not observation.success:
             err = observation.error or "Application was not reachable."
@@ -124,7 +126,9 @@ class Verifier:
                 extra["before_each"] = before_each
             if timeout_scale != 1.0:
                 extra["timeout_scale"] = timeout_scale
-            check_results = await self.runner.run(observation.url, pairs, **extra)
+            if on_progress is not None:
+                extra["on_progress"] = on_progress
+            check_results = await self.runner.run(observation.address, pairs, **extra)
             for criterion, outcome in zip(asserted, check_results):
                 results.append(
                     CriterionResult(
@@ -173,7 +177,7 @@ class Verifier:
         elif runtime_failures:
             reason = runtime_failures[0]
         elif failed:
-            reason = "; ".join(f"[{r.criterion_id}] {r.evidence}" for r in failed[:2])
+            reason = _why(failed)
         else:
             reason = (judgment.reason if judgment else "") or "Acceptance criteria not met."
 
@@ -210,11 +214,8 @@ class Verifier:
             if observation.headings
             else "  None detected"
         )
-        console_str = (
-            "\n".join(f"  • {err}" for err in observation.console_errors)
-            if observation.console_errors
-            else "  None"
-        )
+        logged = observation.console_errors + [f"request {err}" for err in observation.network_errors]
+        console_str = "\n".join(f"  • {err}" for err in logged) if logged else "  None"
 
         prompt = (
             "You are a rigorous, zero-tolerance automated software QA Verifier evaluating a running web application.\n"
@@ -372,7 +373,7 @@ class Verifier:
             method_lower = c.verification_method.lower()
 
             if "console" in method_lower or "console" in desc_lower or "exception" in desc_lower:
-                errors = observation.console_errors + observation.page_errors
+                errors = observation.console_errors + observation.page_errors + observation.network_errors
                 if not errors:
                     criteria_results.append(
                         CriterionResult(
@@ -427,6 +428,35 @@ class Verifier:
             overall_ok=has_substantive_evidence,
             reason=f"Observable evidence missing: {', '.join(unique_failures[:2])}" if unique_failures else "",
         )
+
+
+def put_verdicts(verification: VerificationResult, rows: Mapping[str, CriterionResult]) -> None:
+    """Replace the verdicts of browser checks by later ones (``rows``, by criterion), and what sums them up with them.
+
+    ``result.json`` holds both. Seen in CI (#353): the row said what the check shows now, and ``reason`` and
+    ``failures`` beside it still gave the failure it had replaced. Where a model judged some of the criteria, a
+    contract that had not passed stays so: it may have refused the whole without failing one of them.
+    """
+    results = [rows.get(r.criterion_id, r) for r in verification.criteria_results]
+    named = tuple(f"[{cid}] " for cid in rows)  # how the lines of a check begin: its evidence and `failure_report`
+    evidence = [line for line in verification.evidence if not line.startswith(named)]
+    failures = [line for line in verification.failures if not line.startswith(named)]
+    for r in results:
+        if r.criterion_id in rows and r.check_result is not None:
+            (evidence if r.passed else failures).append(f"[{r.criterion_id}] {r.evidence}" if r.passed else r.check_result.failure_report())
+    failed = sorted((r for r in results if not r.passed), key=_is_blocked)
+    verification.criteria_results, verification.evidence, verification.failures = results, evidence, failures
+    replayed_only = all(r.method == "assertion" for r in results)
+    verification.passed = not failed and not failures and (replayed_only or verification.passed)
+    overall = "All acceptance criteria satisfied." if verification.passed else "Acceptance criteria not met."
+    verification.reason = _why(failed) or (failures[0] if failures else overall)
+    verification.summary = _method_summary(results)
+    if replayed_only:
+        verification.confidence = BLOCKED_CONFIDENCE if failed and all(_is_blocked(r) for r in failed) else 1.0
+
+
+def _why(failed: list[CriterionResult]) -> str:
+    return "; ".join(f"[{r.criterion_id}] {r.evidence}" for r in failed[:2])
 
 
 def _is_blocked(result: CriterionResult) -> bool:

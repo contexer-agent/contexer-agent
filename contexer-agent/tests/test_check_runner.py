@@ -171,19 +171,25 @@ async def test_clean_page_passes_no_errors(app_url: str, runner: CheckRunner) ->
 
 
 @pytest.mark.anyio
-async def test_missing_script_fails_no_errors(tmp_path: Path, runner: CheckRunner) -> None:
+async def test_a_missing_script_of_the_app_fails_no_errors_unless_requests_are_off(tmp_path: Path) -> None:
+    # A 4xx of a fetch is often the app working (a 401 for a visitor), so by default it does not count (#211).
+    # The app's own script or stylesheet missing is never the app working: no page can handle it.
     (tmp_path / "index.html").write_text('<html><head><script src="/app.js"></script></head><body>x</body></html>')
+    runtime = check({"expect": [{"kind": "no_errors"}]})
     with StaticAppServer(tmp_path) as server:
-        [result] = await runner.run(server.url, [("crit-runtime", check({"expect": [{"kind": "no_errors"}]}))])
-    assert not result.passed
-    assert "404" in result.outcomes[0].actual
+        [default] = await CheckRunner(expect_timeout=1.0).run(server.url, [("crit-runtime", runtime)])
+        [off] = await CheckRunner(expect_timeout=1.0, network_errors="off").run(server.url, [("crit-runtime", runtime)])
+    assert not default.passed
+    assert "GET /app.js 404" in default.outcomes[0].actual
+    assert off.passed, off.summary()
 
 
 class _FakeConsoleMessage:
-    def __init__(self, type: str, text: str, url: str = "") -> None:
+    def __init__(self, type: str, text: str, url: str = "", args: int = 1) -> None:
         self.type = type
         self.text = text
         self.location = {"url": url}
+        self.args = [object()] * args
 
 
 def test_console_filter_keeps_only_genuine_errors() -> None:
@@ -193,14 +199,16 @@ def test_console_filter_keeps_only_genuine_errors() -> None:
     record_console_error(_FakeConsoleMessage("warning", "React DevTools hint"), sink)  # type: ignore[arg-type]
     record_console_error(_FakeConsoleMessage("log", "hello"), sink)  # type: ignore[arg-type]
     record_console_error(
-        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/favicon.ico"),  # type: ignore[arg-type]
+        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/favicon.ico", args=0),  # type: ignore[arg-type]
         sink,
     )
+    # The browser's own line about a response: the request is judged from the network instead (#211).
     record_console_error(
-        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/app.js"),  # type: ignore[arg-type]
+        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/app.js", args=0),  # type: ignore[arg-type]
         sink,
     )
-    assert sink == ["[error] Failed to load resource: 404"]
+    record_console_error(_FakeConsoleMessage("error", "Cannot read properties of undefined", "http://127.0.0.1:5000/"), sink)  # type: ignore[arg-type]
+    assert sink == ["[error] Cannot read properties of undefined"]
 
 
 @pytest.mark.anyio
@@ -513,3 +521,44 @@ def test_a_request_names_a_method_and_a_path_of_the_app_and_nothing_else() -> No
         check({"steps": [{"action": "request", "value": "GET /"}], "expect": [{"kind": "status", "changed": True}]})
     with pytest.raises(ValidationError):
         check({"steps": [{"action": "request", "value": "GET /"}], "expect": [{"kind": "body"}]})
+
+
+# -- #234: the runner says which browser it launched and each check as it starts and ends --------------
+
+
+@pytest.mark.anyio
+async def test_a_replay_says_the_browser_it_launched_then_each_check_as_it_starts_and_ends(app_url: str, runner: CheckRunner) -> None:
+    from contexer.verification.runner import ReplayProgress
+
+    told: list[ReplayProgress] = []
+    passes = check({"steps": [ADD_TO_CART], "expect": [{"kind": "text", "target": CART_COUNT, "equals": "1"}]})
+    fails = check({"steps": [ADD_TO_CART], "expect": [{"kind": "text", "target": CART_COUNT, "equals": "7"}]})
+
+    results = await runner.run(app_url, [("adds", passes), ("wrong", fails), ("again", passes)], on_progress=told.append)
+
+    assert [r.passed for r in results] == [True, False, True]
+    first = told[0]
+    assert first.kind == "browser" and first.browser == "chromium" and first.headless is True
+    assert first.version and first.version[0].isdigit()  # the version the browser itself reports, not a fixed word
+    assert first.url == app_url and first.total == 3
+    assert [(p.kind, p.criterion_id, p.index) for p in told[1:]] == [
+        ("check-start", "adds", 1),
+        ("check-done", "adds", 1),
+        ("check-start", "wrong", 2),
+        ("check-done", "wrong", 2),
+        ("check-start", "again", 3),
+        ("check-done", "again", 3),
+    ]
+    done = [p for p in told if p.kind == "check-done"]
+    assert [p.passed for p in done] == [True, False, True]
+    assert all(p.total == 3 and p.seconds > 0 for p in done)
+
+
+@pytest.mark.anyio
+async def test_a_watcher_that_fails_does_not_fail_the_replay(app_url: str, runner: CheckRunner) -> None:
+    def broken(_progress: object) -> None:
+        raise RuntimeError("the view crashed")
+
+    passes = check({"steps": [ADD_TO_CART], "expect": [{"kind": "text", "target": CART_COUNT, "equals": "1"}]})
+    results = await runner.run(app_url, [("adds", passes)], on_progress=broken)
+    assert [r.passed for r in results] == [True]

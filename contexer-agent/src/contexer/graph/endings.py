@@ -18,8 +18,9 @@ from contexer.crew.transcript import Masker
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.test_report import AgentUsage
-from contexer.graph.context import STOPPED_FILE, RunContext
-from contexer.graph.facts import _attempts, _crew_cost
+from contexer.graph.context import ASKING_FILE, STOPPED_FILE, RunContext
+from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
+from contexer.graph.kept_secrets import named, put_back_at_the_end
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
 
@@ -46,9 +47,13 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         corrections=list(state.get("corrections", [])),
         review=[ReviewNote.model_validate(note) for note in state.get("review", [])],
         commands=[CommandRun.model_validate(ran) for ran in state.get("review_commands", [])],
+        commands_before=[CommandRun.model_validate(ran) for ran in state.get("baseline_commands") or []],
         crew_cost_usd=_crew_cost(state),
         crew_cost_estimated=bool(ctx.budget is not None and ctx.budget.estimated),
         baseline=state.get("baseline"),
+        phases=dict(state.get("phases") or {}),
+        limit_waits=dict(state.get("limit_waits") or {}),
+        check_pace=state.get("check_pace", 0.0),
     )
 
 
@@ -56,7 +61,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
 CRASH_FILE = "crash.txt"
 
 
-ISSUES_URL = "https://github.com/murtuza777/contexer-agent/issues"
+ISSUES_URL = "https://github.com/contexer-agent/contexer-agent/issues"
 
 
 def stopped_outcome(ctx: RunContext) -> RunOutcome:
@@ -73,10 +78,11 @@ def stopped_outcome(ctx: RunContext) -> RunOutcome:
 
 def crashed_outcome(ctx: RunContext, exc: Exception) -> RunOutcome:
     """A run that ended on an error in Contexer itself. It still ends as a run: files put back, a report written."""
-    what = f"{type(exc).__name__}: {clean_error(exc)}"
+    mask = Masker(ctx.secrets()).text
+    what = f"{type(exc).__name__}: {clean_error(exc, mask)}"
     trace = ctx.run.path / CRASH_FILE
     try:
-        trace.write_text(Masker().text("".join(traceback.format_exception(exc))), encoding="utf-8")
+        trace.write_text(mask("".join(traceback.format_exception(exc))), encoding="utf-8")
         where = f" The traceback is in {trace}."
     except OSError:
         where = ""
@@ -98,7 +104,7 @@ def crashed_outcome(ctx: RunContext, exc: Exception) -> RunOutcome:
         outcome.terminal = "internal_error"
         outcome.reason = (
             f"Contexer itself failed ({what}). This is a fault in Contexer, not in the project. The files could not "
-            f"be put back ({type(second).__name__}: {clean_error(second)}); they are as the run left them.{report}"
+            f"be put back ({type(second).__name__}: {clean_error(second, mask)}); they are as the run left them.{report}"
         )
         outcome.duration_seconds = ctx.elapsed()
         try:
@@ -118,14 +124,20 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     scored = [a for a in attempts if a.outcome != "error" or a.result_dir]
     best = state.get("best")
     unfinished = ctx.shadow.snapshot(f"{ctx.run.run_id}/stopped", "stopped before the run ended")
-    target = snapshots[str(best)] if best is not None and str(best) in snapshots else snapshots["0"]
-    put_back = "the best attempt reached" if best is not None else "the project as it was"
+    target = left_by_a_stop(state)
+    put_back = f"attempt {best}, the best one reached" if best is not None else "the project as it was"
     kept = ""
     # Where the unfinished work is, for a resume that needs it back (context.py: STOPPED_FILE).
     write_whole(ctx.run.path / STOPPED_FILE, unfinished)
     if ctx.shadow.changed_paths(target, unfinished):
         ctx.shadow.restore(target)
         kept = f" The unfinished work is kept: `contexer restore {ctx.run.run_id} --stopped` brings it back."
+    (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)  # what the project holds now is what the outcome says it does
+    # The files that hold secrets are in no snapshot; their own copy is from before the first turn (kept_secrets.py).
+    said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
+    if remains and best is None:
+        put_back += f", except {named(remains)}"
+    kept += f" {said}" if said else ""
     outcome = _outcome(ctx, state, scored)
     outcome.terminal = terminal
     outcome.reason = reason(put_back, kept)
@@ -133,8 +145,11 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     outcome.final = ctx.result(best)
     if outcome.final is not None:
         outcome.stale, outcome.regressions = list(outcome.final.decision.stale), dict(outcome.final.decision.regressions)
+        outcome.not_judged = list(outcome.final.decision.not_judged)
+    outcome.not_judged_since = left_unjudged(state, ctx.run.run_id, outcome.final)
     outcome.diff = ctx.shadow.diff(snapshots["0"], target)
     outcome.changed_files = ctx.shadow.changed_paths(snapshots["0"], target)
+    outcome.created_files = ctx.shadow.created_paths(snapshots["0"], target)
     outcome.duration_seconds = ctx.elapsed()
     write_run_evidence(ctx.project, outcome, ctx.run)
     ctx.outcome = outcome

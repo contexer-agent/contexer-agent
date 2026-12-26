@@ -31,13 +31,13 @@ GATE = REPO / ".github" / "workflows" / "acceptance-gate.yml"
 _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<what>\S+)(?P<rest>.*)$", re.MULTILINE)
 _PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 _VERSION_COMMENT = re.compile(r"^\s+# v\d+\.\d+\.\d+$")
-# This repository's own action: the templates name it by branch for now (see the pull request).
-_OWN = re.compile(r"^murtuza777/contexer-agent(/[\w/-]+)?@main$")
+# This repository's own action: the templates name the release tag of the Contexer that wrote them.
+_OWN = re.compile(r"^contexer-agent/contexer-agent(/[\w/-]+)?@v\d+\.\d+\.\d+$")
 
 
 def _templates() -> dict[str, str]:
     return {
-        "WORKFLOW": init_cli.WORKFLOW.format(node_setup=init_cli.NODE_SETUP.format(working_directory="."), working_directory="."),
+        "WORKFLOW": init_cli.WORKFLOW.format(env="", setup=init_cli.NODE_SETUP + init_cli.PYTHON_SETUP.format(working_directory=".", install="pip install ."), working_directory="."),
         "ISSUES_WORKFLOW": init_cli.ISSUES_WORKFLOW.format(working_directory="."),
     }
 
@@ -83,13 +83,29 @@ def test_no_script_has_an_input_or_event_value_written_into_it(name: str) -> Non
 def test_the_action_files_still_parse_and_pass_their_inputs_as_environment() -> None:
     gate = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
     replay = next(step for step in gate["runs"]["steps"] if step.get("id") == "gate")
-    assert replay["env"]["CONTEXER_URL"] == "${{ inputs.url }}" and replay["env"]["POST_STATUS"] == "${{ inputs.post-status }}"
+    assert replay["env"]["CONTEXER_URL"] == "${{ inputs.url }}"
     assert '"$CONTEXER_URL"' in replay["run"]
     issue = yaml.safe_load((REPO / "issue" / "action.yml").read_text(encoding="utf-8"))
     for step in issue["runs"]["steps"]:
         script = str(step.get("run") or "")
         for name in re.findall(r"\$(CONTEXER_[A-Z_]+)", script):
             assert name in step.get("env", {}), f"{step.get('name')}: ${name} is read and never set"
+
+
+@pytest.mark.parametrize("action", ["action.yml", "issue/action.yml"])
+def test_the_evidence_both_actions_upload_leaves_the_traces_out_unless_asked(action: str) -> None:
+    """A Playwright trace holds what a check typed, the cookies and the request bodies. The artifact is
+    there for anyone who can read the workflow run, on a public repository any signed-in GitHub user."""
+    loaded = yaml.safe_load((REPO / action).read_text(encoding="utf-8"))
+    assert loaded["inputs"]["upload-traces"]["default"] == "false"
+    upload = next(step for step in loaded["runs"]["steps"] if step.get("name") == "Upload evidence report")
+    lines = [line.strip() for line in str(upload["with"]["path"]).splitlines() if line.strip()]
+    assert lines[0] == "${{ inputs.working-directory }}/.contexer/runs/"
+    # The second line is the exclusion, and it is there unless the input says "true".
+    assert lines[1] == (
+        "${{ inputs.upload-traces != 'true' && format('!{0}/.contexer/runs/**/*.trace.zip', inputs.working-directory) || '' }}"
+    )
+    assert len(lines) == 2
 
 
 @pytest.mark.parametrize("package", ["openai", "pydantic", "python-dotenv", "httpx", "playwright", "mcp"])
@@ -143,3 +159,14 @@ def test_the_issue_build_gives_each_agent_the_model_the_project_names_for_it(git
     assert seen["model"] == "the-default"
     assert seen["models"] == {"triage": "built:small-one"}
     assert seen["settings"].agent_steps == {"triage": 4}
+
+
+@pytest.mark.parametrize("name", sorted(_texts()))
+def test_a_cached_browser_is_only_given_to_a_machine_with_the_same_processor(name: str) -> None:
+    """``runner.os`` is "macOS" on Intel and on Apple silicon: one was handed the browser of the other, and had none."""
+    parsed = yaml.safe_load(_texts()[name])
+    groups = [parsed["runs"]] if "runs" in parsed else list(parsed["jobs"].values())
+    for step in (step for group in groups for step in group.get("steps", [])):
+        cache = step.get("with", {}) if str(step.get("uses", "")).startswith("actions/cache") else {}
+        if "playwright" in str(cache.get("path")) or "browsers" in str(cache.get("path")):
+            assert "${{ runner.os }}-${{ runner.arch }}-" in cache["key"], f"{name}: {cache['key']}"

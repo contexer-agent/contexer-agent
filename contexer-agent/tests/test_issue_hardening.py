@@ -148,3 +148,37 @@ def test_a_contract_weakened_in_the_pull_request_is_named(tmp_path: Path) -> Non
     new = contract.model_copy(update={"id": "brand-new"})
     assert changed_since_base(root, [new], "main") == []  # a contract the base does not have weakens nothing
     assert changed_since_base(root, [contract], "no-such-branch") == []  # no base to compare with: nothing to say
+
+
+def _repo_with_two_contracts(tmp_path: Path) -> tuple[Path, ContractStore]:
+    import shutil
+
+    root = tmp_path / "app"
+    shutil.copytree(FIXTURE, root, ignore=shutil.ignore_patterns("runs"))
+    store = ContractStore(root)
+    basics = store.load("todo-basics")
+    second = basics.model_copy(update={"id": "todo-second", "criteria": basics.criteria[:2], "approval": None})
+    store.save(second.approved_by("Dev"))
+    git(root, "init", "--quiet", "-b", "main")
+    git(root, "config", "user.name", "Dev")
+    git(root, "config", "user.email", "dev@example.com")
+    git(root, "add", "-A")
+    git(root, "commit", "--quiet", "-m", "base")
+    git(root, "switch", "--quiet", "-c", "feature")
+    return root, store
+
+
+def test_a_contract_deleted_in_the_pull_request_is_named_with_its_check_count(tmp_path: Path) -> None:
+    root, store = _repo_with_two_contracts(tmp_path)
+    store.remove("todo-second")
+    assert [c.id for c in store.list()] == ["todo-basics"]
+    [warning] = changed_since_base(root, store.list(), "main")
+    assert warning.startswith("[todo-second] was deleted in this pull request: its 2 check(s) are no longer verified.")
+
+
+def test_a_contract_new_in_the_pull_request_still_gives_no_warning(tmp_path: Path) -> None:
+    root, store = _repo_with_two_contracts(tmp_path)
+    basics = store.load("todo-basics")
+    fresh = basics.model_copy(update={"id": "todo-fresh", "approval": None}).approved_by("Dev")
+    store.save(fresh)
+    assert changed_since_base(root, store.list(), "main") == []

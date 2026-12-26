@@ -8,33 +8,34 @@ Two parts, kept apart on purpose:
   word for word. It needs no model: with no brief it is still a complete
   prompt.
 * ``diagnose`` runs the Diagnoser agent, which may read the project (and
-  only read it) to find the likely cause. Its ``RepairBrief`` adds the cause,
-  the files and the instruction. The cause is labelled as a hypothesis; it
-  cannot change a fact.
+  only read it) to find the likely cause. Its ``RepairBrief`` says first
+  which lines it rests on, then whether the cause is in the code at all, then
+  the cause, the files and the instruction. Code keeps a quoted line only
+  when it is in the file that was named, and a cause only when the brief says
+  it is in the code. The cause is labelled as a hypothesis; it cannot change
+  a fact.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import re
-import subprocess
-import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.messages import AIMessage, BaseMessage
 from pydantic import BaseModel, Field
 
 from contexer.checkpoint.shadow import cut_diff
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
+from contexer.crew.checkfacts import MAX_SIBLINGS, Sibling
+from contexer.crew.proofs import quoted_in
+from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import Check, CheckResult, knows_secrets, masked_first
+from contexer.verification.near import LEAVE_THEM
 
 if TYPE_CHECKING:
     from contexer.browser.freeze import Confirmed
@@ -43,56 +44,20 @@ DEFAULT_MAX_STEPS = 15
 _TIMEOUT = 300.0
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "diagnoser.md"
 
-# What the read tools never open: Contexer's own files, version control, dependencies, secrets.
-_CLOSED_DIRS = {".contexer", ".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".aws", ".ssh", ".gnupg"}
-# Files that hold credentials by convention, lower case. The read tools send what they read to a model provider,
-# and from there it can reach the coding agent's prompt and a pull request.
-_SECRET_NAMES = {".envrc", ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".dev.vars", "credentials.toml"}
-_SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
-_SECRET_PREFIXES = (".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
-_MAX_FILE_BYTES = 400_000
-_MAX_READ_LINES = 400
-_MAX_MATCHES = 60
-_MAX_LINE_CHARS = 300
 _MAX_DIFF_CHARS = 12_000
-_MAX_PATTERN_CHARS = 300
-_MAX_SEARCHED_LINE = 2_000
-_MAX_WALKED_FILES = 20_000
-# A group that ends in a quantifier and is itself repeated: the shape of a pattern that backtracks without end.
-_NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d*,\d*\})")
-# One search, from the first folder walked to the answer. A regular expression holds the interpreter
-# lock while it runs, so no timeout in this process can stop one: it runs in a process that can be killed.
-_SEARCH_SECONDS = 2.0
-# What starting the walk may use of that before a regular expression gets the rest, and what stopping its process may take.
-_LISTING_SECONDS = 1.0
-_STOP_MARGIN = 0.5
-# The search process: standard library only, so it starts fast and needs nothing of Contexer's on its path.
-_REGEX_CHILD = """
-import json, re, sys
-job = json.loads(sys.stdin.buffer.read())
-try:
-    regex = re.compile(job["pattern"])
-except Exception as exc:
-    print(json.dumps({"error": str(exc)}))
-    sys.exit(0)
-found = 0
-for path, name in job["files"]:
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except (OSError, UnicodeDecodeError):
-        continue
-    for number, line in enumerate(lines, 1):
-        if regex.search(line[: job["searched"]]):
-            print(json.dumps([name, number, line.strip()[: job["shown"]]]), flush=True)
-            found += 1
-            if found >= job["most"]:
-                sys.exit(0)
-"""
 _MAX_LOG_CHARS = 4_000
+# Failed requests and console errors shown for one failure, and the length of each: what the coding agent's
+# prompt carries of them (``controller/prompts.py: _bundle``).
+_MAX_SEEN_LINES = 3
+_MAX_SEEN_CHARS = 400
+# Checks that pass, named in the task. A long contract is counted past this, not listed.
+_MAX_PASSING = 40
 # Earlier leads shown to the Diagnoser (the latest ones), and the changed files named for each.
 _MAX_TRIED = 5
 _MAX_TRIED_FILES = 12
+# Earlier leads a fresh coding session is told (the latest ones), and how much of each cause and instruction.
+_MAX_TRIED_TOLD = 3
+_MAX_TRIED_TOLD_CHARS = 220
 # What a brief may carry into the fix prompt. The brief is written by a model that read the project's
 # files, and the prompt is read by a coding agent: a long free text is a way to steer it.
 MAX_CAUSE_CHARS = 800
@@ -100,6 +65,34 @@ MAX_INSTRUCTION_CHARS = 1500
 _MAX_BRIEF_FILES = 8
 _MAX_KEEP_ITEMS = 8
 _MAX_KEEP_CHARS = 200
+# Evidence: how many quotes are looked up, how many are kept, and how much of one is kept (a line as `grep` shows it).
+_MAX_EVIDENCE_CHECKED = 12
+MAX_EVIDENCE = 5
+_MAX_QUOTE_CHARS = 160
+# What a repair prompt prints of the quotes and of `keep_working`: it is sent with every repair turn.
+_MAX_EVIDENCE_TOLD = 3
+_MAX_KEEP_TOLD = 4
+_MAX_KEEP_TOLD_CHARS = 120
+# A file the read tools do not open (``readtools.py``) was not read, so nothing is quoted from it.
+_MAX_QUOTED_FILE_BYTES = 400_000
+# Places one quote is looked for in a file before the nearest to the line that was named is taken.
+_MAX_QUOTE_PLACES = 5
+
+# Whether the cause is in the code, by the Diagnoser's reading. Code acts on it (``graph/nodes.py``):
+# `not_in_code` has the app restarted and the failing checks replayed before a coding turn is paid for.
+# `check` (no page can meet what a check expects) is told to the person and, as a note, to the coding agent,
+# and the repairs end after one more failure that is exactly the same (``graph/facts.py: same_failure_line``).
+# It never passes a run and never drops a check: the check is replayed as before, and it decides.
+Found = Literal["code", "not_in_code", "check", "unknown"]
+# How much of the reason for `check` a person is shown in the run's reason.
+MAX_DOUBT_CHARS = 400
+
+
+def doubt_line(why: str) -> str:
+    """The Diagnoser's doubt about a check, as a person is told it: a model's reading, and said to be one."""
+    said = " ".join(why.split())
+    said = said if len(said) <= MAX_DOUBT_CHARS else said[:MAX_DOUBT_CHARS].rstrip() + "..."
+    return f"The Diagnoser says the check may be wrong: {said} That is a model's reading, not a verified fact."
 
 
 class Failure(BaseModel):
@@ -110,6 +103,23 @@ class Failure(BaseModel):
     severity: str = "medium"
     check: Check
     result: CheckResult
+    # The check as a run names it (``contract/check``); '' outside a run.
+    label: str = ""
+    # The attempt that broke it, when the check passed before the change (an earlier approved behaviour).
+    broken_in: int | None = None
+    # A check of a contract approved earlier, not of the goal being built (#304).
+    earlier: bool = False
+    # What code read from the checks themselves (``crew/checkfacts.py``): the other checks of the contract
+    # that begin with the same steps, and the sentences a comparison of the steps gives. Not a model's.
+    siblings: list[Sibling] = Field(default_factory=list)
+    facts: list[str] = Field(default_factory=list)
+    # The one of those facts that IS this failure (the step it names is the one that failed, on a page without
+    # the item): the run spends no coding turn on the check (``graph/doubt.py``). '' for any other failure.
+    suspect: str = ""
+    # Which fact it is (``crew/checkfacts.py: FactKind``): what a replay saw may be the app's fault too.
+    suspect_kind: str = ""
+    # What a lead would name to be about that fact: the check's id, the item, the "... only" control.
+    suspect_names: list[str] = Field(default_factory=list)
 
     @classmethod
     def from_confirmed(cls, confirmed: Confirmed) -> Failure:
@@ -124,12 +134,36 @@ class Failure(BaseModel):
         )
 
 
-class RepairBrief(BaseModel):
-    """What the Diagnoser adds to the facts. Every field may be empty."""
+class Evidence(BaseModel):
+    """One place in the code the Diagnoser's answer rests on. Code keeps it only when ``quote`` is in ``file``."""
 
-    cause: str = Field("", description="The most likely cause, naming the function or line. Empty if not found.")
+    file: str = Field(description="The file, as a path inside the project.")
+    line: int = Field(0, description="The line the quote begins on, as read_file numbered it.")
+    quote: str = Field("", description="One or two whole lines of that file, word for word. At least 15 characters.")
+
+
+class RepairBrief(BaseModel):
+    """What the Diagnoser adds to the facts, in the order it is written. Every field may be empty."""
+
+    evidence: list[Evidence] = Field(
+        default_factory=list, description="The lines of code your answer rests on, quoted word for word. Write these first."
+    )
+    found: Found = Field(
+        "code",
+        description=(
+            "`code`: the cause is in the code and `evidence` shows it. `not_in_code`: the code the failure runs "
+            "through reads right. `check`: no page can meet an expectation as it is written. `unknown`: you could not tell."
+        ),
+    )
+    cause: str = Field(
+        "",
+        description=(
+            "When `found` is `code`: the most likely cause, naming the function or line. When it is `check`: the "
+            "expectation no page can meet, and why. Empty otherwise."
+        ),
+    )
     files: list[str] = Field(default_factory=list, description="Paths inside the project the fix most likely touches.")
-    instruction: str = Field("", description="What the coding agent should do: the smallest change that fixes it.")
+    instruction: str = Field("", description="Only when `found` is `code`: the smallest change that fixes it.")
     keep_working: list[str] = Field(default_factory=list, description="Nearby behaviour the fix must not break.")
 
 
@@ -143,6 +177,8 @@ class Tried(BaseModel):
     attempt: int  # the attempt that worked from the lead; the lead was written after the one before it
     cause: str = ""
     instruction: str = ""
+    # What that lead said of the cause (``Found``): a lead that found none has no cause to repeat.
+    found: str = "code"
     changed_files: list[str] = Field(default_factory=list)
     # Checks as `contract/check`: which failed before the attempt and passed after it, and so on.
     fixed: list[str] = Field(default_factory=list)
@@ -150,6 +186,30 @@ class Tried(BaseModel):
     still_failing: list[str] = Field(default_factory=list)
     no_check_ran: bool = False  # the app did not start after the attempt
     undone_to: int | None = None  # the attempt the files were put back to afterwards, if they were
+
+
+def _tried_lines(item: Tried, heading: str, chars: int | None) -> list[str]:
+    """One earlier lead and what came of it. A model wrote the lead, so it is quoted as data; ``chars`` caps each part."""
+
+    def cut(text: str) -> str:
+        return text.strip() if chars is None else _capped(text.strip(), chars)
+
+    named = "It said the check may be wrong" if item.found == "check" else "Likely cause"
+    lead = [f"{named}: {cut(item.cause)}"] if item.cause.strip() else []
+    if item.instruction.strip():
+        lead.append(f"Suggested change: {cut(item.instruction)}")
+    lines = [heading, untrusted("earlier-lead", "\n".join(lead))]
+    if not lead and item.found != "code":
+        lines.append("A model read the code then and named no cause in the code.")
+    lines.append(f"Attempt {item.attempt} changed: {', '.join(item.changed_files[:_MAX_TRIED_FILES]) or 'no file'}")
+    if item.no_check_ran:
+        lines.append("After it the app did not start, so no check could run.")
+    for label, checks in (("Now passing", item.fixed), ("Broken by it", item.broke), ("Still failing", item.still_failing)):
+        if checks and not item.no_check_ran:
+            lines.append(f"{label}: {', '.join(checks)}")
+    if item.undone_to is not None:
+        lines.append(f"Its change was undone: the files went back to attempt {item.undone_to}.")
+    return [line for line in lines if line]
 
 
 def tried_section(tried: Sequence[Tried]) -> list[str]:
@@ -162,20 +222,22 @@ def tried_section(tried: Sequence[Tried]) -> list[str]:
         "",
     ]
     for item in tried[-_MAX_TRIED:]:
-        lead = [f"Likely cause: {item.cause.strip()}"] if item.cause.strip() else []
-        if item.instruction.strip():
-            lead.append(f"Suggested change: {item.instruction.strip()}")
-        lines += [f"### The lead after attempt {item.attempt - 1}", untrusted("earlier-lead", "\n".join(lead))]
-        lines.append(f"Attempt {item.attempt} changed: {', '.join(item.changed_files[:_MAX_TRIED_FILES]) or 'no file'}")
-        if item.no_check_ran:
-            lines.append("After it the app did not start, so no check could run.")
-        for label, checks in (("Now passing", item.fixed), ("Broken by it", item.broke), ("Still failing", item.still_failing)):
-            if checks and not item.no_check_ran:
-                lines.append(f"{label}: {', '.join(checks)}")
-        if item.undone_to is not None:
-            lines.append(f"Its change was undone: the files went back to attempt {item.undone_to}.")
-        lines.append("")
+        lines += [*_tried_lines(item, f"### The lead after attempt {item.attempt - 1}", None), ""]
     return lines
+
+
+def tried_for_fresh_session(tried: Sequence[Tried]) -> str:
+    """The latest earlier leads and what came of each, for a coding session that has no memory of them. '' with none.
+
+    A fresh session was told that earlier attempts did not pass, and not what they tried: only the Diagnoser
+    saw this. It goes into every fresh repair prompt, so it is the latest few, each cut short.
+    """
+    if not tried:
+        return ""
+    lines = ["What each earlier attempt worked from and what came of it, the latest last (a model wrote each lead, so it is quoted as data):"]
+    for item in tried[-_MAX_TRIED_TOLD:]:
+        lines += _tried_lines(item, f"The lead after attempt {item.attempt - 1}:", _MAX_TRIED_TOLD_CHARS)
+    return "\n".join(lines)
 
 
 @dataclass
@@ -189,12 +251,25 @@ class DiagnosisResult:
     cost_usd: float | None = None
     model: str | None = None
     error: str = ""
+    # The project's files its `read_file` calls opened, as code saw the calls: not what the brief says it read.
+    read: list[str] = field(default_factory=list)
 
 
 def diagnoser_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 
 
+def _seen(result: CheckResult) -> str:
+    """What the browser saw of one failure: the report, then the failed requests and console errors it leaves out."""
+    lines = [result.failure_report()]
+    said_there = [*result.server_trouble, *result.unanswered]  # the report says what the app's server did
+    rest = result.request_lines()[len(said_there) :]
+    lines += [f"  failed request: {_capped(said, _MAX_SEEN_CHARS)}" for said in rest[:_MAX_SEEN_LINES]]
+    lines += [f"  console error: {_capped(said, _MAX_SEEN_CHARS)}" for said in result.console_errors[:_MAX_SEEN_LINES]]
+    return "\n".join(lines)
+
+
+@knows_secrets
 async def diagnose(
     failures: Sequence[Failure],
     model: BaseChatModel,
@@ -204,12 +279,30 @@ async def diagnose(
     diff: str = "",
     server_log: str = "",
     tried: Sequence[Tried] = (),
+    passing: Sequence[str] = (),
     run_dir: Path | None = None,
     max_steps: int = DEFAULT_MAX_STEPS,
     secrets: Sequence[str] = (),
     budget: Budget | None = None,
+    baseline_ran: bool | None = None,
+    not_judged: Sequence[str] = (),
+    changed_files: Sequence[str] = (),
+    outside_changes: Sequence[str] = (),
+    set_aside: Sequence[Failure] = (),
 ) -> DiagnosisResult:
-    """Let ``model`` look for the cause of ``failures`` in the project. No brief when it could not finish."""
+    """Let ``model`` look for the cause of ``failures`` in the project. No brief when it could not finish.
+
+    The task holds what code already has: each failure with its failed requests and console errors, whether
+    the check passed before the change, and the checks that pass now (``passing``, as a run names them).
+    It also says what is known of the change (#304): whether the earlier checks were replayed before the
+    first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
+    (``not_judged``: for want of that replay, or, when it ran, because they fail on the code as it was found too),
+    the files the change touched (``changed_files``), and those of them no snapshot holds (``outside_changes``): their
+    names, never what is in them.
+    And what code read from the checks themselves (#250, #312): the checks that begin with the same steps as
+    a failing one, a sentence where their steps contradict, and the failures a rule set aside for that
+    (``set_aside``), which the Diagnoser is told of and not asked to explain.
+    """
     spec = AgentSpec(
         name="diagnoser",
         system_prompt=diagnoser_prompt(),
@@ -219,13 +312,24 @@ async def diagnose(
     )
     parts = ["## What the app should do", intent.strip() or "(not stated)", "", "## Confirmed failures"]
     for failure in failures:
-        parts += [f"### {failure.title}", *failure.check.describe_lines(), "", untrusted("browser", failure.result.failure_report()), ""]
+        parts.append(f"### {failure.title}")
+        if failure.broken_in is not None:
+            parts.append(f"This check passed before the change and fails since attempt {failure.broken_in}: the change broke it.")
+        elif failure.earlier:
+            parts.append("A check of an earlier contract, not of the goal. It was not seen to pass before the first turn: do not assume the change broke it.")
+        parts += [*failure.check.describe_lines(), "", untrusted("browser", _seen(failure.result)), ""]
+    parts += read_from_the_checks(failures, set_aside)
+    parts += known_of_the_change(baseline_ran, not_judged, changed_files, outside_changes)
+    if passing:
+        left = len(passing) - _MAX_PASSING
+        named = ", ".join(passing[:_MAX_PASSING]) + (f", and {left} more" if left > 0 else "")
+        parts += ["## Checks that pass now", f"A program replayed these on the same code and they hold: {named}", ""]
     if diff.strip():
         # The files that the failures and the server log name go first, so a long diff is not cut before them.
-        named = "\n".join([*(line for f in failures for line in (*f.check.describe_lines(), f.result.failure_report())), server_log])
+        named = "\n".join([*(line for f in failures for line in (*f.check.describe_lines(), _seen(f.result))), server_log])
         parts += ["## The latest diff", untrusted("diff", cut_diff(diff.strip(), _MAX_DIFF_CHARS, named)), ""]
     if server_log.strip():
-        parts += ["## The end of the server log", untrusted("server-log", server_log.strip()[-_MAX_LOG_CHARS:]), ""]
+        parts += ["## The end of the server log", untrusted("server-log", masked_first(server_log.strip())[-_MAX_LOG_CHARS:]), ""]
     parts += tried_section(tried)
     parts.append("Find the likely cause and hand in the brief.")
     ran = await run_agent(
@@ -241,52 +345,222 @@ async def diagnose(
         cost_usd=ran.cost_usd,
         model=ran.model,
         error=ran.error,
+        read=_files_read(ran.messages, project_dir),
     )
+
+
+def read_from_the_checks(failures: Sequence[Failure], set_aside: Sequence[Failure] = ()) -> list[str]:
+    """What code read from the checks, for the Diagnoser's task: siblings, contradictions, and what a rule set aside.
+
+    The siblings are the contract's own checks, approved with the failing one: at most ``MAX_SIBLINGS`` for a
+    failure, each named once. The sentences are a comparison of steps (``crew/checkfacts.py``), not a model's.
+    """
+    lines: list[str] = []
+    shown: set[str] = set()
+    for failure in failures:
+        contract_id = failure.label.rsplit("/", 1)[0] if "/" in failure.label else ""
+        for sibling in failure.siblings[:MAX_SIBLINGS]:
+            name = f"{contract_id}/{sibling.id}" if contract_id else sibling.id
+            if name in shown:
+                continue
+            shown.add(name)
+            lines += [f"### {name} (begins with the same {sibling.shared} step(s) as {failure.label or failure.title})", *sibling.lines, ""]
+    if lines:
+        lines = [
+            "## Other checks of the same contract",
+            "They were approved with the failing ones, and one page has to meet all of them. A failing check that "
+            "asks for what one of these rules out cannot be met by any code.",
+            "",
+            *lines,
+        ]
+    said = [f"- {failure.label or failure.title}: {fact}" for failure in failures for fact in failure.facts]
+    if said:
+        lines += ["## What a program read from the checks themselves", "A comparison of the steps, with no model involved:", *said, ""]
+    if set_aside:
+        lines += [
+            "## Set aside by a rule",
+            "These checks failed too. A program compared their steps and found that no correct page may be able to "
+            "pass them, so a person will decide about them. They are not yours to explain: write no cause and no "
+            "instruction for them, and none that makes them pass.",
+            *[f"- {failure.label or failure.title}: {failure.suspect}" for failure in set_aside],
+            "",
+        ]
+    return lines
+
+
+# How many files and checks the lines about the change name; the rest are counted.
+MAX_KNOWN_NAMES = 12
+
+
+def _named(names: Sequence[str], most: int = MAX_KNOWN_NAMES) -> str:
+    left = len(names) - most
+    return ", ".join(names[:most]) + (f", and {left} more" if left > 0 else "")
+
+
+def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], changed_files: Sequence[str], outside_changes: Sequence[str] = ()) -> list[str]:
+    """What code knows of the change, for the Diagnoser's task: a few lines, or none when it knows nothing (#304).
+
+    The names are a run's own: check ids, and paths from its snapshots, as the leads that were tried name them.
+    """
+    lines: list[str] = []
+    if baseline_ran:
+        lines.append(
+            "The earlier checks were replayed before the first turn: one that passed then and fails now says so above."
+            + (f" These fail on the code as it was found too, on the data there is now; they are not yours to explain: {_named(not_judged)}." if not_judged else "")
+        )
+    elif baseline_ran is not None:
+        lines.append(
+            "The earlier checks could not be replayed before the first turn, so nothing says which of them the change broke."
+            + (f" These fail and are not judged; they are not yours to explain: {_named(not_judged)}." if not_judged else "")
+        )
+    if changed_files:
+        lines.append(f"Files the change touched: {_named(changed_files)}.")
+    if outside_changes:
+        lines.append(f"Also changed during its turns, in no diff because they hold secrets, data or installed packages: {_named(outside_changes)}.")
+    return ["## What is known of the change", *lines, ""] if lines else []
+
+
+def _files_read(messages: Sequence[BaseMessage], project_dir: Path) -> list[str]:
+    """The project's files the agent's `read_file` calls named, in the order it asked. A search is not a read."""
+    asked: list[str] = []
+    for message in messages:
+        for call in message.tool_calls if isinstance(message, AIMessage) else []:
+            args: Any = call.get("args")
+            if call.get("name") == "read_file" and isinstance(args, dict) and isinstance(args.get("path"), str):
+                asked.append(args["path"])
+    return existing_files(asked, project_dir)[:_MAX_BRIEF_FILES]
 
 
 def validated_brief(brief: RepairBrief, project_dir: Path) -> RepairBrief:
     """The brief with only what may reach a coding agent.
 
-    Files must exist inside the project and outside the closed folders; anything else is dropped. The
-    free text is capped. Nothing here judges whether the cause is right: it bounds what a steered
-    Diagnoser can put in front of the coding agent.
+    Files must exist inside the project and outside the closed folders; anything else is dropped. A quote
+    is kept only when it is in the file it names, at the line code found it on. The free text is capped,
+    and there is a cause and an instruction only when the brief says the cause is in the code: one that
+    found none (``not_in_code``, ``unknown``, or ``code`` with neither) hands on its files and nothing to
+    do. One that doubts the check (``check``) keeps its reason, in ``cause``, and nothing to do either:
+    without a reason it is ``unknown``. Nothing here judges whether the cause is right: it bounds what a
+    steered Diagnoser can put in front of the coding agent.
     """
+    cause = _capped(brief.cause.strip(), MAX_CAUSE_CHARS)
+    instruction = _capped(brief.instruction.strip(), MAX_INSTRUCTION_CHARS)
+    found: Found = brief.found if cause or instruction or brief.found != "code" else "unknown"
+    if found == "check" and not cause:
+        found = "unknown"
+    in_code = found == "code"
     keep = [_capped(" ".join(item.split()), _MAX_KEEP_CHARS) for item in brief.keep_working if item.strip()]
     return RepairBrief(
-        cause=_capped(brief.cause.strip(), MAX_CAUSE_CHARS),
+        evidence=kept_evidence(brief.evidence, project_dir),
+        found=found,
+        cause=cause if in_code or found == "check" else "",
         files=existing_files(brief.files, project_dir)[:_MAX_BRIEF_FILES],
-        instruction=_capped(brief.instruction.strip(), MAX_INSTRUCTION_CHARS),
-        keep_working=keep[:_MAX_KEEP_ITEMS],
+        instruction=instruction if in_code else "",
+        keep_working=keep[:_MAX_KEEP_ITEMS] if in_code else [],
     )
 
 
-def existing_files(names: Sequence[str], project_dir: Path) -> list[str]:
-    """The names that are files inside the project and outside the closed folders, as paths from its root.
+def kept_evidence(evidence: Sequence[Evidence], project_dir: Path) -> list[Evidence]:
+    """The evidence whose quote is in the file it names, word for word (``proofs.quoted_in``), with the line code found.
 
-    Everything else is dropped: an absolute path, a path that leaves the project, a folder, a file that
-    is not there, Contexer's own files, a file that holds credentials. This is the one check every
-    model-written file list passes before a coding agent reads it.
+    A model that read the project can quote a line that is not there, name a file it may not read, or
+    write an instruction where a quote belongs. Each quote is looked up in the file; one that is not in it
+    is dropped, and the line that was named is corrected to where the quote stands.
     """
     root = Path(project_dir).resolve()
-    files: list[str] = []
-    for name in names:
-        raw = name.strip().replace("\\", "/")
-        if not raw or raw.startswith("/") or ":" in raw.split("/")[0]:
-            continue  # absolute, or a drive or scheme
-        try:
-            target = (root / raw).resolve()
-        except OSError:
+    texts: dict[str, list[str]] = {}
+    kept: list[Evidence] = []
+    for item in list(evidence)[:_MAX_EVIDENCE_CHECKED]:
+        names = existing_files([item.file], project_dir)
+        if not names:
             continue
-        if root not in target.parents or not target.is_file() or _closed(target.relative_to(root)):
+        name = names[0]
+        if name not in texts:
+            texts[name] = _text_lines(root / name)
+        line = quote_line(item.quote, texts[name], item.line)
+        if not line or any(e.file == name and e.line == line for e in kept):
             continue
-        relative = target.relative_to(root).as_posix()
-        if relative not in files:
-            files.append(relative)
-    return files
+        kept.append(Evidence(file=name, line=line, quote=_capped(" ".join(item.quote.split()), _MAX_QUOTE_CHARS)))
+        if len(kept) == MAX_EVIDENCE:
+            break
+    return kept
+
+
+def _text_lines(path: Path) -> list[str]:
+    """The lines of a file the read tools would have opened; none for a file too large or not text."""
+    try:
+        if path.stat().st_size > _MAX_QUOTED_FILE_BYTES:
+            return []
+        return path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def quote_line(quote: str, lines: Sequence[str], near: int = 0) -> int:
+    """The line (1 is the top) where ``quote`` begins in ``lines``, 0 when it is not in them.
+
+    Whether it is in them is ``proofs.quoted_in``'s answer and nobody else's: word for word, spacing and
+    the case of letters aside, and long enough to say where it is. Of several places the one nearest
+    ``near`` (the line the model named) is taken.
+    """
+    places: list[int] = []
+    start = 0
+    while len(places) < _MAX_QUOTE_PLACES:
+        at = _first_place(quote, lines, start)
+        if at is None:
+            break
+        places.append(at + 1)
+        start = at + 1
+    return min(places, key=lambda line: abs(line - near)) if places else 0
+
+
+def _first_place(quote: str, lines: Sequence[str], start: int) -> int | None:
+    """The index of the first line at or after ``start`` on which an occurrence of ``quote`` begins."""
+
+    def holds(first: int, end: int) -> bool:
+        return quoted_in(quote, ["\n".join(lines[first:end])])
+
+    if not holds(start, len(lines)):
+        return None
+    low, high = start + 1, len(lines)  # the shortest stretch from `start` that holds it ends here
+    while low < high:
+        middle = (low + high) // 2
+        low, high = (low, middle) if holds(start, middle) else (middle + 1, high)
+    end = low
+    low, high = start, end - 1  # and the last line it can begin on, within that stretch
+    while low < high:
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if holds(middle, end) else (low, middle - 1)
+    return low
 
 
 def _capped(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+# A name shorter than this, letters and digits only, says too little to tell which check a lead is about.
+_MIN_NAMED_CHARS = 5
+
+
+def _letters(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def lead_names(brief: RepairBrief | None, set_aside: Sequence[Failure]) -> str:
+    """The set-aside check a lead is about, or ''. A lead about one is not passed to the coding agent (#250).
+
+    Seen live: "auto-star them on add when starredOnly is on" told a coding agent to add behaviour so that a
+    check no correct page passes would pass. The rule is narrow on purpose: the lead (its cause or its
+    instruction) names the check's id, the item its step acts inside or the "... only" control, spacing,
+    case and punctuation aside. A lead that says the same in other words is not caught here.
+    """
+    if brief is None or brief.found != "code":
+        return ""
+    said = _letters(f"{brief.cause} {brief.instruction}")
+    for failure in set_aside:
+        for name in failure.suspect_names:
+            if len(_letters(name)) >= _MIN_NAMED_CHARS and _letters(name) in said:
+                return failure.label or failure.title
+    return ""
 
 
 MODEL_WRITTEN_NOTE = (
@@ -297,18 +571,70 @@ MODEL_WRITTEN_NOTE = (
 )
 
 
-def brief_section(brief: RepairBrief | None) -> str:
-    """The brief as a section for a repair prompt that already lists the failures. Empty without a cause or instruction."""
-    if brief is None or not (brief.cause.strip() or brief.instruction.strip()):
+def _evidence_lines(brief: RepairBrief, most: int = MAX_EVIDENCE) -> list[str]:
+    """The kept quotes as a block. They are the files' own text, and a file can say anything: quoted as data."""
+    if not brief.evidence:
+        return []
+    quoted = "\n".join(f"{e.file}:{e.line}: {e.quote}" for e in brief.evidence[:most])
+    return ["Lines it rests on. A program found each in the file; that they are the cause is the hypothesis:", untrusted("code", quoted)]
+
+
+def brief_section(brief: RepairBrief | None, *, read: Sequence[str] = (), replayed: str = "") -> str:
+    """The brief as a section for a repair prompt that already lists the failures.
+
+    With a cause in the code: the cause, the lines it rests on, the files, the change and what the change
+    must not break. With none (``not_in_code``, ``unknown``): the files that were read (``read``, which code
+    took from the agent's calls) and what a replay after a restart showed (``replayed``, a sentence code
+    wrote), and no "Likely cause" or "Suggested change": there is nothing a coding agent should do about a
+    cause nobody found. When it doubts the check (``check``): its reason, as a note, and that the check is
+    not the coding agent's to change. Empty when there is nothing to hand on.
+    """
+    if brief is None:
+        return ""
+    files = [name.strip() for name in brief.files if name.strip()]
+    if brief.found == "check" and brief.cause.strip():
+        lines = [
+            "What a reading of the code and the checks found",
+            "",
+            "A model read the code and says the check may be wrong: no page can meet what it expects. That is its "
+            "reading, not a verified fact, and the check still decides. Do not change the check or anything in "
+            "`.contexer/`. If a change the goal asks for makes the check pass, make it; if you agree with the "
+            "reading, change nothing for this check and say so in your summary.",
+            "",
+            "Its reason:",
+            brief.cause.strip(),
+        ]
+        looked_at = list(dict.fromkeys([*read, *files]))[:_MAX_BRIEF_FILES]
+        if looked_at:
+            lines += ["", "Files it read: " + ", ".join(f"`{name}`" for name in looked_at)]
+        return "\n".join(lines)
+    if brief.found != "code":
+        looked_at = list(dict.fromkeys([*read, *files]))[:_MAX_BRIEF_FILES]
+        if not looked_at and not replayed.strip():
+            return ""
+        said = (
+            "A model read the code these checks run through and found no cause in it. That is its reading, not a verified fact."
+            if brief.found == "not_in_code"
+            else "A model read the code and could not tell what causes these failures."
+        )
+        lines = ["What a reading of the code found", "", " ".join(part for part in (said, replayed.strip()) if part)]
+        if looked_at:
+            lines += ["", "Files it read: " + ", ".join(f"`{name}`" for name in looked_at)]
+        return "\n".join(lines)
+    if not (brief.cause.strip() or brief.instruction.strip()):
         return ""
     lines = ["A lead from reading the code", "", MODEL_WRITTEN_NOTE]
     if brief.cause.strip():
         lines += ["", "Likely cause (a hypothesis, not a verified fact; check it before relying on it):", brief.cause.strip()]
-    files = [name.strip() for name in brief.files if name.strip()]
+    if brief.evidence:
+        lines += ["", *_evidence_lines(brief, _MAX_EVIDENCE_TOLD)]
     if files:
         lines += ["", "Files to look at: " + ", ".join(f"`{name}`" for name in files)]
     if brief.instruction.strip():
         lines += ["", "Suggested change:", brief.instruction.strip()]
+    keep = [_capped(item.strip(), _MAX_KEEP_TOLD_CHARS) for item in brief.keep_working if item.strip()][:_MAX_KEEP_TOLD]
+    if keep:
+        lines += ["", "What it says the fix must not break:", *[f"- {item}" for item in keep]]
     return "\n".join(lines)
 
 
@@ -348,19 +674,30 @@ def fix_prompt(
         seen: list[str] = []
         if result.failed_step:
             seen += [f"- Could not perform: {result.failed_step}"]
+        if result.near:
+            seen += [f"- {result.near}"]
         for outcome in result.outcomes:
             if not outcome.passed:
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]
+        if result.several:
+            seen += [f"- Where they are: {result.several}"]
+        if result.other_line():
+            seen += [f"- {result.other_line()}"]
         for error in result.page_errors[:3]:
             seen += [f"- Uncaught exception: {error}"]
+        for error in result.request_lines()[:3]:
+            seen += [f"- Request: {error}"]
         for error in result.console_errors[:3]:
             seen += [f"- Console: {error}"]
         # What the page showed is the app's own text: quoted, so it cannot pass for part of this request.
         lines += [untrusted("browser", "\n".join(seen)), ""]
+        if result.several:
+            lines += [f"This check does not say which of several elements it means. {LEAVE_THEM}", ""]
 
-    cause = brief.cause.strip() if brief else ""
+    in_code = brief is not None and brief.found == "code"
+    cause = brief.cause.strip() if brief and in_code else ""
     files = [f.strip() for f in brief.files if f.strip()] if brief else []
-    instruction = brief.instruction.strip() if brief else ""
+    instruction = brief.instruction.strip() if brief and in_code else ""
     if cause or instruction:
         lines += ["## A note on the next two sections", "", MODEL_WRITTEN_NOTE, ""]
     if cause:
@@ -372,8 +709,22 @@ def fix_prompt(
             "This is a hypothesis from reading the code, not a verified fact. Check it before relying on it.",
             "",
         ]
+        if brief is not None and brief.evidence:
+            lines += [*_evidence_lines(brief), ""]
     if files:
         lines += ["## Files to look at", "", *[f"- `{name}`" for name in files], ""]
+        if brief is not None and brief.found == "not_in_code":
+            lines += ["A model read these and found no cause in them: it may lie outside the code (the app's server, its data).", ""]
+    if brief is not None and brief.found == "check" and brief.cause.strip():
+        lines += [
+            "## A doubt about the check",
+            "",
+            "A model read the code and says the check may be wrong: no page can meet what it expects. That is its "
+            "reading, not a verified fact. Its reason:",
+            "",
+            brief.cause.strip(),
+            "",
+        ]
     lines += ["## What to do", ""]
     if instruction:
         lines += [instruction, ""]
@@ -382,7 +733,7 @@ def fix_prompt(
         "or what they expect to make them pass.",
         "",
     ]
-    keep = [*working, *(brief.keep_working if brief else [])]
+    keep = [*working, *(brief.keep_working if brief and in_code else [])]
     keep = list(dict.fromkeys(item.strip() for item in keep if item.strip()))
     if keep:
         lines += ["## What must keep working", "", *[f"- {item}" for item in keep], ""]
@@ -395,200 +746,3 @@ def fix_prompt(
         "whether they pass.",
     ]
     return "\n".join(lines).rstrip("\n") + "\n"
-
-
-# -- read tools --------------------------------------------------------------------
-
-
-class _ReadFile(BaseModel):
-    path: str = Field(description="A file path inside the project, e.g. 'src/app.js'.")
-    start: int = Field(1, description="The first line to read (1 is the top).")
-    lines: int = Field(200, description="How many lines to read.")
-
-
-class _Grep(BaseModel):
-    pattern: str = Field(description="The text to look for, exactly as it is written in the file.")
-    path: str = Field(".", description="A file or folder inside the project to search; the whole project by default.")
-    regex: bool = Field(False, description="True when the pattern is a regular expression and not literal text.")
-
-
-def project_tools(project_dir: Path) -> list[BaseTool]:
-    """``read_file`` and ``grep``: read-only, confined to the project, closed to Contexer's files and secrets."""
-    root = Path(project_dir).resolve()
-
-    def resolve(path: str) -> Path | str:
-        raw = path.strip() or "."
-        try:
-            target = (root / raw).resolve()
-        except OSError as exc:
-            return f"Error: '{path}' is not a usable path: {exc}"
-        if target != root and root not in target.parents:
-            return f"Error: '{path}' is outside the project. Only files inside the project can be read."
-        closed = _closed(target.relative_to(root))
-        if closed:
-            return f"Error: '{path}' is not available: {closed}"
-        return target
-
-    def read_file(path: str, start: int = 1, lines: int = 200) -> str:
-        target = resolve(path)
-        if isinstance(target, str):
-            return target
-        if not target.is_file():
-            return f"Error: there is no file '{path}' in the project."
-        if target.stat().st_size > _MAX_FILE_BYTES:
-            return f"Error: '{path}' is too large to read ({target.stat().st_size:,} bytes). Use grep to find the part you need."
-        try:
-            content = target.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
-            return f"Error: '{path}' is not a text file."
-        first = max(1, start)
-        last = min(len(content), first + max(1, min(lines, _MAX_READ_LINES)) - 1)
-        if first > len(content):
-            return f"Error: '{path}' has {len(content)} lines."
-        body = [f"{n}: {content[n - 1][:_MAX_LINE_CHARS]}" for n in range(first, last + 1)]
-        more = f"\n... {len(content) - last} more line(s)" if last < len(content) else ""
-        return "\n".join(body) + more
-
-    def searchable(file: Path) -> str:
-        """The file's path from the project's root when a search may open it, else ''."""
-        relative = file.relative_to(root)
-        try:
-            real = file.resolve()
-            # A link or a junction can point out of the project or into a closed folder; the name alone does not say.
-            if root not in real.parents or _closed(relative) or _closed(real.relative_to(root)) or real.stat().st_size > _MAX_FILE_BYTES:
-                return ""
-        except OSError:
-            return ""
-        return relative.as_posix()
-
-    def grep(pattern: str, path: str = ".", regex: bool = False) -> str:
-        target = resolve(path)
-        if isinstance(target, str):
-            return target
-        if len(pattern) > _MAX_PATTERN_CHARS:
-            return f"Error: the pattern is longer than {_MAX_PATTERN_CHARS} characters. Search for a shorter, more exact one."
-        if regex and _NESTED_QUANTIFIER.search(pattern):
-            # Refused at once: the time limit below would stop it too, two seconds later.
-            return "Error: the pattern repeats a group that already repeats (a nested quantifier such as (a+)+). Write it without the nesting."
-        started = monotonic()
-        deadline = started + _SEARCH_SECONDS
-        files = [target] if target.is_file() else _open_files(target, deadline)
-        out_of_time = f"Stopped at the limit of {_SEARCH_SECONDS:g} seconds before every file was searched. Narrow the path."
-        matches: list[str] = []
-        stopped = ""  # why the search ended before its last file
-        if regex:
-            listed: list[tuple[str, str]] = []
-            for file in files:
-                if monotonic() > started + _LISTING_SECONDS:
-                    stopped = out_of_time
-                    break
-                name = searchable(file)
-                if name:
-                    listed.append((str(file), name))
-            matches, problem = _regex_matches(pattern, listed, deadline - monotonic() - _STOP_MARGIN)
-            stopped = problem or stopped
-        else:
-            for file in files:
-                if monotonic() > deadline:
-                    stopped = out_of_time
-                    break
-                name = searchable(file)
-                try:
-                    lines = file.read_text(encoding="utf-8").splitlines() if name else []
-                except (OSError, UnicodeDecodeError):
-                    continue
-                matches += [
-                    f"{name}:{number}: {line.strip()[:_MAX_LINE_CHARS]}"
-                    for number, line in enumerate(lines, 1)
-                    if pattern in line[:_MAX_SEARCHED_LINE]
-                ][: _MAX_MATCHES - len(matches)]
-                if len(matches) >= _MAX_MATCHES:
-                    break
-        if len(matches) >= _MAX_MATCHES:
-            return "\n".join(matches[:_MAX_MATCHES]) + f"\n... stopped at {_MAX_MATCHES} matches; narrow the pattern or the path"
-        if stopped:
-            return "\n".join([*matches, stopped])
-        return "\n".join(matches) if matches else f"No match for '{pattern}'."
-
-    return [
-        StructuredTool.from_function(
-            read_file,
-            name="read_file",
-            description="Read part of a file in the project, with line numbers.",
-            args_schema=_ReadFile,
-        ),
-        StructuredTool.from_function(
-            grep,
-            name="grep",
-            description="Search the project's files for a text, exactly as written. Returns file:line: text. "
-            "With regex true the pattern is a regular expression. A search stops after two seconds.",
-            args_schema=_Grep,
-        ),
-    ]
-
-
-def _open_files(folder: Path, deadline: float) -> list[Path]:
-    """The files under ``folder``, without ever stepping into a closed folder (``node_modules`` can hold 100,000 files).
-
-    The walk stops at ``deadline`` (a ``monotonic`` time) with what it has: the search that follows says it ran out of time.
-    """
-    found: list[Path] = []
-    for here, folders, names in os.walk(folder):
-        folders[:] = sorted(name for name in folders if name not in _CLOSED_DIRS)
-        found.extend(Path(here) / name for name in sorted(names))
-        if len(found) > _MAX_WALKED_FILES or monotonic() > deadline:
-            break
-    return found
-
-
-def _regex_matches(pattern: str, files: list[tuple[str, str]], seconds: float) -> tuple[list[str], str]:
-    """Search ``files`` (path, name to show) with a regular expression, in a process that is killed after ``seconds``.
-
-    Returns the matches found and, when the search did not finish, an error the model can read.
-    """
-    job = {"pattern": pattern, "files": files, "searched": _MAX_SEARCHED_LINE, "shown": _MAX_LINE_CHARS, "most": _MAX_MATCHES}
-    problem = ""
-    try:
-        ran = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", _REGEX_CHILD],
-            input=json.dumps(job).encode(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=max(seconds, 0.1),
-        )
-        output = ran.stdout
-        if ran.returncode != 0:
-            problem = "Error: the regular expression search failed. Search for the literal text instead."
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or b""
-        problem = (
-            f"Error: the regular expression ran into the limit of {_SEARCH_SECONDS:g} seconds and was stopped. "
-            "Write a simpler one, search a narrower path, or search for the literal text."
-        )
-    except OSError as exc:
-        return [], f"Error: the regular expression search could not start ({exc}). Search for the literal text instead."
-    matches: list[str] = []
-    for raw in output.split(b"\n")[:-1]:  # a line cut off by the stop has no newline, and is dropped
-        try:
-            item = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
-            return [], f"Error: '{pattern}' is not a valid regular expression: {item.get('error', '')}"
-        name, number, line = item
-        matches.append(f"{name}:{number}: {line}")
-    return matches, problem
-
-
-def _closed(relative: Path) -> str:
-    """Why a path inside the project may not be read, or '' when it may."""
-    parts = relative.parts
-    for part in parts[:-1] if parts else ():
-        if part in _CLOSED_DIRS:
-            return f"`{part}/` is closed to this tool."
-    if parts and parts[-1] in _CLOSED_DIRS:
-        return f"`{parts[-1]}/` is closed to this tool."
-    name = parts[-1].lower() if parts else ""
-    if name == ".env" or name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or name.startswith(_SECRET_PREFIXES):
-        return "environment and credential files hold secrets."
-    return ""

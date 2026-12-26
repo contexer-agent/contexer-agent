@@ -20,7 +20,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from contexer.contract.store import ensure_contexer_dir
 from contexer.llm.base import sanitize_sensitive_text
@@ -52,9 +52,10 @@ class SkillError(Exception):
 
 
 class Skill(BaseModel):
+    # The limits are said where a model that proposes a skill reads them (the Tester's answer); `save` applies them.
     name: str
-    description: str
-    body: str = ""
+    description: str = Field(description=f"One line of at most {MAX_DESCRIPTION_CHARS} characters (more is cut): when this helps.")
+    body: str = Field("", description=f"The steps, at most {MAX_BODY_CHARS} characters (more is cut).")
 
     def to_markdown(self) -> str:
         return f"# {self.name}\n\n> {self.description}\n\n{self.body.strip()}\n"

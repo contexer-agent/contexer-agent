@@ -12,19 +12,20 @@ different project); the command it installs is `contexer`.
 uv tool install contexer-agent   # or: pipx install contexer-agent, or: pip install contexer-agent
 contexer demo          # no key needed: a todo app with a bug, caught in about ten seconds
 contexer setup         # bring your own key, pick models (tested live)
-contexer doctor        # checks Chromium, git, Node, model keys and agents, with the fix for each
 
 cd contexer-demo
+contexer doctor        # checks Chromium, git, Node, model keys, agents and this app, with the fix for each
 contexer test "Users can add tasks and complete them, and the remaining count stays correct"
 ```
 
 The last command is your first result: the bugs a replay confirmed, and a
 fix prompt. A new install has no browser yet; the demo offers to download
-Chromium, and `contexer setup --browser` does it on its own.
+Chromium, and `contexer setup --browser` does it on its own. The same command
+downloads Chromium again when it is there and does not start.
 
 The package is [on PyPI](https://pypi.org/project/contexer-agent/). For the newest
 code before a release, install from GitHub:
-`uv tool install "git+https://github.com/murtuza777/contexer-agent.git#subdirectory=contexer-agent"`.
+`uv tool install "git+https://github.com/contexer-agent/contexer-agent.git#subdirectory=contexer-agent"`.
 `uv tool install` and `pipx` put `contexer` on your PATH in its own
 environment; if `contexer` is "not recognized" after a `pip` install, see
 [Windows notes](try-it.md#if-the-install-fails-on-windows).
@@ -34,9 +35,74 @@ says what each one should show.
 
 ## While `contexer run` works
 
-A block is redrawn in place while the coding agent works: every check that
-decides the run with its state, what is happening now, and the time and
-money so far. This frame is from a real run with Claude Code:
+A block is redrawn in place while a run works. It says who is working:
+there is one lane for each of the three that take part, always in the same
+place. These two frames are from a real run with OpenCode on
+`azure/DeepSeek-V4.1-Flash-1017`, drawn at 80 columns from the run's own
+events: the first while the coding agent works, the second five seconds into
+the replay.
+
+```
+ ╭───╮  ✓ draft  ✓ approve  › build  · prove  · review  · hand off
+ │o o│  Attempt 1 of at most 3 · implementing
+ ╰─┬─╯  run 54s
+  contexer  guides and checks, never edits your code · waiting for opencode
+⠹ opencode  azure/DeepSeek-V4.1-Flash-1017 · writing the code · this turn 0:41
+      4 tool calls · 1 file changed · 108.9k tokens
+      Read app.js
+      Read index.html
+      Edit app.js
+  chromium  replays the checks in a real browser · idle
+  · Adding a task shows it in the list
+  · The input is cleared after adding a task
+  · Submitting an empty task adds nothing
+  · The remaining count goes up with each task added
+  · Completing a task lowers the remaining count and raises no errors
+  · Deleting a task removes that task and keeps the others
+  · The app loads without uncaught exceptions or console errors
+```
+
+```
+ ╭───╮  ✓ draft  ✓ approve  ✓ build  › prove  · review  · hand off
+ │◉ ◉│  Attempt 1 of at most 3 · proving
+ ╰─┬─╯  run 1m 02s
+  contexer  guides and checks, never edits your code · waiting for chromium
+  opencode  writes the code · idle
+⠹ chromium  Chromium 151.0.7922.34 (headless) · replaying check 5 of 7
+      ━━━━━━━━━━━─────────  4 of 7 replayed · this replay 0:05
+  ✓ Adding a task shows it in the list
+  ✓ The input is cleared after adding a task
+  ✓ Submitting an empty task adds nothing
+  ✓ The remaining count goes up with each task added
+  › Completing a task lowers the remaining count and raises no errors
+  · Deleting a task removes that task and keeps the others
+  · The app loads without uncaught exceptions or console errors
+```
+
+- `contexer` is Contexer itself. It drafts the checks, plans, reads a
+  failure for its cause and reviews the change. Its own agents only read:
+  when one works, the line under the lane names it and its model (`Planner
+  (gpt-5.4, reads only)`). It never edits your code.
+- The second lane is your coding agent, by its own name (`opencode`,
+  `claude-code`, `codex`) and model. Every edit and every command listed
+  under it is that agent's work, not Contexer's.
+- `chromium` is the browser that replays the checks. While it does, its lane
+  names the browser as it reported itself and the check it is at, a bar
+  counts the checks replayed, and each check below is marked as it ends,
+  before the verdict. A line that stays says which browser replayed how many
+  checks at which address (`Chromium 151.0.7922.34 (headless) replays 7
+  checks at http://127.0.0.1:65459/`). With `--headed` the browser has a
+  window and you can watch it.
+
+Every clock is named for what it counts: `this step`, `this turn`, `this
+call`, `this replay`, and `run` for the whole run. The mascot's face follows
+the run: it watches while the agent works, its eyes are wide during a replay,
+it sleeps when the model has sent nothing for three minutes, and it shows how
+the last verdict went. None of it is drawn in a log, a pipe or with `--plain`.
+
+The pictures below are from real runs with Claude Code and were made before
+the lanes and the mascot were added: the block in the first two looks as it
+did then, and the lines that stay are unchanged.
 
 <img src="img/run-live.svg" alt="contexer run while the agent works: seven checks waiting, the agent editing app.js, 28 seconds in" width="760">
 
@@ -58,20 +124,68 @@ take no time.)
 
 <img src="img/run-repair.svg" alt="a contexer run where one check fails, the agent repairs it, and the second attempt passes" width="760">
 
-While the coding agent works, the block under the checks shows what it is
-doing, from the agent's own events: its last tool calls with the one it is
-at marked (`› Run npm test`), the last thing it said in quotes, and its
-counts so far (tool calls, files changed, and tokens when the agent reports
-them). When it has sent nothing for half a minute the block says so
+While the coding agent works, the lines under its lane show what it is
+doing, from the agent's own events: its counts so far (tool calls and files
+changed), its tokens when the agent reports them, its last tool calls with
+the one it is at marked (`› Run npm test`), and the last thing it said in
+quotes. When it has sent nothing for half a minute the block says so
 (`no answer from <model> for 2m 10s`), as a warning after three minutes.
-When the turn ends one line stays: `1 file changed · 5 tool calls · 12.4k
-tokens · 1m 16s · $1.06`.
+When the turn ends two lines stay: `1 file changed · 5 tool calls · 1m 16s ·
+$1.06`, and under it the turn's tokens.
+
+The tokens are said by what they are paid as, on a line of their own:
+
+```
+      56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls
+```
+
+`in` is what was sent to the model fresh and is paid in full. `more from
+cache` is input the provider read from its cache: it is beside what went in,
+not part of it, and costs a fraction where the provider has a cached rate.
+`out` is what the model wrote, its reasoning included. `model calls` is how
+many requests the turn made; every one of them sends the agent's whole
+context again, which is why a turn of 6 calls reads so much from the cache.
+Added up, the turn above is 165.6k tokens, the one figure a run showed
+before, for 56.5k sent fresh and 1.0k written. A part the agent does not
+report is left out, never shown as 0: Codex does not say its model calls, and
+an agent that says one figure is shown as `12.4k tokens` beside the counts,
+as before. The summary of a run has the same line for all its coding turns
+(`Coding agent`), `contexer runs show <run>` has it for each attempt, and
+`contexer runs --stats` adds it up over the project's runs, in whole numbers.
+
+The summary also says where the time went, on its `Time` line, and
+`contexer runs show <run>` says it again: `baseline 1m 35s · coding turns
+4m 00s · replays 19m 10s · review 31s · the rest 8m 43s`. The baseline is
+the replay of your earlier contracts before the first turn; the rest is
+waiting for your approval, the app starting and Contexer's own agents.
+When the checks waited for the app's rate limit, the line says how much of
+a phase that was (`replays 4m 49s, of which 2m 18s waiting for the app's
+rate limit`), the line under it names the `[checks] pause` that would space
+the checks from the start, and the report says the same
+([An app that limits requests](#an-app-that-limits-requests)). A
+second run on a commit whose files have not changed does not replay the
+earlier checks that passed there, and says so ("2 earlier checks passed on
+this commit ... not replayed before the first turn"); checks that were
+failing are replayed every time. Set `CONTEXER_NO_BASELINE_CACHE=1` to
+replay them all, for instance after changing a local database that git
+ignores.
+`contexer runs row <run>` prints one run as a row (checks proven, attempts,
+and for the coding agent and each of Contexer's agents the model calls,
+input, cached input, output and the largest single call; `run.json` keeps
+that call as `attempts[].agent.largest_call`), and `contexer runs compare
+before.jsonl after.jsonl` sets two files of such rows side by side. It exits
+1 when a case proved fewer checks after than before: fewer tokens for less
+proof is not a saving (`bench/README.md`, "A row per run").
+(The picture further up was drawn before this: it still has the one figure.)
 
 `--verbose` keeps every tool call of the agent in the output. `--json`
 prints the run as one event per line instead, for CI and other tools.
 `--plain` prints the lines without colour, redrawing or symbols, for a log or
 a screen reader; it has no block, so each tool call, what the agent said and
-each `no answer` line is a line of its own.
+each `no answer` line is a line of its own. There a tool call carries its
+agent's name (`opencode > Edit src/app.js`), and a step of Contexer's own
+agents says so (`Contexer's Planner (gpt-5.4, reads only): Reading the
+project to plan the work`).
 
 Each run also writes a self-contained `report.html`. It contains:
 
@@ -81,13 +195,115 @@ Each run also writes a self-contained `report.html`. It contains:
 - Playwright traces for failures;
 - for `contexer run`, every attempt the agent made and the final diff.
 
+The first line of a run whose checks passed says what to do with it:
+
+| First line | What it means |
+| --- | --- |
+| `Succeeded · Every check proven in the browser.` | Nothing was found that you have to read first |
+| `Checks passed for a model's reading of the goal: ...` | Your goal can also mean more than was built and checked, and nobody was asked; what, is under it. The pull request is a draft |
+| `Checks passed · read 2 things before merging: ...` | A high note of the review, a part of your goal that is not done, or a text of your app that is gone; the first two are named, all are under it |
+| `Checks passed; the review disputes: «...»` | A model read the change and says it does not do that sentence of your goal |
+
+In all four the run succeeded, and the exit code is 0. "A model's reading" in
+front of a note means that the sentence is a model's; the report says whether a
+program ran a test for it. A note without it is what a program saw: a project
+command that fails, for example, or a text of your app that a repair turn removed
+after a failure that named it, when it is nowhere in the source any more, your
+goal does not name it and no check you approved expects it to be gone (a button
+renamed so that a check passes). A model's medium note stays in the `Review` row
+and does not change the first line. `--no-review` turns the review off, and with it
+these notes. `contexer runs` and `contexer runs show <run>` say the same first line.
+
+A `Covers` row says for which reading of your goal the checks are, when you chose
+it or approved the checks with it. An `Assumed` row writes out what was taken
+without asking when it was a choice between two readings, and counts the rest.
+
+## A lean coding turn
+
+A coding agent sends the descriptions of all its tools with every model
+call of a turn. Measured on OpenCode 1.4.3, one request before any work was
+25,002 input tokens; about 18,500 of them described a list of installed
+skills, a browser MCP server from the person's own configuration, a to-do
+list, sub-agents and web fetching. A turn Contexer drives uses none of
+these: Contexer writes the prompt, proves the result in its own browser and
+decides the repairs. With those off, the same request was about 6,500.
+
+```bash
+contexer run "..." --lean        # this run
+```
+
+```toml
+[agent]
+lean = true            # every run of this project; --no-lean turns it off for one
+keep_mcp = ["docs"]    # MCP servers a lean turn keeps, by name
+```
+
+**It is off unless you ask for it.** It becomes the default only once a
+measurement on a fixed sample shows the same checks proven with it.
+
+For the run only, and without changing any file of yours:
+
+| Agent | What a lean run turns off | How |
+| --- | --- | --- |
+| OpenCode | Every MCP server that is on, except those in `keep_mcp`; the tools `skill`, `task`, `todowrite`, `webfetch` | `mcp.<name>.enabled = false` and `tools.<name> = false` in the configuration Contexer starts its server with. The servers' names are read from `opencode debug config`, which calls no model (a few seconds, once, before the run starts) |
+| Claude Code | Every MCP server; skills and slash commands; the tools `Skill`, `Agent`, `TodoWrite`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `WebFetch` | `--strict-mcp-config`, `--disable-slash-commands`, and the tools added to `--disallowedTools` |
+| Codex | Nothing | Not built yet: the run says so, and runs as before |
+
+The header of the run has a `Lean` row with what was turned off, by name
+(`off for this run: MCP server playwright · tools skill, task, todowrite,
+webfetch`), and the `run-start` event of `--json` carries the same as
+`lean` (`null` when the run is not lean). Only names are read and shown:
+no value of your configuration is printed, logged or kept.
+
+What to know:
+
+- The set is decided once, before the first turn, and stays the same until
+  the run ends. A set that changed inside a session would change the start
+  of every later request, and the provider's cache would be lost. A resumed
+  run (`--resume`) keeps what it was started with: `--lean` and `--no-lean`
+  are not applied to it, and a line says so.
+- The rules that protect `.contexer/` and your secret files are the same
+  with it and without.
+- If the model asks for a tool that was turned off, the agent tells it the
+  tool is not there and the turn goes on. With OpenCode the run notes it
+  (`OpenCode's model asked for skill, which this lean run turned off`).
+- Claude Code turns MCP servers off all at once or not at all. With
+  `keep_mcp` set, a lean Claude Code turn keeps every server and the header
+  says so.
+- An OpenCode server you started yourself (`OPENCODE_SERVER_URL`) read its
+  configuration when it started: nothing is turned off there, and the
+  header says so. The same when `opencode debug config` does not answer:
+  the tools are turned off, the servers stay on.
+- A rule of your own in OpenCode's `permission` for one of the four tools
+  (or for `*`) can win over `tools.<name> = false`.
+
 ## Bring your own key
 
 `contexer setup` asks for a provider, your key and a model, then tests the
-model with one real request before saving anything. Supported providers:
-OpenRouter (including free models), Anthropic, OpenAI, Google Gemini, Groq,
-DeepSeek, Mistral, Together AI, xAI, Fireworks, Cerebras, NVIDIA, a local
-Ollama, or any OpenAI-compatible endpoint (`--provider custom --base-url ...`).
+model with one real request. A key the provider accepts is saved at once;
+the model and the rest are saved only once the model answers. Supported
+providers: OpenRouter (including free models), Anthropic, OpenAI, Azure AI
+Foundry, Google Gemini, Groq, DeepSeek, Mistral, Together AI, xAI,
+Fireworks, Cerebras, NVIDIA, a local Ollama, your OpenCode or Claude Code
+login with no second key (`--provider opencode`, `--provider claude-code`),
+or any OpenAI-compatible endpoint (`--provider custom --base-url ...`).
+
+With `--provider opencode` Contexer runs on any model your OpenCode is signed
+in to, named as OpenCode names it, and OpenCode codes with the same one unless
+you give it another with `--agent-model`:
+
+```bash
+contexer models --provider opencode       # what it is signed in to
+contexer setup --provider opencode --model anthropic/claude-sonnet-5-5
+```
+
+The first call of a command waits for OpenCode to start, which can take half a
+minute. In GitHub Actions use a provider with a key: the Actions do not sign
+OpenCode or Claude Code in for Contexer's own calls.
+
+When you change from `--provider azure` to `--provider opencode`, the address
+of your Azure resource stays saved (`azure_endpoint`), so that OpenCode can
+still be given a deployment there as `azure/<deployment>`.
 
 ```bash
 contexer models --providers               # the providers, and which keys you already have
@@ -100,6 +316,34 @@ Settings and keys are saved per user in `~/.contexer/`, never in a project.
 Exported variables, a `.env` and a project's `contexer.toml` still take
 precedence. The coding agent inherits the same key: Claude Code for
 Anthropic, Codex for OpenAI, and OpenCode for every other provider.
+
+A value in `.env` may refer to another name: `URL=http://${HOST}:${PORT}`, or
+`${PORT:-3000}` with a default. It is filled in from the lines above it, then
+from your exported variables. Two kinds of name are left out, and the command
+says which:
+
+- One that refers to a key or a token of Contexer's or the coding agent's
+  (`GITHUB_TOKEN`, any `*_API_KEY`, what `contexer setup` saved). The app gets
+  an exported `OPENAI_API_KEY` under that name only.
+- One that Contexer reads for itself, such as `OPENAI_API_KEY` or
+  `OPENAI_BASE_URL`, and that refers to a variable outside the file. Write the
+  value in `.env`, or export the name itself.
+
+A name that is left out is not set for the app. An app that reads `.env`
+itself still finds the name there, as it does without Contexer.
+
+An address in `.env` (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+`CONTEXER_LLM_BASE_URL`) is taken only together with its key in the same file,
+and only when you have exported or saved no other credential that would be
+sent there, such as `ANTHROPIC_AUTH_TOKEN`. The command says when it did not
+take one. A local server that needs no key still needs a value there
+(`OLLAMA_API_KEY=local`), or export the address.
+
+Contexer calls such an address itself and does not give it to the coding
+agent. If the agent must use a gateway too, export its address
+(`ANTHROPIC_BASE_URL` for Claude Code, `OPENAI_BASE_URL` for Codex). An Azure
+endpoint in `.env` still works with OpenCode. `contexer setup` asks before it
+uses an endpoint from a project's `.env`; in a script, pass `--base-url`.
 
 See it catch a real bug in about ten seconds, with no API key and no agent:
 
@@ -117,9 +361,21 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 #    compiles the goal into checks grounded in the live UI, and tries each check on the
 #    app as it is: which already pass, which fail, which can't run yet.
 #    Uses the model from `contexer setup` (or any provider key in the environment).
+#    When a step names something the page does not have (a placeholder that is not there),
+#    the model gets one more turn with that line and what the page has instead; the draft
+#    with fewer steps that could not run is kept, and one line says so ("Redrafted once: ...").
+#    "Drafted from: /, /reports" above the checks names the pages it read: the first page,
+#    pages the goal names by path, and pages behind a link whose name is in the goal.
+#    "/profile (the app sent the browser to /onboarding)" names both pages of a redirect.
+#    When the checks could not be tried, a line says so and why ("The checks were not tried ...").
 contexer contract draft "Users can add a task and complete it, and the count updates"
 
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
+#    A `flag:` line under a check means code found it may pass whatever the app does
+#    (it only reads back what it typed, say), or that one expectation does: an attribute
+#    no page has yet that just says "true" or "sorted". Or that it cannot pass or run: an
+#    order read from one item's text, a step on a placeholder no page the draft read has.
+#    It is still yours to approve or edit.
 contexer contract show <id>
 contexer contract approve <id>
 
@@ -130,12 +386,84 @@ contexer verify --contract <id>
 contexer run --contract <id> --agent claude-code
 ```
 
+`--contract` is needed: what stands alone after `verify` or `run` is a goal.
+When it is exactly the id of a contract of the project, both stop with exit
+code 2 and print the command with `--contract`; nothing is drafted.
+
 Or do it all in one step:
 `contexer run "Users can add a task and complete it, and the count updates"`.
 Contexer shows the checklist and asks you to approve it before any code
 changes: `y` approves, `n` does not, `e` opens the checks in your editor, and a
 sentence says what to change. Without a terminal (a pipe, CI) nothing is
 approved; `--yes` approves without a reading and records that.
+
+When your goal can be read two ways and the checks would cover only the
+smaller one, Contexer asks before it shows them: "Which values can be edited:
+all five, or only the amount?" Type `1`, `2` or your own words. `1` or Enter takes
+the smaller reading as your choice; any other answer has the checks drafted
+again. The checks then show it beside them ("covers: ...", "does not cover:
+..."), and approving them approves that. So do `contexer contract approve` and
+the comment on an issue. When a draft says that your correction settled it, that is
+a model's word, and it stands beside the checks in the same way until you approve. A
+later draft that puts a reading in other words does not replace it: you then see both.
+
+With `--yes` or without a terminal nobody is asked. When every check passes, the
+first line is then "Checks passed for a model's reading of the goal: ..." and not
+"Succeeded", with what the goal can also mean under it, and a pull request is
+opened as a draft. That holds for every later run of the contract until a person
+approves it with `contexer contract approve <id>`, or says yes to the checks at
+`contexer run --resume <run> --pr`. Until then `contexer verify`, `contexer_verify`
+and the stop hook say it in one line when the checks pass. The report, the pull request
+and the last `--json` event (`narrowed`; `approved_readings` once approved) say
+the same; the exit code stays 0. A contract with such a reading has the key
+`narrowed`: a merge gate pinned to a version before it refuses that contract, so
+move the pin first.
+
+A contract is a JSON file you can also write or copy by hand
+(`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
+becoming a check that tests nothing:
+
+- Its `"id"` is its file name. A copy of `todo-basics.json` named
+  `heading.json` is refused until it says `"id": "heading"`.
+- A key Contexer does not read is an error that names the key and the one
+  you probably meant (`"chek"` for `"check"`), not a key that is skipped.
+- A contract with no criteria cannot be approved.
+
+A file that cannot be read (cut off, in UTF-16, an unknown `action`) is one
+sentence with the place in the file, in every command, and exit code 3.
+
+### When an answer is cut off
+
+A model writes at most so many tokens in one answer, and a deployment can set
+that limit lower than the model's own. What the model had not finished
+writing when it was cut off is not saved. With OpenCode, Contexer then asks
+the same session to go on in smaller pieces, up to three times in a turn, as
+long as a file was written or a command was run in between. When that does
+not help, the turn ends and says so
+(`was cut off at its output limit (4,096 tokens)`).
+
+Choose another model with `--model`, or give this one a higher limit in your
+`opencode.json`. OpenCode asks for at most 32,000 tokens an answer unless
+told otherwise, and wants both numbers of a model's `limit`.
+
+On Azure, a DeepSeek deployment stopped at 4,096 tokens through the Responses
+API, whatever limit was asked for (seen 2026-12-25), and did not through the
+chat API. Contexer tells OpenCode to use the chat API for a deployment whose
+name begins with `deepseek`. For another deployment with the same trouble,
+give it a provider of its own in `opencode.json` and name that:
+`--model azurechat/<deployment>`.
+
+```json
+{
+  "provider": {
+    "azurechat": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "https://<resource>.services.ai.azure.com/openai/v1", "apiKey": "{env:AZURE_OPENAI_API_KEY}" },
+      "models": { "<deployment>": { "limit": { "context": 128000, "output": 32000 } } }
+    }
+  }
+}
+```
 
 ## Hand it over as a pull request
 
@@ -148,21 +476,179 @@ With `--pr`, a run ends on a new branch `contexer/<contract>` with one commit,
 pushed, and a pull request whose description lists every check with its
 verdict, the regression replay, the attempts and the agent's cost. When every
 check passed the pull request is ready for review; otherwise it is a draft
-that says what still fails. An earlier check that was already failing before
-the run does not count: it is listed in the pull request as not proven. The
+that says what still fails: its title starts with the count
+(`[2 of 3 checks failing] Users can…`), and its description opens with one
+sentence (the count, and which attempt was kept when there were several) with
+what the run said folded under it. When none of the goal's own checks passed,
+nothing is pushed with `--yes`, `--json` or no terminal: the commit stays on
+the local branch `contexer/<contract>` and the note gives the `git push`
+command. At a terminal Contexer asks once, and Enter means no.
+`--draft-anyway` opens that draft without asking. A check that could not be
+checked is not a pass, and the checks of earlier contracts do not count here.
+The issue workflow opens its draft as before, because the issue is where the
+result is reported. A pull request whose checks all passed is also a
+draft while the review of the diff has a high-severity note: its Review table
+lists each note with who found it. For a note a model wrote, the table shows
+the line it quotes as Contexer found it in the file, and says whether a
+program checked it. A high note of a model's whose own test ran and passed
+is still listed, with "the test it wrote passed", and does not keep the pull
+request a draft. When such a high note quotes a sentence of the goal and
+nothing that ran answers it, the run is a disputed success: it still ends
+with exit code 0, because only a check that ran is proof, but the first
+line of the terminal summary and of the pull request is "Checks passed; the
+review disputes: «the sentence»", and `run.json`, `result.json` and the
+`--json` end event carry the sentence as `disputed`. For one such note in a
+run, a model also drafts one browser check from it, built only from
+elements the approved checks name, and Contexer replays it once on the
+delivered code. If it passes, the note is listed as "answered by a check
+that passed". If the browser refutes it, the coding agent gets the one
+review repair; when no round is left, or the check is refuted again, the run
+ends Needs human with exit code 2 and a draft pull request, and its last line
+names the sentence, says that a model drafted the check and nobody approved
+it, and shows the check. If it could not be run, nothing changes. The check
+is kept in `review-check.json` in the run folder and never added to the
+contract. `[review] prove_notes = false` turns the drafted check off. An earlier check that was already failing before
+the run does not count: it is listed in the pull request as not proven. So
+is one that fails when the earlier checks could not be replayed before the
+first turn ("Not judged"): nothing says whether this change broke it. And so
+is one that passed before the run and fails now on the code as it was found
+too, with the data as it is now. That does not say why. It may be rows the
+checks stored that `[app] reset` does not clear. It may as well be this
+change: a migration that renames or drops what an earlier page reads fails
+that page on the old code too, and it is the likeliest way a real regression
+ends up here. So the attempt that proved the goal is kept, and the run always
+ends Needs human, with the check, what it saw on both codes and what to look
+at, and the pull request is a draft with the check at the top. No number
+settles it: a form that now stores two rows for one submit makes a count grow
+on both codes as leftover rows do. To avoid the question, set `[app] reset` to
+a command that puts the data back before each check.
+A run asks once for a check: it stops the app, puts the files as they
+were found into the project, starts the app, replays the check, and puts the
+attempt's files back. If the run is killed in between, `contexer runs show
+RUN` says so and names the `contexer restore` command that puts them back.
+While the files are as that kill left them, a new `contexer run`, and
+`--resume` of an older run, does not start (exit code 2): it would take the
+old code for your project's own. The message names the ways on: put the files
+back, resume that run, go on without its work, or delete its `asking.json` to
+go on from the files as they are now. A restore also removes files you made
+since; `contexer restore RUN --undo` brings them back. Once you have edited one
+of the files that attempt changed, or put them back, the next run says so and
+starts.
+The next run finds such a check failing before its first turn, and can succeed
+beside it. Its pull request is a draft too, with the run that left the check
+to a person, until a later run sees the check pass before its first turn, or
+the check is removed. A run whose own change makes it pass opens an ordinary
+one.
+An app at `--url` cannot be asked, nor can one with a service that goes on when
+its command has ended, as a container does. There such a check counts as broken
+by the change. The
 commit holds only the files the run changed
-plus the approved contract, never other work in your checkout. Contexer checks
+plus the approved contract, never other work in your checkout. A file that was
+in the project and not in git before the run is your own work, and `git add`
+takes all of it, not the lines the run changed. When the run changed such a
+file, Contexer names it and asks once at a terminal whether to push it; with
+`--yes`, `--json` or no terminal it does not push: the work is committed on
+the local branch, and the note says how to go on (push the branch yourself, or
+take the file out of the commit; before the next run, commit the file or add
+it to `.gitignore`). A file the coding agent created during the run is
+committed as before. The checks are replayed in your working folder, not on a
+clean checkout of the commit. When untracked files remain there that the
+commit sits beside (in the folder of a committed file or below it, the
+project's top folder left out) or names (a quoted path or a Python import on a
+line the change adds), the note and the pull request name them, because the
+branch may not build or pass without them. They also name a file that
+`contexer.toml` points the checks at and that is not in git (a
+`[checks.routes]` fixture, a file an `upload` step of `[auth]` sets): "The
+checks need tests/fixtures/search.json, which is not in git". Nobody else can
+replay the committed contract until it is committed. A file git ignores is
+not named. Contexer checks
 the checkout before it spends anything: a git repository with a commit, on a
 branch, with no uncommitted changes to tracked files, and that branch on the
 remote (the pull request targets it; if only your machine has it, the run is
 refused with the command to push it). It uses `GITHUB_TOKEN` or
 your `gh` login; without either it pushes the branch and prints the link that
-opens the pull request.
+opens the pull request. When the pull request cannot be opened (no token, or
+GitHub refuses it), its title and description are kept in
+`.contexer/runs/<run>/pull-request.md`: the first line is the title, the rest
+is the description. If the repository was renamed on GitHub and your remote
+still has the old name, the pull request is opened on the new name and
+Contexer prints the `git remote set-url` command that updates the remote.
+
+A push from your account starts your workflows on the branch, with the
+repository's secrets. So a change under `.github/`, or to a contract other
+than the approved one, is committed on the new branch and not pushed: read
+it, then push it yourself. That holds for a commit the coding agent made
+itself during the run too: Contexer reads everything the branch adds to the
+commit you started from, and says when the agent committed. Changed files your CI runs (package scripts,
+dependencies, lockfiles, build files, test configuration, local actions) are
+named at the top of the pull request and in what Contexer prints.
 
 Stopped a run with Ctrl+C? The agent is stopped at once, the project goes back
 to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
 and `--undo` reverses a restore.
+
+Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
+copies them outside the project before its first coding turn. One the agent
+deleted is put back. One that changed is left as it is, because the change may
+be yours, and the run prints `contexer restore <run> --secrets`: it puts back
+only those files, keeps what was there and prints the command that goes back.
+Every other restore leaves them alone. No restore runs while a run or
+`contexer runs prune` works in the project.
+
+`contexer run --resume <run>` continues it. Everything that finished is kept:
+the approved checks, every attempt with its snapshot and verdict, what was
+spent. A coding turn that was cut off is continued too, not started from
+nothing: the files it had written are put back in the project, and the agent
+is told in the same session, in one sentence, that it was interrupted and
+should finish. That holds for a closed terminal and a killed process as well
+(after a kill the turn's files are still in the project, and stay). The run
+says which it does:
+
+```text
+Continuing attempt 2's turn where it was cut off: in the agent's session ses_4f2a, with the 3 file(s) it had written.
+```
+
+The turn starts again from the last finished step instead, and a line says
+why, when the agent's session is gone or the agent opens another one; when
+you changed files after stopping (code cannot tell your edit from the
+agent's, so your files are kept as `--before-resume` and the turn begins
+clean); when you resume with another `--agent`; or when the unfinished work
+had changed `contexer.toml` or another file that defines done. A turn that
+had not got as far as a session has nothing to continue and starts again as
+it always did. `--resume <run> --correct "..."` changes what done means, so
+it restates the job and continues nothing.
+
+A resume is refused when the checks, their approval or the files that define
+done are not what the run left: the run folder is in your project, where the
+agent's code can write, so Contexer also notes what you approved in
+`~/.contexer/runs/` and compares the two. A run started by a Contexer older
+than this check has no such note and is not resumed; start it again.
+`--resume <run> --pr` shows the checks and asks you to approve them again
+before anything runs; when only `--yes` had approved them, your yes is recorded
+as your approval. That question takes only `y` or `n`, because the run was built
+against these checks: to change them, use `--correct`. A run that has finished is
+not resumed: there is nothing to continue, and its `run.json` is not handed off
+as a pull request.
+
+Starting the goal again instead of resuming it uses the checks that were
+approved: with `--yes` at once, at a terminal after showing them and asking
+(Enter is a no). If you corrected the goal's intent since, the checks are
+drafted again, and the new ones replace the old contract once approved.
+A run of another goal leaves that contract out, because its checks have never
+passed, and says so. `contexer contract remove ID` drops it. `contexer verify`
+replays every approved contract, this one too, so remove or build it before
+you commit it.
+
+`contexer runs show <run>` says where a stopped run would continue from,
+before you resume it:
+
+```text
+› `contexer run --resume 20261209-101500-3fbd` continues attempt 2's coding turn where it was cut off: in the
+  opencode session ses_4f2a, with the 3 files it had written (`contexer restore 20261209-101500-3fbd --stopped`
+  is that work). If that session is gone, the turn starts again instead, and also if files were changed since
+  the stop.
+```
 
 ## Free, with only an OpenRouter key
 
@@ -170,7 +656,7 @@ With `OPENROUTER_API_KEY` in your environment or `.env`, and
 [OpenCode](https://opencode.ai) installed, the whole loop runs on free models:
 
 ```bash
-npm i -g opencode-ai
+npm i -g opencode-ai@1
 contexer run "Members can delete a project; the project count updates" --agent opencode
 ```
 
@@ -208,7 +694,7 @@ environment (CI secrets) or the project's `.env`. They are never written to
 contracts, and typed secrets and password fields are masked in reports and in
 what the coding agent sees.
 
-Three things real projects ran into:
+What real projects ran into:
 
 - **The app only lets people sign in from one address.** Many do: a list of
   trusted origins, an OAuth callback, a cookie set for one host. Contexer
@@ -222,6 +708,74 @@ Three things real projects ran into:
   ```
 
   A sign-in that fails says where the app was opened and what the page said.
+- **The sign-in fails before checks are drafted.** Checks drafted from the
+  signed-out site name what its pages do not have, so nothing is drafted and
+  no model is called. `contexer contract draft`, `contexer verify "GOAL"` and
+  `contexer issue draft` stop with exit code 3 and `contexer run` with exit
+  code 2, with the reason and where `sign-in.jpg` is. A `${NAME}` that is not
+  set is named, and nothing is opened.
+
+  When the goal is to build or repair the sign-in itself, its steps cannot
+  work yet: take `[auth]` out of `contexer.toml`, draft and build, and put it
+  back once the sign-in works. A goal about a sign-in page that works needs
+  nothing of this.
+- **The app answers a page with another one.** An account that has not finished
+  onboarding, accepted the terms or paid is sent to that step from every page,
+  and the checks would be about that step. A warning says so, `contexer run` asks
+  a second time, and `contexer run --yes` and `contexer verify "GOAL"` end with
+  exit code 2. Finish the step for the test account, for example in the command
+  of `[app] reset`, and draft again; if the other page is the one you mean, name
+  it in the goal. An app whose first page is the sign-in needs `[auth]` before
+  `contexer run --yes` goes on with a draft for it, also for a page that is still to
+  be built. Any other redirect is only said, with a warning when a page the
+  goal names was not seen, as one that is still to be built. That goes for a step
+  with a name Contexer does not know too (`/kyc`, `/activate`), and nothing is
+  said of a form shown under the address that was asked for or of a redirect made
+  only in the query or the fragment. That a draft was made from such a step is not
+  stored with its contract, so `contexer contract approve` does not say it again.
+- **The first sign-in on a dev server is slow.** The first visit compiles each
+  page and API route. When Contexer started the server, its first try gives
+  the steps up to 60 s between them for their pages to load and show what the
+  step is about, also behind a splash screen. Each `expect` has 20 s as
+  always, and more, until those 60 s are over, while code or a slow answer is
+  on its way. A page without the field is reported within seconds. A refused
+  password takes about 20 s to report, and a sign-in that never answers, or a
+  page that keeps a request open (long polling), can take over a minute.
+  A page that never finishes loading (an endless stream) fails the sign-in
+  after 60 s on a cold server.
+- **When the sign-in fails after a coding turn.** `contexer run` signs in once
+  before the first turn; if that fails the run ends there, with nothing built.
+  When the same steps fail after a coding turn, the sign-in is tried again
+  before anything else: at most 3 tries in all, 2 seconds apart, each later
+  try after the page has gone quiet (no request under way, at most 10 s) and
+  with 2.5 times as long for every step, because a dev server that just
+  restarted is still compiling the page. A line says when a later try worked.
+  If all 3 fail, what the change touched decides:
+  - It touched no file that names the sign-in: the attempt reads `0 of 0
+    checks proven · no check ran: Contexer could not sign in (3 tries): ...`,
+    and the run ends needs human with "Could not be checked: Contexer could
+    not sign in". No repair turn is sent: the coding agent is not asked to
+    make your sign-in page fit Contexer's steps. The work of the attempt is
+    kept and nothing in it is proven; look at `sign-in.jpg` in the attempt's
+    folder and run again.
+  - It touched such a file: a failure the coding agent is shown, with the
+    files named. What the repair turn that follows changes, and is still in
+    the hand-over, is a medium note in the review for you to read (it starts
+    no further turn and holds no pull request).
+
+  "Names the sign-in" is a rule on names, since Contexer has no map from a
+  page to the files it loads. A changed file counts when its path, without
+  case, hyphens and underscores, contains `signin`, `login`, `logon`, `auth`
+  or `session`; when a folder or the file's name is a segment of `[auth] url`
+  (`/members/enter`: `members` or `enter`); or when a line the change added
+  or removed has a name your `[auth]` steps find an element by (a role name,
+  text, label, placeholder or test id of 4 characters or more). The change is
+  everything since the project as it was found. Its limits: a change that
+  breaks sign-in from a file none of this names (a shared layout, a database
+  helper) ends "could not be checked" where a repair could have fixed it; and
+  a change that only mentions such a name elsewhere (an "Email" column) is
+  shown a sign-in failure that may not be its own. `contexer verify` and
+  `contexer replay` sign in once, as before.
 - **Commit `contexer.toml`.** The contracts are in git; without the file next
   to them, a teammate or the CI gate replays signed-in checks signed out. The
   test account's email and password stay in `.env` or in CI secrets.
@@ -250,7 +804,396 @@ the reset; the checklist shows it as `data:   no-reports`. The agent that
 drafts checks is shown the names and uses them where a behaviour needs another
 state. A name the file does not define stops the replay with an error that
 lists the names it does define. `{url}` and `{port}` are filled in, as for
-`reset`.
+`reset`. The command replaces the reset for that check, so it must also remove
+what other checks stored.
+
+If a reset or a data command fails, its check is not run: it is unverified
+(exit code 2), never refuted, and the result says why. `contexer run` runs
+`[app] reset` once on the app as it is before the coding agent starts, and a
+reset that fails ends the run there, with nothing spent on the coding agent.
+The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
+on writing a reset.
+
+## Flaky checks
+
+A check that fails is run once more, in a fresh browser, after `[app] reset`
+(or the check's `[app.data]` command) has put the data back. If it passes
+the second time it is flaky, and what the first run saw is kept with it.
+Whether a flaky check passes is `[gate] flaky` in `contexer.toml`:
+
+```toml
+[gate]
+flaky = "pass"   # or "fail"
+```
+
+With nothing set, a flaky check counts as passed in `contexer run` and when
+you run `verify` or `replay` yourself, and it does not pass `verify` or
+`replay` in CI (`GITHUB_ACTIONS=true`, or `CI` set to anything but `0` or
+`false`): the merge gate then ends FAIL with exit code 1, the check is
+counted as refuted (`0 verified, 1 refuted (1 flaky)`), and the reason
+names it, gives its first failure and says how to allow it. Before this
+setting a flaky check passed the gate in CI too; write `flaky = "pass"` to
+keep that. `flaky = "fail"` also holds in `contexer run`: it is asked once,
+at the end, so a run whose checks all pass, one of them only on its second
+replay, ends Failed checks (exit code 1) with the check named, and no
+repair turn is spent on it. The MCP server and the stop hook always count
+a flaky check as passed. Either way the check is named. Every replay of approved
+checks does this: `verify`, `replay` and the CI gate, each attempt of
+`contexer run`, the MCP server and the stop hook. A check is not run again
+when its data could not be put back, or when it needs a sign-in and
+`contexer.toml` has no `[auth]`.
+
+One more case is not run again: when two or more checks of a contract fail,
+every one of them because the page did not have its target, and it is the
+same target (`button "Edit"` that the app does not have yet), each is
+replayed once. Each ran in its own browser context and none found it, so a
+second replay of each would only double the time. A check that fails any
+other way, or a passing check that used the same target, puts every failure
+back on two replays. A check that did not find its target is run again
+after the contract's other checks have run once, not straight away; in an
+app with no `[app] reset` it then starts from the data those checks left.
+
+A check can fail both times for different reasons: once because the page
+shows the wrong thing, once because the app's server stalled and a click
+timed out. The result is then the replay that got further, whichever came
+first. One that carried out every step and looked at the expectations got
+further than one that ended at a step, and step 3 is further than step 2. At
+the same step, a control that was found and did nothing counts for more than
+one that was not found, and then a replay whose server answered for more
+than one whose server failed. The other failure is said beside it: "Its other
+replay failed differently: ...", in the terminal, `report.html`, the
+evidence in `--json` and the repair prompt. Both failed, so the check failed.
+When the other replay failed in a way that may be the check's own fault, the
+line says that only a person can judge it, and not what the page showed.
+
+A failed check also says what the app's own server did meanwhile, as method,
+path and status, never the query: a 5xx, a request with no answer or one
+answered too late for a click (`GET /api/expenses 503 after 20.9 s`), and
+what the check sent it (`POST /api/loans 200`). A request that waits while
+the same server answers others may be a long poll or a route that hangs. It is
+said apart (`GET /api/loans not answered after 14 s, while the server answered
+others (normal for a long poll)`) and does not count as the server failing.
+`--json` has them for every check, in `server_trouble`, `writes` and
+`unanswered`, at most five each. None of them fails a check by itself.
+
+Where a flaky check is marked:
+
+- **`result.json`, which `verify --json` and `replay --json` print:** the
+  check's `check_result` has `"flaky": true` and `first_failure`, and its
+  `evidence` ends with
+  `(flaky: the first replay failed, the second passed. First: ...)`.
+- **`contexer run`:** a run whose checks all pass, one of them flaky, still
+  ends Succeeded with exit code 0, but its last line has a warning mark and
+  ends with "... failed once and then passed on the same files (flaky), so it
+  is proven less firmly than the rest". The same sentence is in `caveats` of
+  the `--json` end event and under "Agent run" in `report.html`. A pull
+  request from the run (`--pr`, or the issue workflow) is opened as a draft
+  that names the check.
+- **The MCP server:** `contexer_verify` adds `(flaky: ...)` to the check's
+  line, and the progress notification for the check, sent to a client that
+  asked for progress, says `passed on its second replay`.
+- **`contexer verify` and `contexer replay`** (which the CI gate runs): the
+  check's row has a `!` mark, the word `flaky` and its first failure, in the
+  terminal and in `report.html`. Where a flaky check passes, the verdict
+  stays PASS, with exit code 0, and the decision gives a caveat that names
+  the check, so the job summary (under "Caveats") and the commit status say
+  it too; `--json` lists the flaky checks in `decision.flaky` and the
+  sentences in `decision.caveats`. Where it does not pass (CI with nothing
+  set, or `flaky = "fail"`), the verdict is FAIL, `decision.flaky_fails` is
+  true, the check is in `decision.flaky` and in `decision.reasons`, the job
+  summary has it under "Why", and the commit status ends
+  `1 flaky (contract/check)`.
+
+`contexer run` finds two more kinds. Before a repair is asked for it replays
+some failing checks once more, by themselves: the checks of earlier contracts
+that failed in the attempt (not those that were already failing before the
+run), and a check of the goal that failed while the app's server answered 5xx
+or stalled. The dev server is restarted first when it answered 5xx or did not
+answer, or when its log shows a server error since the checks began. What the
+check shows then is its result, and what the coding agent is told first; the
+old failure stays the result only if the new replay stopped at an earlier step,
+met a failing server or was rate limited. An old failure that was replaced is
+quoted beside the new one, because a page that crashes while nothing is stored
+can fail in another way once a row is there. The server log is then the one of
+the old failure, and not of the new. An old failure is not quoted when all that
+went wrong was a stall: no answer, or one that came too late, also a late 502,
+503 or 504. One of these at once is an answer the app gave, and is quoted. If a
+check passes, every check is replayed once more in order: one that passes there
+too is flaky and asks for no repair, and says "failed twice, then passed after a
+restart of the app". One that fails by itself, or again with the others, is a
+failure as before. And a check that failed in one attempt and passes in the
+next, after a coding turn that changed no file, is flaky, not fixed. A turn
+that changed `.env` or `node_modules` did change what the app runs, so that is
+a fix. A local database is not a sign of one, since the app writes it by
+itself: the check is flaky, and the reason names the database, in case the
+turn ran a migration.
+
+Such a pass counts only when the check started from its own data: set
+`[app] reset` in `contexer.toml`, or give the check `data`, whose command must
+also remove what other checks stored. Without it the
+check runs on what the other checks left, and a page that crashes while
+nothing is stored would pass. It then stays failed, says "passed when replayed
+on the data the other checks left", and goes to a repair. A static site keeps
+nothing on a server and needs no reset. When such a check passes in a later
+attempt, or one whose failure gave way to another on that data, the row that
+hid the failure may still be there, so the run says in its reason that the
+pass may rest on it. It says nothing of a check you corrected or removed since.
+
+An app that really answers 500 costs one restart and one replay of that check
+for the same failure: when it fails the same way in the next attempt, on the
+same requests, it is not replayed again. A path with a new id in it
+(`/api/loans/58` after `/api/loans/57`) is another request, and is.
+
+Each attempt is proven on an app that was started on its files. When files
+changed since the app started, `contexer run` says "Restarting the app on
+the changed files" and restarts the dev server once before it replays the
+checks. That covers a coding turn, a repair the review asked for, going back
+to an earlier attempt, a change to `.env`, `node_modules` or a local
+database, and the time the run waited for your answer to a question. A
+restart that fails at once (the process ended, the port is still held) is
+tried once more; if that fails too, or the app does not answer within
+`[app] ready_timeout`, the attempt ends as "App did not start". When the
+reason is a port that is taken, the run ends there as "needs human" and leaves
+the files in place, since no coding turn can free a port. An app that
+answered before and gives only server errors for 15 seconds after a restart
+counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
+that it is still starting, and it is waited for. An app at `--url` is yours to
+restart: use a server that reloads, or restart it before `contexer verify`.
+
+One limit with `.env`: the app gets the values Contexer read from it when it
+started. A name that is added during the run reaches the app at the next
+restart. A changed value of a name that was already there does not, in an app
+where a variable that is set wins over the file (dotenv, Vite and Next.js do
+this). Start the run again after such a change.
+
+When `package.json` or a lockfile changed, the app is stopped, the
+dependencies are installed while the services still run (a `postinstall` may
+need the database), and then the services and the app start again. An install
+that fails at once is made once more with the services stopped too. If it
+fails again, the status line says why and the app is started without it. What
+was seen then may rest on packages that are missing or old, so the result
+says it as well, on a pass too: a caveat of `contexer verify` and of the run,
+a sentence in the answer of `contexer_verify` and of the stop hook, and a
+warning of `contexer doctor --start`. The
+next attempt that changes a file makes it again, once if it ends with the same
+error, and so does a resume.
+
+The first start of a command installs when `node_modules` is missing or
+empty. The services start before that install. When one of them does not
+start, because it runs from the packages, the others stay up, the install is
+made beside them, and that service is started again; if the install fails, it
+is made once more when all of them run. A database that itself runs from
+`node_modules` is not there yet for a script of the first install. Ctrl+C
+ends an install. One that did not finish is
+made again at the next start, until one works or you install by hand;
+Contexer notes that in `~/.contexer`, not in your project. When
+`node_modules` is a link to another project's folder, a first start installs
+nothing through it and says so.
+
+The `[[app.services]]` are restarted with it. Data that a service holds only
+in memory is lost each time, so put it back in `[app] reset`, or have the
+service load it when it starts.
+
+Some commands leave their service running when they are stopped:
+`docker compose up db` ends, and the container keeps the port. The run then
+goes on with that container, says so, and the result says that it may run code
+from before the change. For a database that is what you want. For a worker
+that runs your code it is not: start it with a command that ends what it
+started. When the run is over it names what still runs and on which port.
+Stop it before the next run (`docker compose stop db`), which is refused a
+port that is taken when it starts.
+
+The review treats the project's own commands the same way: a command such as
+`npm run test` that fails once and passes when it is run again is called
+unstable, in the review and in the last line, and asks for no repair.
+
+The same commands are run once before the first coding turn, on the project
+as it was found. One that was failing then (a lint whose linter is not
+installed) is said in the review as "failing before this change too" and
+asks for no repair; one that passed then and fails after the change still
+does. If the repair the review asks for is stopped at its time limit or
+fails, its files are dropped and the attempt that passed is handed over.
+
+## An app that limits requests
+
+An app that limits requests per user can refuse the replay itself: many
+signed-in checks in a row reach the limit, the API answers `429`, and a
+front end that takes any refusal of its session request for "signed out"
+shows the sign-in page. The check then fails on a page it never asked for,
+and nothing in the change did that.
+
+Contexer notes every `429` the app's own server (its host, on any port)
+answers during a check, with the request's path and the `Retry-After` it
+gave. A check that fails with one is not judged on that replay:
+
+- It is replayed once more, alone, after the wait the app asked for: the
+  `Retry-After`, or 2 seconds when there was none. The wait is the whole of
+  what the app asked for, or none at all: one check waits at most
+  `[checks] rate_limit_wait` (60 seconds unless you set it), and all the
+  checks of one replay wait at most twice that together (120 seconds).
+- If the app asks for longer than that, Contexer does not wait a shorter
+  time and try again, because that replay would be limited too. The check
+  is not replayed, and the result says so at once: `could not be checked:
+  the app limited the replay's requests (429 on /auth/me): the app asked
+  for a wait of 90 s, longer than Contexer waits for one check (60 s)`,
+  with the setting to raise.
+- A limit counts for the account or the address, not for one check. When a
+  check is still limited after its replay, the next check is held for the
+  wait the app then asked for, once, if the replay has that much left; its
+  result says it was held and for how long. The checks after it run as
+  usual.
+- If it passes then, it passed. It is not called flaky; the result says it
+  was replayed after a `429` and how long it waited.
+- The checks that follow are not paced. A pause learned from the `429` was
+  tried on a real app with a fixed window: the replays got slower and each
+  still met a `429`, so the rule is in the code and off (issue 302). Set
+  `[checks] pause` yourself to keep a replay under the limit from the start.
+- If the app limits it again, the result is `could not be checked: the app
+  limited the replay's requests (429 on /auth/me)`. That is unverified:
+  `contexer verify` and `contexer replay` end as needs action (exit 2), not
+  as a pass, since nothing was proven, and not as a failure of the code. In
+  `contexer run` it is never a regression, costs no score, and no repair
+  turn is sent for it; the coding agent, Triage and the Diagnoser are told
+  the app limited the replay and are not shown the sign-in page it ended
+  on. When that is all that is left, the run replays those checks once
+  more on the same files, after the wait the app asked for when `rate_limit_wait` allows
+  it, and says so. A check that passes in that replay is proven by
+  it. One the app stops again leaves the run as needs human: the reason
+  names only those checks, and says "It passed on attempt 1" when it did,
+  which is a fact about that attempt's files and proves nothing of these.
+- A check that could not be checked is not held against an attempt when
+  the run chooses which one to keep; a check that failed is. A repair that
+  fixes the failing check and has another check rate limited is kept, and
+  the attempt with the known failure is not put back. With as many failed
+  checks, the attempt with more checks proven is kept. On a tie of both,
+  the attempt that met more of what the checks expect is kept, then the
+  later one, unless it no longer passes a check the earlier one passed or
+  it failed in exactly the same way: then the earlier one stays. A run
+  that did not pass says which attempt's files it left ("attempt 2 of 3
+  kept"), and the failures it quotes are that attempt's.
+- A check that failed with no `429` gets the second replay every failed
+  check gets, to tell flaky from failed. When the app answers that replay
+  with `429`, or has ended the session by then, the replay is given what a
+  stopped first replay is given, once: the wait the app asked for when it
+  fits, or a new sign-in, and the check is replayed a third and last time.
+  That replay decides as a second one does: a pass is flaky, a failure is
+  failed. When the app stops that one too, or asks for a longer wait than
+  is given, or no new sign-in is made, the check is what its first replay
+  made it: failed (or "could not run", when a step found no target). It
+  ran and failed once, so it is not "could not be checked" and not flaky. What it
+  shows (the step, the near matches, the screenshot, the trace) is the
+  first replay's, and it says: `It failed on its first replay and was seen
+  once: the replay that tells flaky from failed could not be made, because
+  the app limited the replay's requests (429 on /auth/me), also in the
+  replay after a wait of 6 s.` In `contexer run` it is a failure like any
+  other: the coding agent is shown it with that line and a repair turn is
+  sent. One check is replayed at most three times and waits at most
+  `rate_limit_wait` once, besides being held once for the check before it.
+- If it fails again and the app did not answer `429`, it is an ordinary
+  failure. A change that breaks sign-in (a `401`, a redirect to the sign-in
+  page, no `429`) is a failure and a regression, as it always was, with one
+  exception: a check of a replay signed in through `[auth]` that ends on the
+  `[auth]` sign-in page ([A replay the app signs out](#a-replay-the-app-signs-out)).
+
+To keep a replay under the limit, give it a pause between checks, or raise
+the limit for the test account. For an app that asks for a long wait, let a
+check wait longer:
+
+```toml
+[checks]
+pause = 0.5            # seconds before each check after the first; 0 to 60, default 0
+rate_limit_wait = 90   # seconds one check waits on the app's Retry-After; 0 to 300, default 60
+```
+
+`rate_limit_wait` is the most one check waits; one replay (all the checks
+of one contract, replayed in one browser) waits at most twice it, so 120
+seconds by default and 600 seconds at the most. `0` means no wait: a
+limited check is said to be so at once. Nothing an app sends makes a replay
+wait longer than that: a `Retry-After` that is not whole seconds or a date
+within a day is read as none, and one above the setting is not waited for.
+
+### A replay the app signs out
+
+An app can also end the replay's session with no `429` in the check that
+suffers it: the limit was reached in an earlier check, or the server ends a
+session after so many requests. The check then runs on the sign-in page,
+and looks as if it named a field that is not there.
+
+Contexer knows the sign-in page by its address. A check that runs signed in
+and fails while the browser is on the `[auth]` `url` (same site, same path;
+the query is not compared) says `the replay was signed out: the browser was
+on /login`. It names no "closest" elements, since those would be the
+sign-in form's. Then:
+
+- Contexer signs in again with the `[auth]` steps and replays that check
+  once, alone. The checks after it start from the new sign-in.
+- If it passes then, it passed, and is not called flaky. The result says
+  its first replay was signed out.
+- If it ends on the sign-in page again, the result is `could not be
+  checked: the replay was signed out: the browser was on /login`. It is
+  treated as a rate-limited check is: needs action (exit 2) in `contexer
+  verify` and `contexer replay`; in `contexer run` never a regression, no
+  repair turn for it, and a run where that is all that is left ends as needs
+  human. When a draft is tried on the app, it is listed under "could not be
+  checked" and is not sent back to the model to rename its targets.
+- A new sign-in is made once for a check and at most twice in one replay,
+  and never after one that failed: a sign-in that stopped working is not
+  typed again, so a test account is not locked. A check left without one
+  is "could not be checked" too. Nothing a sign-in types is shown anywhere.
+
+What this rule does not see, and what it gets wrong:
+
+- An app that shows its sign-in form at the address of the page it guards
+  (no redirect), or under a fragment such as `/#/login`, is not recognised.
+  Nor is one whose sign-in ends on the sign-in page's own path. Such a check
+  fails as before.
+- A check that is about sign-in is left alone: one with a `goto` to the
+  sign-in page, one with a `url` expectation that names it, and one with
+  `"login": false`. A check that clicks "Sign out" and then fails on the
+  sign-in page, with no `url` expectation, is taken for signed out.
+- A change that breaks how the session is kept, so that every signed-in
+  page goes to the sign-in page while the sign-in itself still works, ends
+  as "could not be checked" with no repair turn, where it used to be a
+  failure and a regression. It is never a pass: the run ends as needs human
+  and names the checks. A change that breaks the sign-in itself is reported
+  as it was ([Apps behind a login](#apps-behind-a-login)).
+- `contexer test` replays what its agents found with a runner of its own
+  and does not have this rule yet.
+
+## Check an app that already runs
+
+`--url` points Contexer at an app you run, here or anywhere. The checks click,
+type and submit there for real. Checks nobody has approved as they are now need
+`--allow-remote`, unless the address is on this machine or a private network.
+That is decided by the name or number in the address; nothing is looked up:
+
+| Counts as local | Examples |
+| --- | --- |
+| This machine | `localhost`, `localhost.`, `*.localhost`, `127.0.0.1`, `127.1`, `[::1]` |
+| A private address | `10.0.0.5`, `192.168.1.20`, `169.254.0.0/16`, `100.64.0.0/10` (shared address space, which Tailscale uses) |
+| A name for private use | `*.test`, `*.local`, `*.internal`, `*.lan` |
+| A name of one word | `http://web:3000`, as Docker Compose names a service |
+
+Any other address counts as live, also when its name leads to a private
+address. An address with a backslash is refused with or without the flag: a
+browser reads the backslash as a slash, so it can open another site than the
+one the address seems to name.
+
+| Command, on a live address | Without `--allow-remote` |
+| --- | --- |
+| `test`, `verify "GOAL"`, `contract draft`, `run "GOAL"` with no crew model | Refused |
+| `run --yes`, unless it runs an approved contract | Refused: nobody read the checks |
+| `verify` or `replay` with a contract that is a draft or changed since its approval | Refused, naming the contract; nothing is opened |
+| `verify` or `replay` with approved contracts; `run` whose checks you approve when asked | Goes on, and says that the checks act for real |
+
+A contract that an earlier `--yes` approved counts as approved for `verify` and
+`replay`, because committed contracts are what gates a preview address.
+
+A run's review may have one check drafted from a note (`[review] prove_notes`)
+and replay it once, before anyone has read it. It runs on the address the run
+was given, which you allowed by approving that run's checks or with
+`--allow-remote`, and it may name only elements, pages, texts and starting data
+that the approved checks name. Set `prove_notes = false` to leave it out.
 
 ## Ask the API as a visitor
 
@@ -269,7 +1212,65 @@ address, and is advice: the verdict and the exit code do not change, because
 some data is public on purpose. It does not see one account reading
 another account's data.
 
+## How your pages look
+
+An agent can pass every check and still hand over a page that scrolls
+sideways on a phone, or a purple gradient in an app that has none.
+`contexer look` measures that in the browser and tells you:
+
+```bash
+contexer look                              # / and the pages the approved checks open
+contexer look settings pricing --width 390
+contexer look --save before.json           # before a change
+contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
+```
+
+| Kind | What is reported |
+| --- | --- |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load |
+| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards |
+| New to this app (with `--against`) | A colour, font, text size, corner or shadow the app did not use before |
+
+It opens the pages, signed in when `[auth]` says how, and clicks nothing else.
+The pages of a check with `login: false` are left out: name one to measure it.
+It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
+when nothing could be measured. `--json` prints the findings: `origin` is `new`
+or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
+
+```toml
+[look]
+widths = [375, 768, 1280]  # screen widths in px
+allow = ["gradient"]       # rules this project does not want to hear about
+```
+
+What it does not see: hover, dark mode, frames, and text over an image or a
+gradient (its contrast is counted as not judged). It has no opinion on whether
+a layout is good. While a page is measured, the data it asks your server for is
+held back: measuring does not use up a request limit and changes nothing.
+
 ## Gate merges in CI
+
+`contexer init --ci` writes this workflow for your project, at the top of the
+git repository (`--repo-root PATH` puts it elsewhere), with
+`working-directory` set to the project's folder in it:
+
+- With a `package.json` it sets up Node and makes pnpm, yarn or bun available
+  when the lockfile or `packageManager` names it. In a folder that a workspace
+  above it lists (`workspaces` in `package.json`, `packages` in
+  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
+  change files above the project folder. Contexer installs the
+  packages itself, unless `[app] install = false`: then the job has a step
+  for it.
+- For each `${NAME}` that `[auth]` types it writes an `env:` line that reads
+  `secrets.NAME`, and prints the names. Add those as repository secrets.
+  GitHub gives secrets to no pull request from a fork, so signed-in checks
+  cannot pass there. A repository token, a model key or a name such as
+  `PATH` is not passed; `init` says so.
+- Contexer does not install a Python project's dependencies. The file has a
+  commented step for it; fill it in, on the same Python the gate uses (3.12
+  unless you set `python-version`).
+
+A workflow that is already there is left as it is.
 
 ```yaml
 # .github/workflows/acceptance.yml
@@ -277,10 +1278,12 @@ name: Acceptance gate
 on: [pull_request]
 permissions:
   contents: read
-  statuses: write
 jobs:
-  gate:
+  gate:                                        # runs the app; its token can only read
     runs-on: ubuntu-latest
+    outputs:
+      outcome: ${{ steps.contexer.outputs.outcome }}
+      description: ${{ steps.contexer.outputs.description }}
     env:                                       # only if contexer.toml has [auth]
       CONTEXER_TEST_EMAIL: ${{ secrets.CONTEXER_TEST_EMAIL }}
       CONTEXER_TEST_PASSWORD: ${{ secrets.CONTEXER_TEST_PASSWORD }}
@@ -288,30 +1291,125 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.0.0        # if your app needs Node
         with: { node-version: "22" }
-      - uses: murtuza777/contexer-agent@main
+      - uses: contexer-agent/contexer-agent@v0.11.1
+        id: contexer
         with:
           working-directory: .
+          post-status: "false"
+  status:                                      # posts the status; runs nothing of the project
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - uses: contexer-agent/contexer-agent/status@v0.11.1
+        with:
+          result: ${{ needs.gate.result }}
+          outcome: ${{ needs.gate.outputs.outcome }}
+          description: ${{ needs.gate.outputs.description }}
 ```
 
-The action does four things:
+The workflow does four things:
 
 1. Replays every approved contract against the PR's code.
 2. Posts a `contexer/acceptance` commit status that links to the evidence.
 3. Writes a per-check table into the job summary.
-4. Uploads `report.html` as the `contexer-report` artifact.
+4. Uploads `report.html` as the `contexer-report` artifact. Playwright
+   traces stay out of it unless you set `upload-traces: "true"`: a trace
+   holds what a check typed, the cookies and the request bodies.
 
 Make `contexer/acceptance` a required check and nothing merges until the
 behaviour is proven. This repository runs the action on its own todo fixture
 ([`acceptance-gate.yml`](../../.github/workflows/acceptance-gate.yml)).
+
+In CI a check that fails and then passes on its second replay does not pass
+the gate: the job fails and names the check. To let such a check pass, put
+`flaky = "pass"` under `[gate]` in `contexer.toml`
+([Flaky checks](#flaky-checks)).
+
+### Why two jobs, and what they do not stop
+
+The gate runs the pull request's own code. Code that runs in a job can get at
+that job's token, and with `statuses: write` it could post a passing
+`contexer/acceptance` itself, on any commit. So the job that runs the app can
+only read, and a second job posts the status. If the gate crashes, is
+cancelled or never starts, the second job posts an error.
+
+- Use GitHub-hosted runners, or self-hosted ones that are thrown away after
+  each job. On a machine that is kept, what the app left there meets the
+  second job.
+- The first job's token still reads the whole repository, other branches
+  included, and the app can reach it. Give that job no more permissions, and
+  not `id-token: write`: every step of the job could then ask for an identity
+  token.
+- Do not put `continue-on-error` on the gate: its job would end green with
+  the checks refuted.
+
+A workflow with one job (`statuses: write` on the job, `post-status` left
+"true") still works. The replay no longer holds the token there, and a later
+step posts the status, but a process the app leaves running, or a file it
+changed (the Python interpreter, the script that posts), can still reach a
+token of that job. When a step before the action fails, such as an install,
+nothing is posted, and an older status on that commit stays. An existing
+workflow does not become two jobs by itself: copy the two jobs above, or move
+the file away and run `contexer init --ci` again.
+
+`contexer replay --github` or `contexer verify --github` in a workflow of your
+own still puts the token beside the app. Leave out `--github` and the token,
+and post from a second job with the `status` action: its `outcome` is
+`decision.outcome` of the `--json` output, its `result` the first job's
+`needs.<job>.result`.
+
+Neither form makes the verdict safe from code written to deceive it: the app
+and Contexer run on the same machine, so such code can falsify the result the
+second job posts for its own commit. Someone who can push a branch can also
+edit the workflow. The gate finds behaviour that broke; it does not replace
+reading a change from someone you do not trust.
+
+### A pull request that changes what defines done
+
+The gate replays the contracts the pull request carries, so a pull request
+could drop a check, delete a contract or set `[checks] network_errors =
+"off"` and still pass. In a pull request's job the gate therefore compares
+with the base branch:
+
+- a contract approved on the base that the pull request changed, deleted or
+  left unapproved, and
+- a changed key of `[checks]`, `[gate]`, `[auth]` or `[app]` in
+  `contexer.toml`
+
+are each named, and the result is **needs action** (exit 2, a failing
+`contexer/acceptance` status), even when every check passes. A new contract
+and a change to the app's code are not held. A person reads the named
+changes and decides: someone who may merge past the required check merges
+it, or the base branch allows such changes with a warning:
+
+```toml
+# contexer.toml on the base branch; the pull request's own copy is not asked
+[gate]
+definition_changes = "warn"   # default "block"
+```
+
+The gate fetches the base branch itself when the checkout does not have it
+(the default `actions/checkout` is one commit deep), with the credentials
+the checkout left. If you check out with `persist-credentials: false` in a
+private repository, fetch the base before the gate (`fetch-depth: 0`, or
+`git fetch origin <base>`): a gate that cannot read the base says so and
+ends needs action, because it could not compare. The comparison is with the
+tip of the base branch, so a branch that is behind a contract change on the
+base is held until it is updated. Outside a pull request (a push to `main`,
+`contexer replay` on your machine) nothing is compared.
 
 ## Hand it issues
 
 `contexer init --issues` adds a workflow that takes GitHub issues to proven
 pull requests:
 
-1. **Label an issue `contexer`.** Contexer drafts the checks from the issue,
-   tries each one on the app as it is, and posts them as a comment. Someone
-   with write access can edit the checks right in that comment.
+1. **Label an issue `contexer`.** Contexer reads the app as it is, drafts the
+   checks from the issue and posts them as a comment. They are not run: anyone
+   can write an issue, so no step of such a draft runs before it is approved.
+   Someone with write access can edit the checks right in that comment.
 2. **Reply `/contexer approve`.** Contexer approves the checks in your name, the
    coding agent builds it, and Contexer proves every check in Chromium,
    repairing if needed. One comment on the issue reports the run when it has
@@ -324,11 +1422,43 @@ the API. A draft comment written by a person, rather than by the workflow, is
 never treated as the checklist. The coding agent gets the model key and
 nothing else: no GitHub token in its environment or in `.git/config`, since
 the issue's text reaches its prompt. The job in which the agent runs has a
-token that can only read. A second job, which holds the write token and runs
-nothing from the repository, checks the change, pushes it and opens the pull
-request. This two-job workflow has not been run on GitHub yet.
+token that can only read: code the agent writes could still read a token
+from Contexer's own environment. A second job, which holds the write token
+and runs nothing from the repository, checks the change, pushes it and opens
+the pull request. This two-job workflow has not been run on GitHub yet.
 
-The workflow file explains its two settings: the model key as a repository
-secret (`OPENROUTER_API_KEY` works with free models), and allowing GitHub
-Actions to create pull requests. Locally, `contexer issue draft 42` and
-`contexer issue build 42 --by <login>` do the same steps.
+**An app behind a sign-in cannot be built this way yet.** The workflow is not
+given the `${NAME}` values that `[auth]` types, on purpose, and `init` says so:
+the coding agent and the code it writes run in the same job, steered by an
+issue's text, and both could read them. So when `contexer.toml` has an `[auth]`
+that types such values, the draft stops and the comment names the variables
+that are not set. Use `contexer run --issue N` on your own machine, with the
+values in the environment or in `.env`. Only if the account is a test account
+with nothing to lose, add its names to the `env:` of the `build` job.
+
+
+An older workflow with one job still drafts. Its builds stop
+and say why: run `contexer init --issues` again for the two-job workflow, or
+set `hand-over: "true"` and add a job with the `issue/publish` action. To keep
+one job on purpose, set `allow-write-token: "true"`; the agent then runs
+beside a token that can push.
+
+**Your CI on that pull request would run code nobody has read.** The checks
+are approved, the code is not. The publish job pushes with the job's own
+token, which starts no workflow: keep it so. A personal or app token there
+makes the push and the pull request start your `push` and `pull_request`
+workflows, and unlike a pull request from a fork they get the repository's
+secrets. They would run the agent's unreviewed change with them. Contexer
+refuses a change to `.github/` or to another contract, but a workflow runs
+more than its own file: package scripts, dependencies, lockfiles, Makefiles,
+test configuration and local actions. Those are not refused; Contexer names
+them in the pull request and on the issue. To run your CI on the pull
+request, read the change first, then close and reopen it. Keep the secrets
+that matter in an environment with required reviewers, so a job waits for a
+person before it gets them.
+
+The workflow file explains its settings: the model key as a repository
+secret (`OPENROUTER_API_KEY` works with free models), allowing GitHub Actions
+to create pull requests, and the token the publish job pushes with. Locally,
+`contexer issue draft 42` and `contexer issue build 42 --by <login>` do the
+same steps.

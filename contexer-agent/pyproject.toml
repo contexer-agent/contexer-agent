@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "contexer-agent"
-version = "0.9.1"
+version = "0.11.1"
 description = "Proof that your coding agent is done: approved checks, proven in a real browser, before the change reaches review"
 readme = "PYPI.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [
     { name = "Contexer Contributors" },
@@ -37,6 +37,7 @@ dependencies = [
     "pydantic>=2.0.0,<3.0",
     "python-dotenv>=1.0.0,<2.0",
     "httpx>=0.27.0,<1.0",
+    "packaging>=23.0",  # `contexer update` compares versions
     "playwright>=1.49.0,<2.0",  # Locator.aria_snapshot
     # Chat models with tool calling for the agents (llm/chat.py, crew/). Floors are
     # the versions the tool-call round trip was verified against on 2026-11-15.
@@ -53,11 +54,11 @@ dependencies = [
 
 
 [project.urls]
-Homepage = "https://github.com/murtuza777/contexer-agent"
-Source = "https://github.com/murtuza777/contexer-agent"
-Documentation = "https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/try-it.md"
-Changelog = "https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/CHANGELOG.md"
-Issues = "https://github.com/murtuza777/contexer-agent/issues"
+Homepage = "https://github.com/contexer-agent/contexer-agent"
+Source = "https://github.com/contexer-agent/contexer-agent"
+Documentation = "https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/docs/try-it.md"
+Changelog = "https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/CHANGELOG.md"
+Issues = "https://github.com/contexer-agent/contexer-agent/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -79,6 +80,8 @@ contexer = "contexer.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/contexer"]
+# The context files for coding agents working on Contexer (tests/test_agent_context.py) stay in the repository.
+exclude = ["**/CONTEXT.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
