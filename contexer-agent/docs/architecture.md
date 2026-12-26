@@ -2552,6 +2552,20 @@ changed nothing (`go_on_after`), while a repair round is left.
   were. And a gap can close because a check made its rule unsure: a
   check that presses "Edit applied" beside "Mark applied" and "Undo
   applied" ends the pair, as it did before.
+- **A change that is to survive a reload, and every value that is refused**
+  (#443, #444, `contract/gaps.py`). Seen in one live draft. The goal said "still
+  there after reloading the page"; one check typed 9500, saved and saw "$9,500",
+  and none opened the page again. *Kept*: the goal says it (`after a reload`,
+  `survives a refresh`, `persist`, `remember`; not `without reloading`, not a
+  "Refresh" button), a check saves a value and sees it, and none has a `goto` or
+  a `request` between the save and an expectation that names the value it saved.
+  A refusal is no save, nor is a search. *Refused*: a sentence that refuses
+  names two or more of `empty`/`blank`/`missing`, `zero` and `negative` next to
+  each other; each that no check types and saves is a gap of its own. Numbers
+  ("longer than 80") are not read. Both go back to the model once, like the
+  others. And a check that opens an edit, puts nothing into it, presses "Save"
+  and expects only what the page said before is flagged (`saves_nothing`): it
+  passes also when "Save" does nothing.
 - **A claim of the goal no check can show is named**
   (#327, `contract/claims.py: unshown_claims`). A live run's "private
   note" was kept under one `localStorage` key for every user of the

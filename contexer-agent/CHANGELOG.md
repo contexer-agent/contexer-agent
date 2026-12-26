@@ -24,6 +24,12 @@
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
 
+- **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
+  Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
+  and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
+  drafting model is asked once for each missing check, and what is still missing is said beside the checks. A check that
+  presses "Save" with nothing typed and expects what was there before is flagged.
+
 ### Fixed
 
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page

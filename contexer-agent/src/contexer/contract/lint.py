@@ -66,7 +66,7 @@ from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
-from contexer.contract.gaps import gap_flags, opened_after_a_save
+from contexer.contract.gaps import gap_flags, opened_after_a_save, saves_nothing
 from contexer.contract.gone import held_all_the_time
 from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
@@ -92,6 +92,7 @@ NAME_IN_ANOTHER = "which these checks name too: on a page where nothing is calle
 HELD_BEFORE = "needs that on the page and its name holds this text, so this held before the steps ran: it passes unless the steps take the text away"
 ADDS_NOTHING = "which this check also expects, holds this text in its name: this passes whenever that one does"
 HELD_ELSEWHERE = "holds this text too, so this passes wherever that is shown, with or without the mark the goal means"
+SAVES_NOTHING = "in a form this check opened and puts nothing into, and all it expects then was on the page before: it passes also when that does nothing"
 NOBODY_CHANGES = "and no step of this check changes it, so this cannot pass while that row stays as it is"
 OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until the list is open, and then this cannot pass; count the option instead"
 
@@ -150,6 +151,8 @@ def check_flags(
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
     flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)] + form_flags(goal, check, seen)
     flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
+    if (saved := saves_nothing(check, seen)) is not None:
+        flags.append(f"{saved.describe()} is pressed {SAVES_NOTHING}")
     flags += [flag for flag in (_held_before(check, e) or _held_elsewhere(check, e, seen, goal, others) for e in reads) if flag]
     return list(dict.fromkeys(flags + absent))
 

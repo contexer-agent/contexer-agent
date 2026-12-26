@@ -17,6 +17,9 @@ A run on a goal with an "Edit note" button passed five more bugs (#326): an edit
 that opened empty, a Cancel that deleted the note being edited, a second note that erased the first. No rule
 started from an edit, or from "each". Those are read at the end of this file.
 
+And a live draft left out two things its goal said: that a change is still there after a reload (#443; the first rule above
+knew only a change that is undone), and two of the three values that are refused (#444).
+
 ``lint.py`` reads one check. These are about all the checks of a goal at once, so they are read here,
 by code, from the names the checks press and the words of the goal. Each rule says nothing when it is not
 sure: a control is a pair only by its name ("Hide A" and "Unhide A"), a toggle only by its role, its name or
@@ -54,6 +57,8 @@ NOT_REPLACED = "nothing checks that a saved edit replaces the old value"
 NOT_OPENED_WITH = "nothing checks that the saved value is there to edit"
 EDIT_NOT_CANCELLED = "nothing checks that a cancelled edit keeps the old value"
 NOT_OWN_VALUE = "nothing checks that two items keep their own values"
+NOT_KEPT = "nothing checks that a saved change is still there after the page is opened again"
+NOT_REFUSED = "nothing checks that"
 
 # A goal that says a state is kept. "still" and "stays" alone are said of too much else to count.
 _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b", re.IGNORECASE)
@@ -268,6 +273,9 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
     reload = _not_after_reload(goal, checks, pairs)
     if reload is not None:
         gaps.append(reload)
+    kept = _change_not_kept(goal, checks)
+    if kept is not None:
+        gaps.append(kept)
 
     toggles: dict[str, _Press] = {}
     for presses in pressed.values():
@@ -325,7 +333,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                     "and expects exactly what the page shows then: the empty message, or that no item is listed.",
                 )
             )
-    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
+    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen) + _not_refused(goal, checks)
 
 
 def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bool:
@@ -600,6 +608,138 @@ def opened_after_a_save(steps: Sequence[Step], typed_at: int) -> bool:
 
 def _typed(steps: Sequence[Step]) -> list[str]:
     return [_as_typed(step.value) for step in steps if step.action in ("fill", "select") and step.value and step.value.strip()]
+
+
+# "Still there after a reload", "survives a refresh". Not "without reloading", nor a button that is called "Refresh".
+_SAYS_KEPT = re.compile(
+    r"\b(?:(?:after|across|upon|on|between|through|despite|survives?|survived|surviving)\s+(?:\w+\s+){0,2}?(?:reload|refresh)\w*|persist\w*"
+    r"|remember(?:s|ed|ing)?\b(?!\s+me\b))",
+    re.IGNORECASE,
+)
+_NOT_KEPT_BEFORE = re.compile(r"\b(?:no|not|never|nothing|without|cannot|\w+n['’]t|instead\s+of)\b[^,;]{0,40}$", re.IGNORECASE)
+
+
+def _says_kept(goal: str) -> bool:
+    return any(_NOT_KEPT_BEFORE.search(_CLAUSE.split(goal[max(0, m.start() - _BEFORE) : m.start()])[-1]) is None for m in _SAYS_KEPT.finditer(goal))
+
+
+def _saved_in(check: Check) -> list[tuple[Step, int]]:
+    """Each step of ``check`` that puts a value into a field, and where the step is that may save it: the first one after it.
+
+    Of two that fill the same field before that, the last. A box that searches or sorts saves nothing.
+    """
+    found: list[tuple[Step, int]] = []
+    for at, step in enumerate(check.steps):
+        if step.action not in ("fill", "select") or _STAYS_FILLED.search(_called(step.target)):
+            continue
+        for later in range(at + 1, len(check.steps)):
+            after = check.steps[later]
+            if _may_save(after):
+                found.append((step, later))
+            if _may_save(after) or after.action == "goto" or (after.action == step.action and after.target == step.target):
+                break
+            if after.action == "click" and _CANCEL_NAME.search(_called(after.target)):
+                break
+    return found
+
+
+def _change_not_kept(goal: str, checks: Sequence[tuple[str, Check]]) -> Gap | None:
+    """A goal that says a change is kept, a check that saves a value and sees it, and none that sees one after the page is opened again (#443)."""
+    if not _says_kept(goal):
+        return None
+    first: tuple[str, str] | None = None
+    for check_id, check in checks:
+        for step, at in _saved_in(check):
+            value = _as_typed(step.value or "")
+            # The message of a refusal may hold the value: "greater than 0". The goal quotes it.
+            shown = [e for e in check.expect if not any(said != value and said in _as_typed(goal) for said in _said_by(e))]
+            if not value or not _shows_value(check.model_copy(update={"expect": shown}), value):
+                continue
+            if any(later.action in ("goto", "request") for later in check.steps[at + 1 :]):
+                return None
+            first = first or (check_id, step.value or "")
+    if first is None:
+        return None
+    check_id, typed = first
+    return Gap(
+        f"{ACROSS}{NOT_KEPT}: [{check_id}] saves \"{typed}\" and reads it on the page it is on, so an app that never stores it passes",
+        f"Add a check that saves a value no other check uses in the way [{check_id}] does, then opens the page again with a goto step, "
+        "and expects that value to be shown.",
+    )
+
+
+# The values a goal refuses, in its own words, next to each other: "empty, zero or negative". One alone needs no list.
+_REFUSABLE = {"empty": r"empty|blank|missing", "zero": r"zero|0", "negative": r"negative"}
+_ANY_REFUSABLE = rf"(?:{'|'.join(_REFUSABLE.values())})"
+_SEVERAL = re.compile(rf"\b{_ANY_REFUSABLE}\b(?:(?:\s*(?:,|/)\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+)(?:an?\s+)?{_ANY_REFUSABLE}\b)+", re.IGNORECASE)
+_REFUSES = re.compile(
+    r"\b(?:reject\w*|refus\w+|invalid|errors?|warn\w*|(?:not|never|cannot|\w+n['’]t)\s+(?:be\s+)?(?:saved?|accept\w*|allow\w*|valid|possible|stored?|added?|submit\w*)"
+    r"|(?:must|may|can|should)\s*(?:not|n['’]t)\s+be)\b",
+    re.IGNORECASE,
+)
+_SENTENCE = re.compile(r"(?<=[.!?;])[\"'”’]?\s+|\n+")
+_SAID_VALUE = {
+    "empty": ("an empty value", "an empty `value` in the fill step"),
+    "zero": ("a zero value", 'the value "0"'),
+    "negative": ("a negative value", 'the value "-5"'),
+}
+
+
+def _kind_of(value: str | None) -> str:
+    """Which of the refusable values ``value`` is, or ''."""
+    text = _as_typed(value or "")
+    if not text:
+        return "empty"
+    try:
+        number = float(text)
+    except ValueError:
+        return ""
+    return "zero" if number == 0 else "negative" if number < 0 else ""
+
+
+def _not_refused(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+    """Each of several values the goal refuses in one breath that no check saves, when a check saves anything (#444)."""
+    named: list[str] = []
+    for sentence in _SENTENCE.split(plain(goal)):
+        if _REFUSES.search(sentence):
+            for several in _SEVERAL.finditer(sentence):
+                words = re.findall(rf"\b{_ANY_REFUSABLE}\b", several.group(), re.IGNORECASE)
+                named += [kind for word in words for kind, said in _REFUSABLE.items() if re.fullmatch(said, word, re.IGNORECASE)]
+    named = list(dict.fromkeys(named))
+    saves = [(check_id, _kind_of(step.value)) for check_id, check in checks if _reads(check) for step, _at in _saved_in(check)]
+    if not saves:
+        return []
+    tried = {kind: check_id for check_id, kind in reversed(saves) if kind}
+    like = next((f"the same steps as [{tried[kind]}]" for kind in named if kind in tried), "a check that types it into that field, saves")
+    return [
+        Gap(
+            f"{ACROSS}{NOT_REFUSED} {_SAID_VALUE[kind][0]} is refused: the goal names it, and no check saves it",
+            f"Add a check with {like}, and {_SAID_VALUE[kind][1]}, and expect what the goal says is shown then.",
+        )
+        for kind in named
+        if kind not in tried
+    ]
+
+
+def saves_nothing(check: Check, seen: str | None) -> Step | None:
+    """The "Save" that ``check`` presses in a form it opened and put nothing into, when all it then expects was on the page before.
+
+    None when anything it expects can fail for it: another text, something that is gone, an answer of the server.
+    """
+    page = _folded((seen or "").replace('\\"', '"'))
+    opened = max((at for at, step in enumerate(check.steps) if opens_an_edit(step)), default=None)
+    reads = [e for e in check.expect if e.kind != "no_errors"]
+    if opened is None or not reads:
+        return None
+    after = check.steps[opened + 1 :]
+    if any(step.action not in ("click", "goto", "wait") for step in after):
+        return None
+    saved = next((step for step in after if _may_save(step) and _SAVE_NAME.search(_called(step.target))), None)
+    had = all(e.kind in ("visible", "text") and (said := _said_by(e)) and all(text in _as_typed(page) for text in said) for e in reads)
+    return saved if had else None
+
+
+_SAVE_NAME = re.compile(r"^\W*(?:save|update|apply|submit|confirm|done|ok)\b", re.IGNORECASE)
 
 
 def _edit_of(check: Check) -> _Edit | None:
