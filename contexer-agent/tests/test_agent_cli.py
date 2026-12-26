@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -264,3 +266,35 @@ def test_setup_with_claude_code_stops_when_the_cli_is_not_installed(claude_insta
     result = CliRunner().invoke(app, ["setup", "--provider", "claude-code", "--yes"])
     assert result.exit_code == 1 and "not installed" in result.output
     assert load_user_settings().provider is None and not claude_installed.calls
+
+
+async def test_what_a_cancelled_call_starts_afterwards_is_stopped() -> None:
+    """Its thread can be anywhere when the call is cancelled, and nobody waits for what it starts from then on (#461)."""
+    began, go_on, ended = threading.Event(), threading.Event(), threading.Event()
+    stopped: list[str] = []
+
+    class Started:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def kill(self, grace: float = 0) -> None:
+            stopped.append(self.name)
+
+    def work() -> None:
+        live = agent_cli.LIVE.get()
+        assert live is not None
+        live.append(Started("before"))
+        began.set()
+        go_on.wait(10)
+        live.append(Started("after"))
+        ended.set()
+
+    call = asyncio.create_task(agent_cli._in_thread(work))
+    assert await asyncio.to_thread(began.wait, 10)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert stopped == ["before"]
+    go_on.set()
+    assert await asyncio.to_thread(ended.wait, 10)
+    assert stopped == ["before", "after"]

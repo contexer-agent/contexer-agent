@@ -40,6 +40,9 @@
 
 ### Fixed
 
+- **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
+  was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
+  an answer nobody waited for.
 - **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
   Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
   So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for
