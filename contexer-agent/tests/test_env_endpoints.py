@@ -264,7 +264,7 @@ def test_an_empty_key_does_not_bring_an_address(tmp_path: Path, address: str, ke
 @pytest.mark.parametrize("region", ["eu-west-1", "eusc-de-east-1", "us-east-1", "us-gov-west-1", "ap-southeast-4", "us-iso-east-1"])
 def test_a_region_is_taken(tmp_path: Path, region: str) -> None:
     assert _read(tmp_path, f"AWS_REGION={region}\n") == []
-    assert agent_env()["AWS_REGION"] == region and passed_env()["AWS_REGION"] == region
+    assert agent_env("amazon-bedrock/a-model")["AWS_REGION"] == region and passed_env()["AWS_REGION"] == region
 
 
 @pytest.mark.parametrize(
@@ -273,7 +273,7 @@ def test_a_region_is_taken(tmp_path: Path, region: str) -> None:
 def test_what_is_not_a_region_is_the_apps_alone(tmp_path: Path, region: str) -> None:
     """Some stores that speak S3 take `auto`: the app keeps its setting, the coding agent does not get it."""
     assert _read(tmp_path, f"AWS_REGION={region}\n") == ["AWS_REGION"]
-    assert "AWS_REGION" not in agent_env() and passed_env()["AWS_REGION"].strip() == region.strip('"').replace("\\n", "")
+    assert "AWS_REGION" not in agent_env("amazon-bedrock/a-model") and passed_env()["AWS_REGION"].strip() == region.strip('"').replace("\\n", "")
 
 
 # -- the person is told -----------------------------------------------------------------------------------

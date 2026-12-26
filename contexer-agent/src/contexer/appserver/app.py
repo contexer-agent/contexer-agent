@@ -21,6 +21,7 @@ from contexer.config.project import (
     ProjectConfigError,
     load_project_config,
     pass_env_hint,
+    then_say,
     values_from_files,
 )
 from contexer.workflow.app_server import StaticAppServer
@@ -328,12 +329,12 @@ def open_app(
             app.start()
         except DevServerError as exc:
             hint = "" if app_settings.pass_env else pass_env_hint(f"{exc}{exc.log_tail}")
-            failed = AppStartError(f"{exc}{hint}", exc.log_tail, exc.quick)
+            failed = AppStartError(then_say(str(exc), hint), exc.log_tail, exc.quick)
             failed.installed = not app.needs_install
             raise failed from exc
         except ServiceStartError as exc:
             if not app_settings.pass_env:
-                exc.args = (f"{exc}{pass_env_hint(f'{exc}{exc.log_tail}')}",)
+                exc.args = (then_say(str(exc), pass_env_hint(f"{exc}{exc.log_tail}")),)
             exc.installed = not app.needs_install
             raise
         if no_plan is not None:

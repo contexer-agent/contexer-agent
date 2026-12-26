@@ -107,11 +107,11 @@ async def _in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) ->
         LIVE.reset(token)
 
 
-def agent_environment() -> dict[str, str]:
+def agent_environment(model: str | None = None) -> dict[str, str]:
     """The environment a coding agent's CLI is started with, for a model call as for a coding turn."""
     from contexer.agents.claude_code import agent_env
 
-    return agent_env()
+    return agent_env(model)
 
 
 def installed() -> str | None:

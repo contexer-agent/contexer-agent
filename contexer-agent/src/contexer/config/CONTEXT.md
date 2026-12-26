@@ -35,8 +35,8 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
   refers to anything else is left out, not empty, and the command says which (`tell_left_out`). Contexer's own settings
   take nothing from the environment that way. Never read such a file with `dotenv_values` alone.
 - `load_env_file` is the only `.env` loader. A file sets in Contexer's environment only the names Contexer
-  reads (`file_may_set`), and names that only carry a credential for the coding agent's provider (`_API_KEY`,
-  `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names); no process of the app is given any (`[app] pass_env`, #442). Names that steer
+  reads (`file_may_set`), and names that only carry a credential (`_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_`
+  names). The app gets none (`[app] pass_env`), the agent a model provider's (`for_a_coding_agent`). Names that steer
   git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
   endpoint is taken from a file only when every credential sent there is in that file (`_not_taken`): add a second
   credential a client sends along to `_SENT_ALONG`. So a file cannot send a key of the person to another address.

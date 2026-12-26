@@ -38,8 +38,10 @@ from contexer.config.project import (
     AuthSettings,
     ProjectConfigError,
     dependency_lookup,
+    keys_hint,
     load_project_config,
     prove_notes,
+    then_say,
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
@@ -725,6 +727,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The command a turn was stopped in (#324) is a model's text: masked whole, then cut, and only then quoted.
         command = quoted_command(turn.stopped_command, masker.text)
         error, early = mask(turn.error or ""), mask(turn.stopped_early or "")
+        if turn.status == "failed":
+            error = then_say(error, keys_hint(error))
         turn = turn.model_copy(
             update={
                 "summary": mask(turn.summary),

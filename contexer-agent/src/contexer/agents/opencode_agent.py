@@ -441,7 +441,7 @@ def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str
     ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
     here (:func:`contexer.llm.catalog.opencode_azure`). ``lean`` names the tools and MCP servers the server goes without
     (agents/opencode_lean.py); the rules above are the same with it and without."""
-    env = agent_env()
+    env = agent_env(model)
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
         config = json.loads(raw) if raw else {}

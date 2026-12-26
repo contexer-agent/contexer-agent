@@ -375,16 +375,20 @@ def _counts(usage: Any, calls: int | None = 1) -> TokenCounts | None:
     return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out, calls=calls)
 
 
-def agent_env() -> dict[str, str]:
-    """The environment for a spawned agent: the user's, minus a parent agent session's plumbing, repository tokens and
-    the addresses a project's .env gave.
+def agent_env(model: str | None = None) -> dict[str, str]:
+    """The environment for a spawned agent: the user's, minus a parent agent session's plumbing, repository tokens, and
+    of a project's .env the addresses and the keys that are the app's.
 
     An agent keeps credentials in files of its own and chooses what it sends. Contexer can answer for the key of the
-    same .env and not for those, so an address that is not the person's choice goes to no agent.
+    same .env and not for those, so an address that is not the person's choice goes to no agent. And a key of the app
+    would win over ``.env.local`` in every command the agent types (``config/project.py: for_a_coding_agent``, #448).
+    ``model`` is the ``provider/model`` it is started for, when that is known here.
     """
-    from contexer.config.project import addresses_from_files
+    from contexer.config.project import FROM_A_FILE, addresses_from_files, for_a_coding_agent, from_a_file
 
     addresses = addresses_from_files()
+    bedrock = (model or "").startswith("amazon-bedrock/") or os.environ.get("CLAUDE_CODE_USE_BEDROCK", "").strip().lower() in ("1", "true", "yes", "on")
+    of_a_file = {name for name in os.environ if from_a_file(name)}
     env = {
         k: v
         for k, v in os.environ.items()
@@ -392,7 +396,11 @@ def agent_env() -> dict[str, str]:
         and k not in _REPOSITORY_TOKENS
         and k not in addresses
         and not k.startswith(_PARENT_SESSION_PREFIXES)
+        and (k not in of_a_file or for_a_coding_agent(k, bedrock=bedrock))
     }
+    env.pop(FROM_A_FILE, None)
+    if passed_on := sorted(of_a_file & env.keys()):
+        env[FROM_A_FILE] = ",".join(passed_on)
     env.setdefault("CI", "1")
     return env
 

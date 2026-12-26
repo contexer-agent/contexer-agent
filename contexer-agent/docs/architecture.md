@@ -5237,8 +5237,10 @@ provider's bare error.
 A `.env` file sets in Contexer's environment only the provider keys and their endpoints, `CONTEXER_*`
 (`CONTEXER_TEST_*` too), `OPENROUTER_*`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `CODEX_API_KEY`,
 `OPENCODE_MODEL_PROVIDER`, `OPENCODE_MODEL_ID`, `GITHUB_TOKEN` and `GH_TOKEN`, and
-what the coding agent reads for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
-(`config/project.py: file_may_set`). A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
+what a coding agent may read for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
+(`config/project.py: file_may_set`). Of the names a file set, the agent is passed the keys of model providers
+(`_MODEL_PROVIDERS` and the catalog's), the `AWS_` names for Bedrock, and Contexer's own settings (`for_a_coding_agent`).
+`CONTEXER_NAMES_FROM_A_FILE` in its environment lists them, so a Contexer it starts does not take them for exported. A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
 `LANGSMITH_` or `LANGCHAIN_` is not taken by its ending, and no endpoint of a provider outside the catalog
 is taken (`ZHIPU_BASE_URL`, `AWS_ENDPOINT_URL`): export those. It never sets `CONTEXER_HOME`, `OPENCODE_SERVER_URL`, `LANGFUSE_*`,
 `OTEL_*` or the Actions variables: export those. Every other name in the file is only kept, for a sign-in whose

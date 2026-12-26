@@ -381,6 +381,7 @@ def test_a_provider_key_only_the_coding_agent_uses_reaches_it_from_the_file(tmp_
 
     for name in FOR_THE_CODING_AGENT:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")  # else the AWS names are the app's (test_agent_keys_from_env.py)
     (tmp_path / ".env").write_text("".join(f"{name}={value}\n" for name, value in FOR_THE_CODING_AGENT.items()), encoding="utf-8")
     refused: list[str] = []
     load_project_env(tmp_path, refused.append)

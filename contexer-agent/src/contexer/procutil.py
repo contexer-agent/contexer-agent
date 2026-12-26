@@ -88,7 +88,7 @@ def child_env(extra: Mapping[str, str] | None = None, *, files: bool = False) ->
     own files may refer to. A variable the person exported still reaches it, model keys and ``[auth]`` credentials
     included. ``extra`` is what the project gives on purpose (``config/project.py: given_to_the_app``), applied last.
     """
-    from contexer.config.project import from_a_file, with_app_values
+    from contexer.config.project import FROM_A_FILE, from_a_file, with_app_values
     from contexer.config.user import from_user_settings
 
     env = {
@@ -96,6 +96,7 @@ def child_env(extra: Mapping[str, str] | None = None, *, files: bool = False) ->
         for name, value in without_agent_session(with_app_values() if files else dict(os.environ)).items()
         if name not in REPOSITORY_TOKENS | RUNNER_FILES and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
         and (files or not from_a_file(name))
+        and name != FROM_A_FILE
     }
     env.update(extra or {})
     return env

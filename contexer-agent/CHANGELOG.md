@@ -36,6 +36,11 @@
   commands. They read their files themselves. If your app reads none, write `pass_env = true` under `[app]` in
   `contexer.toml`; when it stops for want of such a name, the message says so. A value that changes in `.env` during a
   run now reaches the app at its next restart (#361).
+- **The coding agent gets no key of your app from `.env` (#448).** It got every name that ends in `_API_KEY`, `_AUTH_TOKEN`
+  or `_ORG_ID` and four `AWS_` names, `STRIPE_API_KEY` among them. A variable wins over a file, so `npm test` typed by the
+  agent used the live key of `.env` although `.env.local` holds a test key. It now gets the keys of model providers, and
+  the `AWS_` names only when it uses Bedrock. If your agent needs another one, export it: when a turn fails over a key, the
+  message says which names of `.env` were not given.
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a

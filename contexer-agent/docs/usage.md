@@ -356,6 +356,11 @@ The project's own test, lint and type commands never get anything of `.env`,
 also with `pass_env`: a test suite that falls back to a local database would
 otherwise work on the one named there.
 
+The coding agent gets from `.env` only the keys of model providers, and the
+`AWS_` names when it uses Bedrock. A key of your app, such as `STRIPE_API_KEY`,
+stays out: `npm test` typed by the agent would otherwise use it before the one
+in `.env.local`. If your agent needs a key it does not get, export it.
+
 `[auth]` finds a name in your exported variables and in `.env`, not in
 `.env.local`. Keep the test account in one of those two.
 

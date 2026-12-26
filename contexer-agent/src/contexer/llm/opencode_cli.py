@@ -367,7 +367,7 @@ def _server_for(model: str | None, call: _Call) -> _Server:
     executable = installed()
     if not executable:
         raise LLMError(INSTALL_HINT)
-    env = agent_environment()
+    env = agent_environment(model)
     settings = _settings(model, env)
     key = json.dumps(settings, sort_keys=True)
     while not _LOCK.acquire(timeout=0.2):  # another call's start can take a minute
