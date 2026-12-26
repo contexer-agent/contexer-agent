@@ -54,6 +54,7 @@ NOTES_WHAT_COMES = """
     if (latest !== null && latest.isConnected && typedAt(latest) === presses && when(latest) < last) return -1;
     return [...all(TYPED)].some((field) => seen(field) && when(field) === last) ? times.indexOf(last) : -1;
   } });
+  Object.defineProperty(window, '__contexerJustCame', { value: (el) => presses > 0 && when(el) === presses });
 })();
 """
 _CAME_LAST = "(elements) => window.__contexerCameLast ? window.__contexerCameLast(elements) : -1"

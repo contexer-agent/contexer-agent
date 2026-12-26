@@ -2545,6 +2545,17 @@ async def _expected(page: Page | PWLocator, loc: Locator) -> PWLocator:
     return exact if exact is not None else await _first_visible(_locate(page, loc))
 
 
+async def control_of(page: Page, step: Step) -> PWLocator | None:
+    """The element ``step`` would act on now, for what reads the page beside a check; None when it is not there."""
+    if step.target is None:
+        return None
+    scope, _why, _missing = await _within(page, step.target)
+    if scope is None:
+        return None
+    _first, matched, _called_so = await _step_target(scope, step.target)
+    return (await came_last(page, matched) if scope is page else None) or next(iter(matched), None)
+
+
 async def _visible(loc: PWLocator) -> list[PWLocator]:
     count = await loc.count()
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]

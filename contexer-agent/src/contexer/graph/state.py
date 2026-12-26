@@ -178,6 +178,10 @@ class LoopState(_Always, total=False):
     # The one note of the run a browser check was drafted for, with the check and what the replay saw
     # (crew/review_check.py). Absent: none was. The review after the repair replays it and drafts no other.
     review_check: dict[str, Any]
+    # The fields of the form that no check changes and code has tried, as lines for a person (graph/other_fields.py).
+    tried_fields: list[str]
+    # Those of them that lost what was typed into them: the look after the repair has to say what became of each.
+    lost_fields: list[str]
     # The attempt whose pass stands when a later one was undone.
     accepted: int | None
 
