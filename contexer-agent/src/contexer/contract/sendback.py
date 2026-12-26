@@ -36,6 +36,9 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   heading held before the steps, and here that is right: found by its role it has no flag. That a check only says what is
   gone refuses no other answer: not a new check that closes a gap, nor one with other steps for a check that could not pass.
 
+- A list that is empty then and is expected to be visible (``gone.py: empty_lists``, #476) may be left out. What comes in its
+  place has to pass the same rule, and the check must not be one that only says what is gone.
+
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
 Nor is one that expects a control to be gone while the page has another that holds its name (``gone.py``, #346): code
@@ -56,6 +59,7 @@ from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.gone import (
     ONLY_SAYS_GONE,
     another_stays,
+    empty_lists,
     held_all_the_time,
     may_say_exactly,
     only_says_gone,
@@ -120,6 +124,11 @@ SAY_WHAT_STAYS = (
     'the page>"}}, and not the list itself, which is not visible when it is empty. Where the list ends empty, the message that the page or the goal has for that will do too: {"kind": "visible", '
     '"target": {"text": "<the message>"}}. That it was there before the steps is right here: what counts is that it is still there'
 )
+SAY_WHAT_THE_EMPTY_LIST_HAS = (
+    "Put in its place something that is there when the list is empty too: the heading of the list, by its role and the whole name it has "
+    'on the page, as in {"kind": "visible", "target": {"role": "heading", "name": "<its name on the page>"}}. When another expectation of '
+    "this check says what must still be there, leave this one out"
+)
 SAY_WHAT_THE_APP_DID = "this reads back what the check itself typed or selected. Expect what the app did with the value: a text, a count, a list that changed"
 
 
@@ -167,9 +176,11 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         found += rewrites
         # Alone, or not at all: "change nothing else", "other steps" and "one more" are orders that cannot all be followed.
-        told = {note.check_id for note in found} | {gap.check_id for gap in gaps}
-        if check_id not in told and (flag := nothing_stays(check, seen, goal)):
+        if check_id in {note.check_id for note in found} | {gap.check_id for gap in gaps}:
+            continue
+        if flag := nothing_stays(check, seen, goal):
             found.append(Note(check_id, flag, SAY_WHAT_STAYS, one_more=True))
+        found += [Note(check_id, flag, SAY_WHAT_THE_EMPTY_LIST_HAS, against_the_page=True) for _expectation, flag in empty_lists(check, goal, seen)]
     unused = find_unused([check for _id, _d, check in drafts], seen, goal)
     for form in dict.fromkeys(field.form for field in unused):  # one line for a form: one check can change all of its fields
         fields = [field for field in unused if field.form == form]
@@ -259,7 +270,7 @@ def _says_what_stays(goal: str, old: Check, new: Check, seen: str | None) -> boo
     """
     said = [e for e in old.expect if is_gone(e)]
     more = [e for e in new.expect if e.kind != "no_errors" and e not in old.expect and not (e.exactly and e.model_copy(update={"exactly": None}) in said)]
-    return bool(more) and all(still_there(new, e, goal, page_at_the_end(new, seen)) for e in more)
+    return all(still_there(new, e, goal, page_at_the_end(new, seen)) for e in more)
 
 
 def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str]:
@@ -314,17 +325,18 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         in_fields = values_of_the_open_form(goal, old, seen)
+        in_empty_lists = [e for e, flag in empty_lists(old, goal, seen) if (check_id, flag) in {(note.check_id, note.flag) for note in asked}]
         nothing_lost = read_from_fields(in_fields, check, seen) and all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
-            if e not in could_not_fail and e not in in_fields
+            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists
         )
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if in_fields:
             better = _reads_the_form(goal, old, check, description, seen, others)
         else:
             better = _flags(goal, candidate, check_id, seen) < _flags(goal, kept, check_id, seen)
-        if only_says_gone(old) and not only_says_gone(check):
+        if in_empty_lists or (only_says_gone(old) and not only_says_gone(check)):
             better = better and _says_what_stays(goal, old, check, seen)
         if same_shape and nothing_lost and better:
             kept = candidate

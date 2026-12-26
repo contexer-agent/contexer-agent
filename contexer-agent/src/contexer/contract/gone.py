@@ -33,6 +33,8 @@ right app may fail is worse than a weak check whose flag a person reads: so wher
 
 And what such a check has to say, "the other row is still there", held before the steps like all that stays. ``lint.py`` flags
 a text that held before, so it asks here whether the text names an item (``another_stays``).
+
+The third says that a list is visible when nothing is left in it (``empty_lists``, #476). A right app fails that.
 """
 
 from __future__ import annotations
@@ -61,6 +63,10 @@ ONLY_GONE = (
 ONLY_SAYS_GONE = (
     "everything it expects holds on an empty page too: it says what is gone, and not what must still be there, such as another row or the "
     "heading of the list"
+)
+EMPTY_LIST = (
+    "on the page the draft read this list has nothing in it, and these steps leave nothing in it. An empty list takes no space, so it is "
+    "not visible, and a right app fails this unless the list has a height of its own"
 )
 _NAMED = re.compile(r'^\s*- (\w+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 # A line of a page's outline: how deep it lies, its role, its name, and what it says after a colon.
@@ -200,6 +206,42 @@ def another_stays(check: Check, expectation: Expectation, seen: str | None) -> b
     if not said or not gone or any(said in _folded(name) for name in gone):
         return False
     return said in {_folded(name) for name in [*_typed_beside(check), *(row.name for row in rows_in(seen or ""))]}
+
+
+def empty_lists(check: Check, goal: str, seen: str | None) -> list[tuple[Expectation, str]]:
+    """Each list that ``check`` expects to be visible though it is empty then, with its flag (#476).
+
+    Only where code can tell. The page the draft read has the list with nothing in it. All that the steps type is expected to be
+    gone, or no item at all is left, or they do nothing but open the page. Not when the goal has a word such as "no", "nothing"
+    or "empty", nor when the check expects a text or an item that the page did not have: what is said then may stand in the list.
+    """
+    page = page_at_the_end(check, seen)
+    if not _known(page) or check.data is not None or check.login is False or _SAYS_EMPTY.search(goal):
+        return []
+    named = [(e, e.target) for e in check.expect if e.target is not None and e.target.within is None and e.within is None]
+    items = [(e, target) for e, target in named if target.text or target.role in ITEM_ROLES]
+    gone = [target for e, target in items if is_gone(e)]
+    typed = [step.value or "" for step in check.steps if step.action == "fill" and (step.value or "").strip()]
+    is_empty = any(target.role and not target.name for target in gone) or (
+        all(any(holds(target, value) for target in gone) for value in typed) if typed else not _acting(check)
+    )
+    if not is_empty or any(needs_its_target(e) and not _has(page, "", target.text or target.name or "an item") for e, target in items):
+        return []
+    lists = [(e, target) for e, target in named if e.kind == "visible" and target.role == "list"]
+    return [(e, f'"{e.describe()}": {EMPTY_LIST}') for e, target in lists if _stands_empty(page, target)]
+
+
+def _stands_empty(page: str, target: Locator) -> bool:
+    """Whether ``page`` has the list that ``target`` finds, and nothing in it."""
+    lines, found = page.split("\n"), False
+    for text, after in zip(lines, [*lines[1:], ""], strict=True):
+        line = _LINE.match(text)
+        if line is None or line["role"] != target.role or (target.name and not holds(target, line["name"] or "")):
+            continue
+        if line["says"] is not None or len(after) - len(after.lstrip()) > len(line["pad"]):
+            return False
+        found = True
+    return found
 
 
 def page_at_the_end(check: Check, seen: str | None) -> str:

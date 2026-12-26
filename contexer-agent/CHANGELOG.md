@@ -55,6 +55,10 @@
   Otherwise the flag stays. Contexer adds no expectation itself, and
   refuses no approval for it. The name of a row, or of another item typed into the same field, is no longer flagged as held
   before in a check that expects something else to be gone.
+- **A check that expects an empty list to be visible is flagged (#476).** A check that adds a task, removes it and expects
+  `list "Tasks" is visible` fails on an app that does just that, because an empty list takes no space on the page, and the
+  repairs would go into an app that is right. It is flagged when the page as read shows the list empty and the steps leave
+  nothing in it, and the drafting model is asked once for the heading of the list in its place.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.

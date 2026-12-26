@@ -16,9 +16,9 @@ from typing import Any
 import pytest
 
 from contexer.contract import Contract
-from contexer.contract.gone import ONLY_SAYS_GONE
+from contexer.contract.gone import EMPTY_LIST, ONLY_SAYS_GONE
 from contexer.contract.lint import HELD_BEFORE, approval_flags, check_flags, contract_flags, flag_summary
-from contexer.contract.sendback import SAY_WHAT_STAYS, ask_text, notes, settle
+from contexer.contract.sendback import SAY_WHAT_STAYS, SAY_WHAT_THE_EMPTY_LIST_HAS, ask_text, notes, settle
 from contexer.crew.intent import run_intent
 from contexer.verification.checks import Check
 from contexer.verification.runner import CheckRunner
@@ -517,12 +517,93 @@ def test_the_drafting_models_are_told_before_they_write() -> None:
         assert "what must still be there" in plain and "an empty page passes" in plain
 
 
+# -- a list that is empty then, and is expected to be visible (#476) -------------------------------------------
+#
+# Seen in a live draft for "a question before a task is removed". The model has the list from the page, where it stands empty.
+
+TODO = (
+    '- main:\n  - heading "Todo" [level=1]\n  - textbox "What needs doing?"\n  - button "Add"\n  - list "Tasks"\n  - text: 0 left\n'
+    '  - button "Clear completed"\n- [data-testid="remaining-count"] text="0 left"\n- placeholder="What needs doing?"'
+)
+ASKS = 'Pressing the "×" of a task asks "Remove this task?" with the buttons "Yes, remove" and "Keep it".'
+LIST, TITLE = _shown(role="list", name="Tasks"), _shown(role="heading", name="Todo")
+LEFT = {"kind": "text", "target": {"test_id": "remaining-count"}, "equals": "0 left"}
+ALPHA, NO_ALPHA = {"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "q7 alpha"}, _hidden(text="q7 alpha")
+REMOVES = [ALPHA, ADD, _press("Delete q7 alpha"), _press("Yes, remove")]
+
+
+def _empty(check: Check, seen: str | None = TODO, goal: str = ASKS) -> bool:
+    return any(EMPTY_LIST in flag for flag in check_flags(check, "Yes, remove takes the task off", seen=seen, goal=goal))
+
+
+def test_a_list_that_ends_empty_and_is_expected_to_be_visible_is_flagged() -> None:
+    [flag] = check_flags(_check(NO_ALPHA, LIST, LEFT, NO_ERRORS, steps=REMOVES), "x", seen=TODO, goal=ASKS)
+    assert flag == f'"list "Tasks" is visible": {EMPTY_LIST}' and "takes no space" in EMPTY_LIST and "a right app fails" in EMPTY_LIST
+    assert _empty(_check(NO_ALPHA, LIST, steps=[*REMOVES, AGAIN])) and _empty(_check(_hidden(role="listitem", name="q7 alpha"), LIST, steps=REMOVES))
+    assert _empty(_check(LIST, steps=[]))  # nothing was put in
+    assert _empty(_check({"kind": "count", "target": {"role": "listitem"}, "max": 0}, LIST, steps=[ADD]))  # and none is there
+
+
+@pytest.mark.parametrize(
+    ("check", "seen", "goal"),
+    [
+        # An item is left, or may be: one that is not said to be gone, one that something else put in, one the change puts in.
+        (_check(NO_ALPHA, LIST, steps=[{**ALPHA, "value": "q7 bravo"}, ADD, *REMOVES]), TODO, ASKS),
+        (_check(LIST, steps=[ALPHA, ADD]), TODO, ASKS),
+        (_check(_hidden(role="button", name="Star q7 alpha"), LIST, steps=[ALPHA, ADD, _press("Star q7 alpha")]), TODO, ASKS),
+        (_check(LIST, steps=[_press("Load examples")]), TODO, ASKS),
+        (_check(LIST, _shown(text="Buy milk"), steps=[]), TODO, ASKS),
+        (_check(LIST, _count(1, role="listitem"), steps=[]), TODO, ASKS),
+        # The list had items, or text, or nobody knows: no page, a part of one, another page.
+        (_check(NO_ALPHA, LIST, steps=REMOVES), TODO.replace('"Tasks"', '"Tasks":\n    - listitem: Buy tea'), ASKS),
+        (_check(NO_ALPHA, LIST, steps=REMOVES), TODO.replace('"Tasks"', '"Tasks": All done'), ASKS),
+        (_check(NO_ALPHA, LIST, steps=REMOVES), TODO.replace('list "Tasks"', 'list "Projects"'), ASKS),
+        (_check(NO_ALPHA, LIST, steps=REMOVES), None, ASKS),
+        (_check(NO_ALPHA, LIST, steps=REMOVES), TODO + "\n- ... (truncated)", ASKS),
+        (_check(NO_ALPHA, LIST, steps=[*REMOVES, {"action": "goto", "value": "/done"}]), TODO, ASKS),
+        # What an empty list says may stand in the list.
+        (_check(NO_ALPHA, LIST, steps=REMOVES), TODO, ASKS + ' When no task is left, the list says "Nothing to do yet".'),
+        (_check(NO_ALPHA, LIST, _shown(text="All done"), steps=REMOVES), TODO, ASKS),
+        # A heading is seen, and a count finds a list of no size.
+        (_check(NO_ALPHA, TITLE, steps=REMOVES), TODO, ASKS),
+        (_check(NO_ALPHA, _count(1, role="list", name="Tasks"), steps=REMOVES), TODO, ASKS),
+    ],
+)
+def test_a_list_is_not_flagged_where_code_cannot_tell_that_it_is_empty(check: Check, seen: str | None, goal: str) -> None:
+    assert not _empty(check, seen, goal)
+
+
+def test_the_empty_list_goes_back_once_for_its_heading() -> None:
+    old = _check(NO_ALPHA, LIST, LEFT, NO_ERRORS, steps=REMOVES)
+    for draft in (old, _check(NO_ALPHA, LIST, steps=REMOVES)):  # one note, not two for the same
+        [note] = notes(ASKS, [_draft(draft)], TODO)
+        assert note.check_id == "deletes" and EMPTY_LIST in note.flag and note.ask == SAY_WHAT_THE_EMPTY_LIST_HAS
+        asked = ask_text([note], [_draft(draft)], lambda text: f"<data>{text}</data>")
+        assert f"<data>{note.flag}</data>" in asked and "every other expectation as it is" in asked and "cannot fail" not in asked
+
+    def taken(*expect: dict[str, Any], of: Check = old, **more: Any) -> bool:
+        return _settled(of, _check(*expect, steps=more.get("steps", REMOVES)), ASKS, TODO)
+
+    assert taken(NO_ALPHA, TITLE, LEFT, NO_ERRORS) and taken(NO_ALPHA, LEFT, NO_ERRORS)
+    # It says no longer what stays, it lost something else, it names what the page has not, or it still has the list.
+    alone = _check(NO_ALPHA, LIST, NO_ERRORS, steps=REMOVES)
+    assert taken(NO_ALPHA, TITLE, NO_ERRORS, of=alone) and not taken(NO_ALPHA, NO_ERRORS, of=alone)
+    assert not taken(TITLE, LEFT, NO_ERRORS) and not taken(NO_ALPHA, TITLE, NO_ERRORS) and not taken(NO_ALPHA, TITLE, LEFT, NO_ERRORS, steps=REMOVES[:3])
+    for other in (_shown(role="heading", name="Tasks"), _shown(text="Todo"), _shown(role="region", name="Tasks")):
+        assert not taken(NO_ALPHA, other, LEFT, NO_ERRORS), other
+    # Another note about the same check goes alone, and then the list may not be left out.
+    twice = _check(NO_ALPHA, LIST, LEFT, _shown(text="Add"), steps=REMOVES)
+    [note] = notes(ASKS, [_draft(twice)], TODO)
+    assert _empty(twice) and HELD_BEFORE in note.flag
+    assert taken(NO_ALPHA, LIST, LEFT, of=twice) and not taken(NO_ALPHA, TITLE, LEFT, of=twice)
+
+
 # -- the seeded bug: Delete leads to an empty page ---------------------------------------------------------------
 
 APP = """<!doctype html>
 <html><head><meta charset="utf-8"><title>Tasks</title><link rel="icon" href="data:,"></head>
 <body>
-  <main><h1>Tasks</h1><label>New task <input id="new"></label><button id="add">Add</button><ul id="list"></ul></main>
+  <main><h1>Tasks</h1><label>New task <input id="new"></label><button id="add">Add</button><ul id="list" aria-label="All of them"></ul></main>
   <script>
     document.getElementById("add").onclick = () => {
       const li = document.createElement("li");
@@ -558,5 +639,7 @@ async def test_the_check_that_is_drafted_after_the_flag_sees_a_delete_that_empti
     with StaticAppServer(_site(tmp_path / "good", "li.remove();")) as good, StaticAppServer(_site(tmp_path / "bug", 'document.body.innerHTML = "";')) as bug:
         right = await runner.run(good.url, [("first", first), ("deletes", made.check)])
         wrong = await runner.run(bug.url, [("first", first), ("deletes", made.check)])
+        [empty] = await runner.run(good.url, [("list", _check(GONE, _shown(role="list", name="All of them")))])
     assert [r.passed for r in right] == [True, True], [r.summary() for r in right]
     assert [r.passed for r in wrong] == [True, False], [r.summary() for r in wrong]
+    assert not empty.passed and "takes up no space" in empty.summary()  # what is flagged above (#476): the app is right

@@ -2605,6 +2605,16 @@ changed nothing (`go_on_after`), while a repair round is left.
   one that opens the page again (`-closed`, below) takes over what the draft says
   is still there, where the same rule holds and the draft opens the same page
   again; else it keeps the flag.
+- **A list that is empty and is expected to be visible is flagged** (#476,
+  `contract/gone.py: empty_lists`). An empty `<ul>` takes no space, so the
+  replay finds `list "Tasks"` and calls it not visible, also in a right app. It
+  is said only where code can tell: the page the draft read shows that list with
+  nothing in it, and all that the steps type is expected to be gone, or no item
+  at all, or the steps only open the page. Not when the goal has a word such as
+  "no", "nothing" or "empty", nor when the check expects a text or an item that
+  the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
+  it does. The expectation may then be left out, as long as something still says
+  what stays, or come back as the heading by its role (`still_there`, above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where

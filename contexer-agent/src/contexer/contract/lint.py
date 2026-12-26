@@ -54,7 +54,7 @@ item. A text the goal does not use is left alone: "Card B is still there" is exp
 One is of the whole check again (#381, ``gone.py``): everything it expects is that something is gone, which an empty page
 passes. What it lacks is something that must still be there, and that held before the steps like all that stays. So a text
 that names a row of the page, or another item typed into the same field, is not flagged for it in a check that expects
-something else to be gone.
+something else to be gone. And one that expects a list to be visible when nothing is left in it is flagged (#476).
 
 Three flags are for a check no correct app can pass: a step inside an item while a filter the check turned on
 hides it (#312, ``filters.py``), a word of the check's own data counted as the mark it looks for (#321), and an
@@ -72,7 +72,14 @@ from collections.abc import Sequence
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags, opened_after_a_save, saves_nothing
-from contexer.contract.gone import ONLY_GONE, ONLY_SAYS_GONE, another_stays, held_all_the_time, only_says_gone
+from contexer.contract.gone import (
+    ONLY_GONE,
+    ONLY_SAYS_GONE,
+    another_stays,
+    empty_lists,
+    held_all_the_time,
+    only_says_gone,
+)
 from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
@@ -153,7 +160,7 @@ def check_flags(
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
     flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)] + form_flags(goal, check, seen)
-    flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
+    flags += [flag for _e, flag in held_all_the_time(check, seen, goal) + empty_lists(check, goal, seen)]
     if (saved := saves_nothing(check, seen)) is not None:
         flags.append(f"{saved.describe()} is pressed {SAVES_NOTHING}")
     # That a row is still there is the point in a check that expects something to be gone (#381).
