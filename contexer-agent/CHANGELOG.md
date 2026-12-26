@@ -26,6 +26,11 @@
 
 ### Fixed
 
+- **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
+  worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
+  versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
+  `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
+  an environment of its own.
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
