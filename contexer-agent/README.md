@@ -317,6 +317,11 @@ dependency_lookup = true                 # ask npm or PyPI about each package th
 prove_notes = true                       # a model writes a unit test for a review note, run with the project's
                                          # test script; only a test that fails lets the note ask for a repair.
                                          # Also: one browser check drafted from one note, replayed once
+
+[look]                                   # how the pages look: measured in the browser, never a pass or a fail
+mode = "report"                          # "off", or "repair": one coding turn may fix what is broken or looks generated
+widths = [375, 768, 1280]                # screen widths in px
+allow = []                               # rules this project does not want to hear about, such as "gradient"
 ```
 
 Set either to `false` to turn it off: with `dependency_lookup = false` no

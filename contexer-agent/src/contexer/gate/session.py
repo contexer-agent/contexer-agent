@@ -15,6 +15,7 @@ from contexer import __version__
 from contexer.addresses import credential_values, without_credentials
 from contexer.appserver import RunningApp
 from contexer.appserver.reset import reset_command, run_reset, starting_data, unknown_data
+from contexer.browser.launch import BrowserStartError
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import (
     AuthSettings,
@@ -32,7 +33,7 @@ from contexer.gate.decision import decide
 from contexer.gate.landing import place, same_page
 from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
-from contexer.observer.browser import browser_problem
+from contexer.observer.browser import browser_problem, did_not_start
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
@@ -193,6 +194,8 @@ class VerificationSession:
         # Where the replay's time went besides the checks, kept with its result (DX-11).
         self.reset_seconds = 0.0
         self.sign_in_seconds = 0.0
+        # Why no browser could be started, by whichever step needed one first; '' while none failed to (#429).
+        self.no_browser = ""
         # The browser that replayed the checks, as it said of itself; None until one was launched (issue 234).
         self.browser: BrowserUsed | None = None
 
@@ -231,6 +234,9 @@ class VerificationSession:
                         return self._signed_in_state
                     except SignInError as exc:
                         problem = str(exc)
+                    except BrowserStartError as exc:
+                        self.no_browser = problem = did_not_start(exc)
+                        break  # it was started twice, and no patience with the page helps
                     except Exception as exc:
                         # The browser closing, a timeout outside a step, a page that will not load: to the run they
                         # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
@@ -326,6 +332,8 @@ class VerificationSession:
         if self.routes_error is not None:
             return BrowserObservation(url=app.url, success=False, error=self.routes_error)  # no page is opened
         state = await self.signed_in_state(app)
+        if self.no_browser:
+            return BrowserObservation(url=app.url, success=False, error=self.no_browser, no_browser=True)
         kwargs: dict[str, Any] = {"screenshot": True, "screenshot_dir": self.run.path}
         if state is not None:
             kwargs["storage_state"] = state
@@ -338,6 +346,8 @@ class VerificationSession:
         with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
             mask = mask_here()
             loaded = await self.observer.observe(asked, **kwargs)
+        if loaded.no_browser:
+            self.no_browser = loaded.error or ""
         self.opened = asked, loaded.landed_url or without_credentials(asked)  # as a browser says where it is
         self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
         self.page_said = ""
@@ -489,7 +499,9 @@ class VerificationSession:
         outcomes: list[ContractOutcome] = []
         app_error: str | None = None
         sign_in_failed = ""
-        if not load.success:
+        if self.no_browser:
+            app_error = self.no_browser
+        elif not load.success:
             # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
             why = " ".join(str(load.error or "").split("Call log")[0].split())
             app_error = browser_problem(load.error) or f"Application unreachable at {app.shown_url}: {why}"
@@ -516,6 +528,11 @@ class VerificationSession:
                     app.repo_context,
                     **extra,
                 )
+                ran = [r.check_result for r in verification.criteria_results if r.check_result is not None]
+                self.no_browser = next((check.no_browser for check in ran if check.no_browser), "")
+                if self.no_browser:  # some of the checks are not all of them: none of their verdicts is kept
+                    outcomes, app_error = [], self.no_browser
+                    break
                 outcomes.append(ContractOutcome(contract=contract, verification=verification))
 
         decision = decide(
@@ -563,6 +580,7 @@ class VerificationSession:
             sign_in_seconds=round(self.sign_in_seconds, 2),
             sign_in_tries=self.sign_in_tried,
             browser=self.browser,
+            no_browser=self.no_browser,
             install_problem=app.install_problem if app else "",
         )
         made.decision = made.told(decision)

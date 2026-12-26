@@ -1003,7 +1003,8 @@ restart that fails at once (the process ended, the port is still held) is
 tried once more; if that fails too, or the app does not answer within
 `[app] ready_timeout`, the attempt ends as "App did not start". When the
 reason is a port that is taken, the run ends there as "needs human" and leaves
-the files in place, since no coding turn can free a port. An app that
+the files in place, since no coding turn can free a port. It ends in the same
+way when Chromium does not start, after a second try: no coding turn is spent on that. An app that
 answered before and gives only server errors for 15 seconds after a restart
 counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
 that it is still starting, and it is waited for. An app at `--url` is yours to
@@ -1262,8 +1263,41 @@ another account's data.
 ## How your pages look
 
 An agent can pass every check and still hand over a page that scrolls
-sideways on a phone, or a purple gradient in an app that has none.
-`contexer look` measures that in the browser and tells you:
+sideways on a phone, or a purple gradient in an app that has none. Contexer
+measures that in the browser and tells you. It never passes or fails
+anything: only an approved check does.
+
+In `contexer run` it is on by default. Before the coding agent starts, your app
+is started once and measured at 375, 768 and 1280 px, and the agent is told
+the colours, fonts, sizes and corners your app really uses. (An app that is slow
+to start delays the first turn by that much.) An app that was started only for
+this is stopped again, and what its start wrote is taken back. When its
+dependencies are not installed yet, they are not installed for this: the report
+then says that the look before the change is not known. After each attempt
+the pages the passed checks ended on are measured again. The report's "How it
+looks" section, the terminal and the pull request then name what is new:
+
+| Kind | What is reported |
+| --- | --- |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load |
+| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards |
+| New to this app | A colour, font, text size, corner or shadow the app did not use before |
+
+What your app had before the change is not reported, whatever it is. Something
+your goal asked for ("a gradient header") is not held against the change. When
+nothing says whether the change made it, the report counts it and says so. A page
+that answered with an error before the change counts as unknown, not as new.
+
+```toml
+[look]
+mode = "report"            # "off": measure nothing; "repair": the coding agent also gets one turn to fix
+                           # what is broken or looks generated, undone if a check breaks
+                           # or more is broken after it than before
+widths = [375, 768, 1280]  # screen widths in px
+allow = ["gradient"]       # rules this project does not want to hear about
+```
+
+You can also look without a run:
 
 ```bash
 contexer look                              # / and the pages the approved checks open
@@ -1272,28 +1306,22 @@ contexer look --save before.json           # before a change
 contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
 ```
 
-| Kind | What is reported |
-| --- | --- |
-| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load |
-| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards |
-| New to this app (with `--against`) | A colour, font, text size, corner or shadow the app did not use before |
-
 It opens the pages, signed in when `[auth]` says how, and clicks nothing else.
 The pages of a check with `login: false` are left out: name one to measure it.
 It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
 when nothing could be measured. `--json` prints the findings: `origin` is `new`
 or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
 
-```toml
-[look]
-widths = [375, 768, 1280]  # screen widths in px
-allow = ["gradient"]       # rules this project does not want to hear about
-```
-
-What it does not see: hover, dark mode, frames, and text over an image or a
-gradient (its contrast is counted as not judged). It has no opinion on whether
-a layout is good. While a page is measured, the data it asks your server for is
-held back: measuring does not use up a request limit and changes nothing.
+What it does not see: hover, menus no check opened, dark mode, frames, pages
+no check visits, and text over an image or a gradient (its contrast is counted
+as not judged). It has no opinion on whether a layout is good. While a page is
+measured, the data it asks your server for is held back: measuring a page that a
+check opened uses up no request limit and changes nothing. The pages opened
+before the first turn are requests of their own, at most ten and ten more for
+signed-out checks. They are opened `[checks] pause` apart, and none is opened
+after your app answered `429`. Measuring takes about a second a check, and stops
+after a minute in one replay; the report says when pages were left out. That
+time counts towards the hour a run may take, as the replays do.
 
 ## Gate merges in CI
 

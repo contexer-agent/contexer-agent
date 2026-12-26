@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from contexer.cli import app as cli
 from contexer.config.project import LookSettings, ProjectConfigError, load_project_config
+from contexer.controller import RunSettings
 from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.verification.checks import Expectation, Step
 
@@ -169,6 +170,7 @@ def test_how_the_pages_look_is_reported_at_three_widths_when_nothing_is_set(tmp_
     look = load_project_config(tmp_path).look
     assert (look.mode, look.widths, look.allow) == ("report", list(DEFAULT_WIDTHS), [])
     # The commands pass the project's mode on (tests/test_look_cli.py). A run that is given none measures nothing.
+    assert RunSettings().look == "off"
 
 
 def test_the_widths_keep_the_order_they_are_written_in(tmp_path: Path) -> None:

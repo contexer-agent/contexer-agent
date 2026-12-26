@@ -1039,6 +1039,34 @@ async def test_only_an_address_with_no_page_says_that_the_page_was_not_there(sta
         assert not meter.result().measured
 
 
+async def test_a_page_whose_data_was_answered_429_is_no_look_and_the_pages_are_opened_a_pause_apart() -> None:
+    """The page itself is answered; what it asks for is not. It stands there without its data, which is not how it looks."""
+    opened: list[tuple[str, float]] = []
+
+    class Limits(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            data = self.path.startswith("/api")
+            if not data and self.path != "/favicon.ico":
+                opened.append((self.path, time.monotonic()))
+            self.send_response(429 if data else 200)
+            self.send_header("content-type", "text/html")
+            self.end_headers()
+            self.wfile.write(document("<h1>Orders</h1>" + ("<script>fetch('/api/orders')</script>" if self.path == "/orders" else "")).encode())
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Limits) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        meter = LookMeter(widths=[375])
+        await measure_pages(f"http://127.0.0.1:{server.server_port}/", ["/", "/", "/orders"], meter, navigation_timeout=5, pause=2.5)
+        server.shutdown()
+    home, orders = meter.looks
+    assert home.pages and not home.problem
+    assert orders.pages == [] and orders.problem == "the app limits how many requests it answers (429)"
+    assert [path for path, _at in opened] == ["/", "/orders"] and opened[1][1] - opened[0][1] >= 2.5
+
+
 async def test_an_app_that_is_not_there_is_a_problem_of_each_page_and_no_error() -> None:
     meter = LookMeter(widths=[375])
     await measure_pages("http://127.0.0.1:9/", ["/", "/a"], meter, navigation_timeout=2)

@@ -312,6 +312,19 @@ def test_a_system_that_cannot_say_who_listens_gives_a_slow_port_longer(docker: _
     assert devserver.port_taken(free)  # silent for longer too: nobody refused it
 
 
+def test_a_firewall_that_drops_ipv6_does_not_take_every_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """127.0.0.1 refuses a free port, and ::1 says nothing however long it is asked, where the system cannot say (#430)."""
+
+    def connect(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address[0] == "::1":
+            raise TimeoutError("timed out")
+        return socket.create_connection(address, timeout=timeout)
+
+    monkeypatch.setattr(devserver, "socket", SimpleNamespace(create_connection=connect))
+    monkeypatch.setattr(devserver, "listens_here", lambda _port: None)
+    assert not devserver.port_taken(free_port())
+
+
 def test_a_kept_service_that_is_slow_at_the_end_of_the_run_is_named(tmp_path: Path, docker: _Docker, slow: set[int]) -> None:
     port = free_port()
     docker.up(port, tmp_path)
