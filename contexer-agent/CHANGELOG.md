@@ -134,8 +134,9 @@
   - **A check that passed before can fail now**, and is left to a person: no coding turn is spent on it. That is so when
     a later `goto` opens another page where the text differs, and when an earlier step brought the text up and the last
     ones changed nothing in it. Let such a check say what the page has to show (`equals`, `contains`), without `changed`.
-  - A check with `changed` takes about half a second longer, and 2 s (5 s on a dev server) when the element is not there
-    before the steps, or gone after them, or the page never stops asking for something. No other check takes longer.
+  - A check with `changed` takes about half a second longer. When the element is not there before the steps, or the page
+    never stops asking for something, that is about 2 s (5 s on a dev server), once, however many steps the check has. An
+    element that is gone after the steps takes as long again. No other check takes longer.
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.

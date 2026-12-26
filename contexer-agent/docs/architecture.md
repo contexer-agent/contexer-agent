@@ -617,35 +617,53 @@ before and after at 120 characters each.
   it: until the page has made no request for half a second, and then for an
   element that is not there, both within one expectation timeout. A button
   that did nothing passed when the text was read as soon as the first page had
-  loaded: the list was not drawn yet, or the check was not on its page yet.
+  loaded: the list was not drawn yet, or the check was not on its page yet. A
+  replay whose page is never quiet waits for quiet once, and not again on the
+  pages after it: what a click shows for a second or two would be gone. Its
+  element is then looked for during half a second more.
   - An element that was not there and is there after the steps has changed,
     also on a page the app went to (a link, a form, a new address): that is its
-    answer. A text that was there is compared on such a page too. One that is
-    gone has changed when it stays away for the expectation timeout: after a
-    reload it is only not drawn again yet.
+    answer. A text that was there is compared on such a page too.
+  - When a check leaves its first page with a `goto`, that page is read first,
+    once and without waiting. An element that was not there before the steps has
+    not changed when the app is back at that address and it says what it said
+    there: a Save that stores nothing leads back to the list too.
+  - One that is gone has changed when six looks in a row do not find it, and
+    none does within the expectation timeout: after a reload, or in a list that
+    is fetched again and again, it is only not drawn again yet.
   - While the element is not there it gets one more look before each later
     step that acts, once that step's target is there, and `changed` compares
-    with what it says then. A text that is still the same at the end came up by
-    an earlier step, and the last ones did nothing to it: "add, then close the
-    drawer" is right, "open the tab, then press a button that does nothing" is
-    not, and code cannot tell them apart. One that is gone again is as before
-    the steps, so nothing changed.
+    with what it says then. The look waits for the target as long as the step
+    would, and the step does not wait for it again. A text that is still the
+    same at the end came up by an earlier step, and the last ones did nothing to
+    it: "add, then close the drawer" is right, "open the tab, then press a
+    button that does nothing" is not, and code cannot tell them apart. One that
+    is gone again is as before the steps, so nothing changed.
   - After a `goto` to another address that comes later than that, a text that
     differs says nothing of the steps. Nor does one that could not be read
-    before them: its `within` matched several elements, it was no field yet, or
-    the page did not have the step's target either. A `goto` back keeps the
-    comparison.
-  - What code cannot tell fails in doubt (`not_told`, section 9), whether the
-    check says "changes" or "stays the same", and also when its `equals`,
-    `contains` or `matches` holds. The evidence ends with `nothing to compare
-    with was read on this page before the steps`, or with `an earlier step
-    brought it up, and the steps after that changed nothing in it`. When one of
-    those three does not hold, the failure is an ordinary one.
+    before them: its `within` matched several elements, or it was no field yet.
+    A `goto` back keeps the comparison.
+  - What code cannot tell fails in doubt (`not_told`, section 9), also when its
+    `equals`, `contains` or `matches` holds. The evidence ends with `nothing to
+    compare with was read on this page before the steps`, or with `an earlier
+    step brought it up, and the steps after that changed nothing in it`. The
+    failure is an ordinary one when one of those three does not hold, when the
+    text should stay the same and the later page does not have it, and when
+    another expectation of the check plainly fails.
+  - A right app ends in doubt too when the text comes or changes before the last
+    step of the check, or a step that acts comes before its last `goto`: "add,
+    then the Cart link", an error shown on leaving a field and then "Create",
+    "accept the cookies, `goto` the product, add". So does an item `under` a
+    heading that was not there before the steps. Naming the text (`contains`,
+    without `changed`) settles it.
   - A button that does nothing still passes beside a text that changes by
     itself: a clock, a list drawn later than the time above, a value that
     comes over an open connection, by a timer after half a second, or after a
     `goto` that changes only what is behind the `#`. It also does when an
-    earlier step has the element fetched and the button is there before it.
+    earlier step has the element fetched and the button is there before it. And
+    it does when it leads back to the first page and that one draws its list
+    late or is now at `/?saved=1`, or when the page with the button has an
+    element of that name too, with another text (a breadcrumb).
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
@@ -1793,7 +1811,9 @@ before the change is never doubted. Such a failure is set aside: the
 repair prompt names it and does not show it, the Diagnoser is told of it
 and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
-The other failures get their repair turns as before. When every failure
+The other failures get their repair turns as before. A `changed` that cannot
+be told (#420, section 6) is set aside only when nothing else of its check
+plainly failed. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
 "the check may be one no correct page can pass" (with "or the app did not do
 it" for a fact the replay saw), the fact, and what to do

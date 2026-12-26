@@ -28,24 +28,24 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 - `gate/`, `browser/`, `graph/`, `crew/` and `cli/` call `CheckRunner`. Lower packages import `checks.py` and
   `models.py` (allowed upward).
-- A run gives `CheckResult` rows: what each expectation saw.
+- A run gives `CheckResult` rows: what each expectation saw, a screenshot.
 
 ## Rules
 
 - The vocabulary is closed: what is outside it is refused.
 - A verdict comes from the running app. A step that could not run is "not found", never "broken".
 - A step looks its `within` up again while it waits, and acts once (#372).
-- `changed` compares with the page the steps begin on.
+- `changed` compares with before the first step that acts; if absent, before each later one.
 - A replay the app's 429s or a lost session stopped is made once more (a wait or sign-in). Stopped again:
-  unverified, or failed if it had failed (#295).
-- Of two replays that fail differently, the further one counts (`reached`).
+  unverified, or failed if it had failed.
+- Of two replays that fail differently, the further one counts.
 - Secrets are `${NAME}` values, expanded when a step runs, redacted from every result. A name must be
   allowed first (`allow_secret_names`).
 - A result is masked where it is made (`masker`): `[auth]` values, known keys, key-shaped text.
 - What `near.py` and `shown_name.py` read from a page is data: short, no field's value, masked, then cut.
 - A trace keeps typed values, cookies and request bodies: with a sign-in or a `${NAME}`, only on `--trace on`.
 - An `upload` value is a path inside the project: never a secret file (`secretfiles.py`),
-  local data or a file git ignores (`checkpoint/shadow.py: left_out`).
+  local data or a file git ignores.
 - A route's fixture is in the project and never a secret file; an unusable route refuses the replay; a check
   a route answered says so (`stubbed`).
 - The access probe sends `GET` only, to the app, keeps no answer body, changes no verdict.
