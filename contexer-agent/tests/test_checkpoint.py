@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -866,6 +867,57 @@ def test_a_database_that_never_stands_still_is_said_and_not_recorded_half(tmp_pa
 
     with pytest.raises(SnapshotError, match=r"app\.db.*Stop your app"):
         shadow.snapshot()
+
+
+def _refuses_the_journal(monkeypatch: pytest.MonkeyPatch, refused: Callable[[int], bool]) -> list[int]:
+    """Windows still lists a file that is being deleted, and answers "Permission denied" to who opens it (#431).
+
+    ``refused`` is asked with the number of the opening, from 1. After one that was refused and is not again, the file is gone.
+    """
+    opened, openings = Path.open, []
+
+    def open_or_not(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "app.db-journal":
+            openings.append(len(openings) + 1)
+            if refused(openings[-1]):
+                if not refused(openings[-1] + 1):
+                    self.unlink()
+                raise PermissionError(13, "Permission denied", str(self))
+        return opened(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_or_not)
+    return openings
+
+
+@pytest.mark.parametrize("moment", [1, 2], ids=["when it is copied", "when it is compared"])
+def test_a_journal_that_sqlite_deletes_at_that_moment_does_not_fail_the_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: int
+) -> None:
+    root = _kept_in_git(tmp_path, mode="delete")
+    (root / "app.db-journal").write_bytes(b"\0" * 512)  # a transaction that has ended
+    shadow = ShadowRepo(root)
+    monkeypatch.setattr(databases, "_PATIENCE", 0.0)  # nor when the machine stalled for longer than that
+    openings = _refuses_the_journal(monkeypatch, lambda number: number == moment)
+
+    taken = shadow.snapshot()
+    assert openings == list(range(1, moment + 1))  # it was gone after that
+    _runs(root, "delete from notes", mode="delete")
+    shadow.restore(taken)
+
+    assert _beside(root) == ["app.db"] and _read(root) == (300, 0)
+
+
+def test_a_journal_that_can_never_be_opened_is_named_and_nothing_is_recorded_without_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path, mode="delete")
+    (root / "app.db-journal").write_bytes(b"\0" * 512)
+    shadow = ShadowRepo(root)
+    monkeypatch.setattr(databases, "_PATIENCE", 0.2)
+    openings = _refuses_the_journal(monkeypatch, lambda _number: True)
+
+    with pytest.raises(SnapshotError, match=r"app\.db could not be recorded: .*Permission denied.*app\.db-journal"):
+        shadow.snapshot("20261225-101010-aaaa/0")
+    assert len(openings) > 1
+    assert "20261225-101010-aaaa" not in shadow._git("for-each-ref")
 
 
 def test_a_database_that_was_only_read_is_no_change(tmp_path: Path) -> None:

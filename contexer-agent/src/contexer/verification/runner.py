@@ -18,7 +18,8 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import unquote, urljoin, urlsplit
 
 from contexer.addresses import credential_values, has_credentials, without_credentials
-from contexer.browser.launch import chromium, close_browser
+from contexer.browser.launch import BrowserStartError, chromium, close_browser
+from contexer.observer.browser import did_not_start
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
     NetworkErrors,
@@ -558,8 +559,9 @@ class CheckRunner:
                 return results
         except Exception as exc:
             logger.warning("Browser unavailable for check execution: %s", exc)
+            none = did_not_start(exc) if isinstance(exc, BrowserStartError) else ""
             return [
-                CheckResult(criterion_id=cid, passed=False, failed_step=f"browser launch ({_short(exc)})")
+                CheckResult(criterion_id=cid, passed=False, failed_step=f"browser launch ({_short(exc)})", no_browser=none)
                 for cid, _ in checks
             ]
 

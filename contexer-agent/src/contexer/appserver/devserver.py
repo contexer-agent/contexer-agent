@@ -94,6 +94,10 @@ def install_error_code(lines: Iterable[str]) -> str:
     return ""
 
 
+# How long a silent port is asked once more where the system cannot say who listens there (macOS).
+_LONGER = 3.0
+
+
 def _accepts(port: int, seconds: float = 0.5) -> bool | None:
     """Whether something accepts a connection on ``port`` of this machine; ``None`` when that was not told in time."""
     late = False
@@ -102,7 +106,8 @@ def _accepts(port: int, seconds: float = 0.5) -> bool | None:
             with socket.create_connection((host, port), timeout=seconds):
                 return True
         except TimeoutError:
-            late = True
+            # A firewall that drops IPv6 is silent at ::1 for every port. After the longer time that alone is nobody (#430).
+            late = late or host == "127.0.0.1" or seconds < _LONGER
         except OSError:
             continue
     return None if late else False
@@ -117,12 +122,12 @@ def port_taken(port: int) -> bool:
     """Whether a program has ``port``, also one too busy to answer: that is no sign that it was stopped (#432).
 
     A free port is refused at once, but on Windows only after two seconds. So when no answer came in time the system is
-    asked who listens there. Where it cannot say (macOS), a port that stays silent for longer has somebody too.
+    asked who listens there. Where it cannot say (macOS), a port that stays silent for longer at 127.0.0.1 has somebody too.
     """
     accepts = _accepts(port)
     if accepts is None:
         listens = listens_here(port)
-        return listens if listens is not None else _accepts(port, 3.0) is not False
+        return listens if listens is not None else _accepts(port, _LONGER) is not False
     return accepts
 
 

@@ -909,6 +909,8 @@ class CheckResult(BaseModel):
     # A step could not act on its target. Either the feature is missing or the
     # check named it differently, so this is not proof of broken behaviour.
     blocked: bool = False
+    # Why no browser could be started for the check, '' when one was: nothing is known of the app then (#429).
+    no_browser: str = ""
     # Locator vocabulary of the page at the moment a step was blocked: on a long page, what is around the names in
     # ``looked_for`` (the element the step's target is inside, then the target), with lines that say what is left out.
     ui_at_failure: str = ""

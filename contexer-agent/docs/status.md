@@ -72,7 +72,8 @@ Honest gaps:
   and 2026-12-21, both before 0.11.0 was released.
 - **The checks of the live runs were approved with `--yes`**, not read by a
   person first. The removed confirmation above is what that costs.
-- **Web apps only**, in Chromium. No visual-design checks. Sign-in sessions
+- **Web apps only**, in Chromium. How pages look is
+  measured and reported, never judged. Sign-in sessions
   kept only in `sessionStorage` are not carried into checks.
 - **Project skills show no saving.** Over twelve runs the Tester took as
   many steps with saved skills as without
