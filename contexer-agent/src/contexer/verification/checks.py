@@ -1334,7 +1334,7 @@ class CheckResult(BaseModel):
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
             lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
-        for said in self.ambiguous[:3]:
+        for said in self.which_was_used():
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")
         if self.stubbed:
