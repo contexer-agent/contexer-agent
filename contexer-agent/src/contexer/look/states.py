@@ -1,5 +1,5 @@
 """What the pointer and the keyboard change on a page: a text that gets too pale, a control that does not show that the
-keyboard is on it, a card that moves.
+keyboard is on it, a card that moves. And whether it has a look for a dark screen.
 
 Nothing is pointed at and nothing is focused. The browser is told to draw elements as if (CDP ``CSS.forcePseudoState``), so
 no script of the page runs because of it. ``facts.js`` says which elements the page's own rules are about, each look only
@@ -83,6 +83,20 @@ async def look_at_states(world: World, plan: dict[str, Any], options: dict[str, 
             into.tried.append("focus")
     finally:
         await release(world)
+
+
+async def answers_dark(world: World) -> bool:
+    """Whether the page has colours of its own for a dark screen. When it has, it is left in the dark.
+
+    A headline that types itself and a title that goes through the colours are other ones a moment later whatever the screen
+    is. So the colours have to come with the dark, go with it, and come again. Most pages have none and are asked once.
+    """
+    await world.call("asLight")
+    for scheme in ("dark", "light", "dark"):
+        await world.page.emulate_media(color_scheme=scheme)
+        if not await world.call("answersDark"):
+            return False
+    return True
 
 
 async def release(world: World) -> None:

@@ -364,39 +364,53 @@
   const swallow = (event) => void (deaf && event.stopImmediatePropagation());
   for (const type of ["transitionrun", "transitionstart", "transitionend", "transitioncancel"]) addEventListener(type, swallow, true);
 
-  // The colours of the page: another text when it answered to a dark screen.
+  // The colours of the page once nothing in it moves, by the place of each element: `/html1/body1/main1`. A page that is
+  // drawn anew for a dark screen has other elements in the same places, and one more at its end is no other colour.
   const colours = () => {
+    still();
+    const found = new Map(), places = new Map(), alike = new Map();
     const all = document.body ? [document.documentElement, document.body, ...document.body.querySelectorAll("*")].slice(0, 1500) : [];
-    return all.map((el) => {
+    for (const el of all) {
+      const kind = `${places.get(dom.parent(el)) || ""}/${dom.tag(el)}`, nth = (alike.get(kind) || 0) + 1, place = kind + nth;
+      alike.set(kind, nth);
+      places.set(el, place);
       const s = getComputedStyle(el);
-      return `${s.color}${s.backgroundColor}${s.borderTopColor}${s.backgroundImage === "none" ? "" : s.backgroundImage}${s.filter === "none" ? "" : s.filter}`;
-    }).join();
+      found.set(place, `${s.color}${s.backgroundColor}${s.borderTopColor}${s.backgroundImage === "none" ? "" : s.backgroundImage}${s.filter === "none" ? "" : s.filter}`);
+    }
+    return found;
   };
-  let light = "";
+  let light = new Map(), dark = null; // `dark`: of those places alone that have other colours in it
   const asLight = () => {
     withoutTransitions(true);
-    light = colours();
+    [light, dark] = [colours(), null];
   };
-  // Whether the page looks another way now that it was told of a dark screen. A script is told of it before the next frame.
+  // Whether the page has colours of its own for a dark screen. It is asked when the page was told of the dark, once more when
+  // it was told of the light again, and of the dark again (states.py: answers_dark): what changes by itself, a title that
+  // goes through the colours, is not as it was then. A script is told of it in the frame after the styles were read anew.
   const answersDark = async () => {
-    if (!matchMedia("(prefers-color-scheme: dark)").matches) return false;
-    if (colours() !== light) return true;
-    if (!document.scripts.length) return false;
-    await Promise.race([new Promise((done) => requestAnimationFrame(() => setTimeout(done))), wait(500)]);
-    return colours() !== light;
+    void getComputedStyle(document.documentElement).color;
+    if (document.scripts.length) await Promise.race([new Promise((done) => requestAnimationFrame(() => setTimeout(done))), wait(500)]);
+    const isDark = matchMedia("(prefers-color-scheme: dark)").matches, now = colours();
+    if (dark) dark = new Map([...dark].filter(([place, had]) => now.get(place) === (isDark ? had : light.get(place))));
+    else dark = new Map([...now].filter(([place, has]) => isDark && light.has(place) && light.get(place) !== has));
+    return dark.size > 0;
   };
 
   // -- the keyboard on a control ---------------------------------------------------------------------------------------
 
   // What is painted of an element and what lies on it. An outline or a shadow in no colour is none, which is how a page
   // takes the browser's ring away and thinks of who set colours of their own (`outline: 2px solid transparent`).
-  const none = (css) => !css || css === "none" || /^(?:rgba?\([^)]*[,/]\s*0\)|transparent)/.test(css);
+  const none = (css) => !css || css === "none" || /^(?:rgba\([^)]*,\s*0\)|[a-z]+\([^)]*\/\s*0\)|transparent)/.test(css); // `rgb(0, 0, 0)` is black
   const shadow = (css) => {
     const layers = css === "none" ? [] : css.split(/,\s*(?=(?:rgb|hsl|color|ok|lab|lch|#|inset))/);
     return layers.filter((layer) => !none(layer) && /[1-9]/.test(layer.replace(/^(?:inset\s+)?[a-z]+\([^)]*\)/, ""))).join();
   };
+  // What moves with the keyboard on it shows that it is there. The movement itself was ended (`still`), and a short one is
+  // over by now, so what counts is that the styles ask for another one than before. One that takes no time is none.
+  const moves = (s) => (s.animationName === "none" || !/[1-9]/.test(s.animationDuration) ? "" : `${s.animationName} ${s.animationDuration} ${s.animationPlayState}`);
   const painted = (s) =>
     [
+      moves(s),
       s.outlineStyle === "none" || parseFloat(s.outlineWidth) === 0 || none(s.outlineColor) ? "" : `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor} ${s.outlineOffset}`,
       shadow(s.boxShadow), shadow(s.textShadow), s.backgroundColor, s.backgroundImage, s.backgroundPosition, s.backgroundSize, s.color, s.webkitTextFillColor, s.fill, s.stroke, s.strokeWidth,
       ...["Top", "Right", "Bottom", "Left"].map((side) => (s[`border${side}Style`] === "none" ? "" : `${s[`border${side}Style`]} ${s[`border${side}Width`]} ${s[`border${side}Color`]}`)),

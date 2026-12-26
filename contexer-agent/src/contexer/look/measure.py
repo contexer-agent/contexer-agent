@@ -38,7 +38,7 @@ from weakref import WeakSet
 from contexer.browser.launch import chromium, close_browser
 from contexer.look.models import DEFAULT_WIDTHS, Decor, Look, Looks, PageFacts, Problem
 from contexer.look.paths import followed, page_of
-from contexer.look.states import STATES_SECONDS, States, look_at_states, release
+from contexer.look.states import STATES_SECONDS, States, answers_dark, look_at_states, release
 from contexer.look.world import World
 from contexer.observer.network import RateLimits, site, watch_rate_limits
 from contexer.verification.checks import Check, mask_here
@@ -309,10 +309,8 @@ class LookMeter:
     async def _in_the_dark(self, world: World, seen: _Seen) -> None:
         """The widest page as somebody sees it whose screen is dark, if it has a look for them."""
         page, width = world.page, max(seen.pages)
-        await world.call("asLight")
-        await page.emulate_media(color_scheme="dark")
         try:
-            if await world.call("answersDark"):
+            if await answers_dark(world):
                 facts, seen.dark_shot = await self._settled(world, _options(width), f"{width}-dark", late=False, whole=True)
                 seen.dark = PageFacts.model_validate({**_cleaner()(facts), "scheme": "dark"})
             seen.states.tried.append("dark")

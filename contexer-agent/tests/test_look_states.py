@@ -175,6 +175,8 @@ async def test_only_the_widest_page_is_pointed_at(shared: Any) -> None:
 # -- the keyboard on a control -------------------------------------------------------------------------------------
 
 BARE = "*{outline:none}"
+# At first nothing is to be seen of it, so that no picture that is taken at once shows it by chance.
+PULSE = "@keyframes pulse{0%,80%{box-shadow:none}to{box-shadow:0 0 0 6px #f80}}button{outline:none}button::after{content:'';display:inline-block;width:9px;height:9px}"
 NO_FOCUS: dict[str, tuple[str, str, str]] = {  # name: (css, html, how the control is described)
     "the ring taken from everything": (BARE, "<button>Save</button>", 'button "Save"'),
     "the ring taken from the control in use": ("button:focus{outline:0}", "<button>Save</button>", 'button "Save"'),
@@ -183,6 +185,13 @@ NO_FOCUS: dict[str, tuple[str, str, str]] = {  # name: (css, html, how the contr
     "a shadow in no colour": ("button:focus{outline:none;box-shadow:0 0 0 3px rgba(0,0,0,0),0 0 #0000}", "<button>Save</button>", 'button "Save"'),
     "a control that starts from nothing": ("button{all:unset;padding:9px}", "<button>Save</button>", 'button "Save"'),
     "its own style": ("", "<button style='outline:none'>Save</button>", 'button "Save"'),
+    "a control that pulses with the keyboard on it and without": (PULSE + "button::after{animation:pulse 1s infinite}", "<button>Save</button>", 'button "Save"'),
+    "a control beside something that turns all the time": (
+        "@keyframes turn{to{rotate:1turn}}button{outline:none}i{display:inline-block;width:20px;height:4px;background:#246;animation:turn 1s infinite}",
+        "<button>Save</button><i></i>",
+        'button "Save"',
+    ),
+    "an animation that takes no time": (PULSE + "button:focus{animation:pulse 0s}", "<button>Save</button>", 'button "Save"'),
     "a box to tick that nobody sees": (
         "input{position:absolute;opacity:0;width:1px;height:1px}label{padding:9px;display:block}i{display:inline-block;width:20px;height:20px;border:1px solid #333}",
         "<label><input type=checkbox><i></i> Remember me</label>",
@@ -224,6 +233,13 @@ SHOWN: dict[str, tuple[str, str]] = {  # name: (css, html)
     "a ring for the keyboard and none for the mouse": ("button:focus{outline:none}button:focus-visible{outline:3px solid #f80}", "<button>Save</button>"),
     "a ring made of a shadow": ("button{outline:none}button:focus{box-shadow:0 0 0 3px #f80}", "<button>Save</button>"),
     "a ring that comes slowly": ("button{outline:none;transition:box-shadow 5s 1s}button:focus{box-shadow:0 0 0 3px #f80}", "<button>Save</button>"),
+    "a ring that comes slowly, whatever a sheet says": ("button{outline:none;transition:box-shadow 5s 1s!important}button:focus{box-shadow:0 0 0 3px #f80}", "<button>Save</button>"),
+    "a ring that pulses": (PULSE + "button:focus-visible{animation:pulse 1s infinite}", "<button>Save</button>"),
+    "a ring that pulses once, and is over when it is looked at": (PULSE + "button:focus{animation:pulse 10ms}", "<button>Save</button>"),
+    "a part of it that pulses": (PULSE + "button:focus::after{animation:pulse 1s infinite}", "<button>Save</button>"),
+    "the box around it that pulses": (PULSE + ".f{padding:9px}.f:focus-within{animation:pulse 1s infinite}", "<div class=f><button>Save</button></div>"),
+    "one that pulses faster": (PULSE + "button::after{animation:pulse 4s infinite}button:focus::after{animation-duration:1s}", "<button>Save</button>"),
+    "one that begins to pulse": (PULSE + "button::after{animation:pulse 1s infinite paused}button:focus::after{animation-play-state:running}", "<button>Save</button>"),
     "another border": ("button{outline:0;border:2px solid #246}button:focus{border-color:#f80}", "<button>Save</button>"),
     "another ground": ("button{outline:0}button:focus{background:#112233}", "<button>Save</button>"),
     "an underline": ("a{outline:0;text-decoration:none}a:focus{text-decoration:underline}", "<a href=/a>Terms</a>"),
@@ -279,6 +295,15 @@ async def test_a_control_that_shows_the_keyboard_is_left_alone(name: str, shared
     seen = await facts(shared, html, css)
     assert [(p.rule, p.element.describe(), p.when) for p in seen.problems] == []
     assert seen.tried == ALL
+
+
+@pytest.mark.parametrize("colour", ["#000", "#f80", "rgb(0 0 0 / 50%)", "oklch(60% 0.2 0)", "color(srgb 1 0 0)"])
+async def test_a_ring_of_any_colour_is_known_without_a_picture(colour: str, shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A picture takes time, and shows nothing of a ring that comes slowly."""
+    called = calls(monkeypatch)
+    css = f"button{{outline:none}}button:focus{{outline:2px solid {colour}}}a{{outline:none}}a:focus{{box-shadow:0 0 0 2px {colour}}}"
+    seen = await facts(shared, "<button>Save</button><a href=/a>Terms</a>", css)
+    assert not when(seen, "focus") and "beforeFocus" in called and "samePixels" not in called
 
 
 async def test_the_control_in_use_and_what_it_lights_up_are_not_asked_about(page: Any) -> None:
@@ -482,8 +507,18 @@ async def test_a_page_with_a_dark_mode_is_looked_at_in_it(page: Any, tmp_path: P
     assert await page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches") is False
 
 
+HEARS = "matchMedia('(prefers-color-scheme:dark)').addEventListener('change',(e)=>"
+CYCLES = "<h1 id=t>Party</h1><script>{let i=0;(function f(){t.style.color=`hsl(${i++%360} 60% 40%)`;requestAnimationFrame(f)})()}</script>"
 ANSWERS = {
     "a slow change of its colours": ("body{transition:all 4s}" + DARK, "<p>Kept</p>"),
+    "a slow change, whatever a sheet says": ("body{transition:all 4s!important}" + DARK, "<p>Kept</p>"),
+    "colours that move into the dark": ("@keyframes d{to{background:#111;color:#eee}}@media(prefers-color-scheme:dark){body{animation:d 4s forwards}}", "<p>Kept</p>"),
+    "a script that draws the page anew": (
+        "main{background:#fff}main.d{background:#111;color:#eee}",
+        f"<main><p>Kept</p></main><script>{HEARS}{{document.querySelector('main').outerHTML=`<main class=${{e.matches?'d':'l'}}><p>Kept</p></main>`}})</script>",
+    ),
+    "a style, on a page that changes by itself": (DARK, f"<p>Kept</p>{CYCLES}"),
+    "a script, on a page that changes by itself": ("body.d{background:#111;color:#eee}", f"<p>Kept</p>{CYCLES}<script>{HEARS}document.body.classList.toggle('d',e.matches))</script>"),
     "a script": ("body.d{background:#111;color:#eee}", "<p>Kept</p><script>matchMedia('(prefers-color-scheme:dark)').addEventListener('change',(e)=>document.body.classList.toggle('d',e.matches))</script>"),
     "the browser's own dark colours": (":root{color-scheme:light dark}body{background:none;color:unset}", "<p>Kept</p>"),
     "colours that are written in pairs": (":root{color-scheme:light dark}body{background:light-dark(#fff,#111);color:light-dark(#111,#eee)}", "<p>Kept</p>"),
@@ -491,11 +526,51 @@ ANSWERS = {
 
 
 @pytest.mark.parametrize("name", ANSWERS)
-async def test_a_page_answers_to_the_dark_in_many_ways(name: str, shared: Any) -> None:
+async def test_a_page_answers_to_the_dark_in_many_ways(name: str, page: Any) -> None:
     css, html = ANSWERS[name]
-    look = await look_at(shared, html, css)
+    look = await look_at(page, html, css)
     assert [seen.scheme for seen in look.pages] == ["light", "dark"]
     assert {u.value for u in look.pages[0].used if u.prop == "colour"} != {u.value for u in look.pages[1].used if u.prop == "colour"}
+
+
+BY_ITSELF = {
+    "a headline that types itself": (
+        "",
+        "<h1 id=t></h1><p>Kept</p><script>{let i=0;setInterval(()=>{const s=document.createElement('span');s.textContent='abc '[i++%4];t.append(s)},40)}</script>",
+    ),
+    "a title that goes through the colours": ("", CYCLES),
+    "messages that come in at the top": (
+        "li:nth-child(odd){color:#a00}",
+        "<ul id=t></ul><p>Kept</p><script>{let i=0;setInterval(()=>{const s=document.createElement('li');s.textContent=i++;t.prepend(s)},15)}</script>",
+    ),
+    "a colour that a script writes into a style sheet": (
+        "h1{color:#111}",
+        "<h1>Party</h1><script>{const s=document.createElement('style');s.textContent='h1{color:red}';document.head.append(s);let i=0;"
+        "(function f(){s.sheet.cssRules[0].style.color=`hsl(${i++%360} 60% 40%)`;requestAnimationFrame(f)})()}</script>",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", BY_ITSELF)
+async def test_a_page_that_changes_by_itself_has_no_dark_mode(name: str, page: Any) -> None:
+    css, html = BY_ITSELF[name]
+    look = await look_at(page, html, css)
+    assert ([seen.scheme for seen in look.pages], look.pages[0].tried, look.dark_shot) == (["light"], ALL, "")
+
+
+async def test_a_change_that_comes_when_the_page_is_told_of_the_dark_and_stays_is_no_dark_mode(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A part that was loaded, a message: it comes once, and by chance just then."""
+    real = World.call
+
+    async def call(self: World, name: str, argument: Any = None, *, frame: str = "") -> Any:
+        said = await real(self, name, argument, frame=frame)
+        if name == "asLight":
+            await page.evaluate("document.body.classList.add('late')")
+        return said
+
+    monkeypatch.setattr(World, "call", call)
+    look = await look_at(page, "<p>Kept</p>", ".late{background:#ffd}")
+    assert [seen.scheme for seen in look.pages] == ["light"]
 
 
 async def test_a_page_without_one_is_not_looked_at_again(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -622,6 +697,7 @@ EYEBROWS = {
     "a pill of words": ("<span class=p>New in version 2</span><h1>Notes for everyone</h1>", (224, 231, 255, 1.0), 56),
     "one with an emoji": ("<div><span class=p>\u2728 Introducing</span></div><h1><span>Notes</span></h1>", (224, 231, 255, 1.0), 56),
     "one that leads somewhere": ("<a class=p href=/new>See what is new &rarr;</a><h1>Notes for everyone</h1>", (224, 231, 255, 1.0), 56),
+    "one with a link at its end": ("<div class=p>Our next round of funding. <a href=/news>Read more</a></div><h1>Notes</h1>", (224, 231, 255, 1.0), 56),
     "one with only an edge": ("<span class=p style='background:none;border:1px solid #99a'>Now in public beta</span><h1>Notes</h1>", None, 56),
     "one in a small page": ("<span class=p>Now in public beta</span><h1 style='font-size:24px'>Notes</h1>", (224, 231, 255, 1.0), 24),
 }
@@ -658,6 +734,10 @@ NO_EYEBROW = {
     "the state of the thing": "<span class=p>Open</span><h1>Order 12</h1>",
     "tags": "<span class=p>In stock</span> <span class=p>Free delivery</span><h1>Shoe</h1>",
     "a button": "<button class=p>Add a note</button><h1>Notes</h1>",
+    "the kind of an article": "<article style='text-align:center'><span class=p>Food and drink</span><h1>How we bake bread</h1><p>By Ann</p></article>",
+    "the kind over an article": "<div style='text-align:center'><span class=p>Food and drink</span><article><h1>How we bake bread</h1></article></div>",
+    "a kind with a link to more of it": "<div style='text-align:center'><span class=p><a href=/food>Food and drink</a></span><h1>How we bake bread</h1></div>",
+    "a kind in a link to more of it": "<div style='text-align:center'><a href=/food><span class=p>Food and drink</span></a><h1>How we bake bread</h1></div>",
     "a line of text": "<p>New in version 2</p><h1>Notes</h1>",
     "a pill far above it": "<span class=p>Free delivery today</span><div style='height:200px'></div><h1>Notes</h1>",
     "a pill under it": "<h1>Notes</h1><span class=p>New in version 2</span>",

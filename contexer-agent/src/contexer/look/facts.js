@@ -1144,13 +1144,17 @@ async (options) => {
         const says = (words.match(/[\p{L}\p{N}]+/gu) || []).length >= 2 || (startsWithEmoji.test(words) && !FLAG.test(words)) || !!el.querySelector("svg");
         const leads = !el.matches(CONTROL) || (el.localName === "a" && !/^(?:[\u2190\u2039\u00ab<]|back\b)/i.test(words));
         const inList = closest(el, "nav, ul, ol, table, [role=navigation], [role=tablist]");
+        // Over the title of an article stands what kind it is ("Food and drink"), and so does a link to more of that kind,
+        // whichever of the two is drawn as the pill. A link that is only a part of its words leads on from a slogan.
+        const ARTICLE = "article, [role=article]", inLink = up(el) && closest(up(el), "a[href]");
+        const isKind = closest(el, ARTICLE) || closest(title.el, ARTICLE) || inLink || [...el.querySelectorAll("a[href]")].some((link) => wordsIn(link) === words);
         const lines = [title, ...seenIn(title.el)].filter((e) => e.lines.length);
         const fill = fillOf(s);
         // Whether it stands in the middle over the words of the heading. Where both begin at the same edge it does not, also
         // when they happen to be equally wide.
         const pill = boxOf(el), text = union(lines.flatMap((e) => e.lines)), NEAR = 8;
         const centred = Math.abs(pill.l + pill.r - text.l - text.r) / 2 <= NEAR && Math.abs(pill.l - text.l) > NEAR && Math.abs(pill.r - text.r) > NEAR;
-        if (says && leads && !inList && words.length <= 80) {
+        if (says && leads && !inList && !isKind && words.length <= 80) {
           add("eyebrow", el, { colour: fill && fill[3] > UNSEEN ? fill : null, size: Math.max(0, ...lines.map((e) => px(e.s.fontSize))), aside: !centred });
         }
       }
