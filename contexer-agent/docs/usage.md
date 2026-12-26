@@ -1294,16 +1294,16 @@ something in your app, and no rule knows every link that does. When you turn it 
 
 The report names each page that was opened because of a link. What this cannot stop is a
 `GET` that changes something under a harmless name, and a WebSocket or a WebTransport that
-a worker of the page opens. A followed link that redirects to another site does reach
-that site.
+a worker of the page opens. A page can also have the browser fetch other addresses ahead
+(`rel=prefetch`), by `GET` and whatever their names say. A followed link that redirects to
+another site does reach that site. When a page ends the session on the server only and shows
+nothing of it, the linked pages after it are measured signed out.
 
-A run on files that an earlier run measured does not start the app again only to
-look: it takes that look, for three days. It does so only where the files say how the
-app looks: a site of plain files that names no other host, except in links and for fonts
-and stylesheets, or an app whose `[app] reset` puts its data back. The pages of any
-other app are measured in every run, because its data can change where Contexer does
-not see it.
-`CONTEXER_NO_BASELINE_CACHE=1` measures everything again.
+Once every check passed, a run opens the pages again that it opened before the change and
+no check ended on, such as your start page. With `[app] reset` your data is put back
+first. Without one a page can show what the checks left behind, such as an empty cart. Where
+it says something else than before, only what the change itself names, or made worse, is put
+down to it.
 
 You can also look without a run:
 

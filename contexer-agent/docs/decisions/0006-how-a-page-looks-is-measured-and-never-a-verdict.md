@@ -53,9 +53,9 @@ same app before the change (`look/`).
   data. With `[look] linked_pages` or `contexer look --linked`, a few pages that the
   measured ones link to are opened too: plain links to plain words, on this machine. What
   such a page sends is held back, and one that wanted to send something is not measured.
-- **An earlier look is used only where files say how the app looks.** That is a site of
-  plain files that names no other host, or an app whose `[app] reset` puts its data back.
-  A wrong "before" costs a repair turn, and measuring again costs an app start.
+- **What a check left behind is not the change's.** Pages that are opened after the checks
+  show their data too. Without an `[app] reset`, on a page that says something else than
+  before, only what the change names, or what was there and got worse, is put down to it.
 - **Page text stays data.** Sentences for the coding agent hold Contexer's words
   and numbers. A control's name goes only inside the untrusted block.
 
@@ -72,6 +72,9 @@ same app before the change (`look/`).
 - **Follow links in every run.** Built, and taken back before a release: a review showed
   a run with default settings that opened a shop's "Empty cart" link and left the cart
   empty. No list of words knows every such link.
+- **Take the look from an earlier run on the same files.** Built, and taken back before a
+  release. It saves an app start of a few seconds. Two reviews in a row found apps whose
+  pages change while their files do not, and a wrong "before" costs a repair turn.
 - **Ask a model for taste, as advice.** Possible later, as a note without backing.
   It would be the first time a screenshot is sent to a model by a run.
 

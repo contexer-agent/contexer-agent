@@ -532,7 +532,7 @@ async def test_a_look_before_that_failed_is_not_read_from_a_file_that_came_later
 
     monkeypatch.setattr(graph_look, "_measure_before", fails)
     ctx = SimpleNamespace(
-        settings=RunSettings(look="report"), config=lambda: None, run=SimpleNamespace(path=tmp_path), looks={}, look_keys={}, secrets=list,
+        settings=RunSettings(look="report"), config=lambda: None, run=SimpleNamespace(path=tmp_path), looks={}, secrets=list,
         app=object(), app_error="", runner=SimpleNamespace(on_judged=None), event=lambda *_args, **_kwargs: None,
     )  # fmt: skip
     updates = await graph_look.before_first_turn(ctx, {"prompt": "Do it."}, nothing, nothing, lambda *_args: None)  # type: ignore[arg-type, typeddict-item]
@@ -616,7 +616,6 @@ def _context(tmp_path: Path, **more: Any) -> Any:
         config=lambda: None,
         contract=None,
         looks={},
-        look_keys={},
         look_findings={},
         project=tmp_path,
         run=SimpleNamespace(path=tmp_path, run_id="20270101-000000-abcd"),
@@ -899,9 +898,8 @@ async def test_two_contracts_and_a_reset(project: Path, monkeypatch: pytest.Monk
     assert "earlier/shows" in {look.after for look in _baseline_look(outcome).looks}
 
 
-async def test_an_earlier_check_that_is_not_replayed_brings_its_look_from_the_run_that_did(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Where the whole look cannot be taken from an earlier run (graph/look_reuse.py), as here, its passes still are (#261)."""
-    monkeypatch.setattr(graph_look, "key_of", lambda _ctx: None)
+async def test_an_earlier_check_that_is_not_replayed_brings_its_look_from_the_run_that_did(tmp_path: Path) -> None:
+    """Its pass was taken from there too (#261)."""
     project, new, earlier = _committed(tmp_path)
 
     async def looks() -> dict[str, dict[int, str]]:

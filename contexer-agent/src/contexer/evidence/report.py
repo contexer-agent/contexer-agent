@@ -636,8 +636,6 @@ def _look_notes(look: LookSummary) -> list[str]:
         notes.append("The project held no page before the run, so everything on these pages came with the change.")
     elif look.why_before:
         notes.append(f"How it looked before the change was not measured, or not all of it: {look.why_before.rstrip('.')}.")
-    if look.before_from:
-        notes.append(f"How it looked before the change was measured in run {look.before_from}, on the same files.")
     if look.partly:
         notes.append(f"Not all of it was measured after the change: {look.partly.rstrip('.')}.")
     if look.unclear:

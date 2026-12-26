@@ -254,12 +254,11 @@ def test_the_report_says_which_pages_no_check_ends_on_and_which_were_left_out(tm
 
 
 def test_the_report_says_what_else_was_and_was_not_looked_at(tmp_path: Path) -> None:
-    page = _report(tmp_path, _summary(dark=True, frames_left_out=2, before_from="20270101-000000-abcd"))
+    page = _report(tmp_path, _summary(dark=True, frames_left_out=2))
     assert "A page that has a dark mode was measured in it too." in page
     assert "2 frames show a page of another site, and were not looked at." in page
-    assert "How it looked before the change was measured in run 20270101-000000-abcd, on the same files." in page
     plain = _report(tmp_path, _summary())
-    assert not any(word in plain for word in ("dark mode", "another site", "on the same files", "no check ends on", "linked_pages", "links to"))
+    assert not any(word in plain for word in ("dark mode", "another site", "no check ends on", "linked_pages", "links to"))
 
 
 def test_the_dark_picture_stands_after_the_others_and_a_page_no_check_ends_on_says_so(tmp_path: Path) -> None:
@@ -377,7 +376,7 @@ def test_an_older_run_json_still_loads(tmp_path: Path) -> None:
     assert AgentRunSummary.model_validate({"agent": "scripted", "terminal": "succeeded"}).look is None
     # One of a version that opened no page of its own accord, and looked at none in the dark.
     look = LookSummary.model_validate({"mode": "report", "widths": [375], "pages": 1, "rows": [{"path": "/", "after": {"375": "a.jpg"}}]})
-    assert (look.rest, look.not_opened, look.dark, look.before_from, look.rows[0].dark_after, look.rows[0].rest) == (0, 0, False, "", "", False)
+    assert (look.rest, look.not_opened, look.dark, look.rows[0].dark_after, look.rows[0].rest) == (0, 0, False, "", False)
     assert "on 1 page, as the passed checks left it, at 375 px." in _report(tmp_path, look)
 
 

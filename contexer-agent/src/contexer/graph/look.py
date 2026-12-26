@@ -37,16 +37,7 @@ from contexer.gate.models import LookFound, LookRow, LookSummary
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
 from contexer.graph.facts import BASELINE_DIR
-from contexer.graph.look_reuse import (
-    Known,
-    find,
-    keep,
-    key_of,
-    measured_in,
-    note_measured,
-    read_noted,
-    write_noted,
-)
+from contexer.graph.look_record import measured_in, note_measured, read_noted, write_noted
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
 from contexer.look.compare import findings, seen_whole
@@ -149,8 +140,6 @@ async def before_first_turn(
         return await earlier(state)
     folder = ctx.run.path / BASELINE_DIR
     watch = _Watch.of(ctx, folder)
-    # Before anything is replayed or opened, which may write to the app's data.
-    key = ctx.look_keys[0] = await _key(ctx)
     updates = dict(await _watched(ctx, watch, earlier(state)))
     if updates.get("terminal"):
         return updates  # the run ends here, for a reason of its own
@@ -160,87 +149,26 @@ async def before_first_turn(
     if refused:
         return {**updates, "terminal": "needs_human", "reason": refused}
     try:
-        known = _known(ctx, key)
-        why = ""
-        if known is None:
-            as_it_was = ctx.shadow.snapshot() if ctx.app is None and not ctx.app_error else ""
-            try:
-                # The reset ran a moment ago, unless checks were replayed since: they leave their data behind.
-                why = await _measure_before(ctx, watch, folder, start, reset=bool(updates.get("baseline")))
-            finally:
-                if as_it_was:
-                    _take_back(ctx, as_it_was)
-        before = _with(watch.result(why), known)
+        as_it_was = ctx.shadow.snapshot() if ctx.app is None and not ctx.app_error else ""
+        try:
+            # The reset ran a moment ago, unless checks were replayed since: they leave their data behind.
+            why = await _measure_before(ctx, watch, folder, start, reset=bool(updates.get("baseline")))
+        finally:
+            if as_it_was:
+                _take_back(ctx, as_it_was)
+        before = watch.result(why)
         before.looks += _reused(ctx, updates.get("baseline") or {}, before)
         _keep(ctx, 0, before)
-        if known is None:
-            await _keep_for_later(ctx, 0, before)
         new_app = _no_page_yet(ctx, state)
         # A linked page that could not be measured is nobody's loss, and is not said.
         said = _left_out(before, but=watch.pages.linked if watch.pages is not None else ())
-        updates["look_before"] = {"ran": before.measured, "why": said, "new_app": new_app, "from": known.run if known is not None else ""}
+        updates["look_before"] = {"ran": before.measured, "why": said, "new_app": new_app}
         prompt = with_style(ctx, {**state, **updates}, updates.get("prompt") or state["prompt"])  # type: ignore[typeddict-item]
         updates["prompt"] = ctx.for_the_coder(prompt)
     except Exception as exc:  # noqa: BLE001 - looking must never cost a run
         updates["look_before"] = {"ran": False, "why": _said(ctx, exc), "new_app": False}
         ctx.looks[0] = Looks(why=_said(ctx, exc))  # as in `measured`: a file that is there later is not Contexer's
     return updates
-
-
-async def _key(ctx: RunContext) -> str | None:
-    """What a look at the project as it stands now is kept and found under (graph/look_reuse.py); None when nothing can say that."""
-    try:
-        return await asyncio.to_thread(key_of, ctx)
-    except Exception:  # noqa: BLE001 - the pages are measured then, as without it
-        return None
-
-
-def _known(ctx: RunContext, key: str | None) -> Known | None:
-    """How the files under ``key`` looked in an earlier run, said in one line when it is used."""
-    if key is None:
-        return None
-    try:
-        config = ctx.config()
-        pages, signed_out = _pages_to_open(ctx, signs_in=config is not None and config.auth is not None)
-        known = find(ctx, key, [*_openable(pages), *_openable(signed_out)])
-    except Exception:  # noqa: BLE001 - the pages are measured then, as without it
-        return None
-    if known is not None:
-        ctx.event("strategy", f"How the pages look today is known from run {known.run}, which measured the same files {_ago(known.age)}: they are not opened again.")
-    return known
-
-
-def _ago(seconds: float) -> str:
-    for name, size in (("day", 86_400), ("hour", 3_600), ("minute", 60)):
-        if seconds >= size:
-            many = int(seconds // size)
-            return f"{many} {name}{'' if many == 1 else 's'} ago"
-    return "a moment ago"
-
-
-def _with(before: Looks, known: Known | None) -> Looks:
-    """What this run saw while the earlier checks were replayed, and for the rest what an earlier run did."""
-    if known is None:
-        return before
-    here = {look.after for look in before.looks if look.after}
-    then = [look for look in known.looks.looks if look.after not in here]
-    # `measured` was false when nothing was replayed here, and that is why the pages were to be measured: not a gap.
-    why = before.why if before.looks else ""
-    return known.looks.model_copy(update={"looks": [*before.looks, *then], "widths": before.widths, "why": why})
-
-
-async def _keep_for_later(ctx: RunContext, n: int, looks: Looks) -> None:
-    """Leave a note of how attempt ``n`` looks (0: the project as it was found) for a later run that begins on these files.
-
-    Only when the key is the one from before it was measured. The app and its checks write while they run: what the pages
-    showed was then not the state that is there now, and the next run would take it for how that looks.
-    """
-    try:
-        then = ctx.look_keys.get(n)
-        if then is not None and then == await _key(ctx):
-            keep(ctx, then, _folder(ctx, n), looks, LOOK_FILE)
-    except Exception:  # noqa: BLE001 - a later run measures the pages itself then
-        return
 
 
 def _pages_to_open(ctx: RunContext, *, signs_in: bool) -> tuple[list[str], list[str]]:
@@ -443,7 +371,6 @@ async def measured(ctx: RunContext, n: int, replay: Awaitable[T], session: Verif
     if not _on(ctx):
         return await replay
     watch = _Watch.of(ctx, ctx.attempt_dir(n).path)
-    ctx.look_keys[n] = await _key(ctx)
     result = await _watched(ctx, watch, replay)
     try:
         if session is not None and session.last_sign_in is not None:  # the app was started since, and may have forgotten the first
@@ -475,7 +402,6 @@ async def look_at_the_rest(ctx: RunContext, state: LoopState) -> None:
     # to the change then.
     if not after.opened and not after.why_not_opened and (first.get("ran") or first.get("new_app")):
         await _add_the_rest(ctx, n, after, bool(first.get("new_app")))
-    await _keep_for_later(ctx, n, after)
 
 
 async def _add_the_rest(ctx: RunContext, n: int, after: Looks, new_app: bool) -> None:
@@ -871,11 +797,9 @@ def look_summary(ctx: RunContext, state: LoopState, n: int) -> LookSummary | Non
         widths=_settings(ctx).widths,
         why_before=_why_not_before(ctx, state),
         new_app=bool(first.get("new_app")),
-        before_from=str(first.get("from") or ""),
     )
     try:
-        # By this run, on any of its attempts: what an earlier run opened stands in that one's report.
-        looks = [_looks(ctx, k) for k in range(1 if first.get("from") else 0, max(n, state.get("n", n)) + 1)]
+        looks = [_looks(ctx, k) for k in range(max(n, state.get("n", n)) + 1)]  # by this run, on any of its attempts
         summary.linked = list(dict.fromkeys(page_of(path) for one in looks if one is not None for path in one.linked))[:MAX_LISTED]
         after = _looks(ctx, n)
         if after is None or not after.measured:

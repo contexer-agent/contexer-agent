@@ -188,8 +188,6 @@ class RunContext:
     # How the pages looked, by attempt (0: the project as it was found), and what was found in it (graph/look.py).
     looks: dict[int, Looks] = field(default_factory=dict)
     look_findings: dict[int, list[Finding]] = field(default_factory=dict)
-    # What the files and the data were before each of these was measured, for a later run (graph/look_reuse.py).
-    look_keys: dict[int, str | None] = field(default_factory=dict)
     # What was read about the task besides its goal, by kind; each kind is read once (``sources``).
     _sources: dict[str, list[ContextSource]] = field(default_factory=dict)
 

@@ -352,7 +352,6 @@ class LookSummary(BaseModel):
     why_not_opened: str = ""  # why no more of them, or of `rest`, were, in Contexer's words; '' when as many were as the settings allow
     dark: bool = False  # a page has a look of its own for who prefers dark, and it was measured too
     frames_left_out: int = 0  # frames of another site on these pages: not the app's, and not looked at
-    before_from: str = ""  # the run whose look at the same files is the one before this change; '' when this run took it
 
 
 class AgentRow(BaseModel):
