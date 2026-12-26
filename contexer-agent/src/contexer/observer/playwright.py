@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import re
@@ -66,11 +67,12 @@ _LOCATOR_EXTRAS_JS = """([most, room]) => {
         out.push([line, text]);
         size += line.length + (text || '').length;
     };
+    const given = (el, name) => el.getAttribute(name).replace(/[\\s\\x85]+/g, ' ');  // one line of the outline, whatever is in it
     document.querySelectorAll('[data-testid]').forEach(el => {
-        put(`[data-testid="${el.getAttribute('data-testid')}"] text=`, () => el.innerText || '');
+        put(`[data-testid="${given(el, 'data-testid')}"] text=`, () => el.innerText || '');
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        put(`placeholder="${el.getAttribute('placeholder')}"`, null);
+        put(`placeholder="${given(el, 'placeholder')}"`, null);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.
@@ -110,7 +112,7 @@ async def capture_ui_snapshot(page: Page, limit: int | None = UI_SNAPSHOT_MAX_CH
             parts.append("\n".join(f"- {line}" for line in lines))
     except Exception as e:
         logger.debug("Locator extras unavailable: %s", e)
-    snapshot = "\n".join(p for p in parts if p).strip()
+    snapshot = "\n".join(p for p in parts if p).strip().encode("utf-8", "replace").decode("utf-8")  # a page may cut an emoji in two
     snapshot = await _mask_password_values(page, snapshot)
     if limit is not None and len(snapshot) > limit:
         snapshot = masked_first(snapshot)[:limit] + "\n- ... (truncated)"
@@ -143,7 +145,7 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
     if not isinstance(values, list) or not values:
         return snapshot
     suffixes = {f": {printed}" for v in values if isinstance(v, str) and v.strip() for printed in _as_printed(v)}
-    lines = snapshot.splitlines()
+    lines = snapshot.split("\n")  # not at a line separator inside a text
     for i, line in enumerate(lines):
         for suffix in suffixes:
             if line.endswith(suffix):
@@ -163,6 +165,49 @@ _SHOWN_LIMIT = 10.0
 # On such a page, a request to an address that answered this often is a poll.
 _POLL = 3
 _SHOWS_JS = "() => (document.body ? document.body.innerText : '').trim()"
+# Whether the page is still loading, once the browser has nothing to do: a page may run its own script for seconds, with no
+# request open, before it asks for its data (#419). Asked of what stands inside the menus and headers, as they come first.
+# "screen": it says that it loads, and little else. "part": one part of it says so, or it may be loading: a wheel, a page
+# with nothing on it, "Analyzing your data". '' for a page that is there.
+_LOADING_JS = r"""() => new Promise((answer) => {
+  const AROUND = 'nav, header, aside, footer, [role=navigation], [role=banner], [role=search], [role=contentinfo], [role=complementary]';
+  const CONTROL = 'button, a, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=textbox]';
+  const clean = (text) => (text || '').replace(/\s+/g, ' ').trim();
+  const isShort = (text) => text.length <= 60 && !/^\w+ more\b/i.test(text);
+  const saysLoading = (text) => isShort(text) && (/^(loading|fetching|please wait|one moment|just a moment)\s*(\.{3}|\u2026)?$/i.test(text)
+    || /^(loading|fetching) (your|the|data|page|app|content)\b/i.test(text) || /^please wait.*(\.{3}|\u2026)$/i.test(text));
+  // "Analyzing your data...", "Cargando...". Not "Nothing here yet...", "Pending...", "Coming soon...".
+  const endsInDots = (text) => isShort(text) && /^(\p{L}+ing\b.*|\p{L}+) ?(\.{3}|\u2026)$/iu.test(text)
+    && !/^((no|any|some|every)thing|pending|coming|upcoming|missing|existing|waiting for)\b/i.test(text);
+  const maySayLoading = (text) => text.length <= 60 && /^\p{L}+ing (your|the|our)\b/iu.test(text);
+  const look = () => {
+    if (!document.body) return answer('part');
+    const shown = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0;
+    const isPage = (el) => shown(el) && !el.closest(AROUND);
+    const texts = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const el = node.parentElement;
+      if (node.nodeValue.trim() && !el.closest('script, style, noscript, template') && !el.closest(CONTROL) && isPage(el)) texts.push(el);
+    }
+    // "Loading" and its three dots may be four elements: each is read with the few around it.
+    const short = new Set(texts.flatMap((el) => [el, el.parentElement, el.parentElement?.parentElement]).filter((el) => el && el.textContent.length <= 200));
+    const said = Array.from(short).filter((el) => !el.querySelector(CONTROL) && !el.querySelector(AROUND)).map((el) => clean(el.innerText));
+    const length = (list) => list.reduce((sum, text) => sum + text.length, 0);
+    const all = length(texts.map((el) => clean(Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(' '))));
+    const busy = Array.from(document.querySelectorAll('[aria-busy=true], [role=progressbar]:not([aria-valuenow]), progress:not([value])')).filter(isPage);
+    const has = (selector) => Array.from(document.querySelectorAll(selector)).some(isPage);
+    if (said.some(saysLoading)) return answer(all <= 200 && !has('input:not([type=hidden]), select, textarea') ? 'screen' : 'part');
+    if (said.some(endsInDots)) return answer(all <= 200 && !has(CONTROL) ? 'screen' : 'part');
+    if (busy.length) return answer(texts.every((el) => busy.some((one) => one.contains(el))) && !has(CONTROL) ? 'screen' : 'part');
+    if (!texts.length && !has(`${CONTROL}, img, canvas, video, iframe`)) return answer('part');
+    answer(all <= 100 && said.some(maySayLoading) && !has(CONTROL) ? 'part' : '');
+  };
+  requestIdleCallback(look, { timeout: 2000 });
+})"""
+# How long that is waited for, in seconds.
+_ASK_LIMIT = 5.0
+# Seen quiet this often in a row a page is read: what it asks for once the browser is idle is waited for too.
+_QUIET_LOOKS = 2
 
 
 class Answers:
@@ -217,11 +262,19 @@ class _WentOn(Exception):
     """The app opened another page while one was read, so what was read is of two pages."""
 
 
-async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
-    """Wait for what the page shows once it has loaded, not its loading screen.
+async def _loading(page: Page) -> str:
+    try:
+        return str(await asyncio.wait_for(page.evaluate(_LOADING_JS), _ASK_LIMIT))
+    except Exception:  # noqa: BLE001 - another page is being opened, or a script holds this one: it is not known
+        return "part"
+
+
+async def settled(page: Page, answers: Answers | None, deadline: float) -> bool:
+    """Wait for what the page shows once it has loaded, not its loading screen. False when that is still all it shows.
 
     Quiet means no request for half a second; a page that never is quiet (a live feed) is read when the limit is
-    up. With ``answers``, what ``Answers.awaited`` says is worth it is waited for then, until ``deadline`` at most.
+    up. With ``answers``, what ``Answers.awaited`` says is worth it is waited for then, until ``deadline`` at most, and so
+    is a page that says it is loading; one that shows more than that is waited for as long as its requests are.
     """
     from playwright.async_api import Error as PlaywrightError
 
@@ -230,9 +283,17 @@ async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
     except PlaywrightError:
         pass
     shown_until = time.monotonic() + _SHOWN_LIMIT
-    while answers is not None and time.monotonic() < deadline and await answers.awaited(shown_until):
+    quiet, loads = 0, ""
+    while answers is not None:
+        asks = await answers.awaited(shown_until)
+        loads = await _loading(page)  # also while it asks: a request that never ends does not make a page of a loading screen
+        waits = asks or loads == "screen" or (loads == "part" and time.monotonic() < shown_until)
+        quiet = 0 if waits else quiet + 1
+        if quiet == _QUIET_LOOKS or time.monotonic() >= deadline:
+            break
         await page.wait_for_timeout(200)
     await page.wait_for_timeout(250)  # what the last answer made the page draw
+    return loads != "screen"
 
 
 class PlaywrightObserver:
@@ -258,8 +319,12 @@ class PlaywrightObserver:
         screenshot_dir: str | Path | None = None,
         storage_state: dict[str, Any] | None = None,
         patient: bool = False,
+        whole: bool = False,
     ) -> BrowserObservation:
-        """Navigate to URL and capture runtime page state, errors, and DOM. ``patient``: checks are drafted from it."""
+        """Navigate to URL and capture runtime page state, errors, and DOM. ``patient``: checks are drafted from it.
+
+        ``whole``: keep all of the page's outline too, as a ``patient`` look does.
+        """
         from playwright.async_api import Error as PlaywrightError
 
         console_errors: list[str] = []
@@ -300,7 +365,8 @@ class PlaywrightObserver:
                     timeout=int(timeout * 1000),
                     wait_until="domcontentloaded",
                 )
-                await settled(page, answers, deadline)
+                # A page that was long to open has a moment to load as well.
+                is_there = await settled(page, answers, max(deadline, time.monotonic() + _SHOWN_LIMIT))
                 landed = page_address(page.url)
 
                 status_code = response.status if response else None
@@ -347,6 +413,12 @@ class PlaywrightObserver:
                     logger.debug("Failed to extract interactive elements: %s", e)
 
                 ui_snapshot = await capture_ui_snapshot(page)
+                outline, rows, fields = "", [], []
+                if patient or whole:
+                    from contexer.verification.readfacts import read_facts  # verification/ imports this module
+
+                    outline = await capture_ui_snapshot(page, None)
+                    rows, fields = await read_facts(page)
 
                 # Extract headings
                 headings: list[str] = []
@@ -387,6 +459,7 @@ class PlaywrightObserver:
                 return BrowserObservation(
                     url=url,
                     landed_url=landed,
+                    loading=not is_there,
                     page_title=page_title,
                     visible_text=visible_text.strip(),
                     html=html,
@@ -396,6 +469,9 @@ class PlaywrightObserver:
                     network_errors=network_errors,
                     interactive_elements=interactive_elements,
                     ui_snapshot=ui_snapshot,
+                    outline=outline,
+                    rows=rows,
+                    fields=fields,
                     headings=headings,
                     status_code=status_code,
                     screenshot_path=shot_path_str,
@@ -405,7 +481,7 @@ class PlaywrightObserver:
 
         except _WentOn as left:  # read where it ended, once
             where = with_credentials_of(str(left), url) if site(str(left)) == site(url) else str(left)
-            seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state)
+            seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state, whole=True)
             # Why that failed would name the address with its query.
             failed = seen.error if seen.no_browser else seen.error and "The page the app went on to could not be read."
             return seen.model_copy(update={"url": without_credentials(url), "address": url, "error": failed})

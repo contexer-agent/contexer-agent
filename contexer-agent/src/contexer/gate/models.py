@@ -406,6 +406,7 @@ class AgentRunSummary(BaseModel):
     narrowed: list[Narrowed] = Field(default_factory=list)
     approved_readings: list[Narrowed] = Field(default_factory=list)
     assumed: list[str] = Field(default_factory=list)
+    unused_fields: list[str] = Field(default_factory=list)  # of a form on the page: no check changes them (contract/unused.py)
     # What a person has to read before merging a run that succeeded, one short line each (crew/to_read.py).
     read_first: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.

@@ -38,9 +38,82 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
+  a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
+  used one, and the form that was built had the amount and nothing else. The drafting model is
+  now told of such fields once. What no check changes then is said beside the checks at the approval, in the result, the
+  report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
+  before this one refuses a contract that has the key.
+
+- **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
+  Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
+  and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
+  drafting model is asked once for each missing check, and what is still missing is said beside the checks. A check that
+  presses "Save" with nothing typed and expects what was there before is flagged.
 
 ### Fixed
 
+- **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
+  worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
+  versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
+  `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
+  an environment of its own.
+- **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
+  another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
+  coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
+  now used, and the evidence says so. When a check fails after using one of several, the coding agent is told that the app may
+  be right.
+- **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
+  was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
+  12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
+  line says how much is left out. And the rows that `[app] reset` puts in are given to the drafter of
+  `contexer contract draft`, `contexer verify "GOAL"` and of `contexer run` without a crew model too: only the Intent
+  agent had them, and the others invented names. Both are masked and marked as data.
+- **A draft no longer expects what an earlier run left in the app (#351).** Seen live: a check of a run had saved 8,111 as a
+  loan's amount, and the next `contexer contract draft` expected "Balance $8,111" in five checks, though `[app] reset`
+  puts 8,000 back before every one. The reset now runs before the page is read for a draft. When it fails, that is said
+  beside the draft. For a goal from an issue it is not run on an app at `--url`.
+- **A wrong value for something nobody changes does not cost a repair (#404).** Seen live: a check edited one loan and
+  expected "Rate 0%" of the other, which has always said 6%. A program now reads the rows of the page's lists and gives
+  them to the draft. A value that differs from the page, in a row no step touches, is flagged. When the check says that the
+  other rows stay as they are ("changes only that loan") it is sent back once, and only the page's own text is taken for it.
+  In a run, such a check is compared with the page as it was before the change. When that said the same, no coding turn is
+  spent on the check, and a person is told both texts. A row that the change broke is repaired as before, also when an
+  earlier run had broken it in the same way: the data is put back first.
+- **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
+  and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
+  own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen
+  all the same. What the list shows while the form is open is not looked at any more, and the check says so.
+- **The values of an open form are read from its fields (#404, #405).** Seen live: a check pressed "Edit" and expected the text
+  "8000", which a field holds and the page writes "$8,000". No right app could pass, and the coding agent added a line to the
+  app to satisfy it. Such a check goes back to the drafting model once, and its answer is taken only when it reads each
+  value from a field of its own that did not hold it before the form was open. What is left is flagged.
+- **Two good answers of the drafting model are no longer refused.** A check that types 9102 and expects "$9,102" counts as one
+  that sees what it typed, and a new check may say that a row is still there. That closes no gap by itself.
+- **A cancelled number is looked for as the page writes it.** On a page that writes "$8,000", a check that typed 9999, pressed
+  "Cancel" and expected the text "9999" to be gone counted as proof, and passed on an app that had saved it as "$9,999".
+- **A `goto` to the address a check is on loads the page also when the address has a "#".** A browser does nothing for
+  such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had. An approved
+  check of that kind can fail now where it passed: on an app that keeps in memory only what the check says is saved. Where
+  the app itself writes another address after the "#", a check has to open the page without it first.
+- **A redraft can no longer drop that another row is still there.** "Car loan" was flagged when a button "Edit Car loan"
+  holds it too, and an answer about something else could then leave it out. It is all that catches an app that deletes both.
+- **A draft is not made from a loading screen (#419).** Seen live on a busy computer: a page ran its own script for some
+  seconds before it asked for its data, and the checks were drafted from "Analyzing your financial data...". A page is now
+  looked at again once the browser is idle, and one that shows only that it loads is waited for, as long as a page that asks
+  for things was before (15 seconds, 30 for a dev server Contexer starts) and at least 10 after it was opened. When it still loads then, the model is told and "Drafted from" says so. A page that may be loading (a
+  turning wheel, nothing shown at all) is waited for up to 10 seconds.
+- **A draft says when a check expects a control to be gone that is always there (#346).** Seen live: two checks expected
+  "Save" to be gone after a form closed, and the page has always had "Save profile and spending", which holds that name. No
+  app could pass them, and the last repair was spent on it. The person who approves the check is now told, with what can be
+  expected instead. The expectation itself stays: elsewhere it can be all that catches a wrong app. An approved check of this
+  kind is now in doubt too when it opens the same page again: it was not, and got repair turns.
+- **A check can say that it means the control called exactly that (#346).** With `"exactly": true` on a `hidden` expectation,
+  "Save" is gone when its form is, also beside a "Save profile and spending" that was there all the time. Every other failure
+  stays one. The drafting model is asked once whether it means that, and only where no wrong app can pass for it. When the
+  check opens the page again after "Cancel", where every form is closed, one that looks right after the press is added.
+- **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
+  does not have, and that used up the one redraft of a draft.
 - **A coding turn whose answer was cut off at the model's output limit no longer counts as a finished turn (#425).**
   OpenCode reports no error then, and what the model had not finished writing is not saved. The same session is now
   asked to go on in smaller pieces, up to three times in a turn while it gets something done in between. The same when

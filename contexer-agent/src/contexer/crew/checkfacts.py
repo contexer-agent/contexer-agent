@@ -25,6 +25,10 @@ page that is right can be like that, and a coding agent asked to repair it would
 on the page, or told by the same rules to be under other headings, is not in doubt: the app did not move it, or lost
 it, and that is repaired.
 
+And a seventh (``never_said``, #404): the check expects a value of a row none of its steps acts on, and the page has
+always said another one there, before the change too (``graph/untouched_rows.py``). "Rate 0%" was expected of a loan that
+says 6%, and a coding agent asked to repair that changes a loan nobody asked it to touch.
+
 A fact is about the check as written. :func:`suspected` says when a failure the browser saw is that fact
 (the step is the one that failed, and the page did not have the item): only then does a run stop repairing
 for it (``graph/doubt.py``). Nothing here passes a check, fails one or drops one.
@@ -56,9 +60,9 @@ _OWN = "\N{WHITE SQUARE}"  # stands for a check's own id inside its names
 # An id shorter than this is not taken out of a name: "a" or "add" is in too many words.
 _MIN_ID_CHARS = 4
 
-FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told"]
+FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told", "never_said"]
 # The facts a replay saw and no comparison of steps shows: an app that is wrong can look the same.
-SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told"})
+SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told", "never_said"})
 
 
 @dataclass(frozen=True)
@@ -286,6 +290,8 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     when nothing else of the check failed, because anything else is the code's to repair first. Its line has no
     text of the page: it goes into a prompt outside what is quoted.
 
+    ``never_said`` is settled before this is asked (``CheckResult.page_said_as_found``), for all that failed.
+
     ``not_told`` is seen by the runner too (``CheckResult.not_told``, ``ExpectationOutcome.not_told``), and one is
     enough whatever else failed: nothing of such a check is shown to the coding agent.
     """
@@ -303,7 +309,15 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
         return CheckFact(
             "held_before",
             f"it expects {failed[0].description}, and all that holds that name is an element with a longer one, which was there "
-            "before the check's steps, and no step of the check acted on it. What the check is about may be gone.",
+            "before the check's steps, and no step of the check acted on it. What the check is about may be gone. When it means only "
+            'the one called exactly that, `"exactly": true` on that expectation says so.',
+            expectation=failed[0].description,
+        )
+    if failed and not result.failed_step and result.page_said_as_found:
+        return CheckFact(
+            "never_said",
+            f"it expects {failed[0].description}, a value in a row that none of its steps acts on. The page has another value there, "
+            "and said the same before the change (the evidence of the check has both texts).",
             expectation=failed[0].description,
         )
     at = _FAILED_STEP.match(result.failed_step or "")

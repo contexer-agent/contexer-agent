@@ -11,8 +11,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `build.py` | `build_graph()`: nodes, edges and the checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
-| `found_code.py` | An earlier check that fails: asks the code as found, once |
-| `look.py`, `look_reuse.py` | How pages look, before and after: notes, never a verdict; when an earlier look counts |
+| `found_code.py` | Asks the code as found why an earlier check fails |
+| `look.py`, `look_reuse.py` | How pages look: notes, never a verdict; when an earlier look counts |
+| `untouched_rows.py` | The page before turn one: is a value doubted? |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Questions about the state and results |
 | `endings.py` | A run cut short: stopped, crashed |
@@ -52,7 +53,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 ## Tests
 
-`tests/test_graph.py`, `tests/test_graph_*.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_look_reuse.py`,
+`tests/test_graph.py`, `tests/test_graph_*.py`, `tests/test_resume_*.py`, `tests/test_look_reuse.py`, `tests/test_untouched_row_in_a_run.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
 `tests/test_commands_before.py`, `tests/test_check_*.py`, `tests/test_kept_attempt.py`,

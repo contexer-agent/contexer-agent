@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from contexer.addresses import credential_values, has_credentials, without_credentials
 from contexer.browser.launch import BrowserStartError, chromium, close_browser
@@ -63,7 +63,9 @@ from contexer.verification.checks import (
     word_edges,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
+from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.pagecut import names_in, with_page_cut
+from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
 from contexer.verification.under import INNER_ITEMS, LAST_HEADING, OTHER_ABOVE, heading_xpath, item_xpath
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -848,6 +850,7 @@ class CheckRunner:
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
+        await context.add_init_script(NOTES_WHAT_COMES)
         # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
         # headers and bodies: a signed-in check's session cookie, and a ${NAME} value a check types to sign in
         # by its own steps. CI uploads the run folder. Only an explicit --trace on records those checks. The same
@@ -935,7 +938,11 @@ class CheckRunner:
         """One replay. What cuts a text of the page inside it masks it first, and nothing of that outlives it."""
         typed: list[str] = []  # expanded ${NAME} values, each from when it is typed
         with masking(self.secrets), masking(credential_values(url)), masking(typed):
-            return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, first_load, typed)
+            result, page = await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, first_load, typed)
+            if not result.passed and page is not None and (says := await page_says(page, check)):
+                outcomes = [o.model_copy(update={"actual": o.actual + says[o.description].line()}) if not o.passed and o.description in says else o for o in result.outcomes]
+                result = result.model_copy(update={"page_says": {at: other.shown for at, other in says.items()}, "outcomes": outcomes}).masked(mask_here())
+            return result, page
 
     async def _steps_and_expectations(
         self,
@@ -1066,7 +1073,8 @@ class CheckRunner:
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
                 # otherwise it is dismissed, which is what a browser left alone does, and the result says so.
-                how = armed.pop(0) if armed else None
+                # "Leave this page?" is the browser's own question about a `goto` the check asked for: it leaves.
+                how = armed.pop(0) if armed else "accept" if dialog.type == "beforeunload" else None
                 shown = f'{dialog.type} "{hidden(dialog.message)[:200]}"'
                 try:
                     if how == "accept":
@@ -1232,13 +1240,14 @@ class CheckRunner:
             await page.wait_for_timeout(int(value))
             return
         if step.action == "goto":
-            address = _plain_address(base_url, step.value or "")
-            if _site(address) != _site(base_url):
-                # A check proves the app it was started on. An address elsewhere proves nothing about it, and
-                # is how a check written by a steered model would send something out.
-                raise ValueError(f"goto would open another site ({_site(address)}); a check stays on the app under test")
+            address = app_address(base_url, step.value or "")
+            same, open_already = page.url.split("#")[0] == address.split("#")[0], _same_address(page.url, address)
+            if same:
+                await self._note_still_there(page)
             await page.goto(address, wait_until="load", timeout=self.navigation_timeout * 1000)
-            for named in self._names.get(page, []):
+            if open_already and "#" in address:  # a browser loads nothing for the address it is on when that has a fragment
+                await page.reload(wait_until="load", timeout=self.navigation_timeout * 1000)
+            for named in self._names.get(page, []) if not same else ():
                 named.before, named.seen = None, False  # another page: what an earlier one had says nothing of it
             return
         if step.action == "request":
@@ -1282,7 +1291,9 @@ class CheckRunner:
             return
 
         target, matched, _called_so = await _step_target(page, step.target)
-        self._note_several(page, step.target, len(matched), await _where(step.target, matched))
+        opened = await came_last(page, matched)
+        target = opened or target
+        self._note_several(page, step.target, len(matched), await _where(step.target, matched), last=opened is not None)
         self._read_names(page, target, timeout)
         if self._names.get(page):
             # The action would wait for this too. What is noted has to come from a page that has drawn the target.
@@ -1326,11 +1337,11 @@ class CheckRunner:
             self._note_several(page, looks.target, len(matched), at)
             return
 
-    def _note_several(self, page: Page, target: Locator, matched: int, at: str) -> None:
-        """For the evidence: a step's target was ``matched`` elements, ``at`` these places, and the first was used."""
+    def _note_several(self, page: Page, target: Locator, matched: int, at: str, *, last: bool = False) -> None:
+        """For the evidence: a step's target was ``matched`` elements, ``at`` these places, and the first was used, or the one that came ``last``."""
         where = f"in {target.within.alone().removeprefix('any ')}" if target.within is not None else "on the page"
         if matched > 1:
-            said = f"the step on {target.describe()} matched {matched} elements {where}{f' ({at})' if at else ''}; the first was used"
+            said = f"the step on {target.describe()} matched {matched} elements {where}{f' ({at})' if at else ''}; the {'one that came last' if last else 'first'} was used"
             self._ambiguous.setdefault(page, []).append(said)
 
     async def _upload(self, page: Page, named: Sequence[PWLocator | ElementHandle], found: Upload, timeout: float) -> None:
@@ -1372,6 +1383,18 @@ class CheckRunner:
             named.used = named.used or any(acted for _name, _shown, acted in called)
             named.acted |= {name for name, _shown, acted in held if acted}
 
+    async def _note_still_there(self, page: Page) -> None:
+        """Just before the same page is opened again: what is gone now and there afterwards is no older element, it came back."""
+        for named in self._names.get(page, []):
+            if named.before is None:
+                continue  # no step was taken yet
+            try:
+                now = [name for name, shown, _acted in await _locate(page, named.target).evaluate_all(_HOLDERS_JS, None) if shown]
+            except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing was seen on it
+                logger.debug("Names before the page is opened again not noted: %s", exc)
+                continue
+            named.before = list((Counter(named.before) & Counter(now)).elements())
+
     async def _held_before(self, page: Page, exp: Expectation) -> str:
         """What alone keeps ``exp`` from holding when the check may be about another element, which is gone (#346); '' otherwise.
 
@@ -1379,8 +1402,8 @@ class CheckRunner:
         check may be about that one. What holds the name now, in a longer one, was in sight before the first step,
         called the same; the page may have drawn it anew. And no step acted on any of it: after a click on "Delete
         Milk", a "Delete Milk" that is still there is what the check is about. Nor, for a count of none, on the one
-        called exactly that: after "Clear list" and "Delete", a "Delete Milk" is a row that was not deleted. This never
-        passes anything.
+        called exactly that: after "Clear list" and "Delete", a "Delete Milk" is a row that was not deleted. By itself
+        this passes nothing. It does for a check that says it means the one called exactly that (``Expectation.exactly``).
         """
         named = next((n for n in self._names.get(page, []) if n.target is exp.target), None)
         if named is None or not named.before or not named.seen:
@@ -1417,6 +1440,8 @@ class CheckRunner:
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
+            if exp.exactly and not passed and (held := await self._held_before(page, exp)):
+                passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
             if passed or (time.monotonic() >= deadline and not coming()):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
@@ -1493,6 +1518,8 @@ class CheckRunner:
             return await page.title()
         assert exp.target is not None
         el = await _expected(scope if scope is not None else page, exp.target)
+        if exp.kind == "value" and (scope is None or scope is page):
+            el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
         timeout = 500
         if exp.kind == "text":
             return await el.inner_text(timeout=timeout)
@@ -2787,6 +2814,25 @@ def _plain_address(base_url: str, value: str) -> str:
     address = urljoin(base_url, value)
     if "@" in (site := urlsplit(address).netloc) and (site != urlsplit(base_url).netloc or "@" in urlsplit(value).netloc):
         raise ValueError("a goto address may not contain a user name")
+    return address
+
+
+def _same_address(one: str, other: str) -> bool:
+    """Whether two addresses are one: a browser writes a space as "%20" and adds the "/" after the host."""
+    first, second = (urlsplit(address) for address in (one, other))
+    parts = [(at.scheme, at.netloc, unquote(at.path) or "/", unquote(at.query), unquote(at.fragment)) for at in (first, second)]
+    return parts[0] == parts[1]
+
+
+def app_address(base_url: str, value: str) -> str:
+    """The address of the app that ``value`` of a ``goto`` opens; ValueError for one elsewhere.
+
+    A check proves the app it was started on. An address elsewhere proves nothing about it, and is how a check written by
+    a steered model would send something out.
+    """
+    address = _plain_address(base_url, value)
+    if _site(address) != _site(base_url):
+        raise ValueError(f"goto would open another site ({_site(address)}); a check stays on the app under test")
     return address
 
 

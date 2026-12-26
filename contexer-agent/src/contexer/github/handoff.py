@@ -1265,6 +1265,8 @@ def pull_request_body(
     if not_checked:
         # The same for what was never a check: no "proven" above covers these.
         lines += ["", f"⚠️ **{unobservable_line(len(not_checked))}**", "", *[f"- {_md(line)}" for line in not_checked]]
+    for line in contract.unused_lines():  # a note: the goal may not mean that field (#409)
+        lines += ["", f"ℹ️ {_md(line)}"]
     lines += ["", "### Goal", "", _quote(contract.goal), ""]
     assumed = smaller_choices(intent.assumptions, contract.narrowed) if intent is not None else []  # the readings are said above
     if intent is not None and (intent.behaviours or assumed or intent.corrections):
