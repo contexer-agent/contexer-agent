@@ -636,7 +636,8 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     ``goal`` is the id of the contract being built: a check of any other is marked as an earlier one (#304).
     Each also carries what code read from the checks themselves (``crew/checkfacts.py``): its siblings, the
     sentences their steps give, and the one that is this failure, if any. A check that passed before the
-    change is never that: a page did pass it.
+    change is never that, because a page did pass it, but for one: the page does not tell its item any more
+    (``not_told``). A right change does that too, and a repair would undo it or lay the page out for the check.
     """
     failures: list[Failure] = []
     stale = set(result.decision.set_aside)  # failing before the run, or not judged: not this change's to repair
@@ -652,7 +653,9 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
             read = check_facts(r.criterion_id, criterion.check, others, goal=outcome.contract.goal)
-            hit = suspected(read, r.check_result) if label not in regressions else None
+            hit = suspected(read, r.check_result)
+            if hit is not None and label in regressions and hit.kind != "not_told":
+                hit = None
             failures.append(
                 Failure(
                     title=criterion.description,
@@ -998,6 +1001,20 @@ def port_taken(result: RunResult) -> str:
     """``port_taken_line`` of an attempt that ended on it, read back from its ``result``; else ''."""
     reason = result.decision.reasons[0] if result.decision.reasons and not result.contracts else ""
     return reason if result.decision.outcome == "needs_action" and port_held(reason) else ""
+
+
+def no_browser_line(result: RunResult, contract_id: str) -> str:
+    """How a run ends when no browser could be started to check an attempt; '' when one could (#429).
+
+    Nothing was seen of the app, and no coding turn starts a browser, as none frees a port (``port_taken_line``).
+    """
+    if not result.no_browser:
+        return ""
+    return (
+        f"Could not be checked: {result.no_browser.rstrip('.')}. That is not held against the change. No repair turn was sent for "
+        "it, since no change of the code starts a browser. When `contexer doctor` says that one starts, "
+        f"`contexer verify --contract {contract_id}` checks the files as they are now."
+    )
 
 
 def kept_services_line(attempts: Sequence[Attempt], best: int | None) -> str:

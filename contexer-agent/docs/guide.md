@@ -63,7 +63,9 @@ for causes, review the diff). They suggest. Code decides.
 - Not a coding agent. It never edits your application code.
 - Not a unit-test framework. It tests the running app the way a user would.
 - Not for mobile or desktop apps: web apps, in Chromium, only.
-- Not a visual-design checker.
+- Not a judge of taste. It measures what is broken at phone, tablet and desktop
+  width and what is new to your app's look (section "How it looks" of a run's
+  report), and that never passes or fails anything.
 
 ---
 
@@ -123,7 +125,7 @@ contexer setup     # choose a provider, paste your key, pick a model; it is test
 anything missing. Run it inside a project (`contexer-demo`, in 3.4): in a
 folder with no app it reports that as a problem.
 
-Sixteen providers are supported (`contexer models --providers`), among them
+Seventeen providers are supported (`contexer models --providers`), among them
 Anthropic, OpenAI, Azure and OpenRouter (which has free models). Keys can
 also come from the environment or the project's `.env`.
 
@@ -132,6 +134,13 @@ the checks, the Tester, the Reviewer), and the coding agent has a model of
 its own. Setup asks for the first and then for the agent. To have one model
 do both:
 
+- **OpenCode signed in, on any model:** `contexer setup --provider
+  opencode`. Contexer drafts, tests and reviews on a model OpenCode already
+  has, and OpenCode codes with the same one unless you name another. Every
+  call goes to an OpenCode server that Contexer starts for itself with all
+  tools off, in an empty folder. Contexer reads no credential. The first
+  call waits for that server to start; the ones after it do not.
+  OpenCode's own free models (`opencode/...-free`) mostly refuse a program.
 - **No API key, Claude Code signed in:** `contexer setup --provider
   claude-code`. Every call Contexer makes is one `claude -p` with its tools
   off, in an empty folder, on the login `claude` already has. Contexer
@@ -591,7 +600,9 @@ What makes this more than "run tests in a loop":
 - **Keep the best.** Each attempt is scored (+1 per check of this contract
   proven, -2 per earlier check broken). A worse attempt is undone.
 - **Tamper guard.** If the agent edits the contract to make it pass, the
-  file is put back and the run ends as `tampered`.
+  file is put back and the run ends as `tampered`. If it does so in the one
+  turn that was only about how the pages look, that whole turn is undone, the
+  pass before it stands, and the result names the file.
 - **Repeated failure.** If the same failure survives a repair, the next
   repair starts a fresh agent session focused on it.
 - **The project is never left worse than it was found.**
@@ -1021,7 +1032,7 @@ Issues: https://github.com/contexer-agent/contexer-agent/issues
 
 Said plainly, so nobody finds them the hard way:
 
-- **Web apps in Chromium only.** No mobile, no desktop, no visual checks.
+- **Web apps in Chromium only.** No mobile or desktop apps.
 - **Check quality depends on the model and on you reading them.** A run
   approved with `--yes` once passed while the agent had removed a delete
   confirmation; the review caught it, the checks did not.

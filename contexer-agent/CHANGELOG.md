@@ -2,8 +2,114 @@
 
 ## Unreleased
 
+### Added
+
+- **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
+  1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
+  looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
+  The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
+  request's draft state. An app that is started only for this is stopped again and what its start wrote is taken back;
+  no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
+  one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
+  in the run folder.
+- **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
+  opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
+  then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
+  another. Every call goes to an OpenCode server that Contexer starts for itself: every tool refused, in an empty
+  folder, without your MCP servers, behind a password, and with no conversation kept. Contexer keeps no credential of
+  OpenCode's. A provider that refuses, or a model that keeps calling tools it does not have, ends the call with the reason.
+  Tried live with OpenCode 1.4.3 and DeepSeek V4.1 on Azure. A login for Codex is not built yet.
+- **`contexer look`: how the pages look, measured.** It opens your app's pages at 375, 768 and 1280 px and reports what
+  is broken there (a page that scrolls sideways, a control cut off or covered, text that is clipped or too pale, click
+  targets under 24 px, images that did not load) and looks that generated pages are known for (purple gradients, glows,
+  gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
+  looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
+  ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
+  a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
+  used one, and the form that was built had the amount and nothing else. The drafting model is
+  now told of such fields once. What no check changes then is said beside the checks at the approval, in the result, the
+  report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
+  before this one refuses a contract that has the key.
+
+- **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
+  Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
+  and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
+  drafting model is asked once for each missing check, and what is still missing is said beside the checks. A check that
+  presses "Save" with nothing typed and expects what was there before is flagged.
+
 ### Fixed
 
+- **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
+  worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
+  versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
+  `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
+  an environment of its own.
+- **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
+  another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
+  coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
+  now used, and the evidence says so. When a check fails after using one of several, the coding agent is told that the app may
+  be right.
+- **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
+  was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
+  12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
+  line says how much is left out. And the rows that `[app] reset` puts in are given to the drafter of
+  `contexer contract draft`, `contexer verify "GOAL"` and of `contexer run` without a crew model too: only the Intent
+  agent had them, and the others invented names. Both are masked and marked as data.
+- **A draft no longer expects what an earlier run left in the app (#351).** Seen live: a check of a run had saved 8,111 as a
+  loan's amount, and the next `contexer contract draft` expected "Balance $8,111" in five checks, though `[app] reset`
+  puts 8,000 back before every one. The reset now runs before the page is read for a draft. When it fails, that is said
+  beside the draft. For a goal from an issue it is not run on an app at `--url`.
+- **A wrong value for something nobody changes does not cost a repair (#404).** Seen live: a check edited one loan and
+  expected "Rate 0%" of the other, which has always said 6%. A program now reads the rows of the page's lists and gives
+  them to the draft. A value that differs from the page, in a row no step touches, is flagged. When the check says that the
+  other rows stay as they are ("changes only that loan") it is sent back once, and only the page's own text is taken for it.
+  In a run, such a check is compared with the page as it was before the change. When that said the same, no coding turn is
+  spent on the check, and a person is told both texts. A row that the change broke is repaired as before, also when an
+  earlier run had broken it in the same way: the data is put back first.
+- **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
+  and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
+  own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen
+  all the same. What the list shows while the form is open is not looked at any more, and the check says so.
+- **The values of an open form are read from its fields (#404, #405).** Seen live: a check pressed "Edit" and expected the text
+  "8000", which a field holds and the page writes "$8,000". No right app could pass, and the coding agent added a line to the
+  app to satisfy it. Such a check goes back to the drafting model once, and its answer is taken only when it reads each
+  value from a field of its own that did not hold it before the form was open. What is left is flagged.
+- **Two good answers of the drafting model are no longer refused.** A check that types 9102 and expects "$9,102" counts as one
+  that sees what it typed, and a new check may say that a row is still there. That closes no gap by itself.
+- **A cancelled number is looked for as the page writes it.** On a page that writes "$8,000", a check that typed 9999, pressed
+  "Cancel" and expected the text "9999" to be gone counted as proof, and passed on an app that had saved it as "$9,999".
+- **A `goto` to the address a check is on loads the page also when the address has a "#".** A browser does nothing for
+  such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had. An approved
+  check of that kind can fail now where it passed: on an app that keeps in memory only what the check says is saved. Where
+  the app itself writes another address after the "#", a check has to open the page without it first.
+- **A redraft can no longer drop that another row is still there.** "Car loan" was flagged when a button "Edit Car loan"
+  holds it too, and an answer about something else could then leave it out. It is all that catches an app that deletes both.
+- **A draft is not made from a loading screen (#419).** Seen live on a busy computer: a page ran its own script for some
+  seconds before it asked for its data, and the checks were drafted from "Analyzing your financial data...". A page is now
+  looked at again once the browser is idle, and one that shows only that it loads is waited for, as long as a page that asks
+  for things was before (15 seconds, 30 for a dev server Contexer starts) and at least 10 after it was opened. When it still loads then, the model is told and "Drafted from" says so. A page that may be loading (a
+  turning wheel, nothing shown at all) is waited for up to 10 seconds.
+- **A draft says when a check expects a control to be gone that is always there (#346).** Seen live: two checks expected
+  "Save" to be gone after a form closed, and the page has always had "Save profile and spending", which holds that name. No
+  app could pass them, and the last repair was spent on it. The person who approves the check is now told, with what can be
+  expected instead. The expectation itself stays: elsewhere it can be all that catches a wrong app. An approved check of this
+  kind is now in doubt too when it opens the same page again: it was not, and got repair turns.
+- **A check can say that it means the control called exactly that (#346).** With `"exactly": true` on a `hidden` expectation,
+  "Save" is gone when its form is, also beside a "Save profile and spending" that was there all the time. Every other failure
+  stays one. The drafting model is asked once whether it means that, and only where no wrong app can pass for it. When the
+  check opens the page again after "Cancel", where every form is closed, one that looks right after the press is added.
+- **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
+  does not have, and that used up the one redraft of a draft.
+- **A coding turn whose answer was cut off at the model's output limit no longer counts as a finished turn (#425).**
+  OpenCode reports no error then, and what the model had not finished writing is not saved. The same session is now
+  asked to go on in smaller pieces, up to three times in a turn while it gets something done in between. The same when
+  the model is cut in call after call, which OpenCode would go on with until the turn's time limit. When that does not
+  help the turn ends and says why. Files it did change are checked as they are; in a turn that a review asked for, the
+  run goes back to the attempt that had passed, as it does for any such turn that did not end by itself.
+- **A DeepSeek deployment on Azure is called through the chat API (#425).** Through the Responses API it stopped at
+  4,096 output tokens whatever limit was asked for. For another deployment with the same trouble, `docs/usage.md`
+  ("When an answer is cut off") has a provider entry to copy.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
   (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
   page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the
@@ -37,7 +143,7 @@
   - With an app that does not end when it is stopped the code as it was found could not be asked: the attempt's files
     stay, and the run goes on.
   - A failure that a rule doubts (the page may be right) and one that nothing excuses are never the same failure. A
-    check that stays a regression is repaired, doubted or not: a page did pass it.
+    check that stays a regression is repaired, doubted or not: a page did pass it. The one exception is below.
   - A repair that a review asked for is undone when an earlier check then fails on both codes. The run ends on the
     attempt that passed before it, as it does when such a repair breaks a check.
   - The next run names such a check as not judged since the run that could not judge it, and not only as already
@@ -137,9 +243,40 @@
   - A check with `changed` takes about half a second longer. When the element is not there before the steps, or the page
     never stops asking for something, that is about 2 s (5 s on a dev server), once, however many steps the check has. An
     element that is gone after the steps takes as long again. No other check takes longer.
+- **An app that is slow to answer after a restart is not taken for stopped (#432).** An app or a service can outlive its
+  start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
+  second counted as a free port. The app was then started again beside the old one, and the checks judged the code from
+  before the change: a right change failed, and further turns were paid for. The system is now asked who listens there,
+  and on macOS, which cannot say, the port gets longer to answer. There, a port is not taken only because `::1` is
+  silent, as behind a firewall that drops IPv6 (#430).
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
+- **A right change is no longer undone for an earlier check whose item the page does not tell any more (#421).** An approved
+  check of "Groceries" `under` "Categories" passed, and a change put a line of explanation between that heading and its
+  list. The check is then refused, because the line may be the title of another list. The coding agent was told to repair
+  that regression first, before the new work. No coding turn is spent on it now, as for a check of the goal itself. It is
+  still reported as a regression, and the run ends Needs human, with what to correct in the check. Any other check that
+  passed before the change and fails after it is repaired as before.
+- **A snapshot no longer fails on Windows when SQLite deletes its journal at that moment (#431).** Windows still lists a
+  file that is being deleted and answers "Permission denied" to who opens it. SQLite deletes `app.db-journal` after
+  every write, so a run could end with "app.db could not be recorded" though nothing was wrong. The database and its
+  logs are now read again, for up to 5 seconds, as when the app wrote to them meanwhile, and at least once more when a
+  stalled machine took longer than that for the first reading. A file that stays closed gives the error it gave before,
+  with its name, and no snapshot is made without it.
+- **A browser that does not start costs no coding turn and is not called an app that cannot be reached (#429).** When
+  Chromium did not start, on a machine short of memory for example, the attempt said "Application unreachable" and the
+  coding agent was asked to repair an app that had nothing wrong with it.
+  - A start that fails is made once more, in every command that opens a browser for checks. It has up to 90 seconds
+    each time.
+  - When that fails too, the run ends **Needs human** with the browser named as the reason. No repair turn is sent and
+    the attempt's files stay, also those of a repair. When it happens before the first turn, nothing is spent on the
+    coding agent.
+  - The same holds when the browser does not start for the sign-in or for the checks themselves. A sign-in is then not
+    said to have failed.
+  - `contexer verify` and the MCP replay name the browser too, and end as an error (exit code 3). A browser that started
+    for the page and not for the checks was "needs action" (exit code 2) before.
+  - An app that does not answer is handled as before.
 
 ## 0.11.1 — 2026-12-25
 

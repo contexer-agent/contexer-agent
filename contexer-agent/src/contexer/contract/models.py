@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from contexer.contract.claims import Claim, unshown_claims
 from contexer.contract.coverage import expects, hollow_checks, observes_nothing
 from contexer.contract.reading import Narrowed
+from contexer.contract.unused import UnusedField, still_unused, unused_lines
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 
 CONTRACT_VERSION = 1
@@ -79,6 +80,9 @@ class Contract(BaseModel):
     # Where the checks are for the smaller of two readings of the goal, by the drafting model's own mark
     # (contract/reading.py). Shown with the checks: a person who approves them settles it (store.py: open_readings).
     narrowed: list[Narrowed] = Field(default_factory=list)
+    # The fields of a form on the goal's page that no check used when the checks were drafted (contract/unused.py, #409).
+    # A note beside the checks, in the result and in the pull request; it is no verdict and no part of the goal.
+    unused_fields: list[UnusedField] = Field(default_factory=list)
     approval: Approval | None = None
 
     # -- identity -------------------------------------------------------------
@@ -89,8 +93,8 @@ class Contract(BaseModel):
         The unchecked sentences are covered too when there are any: a person approved the checks knowing
         what they leave out, and taking a sentence off the list afterwards is a change. A contract with
         none hashes as it did before the list existed, so every earlier approval still verifies. The same
-        holds for the parts that are not checked because nothing in the app shows them, and for the
-        smaller readings of the goal.
+        holds for the parts that are not checked because nothing in the app shows them, for the
+        smaller readings of the goal, and for the fields of the page no check changes.
         """
         payload: dict[str, Any] = {
             "goal": self.goal,
@@ -102,6 +106,8 @@ class Contract(BaseModel):
             payload["unobservable"] = [u.description for u in self.unobservable]
         if self.narrowed:
             payload["narrowed"] = [n.model_dump() for n in self.narrowed]
+        if self.unused_fields:
+            payload["unused_fields"] = [u.model_dump(exclude_defaults=True) for u in self.unused_fields]
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -146,8 +152,16 @@ class Contract(BaseModel):
             del data["unobservable"]
         if not self.narrowed:
             del data["narrowed"]
+        if self.unused_fields:
+            data["unused_fields"] = [u.model_dump(exclude_defaults=True) for u in self.unused_fields]
+        else:
+            del data["unused_fields"]
         data["criteria"] = [_criterion_payload(c) for c in self.criteria]
         return data
+
+    def unused_lines(self) -> list[str]:
+        """A sentence for each form of the page that has a field no check changes now."""
+        return unused_lines(still_unused(self.unused_fields, [c.check for c in self.criteria if c.check is not None]))
 
     def still_unchecked(self) -> list[Unchecked]:
         """The unchecked sentences no check expects now: a check added by hand takes its sentence off."""

@@ -82,7 +82,7 @@ model. It sends one real request to the model. A key the provider accepts
 is saved at once, so a model that fails does not mean typing the key again;
 the model and the rest of the settings are saved only once the model
 answers. `contexer models --providers` lists
-the 16 providers; for free use, pick **openrouter** with a key from
+the 17 providers; for free use, pick **openrouter** with a key from
 https://openrouter.ai/keys. A stronger model tests better.
 
 Run `contexer doctor` inside the project, here `contexer-demo`: in a folder

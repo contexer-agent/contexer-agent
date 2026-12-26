@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
-from contexer.appserver.devserver import DevServerError, port_in_use
+from contexer.appserver.devserver import DevServerError, port_taken
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import app
 from contexer.contract import Contract, ContractStore
@@ -181,8 +181,8 @@ def test_a_port_something_else_listens_on_is_seen_before_the_app_is_started() ->
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         port = listener.getsockname()[1]
-        assert port_in_use(port)
-    assert not port_in_use(port)
+        assert port_taken(port)
+    assert not port_taken(port)
     assert issubclass(DevServerError, Exception)
 
 

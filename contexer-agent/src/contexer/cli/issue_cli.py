@@ -346,6 +346,7 @@ def build(
             call_timeout=config.agent.call_timeout,
             command_timeout=config.review.command_timeout,
             prove_notes=config.review.prove_notes,
+            look=config.look.mode,
             judged_policy=config.gate.judged,
             flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
@@ -680,17 +681,19 @@ async def _draft_with_intent(
             origin=origin,
             unchecked=result.unchecked,
             unobservable=result.unobservable,
+            unused_fields=result.unused_fields,
             narrowed=result.narrowed,  # shown beside the checks: whoever approves them on the issue settles it
         )
         return contract, result
 
     try:
         with open_app(project, url) as app:
-            seen = await session.observe_to_draft(app)
+            await session.observe_to_draft(app, origin=origin)
+            grounding = await read_goal_pages(session, app, goal, first_only=True)
             if read is not None:
-                read.append(await read_goal_pages(session, app, goal, first_only=True))
+                read.append(grounding)
             summary = app.repo_context.format_summary() if app.repo_context is not None else ""
-            contract, result = await drafted(seen.ui_snapshot, summary)
+            contract, result = await drafted(grounding.ui_snapshot, summary)
             preview = await preview_draft(session, app, contract)
     except AppStartError:  # nothing runs yet: the checks are drafted from the issue alone
         contract, result = await drafted("", "")
@@ -773,7 +776,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     lines = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
     left_open = " ".join(f"⚠️ {_md(said)} {reading.nobody()}" for reading, said in lines)
     covers = " ".join(f"ℹ️ Covers: {_md(reading.without())}" for reading in outcome.approved_readings)
-    footer = "\n\n".join(part for part in (left_open, covers, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
+    also = " ".join(f"ℹ️ {_md(line)}" for line in outcome.unused_fields)
+    footer = "\n\n".join(part for part in (left_open, covers, also, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer
 
 

@@ -8,11 +8,12 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
+from contexer.config.project import LookMode
 from contexer.contract.reading import Narrowed, disputed_line, first_line, passed_line
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
-from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
+from contexer.gate.models import FlakyPolicy, JudgedPolicy, LookSummary, RunResult
 
 TerminalState = Literal[
     "succeeded",
@@ -54,6 +55,10 @@ class RunSettings(BaseModel):
     # Seconds each of the project's own commands (test, lint, typecheck) may take in that review
     # ([review] command_timeout). One that takes longer is stopped and said: it proves nothing.
     command_timeout: float = DEFAULT_COMMAND_TIMEOUT
+    # How the pages look, measured before the first turn and after each attempt ([look] mode; graph/look.py): "off",
+    # "report" (said beside the result) or "repair" (one turn for it, undone when a check breaks). Never a verdict.
+    # Off here, "report" in contexer.toml: the commands pass that on, and a caller that sets nothing has nothing measured.
+    look: LookMode = "off"
     # Step caps for Contexer's own agents, by name ("diagnoser", "reviewer"); the agent's default when absent.
     agent_steps: dict[str, int] = Field(default_factory=dict)
     # With a second coding agent given to the run: how many repair rounds in a row may fail to raise the
@@ -170,6 +175,8 @@ class RunOutcome(BaseModel):
     narrowed: list[Narrowed] = Field(default_factory=list)
     approved_readings: list[Narrowed] = Field(default_factory=list)
     assumed: list[str] = Field(default_factory=list)
+    # The fields of a form on the page that no check changes, one sentence for a form (contract/unused.py, #409). A note.
+    unused_fields: list[str] = Field(default_factory=list)
     # What a person has to read before merging a run that succeeded, one short line each, facts first
     # (crew/to_read.py: to_read). It is in `passed_line` too, and changes no verdict and no exit code.
     read_first: list[str] = Field(default_factory=list)
@@ -199,6 +206,9 @@ class RunOutcome(BaseModel):
     # Checks a rule doubted during the run, by their steps alone (graph/doubt.py): "contract/check" -> the fact.
     # No coding turn was spent on one, and none was passed or dropped for it. Empty: none, or an older run.json.
     doubted_checks: dict[str, str] = Field(default_factory=dict)
+    # How the pages looked before the first turn and in the state the run left (graph/look.py). It is said, and
+    # changes neither `terminal` nor the exit code. None: `[look] mode` was off, the run was stopped, or an older run.json.
+    look: LookSummary | None = None
 
     @property
     def dispute_line(self) -> str:

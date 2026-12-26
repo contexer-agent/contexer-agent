@@ -47,6 +47,7 @@ from contexer.evidence.rundir import RunDir, write_whole
 from contexer.gate.models import RunResult
 from contexer.github import issues as github_issues
 from contexer.intent.store import IntentError, IntentSpec, IntentStore
+from contexer.look.models import Finding, Looks
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryContext
 
@@ -143,6 +144,9 @@ class RunContext:
     signed_in_checked: bool = False
     # That sign-in worked: the first coding turn writes it to the state (`signed_in_before`).
     signed_in_before: bool = False
+    # The browser state it got, for the pages that are looked at before the first turn (graph/look.py): an app may allow
+    # few sign-ins. As good as the password: it stays in this process, out of the checkpoint, the run folder and a repr.
+    signed_in_state: dict[str, Any] | None = field(default=None, repr=False)
     # Whether this process has already run the [app] reset once to see that it works (before spending, REL-26).
     reset_checked: bool = False
     # The content hash of the contract whose checks were last announced to a view.
@@ -181,6 +185,9 @@ class RunContext:
     started: float = field(default_factory=time.monotonic)
     base_elapsed: float = 0.0
     _results: dict[int, RunResult] = field(default_factory=dict)
+    # How the pages looked, by attempt (0: the project as it was found), and what was found in it (graph/look.py).
+    looks: dict[int, Looks] = field(default_factory=dict)
+    look_findings: dict[int, list[Finding]] = field(default_factory=dict)
     # What was read about the task besides its goal, by kind; each kind is read once (``sources``).
     _sources: dict[str, list[ContextSource]] = field(default_factory=dict)
 

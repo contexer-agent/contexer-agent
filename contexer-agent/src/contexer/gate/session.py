@@ -14,7 +14,8 @@ from urllib.parse import urljoin, urlsplit
 from contexer import __version__
 from contexer.addresses import credential_values, without_credentials
 from contexer.appserver import RunningApp
-from contexer.appserver.reset import reset_command, run_reset, unknown_data
+from contexer.appserver.reset import reset_command, run_reset, starting_data, unknown_data
+from contexer.browser.launch import BrowserStartError
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import (
     AuthSettings,
@@ -24,13 +25,14 @@ from contexer.config.project import (
     load_project_env,
     with_app_values,
 )
+from contexer.contract.drafted import as_drafted
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
 from contexer.gate.landing import place, same_page
 from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
-from contexer.observer.browser import browser_problem
+from contexer.observer.browser import browser_problem, did_not_start
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
@@ -169,7 +171,11 @@ class VerificationSession:
         self.load: BrowserObservation | None = None
         # The address `load` was asked for and the one it ended on, as they are: compared, and never said or stored.
         self.opened: tuple[str, str] = ("", "")
+        # The line that comes before what `load` read when that is not the page a check starts at; '' when it is.
+        self.page_said = ""
         self.sign_in_error: str | None = None
+        # Why the data was not put back before the page of a draft was read; '' when it was, and without a reset.
+        self.data_left = ""
         # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
         # before), and how often it was.
         self.sign_in_tries = 1
@@ -187,6 +193,8 @@ class VerificationSession:
         # Where the replay's time went besides the checks, kept with its result (DX-11).
         self.reset_seconds = 0.0
         self.sign_in_seconds = 0.0
+        # Why no browser could be started, by whichever step needed one first; '' while none failed to (#429).
+        self.no_browser = ""
         # The browser that replayed the checks, as it said of itself; None until one was launched (issue 234).
         self.browser: BrowserUsed | None = None
 
@@ -225,6 +233,9 @@ class VerificationSession:
                         return self._signed_in_state
                     except SignInError as exc:
                         problem = str(exc)
+                    except BrowserStartError as exc:
+                        self.no_browser = problem = did_not_start(exc)
+                        break  # it was started twice, and no patience with the page helps
                     except Exception as exc:
                         # The browser closing, a timeout outside a step, a page that will not load: to the run they
                         # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
@@ -296,11 +307,18 @@ class VerificationSession:
             said += " (screenshot: sign-in.jpg in the run folder)"
         return said + "."
 
-    async def observe_to_draft(self, app: RunningApp) -> BrowserObservation:
+    async def observe_to_draft(self, app: RunningApp, *, origin: str = "", data_is_back: bool = False) -> BrowserObservation:
         """``observe`` for a draft: raises ``SignInFailed`` where the signed-out site would be read instead (#337).
 
         Checks drafted from the signed-out site name what its pages do not have, and look like any others.
+
+        The data is put back first, unless ``data_is_back`` (the caller just did): seen live, a draft expected the value a
+        check of an earlier run had saved (#351). ``origin`` is where a goal nobody typed came from (an issue). The checks of
+        such a draft are not tried before a person approved them, so nothing is run on the data of an app a person runs either.
         """
+        is_a_persons_app = bool(origin.strip()) and app.kind == "external"
+        if self.routes_error is None and not (data_is_back or is_a_persons_app or self.unset_sign_in_values):
+            await self.put_data_back(app)  # before the sign-in, which it may end
         if self.routes_error is None and await self.signed_in_state(app) is None and self.sign_in_error is not None:
             raise SignInFailed(self.sign_in_failure(app), self.sign_in_advice, self.sign_in_screenshot, self.unset_sign_in_values)
         return await self.observe(app, patient=True)
@@ -313,6 +331,8 @@ class VerificationSession:
         if self.routes_error is not None:
             return BrowserObservation(url=app.url, success=False, error=self.routes_error)  # no page is opened
         state = await self.signed_in_state(app)
+        if self.no_browser:
+            return BrowserObservation(url=app.url, success=False, error=self.no_browser, no_browser=True)
         kwargs: dict[str, Any] = {"screenshot": True, "screenshot_dir": self.run.path}
         if state is not None:
             kwargs["storage_state"] = state
@@ -325,21 +345,27 @@ class VerificationSession:
         with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
             mask = mask_here()
             loaded = await self.observer.observe(asked, **kwargs)
+        if loaded.no_browser:
+            self.no_browser = loaded.error or ""
         self.opened = asked, loaded.landed_url or without_credentials(asked)  # as a browser says where it is
         self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
+        self.page_said = ""
         if self.load.ui_snapshot and not same_page(*self.opened):
-            self.load.ui_snapshot = (
+            self.page_said = (
                 f"Page address: {place(self.opened[1], app.url, mask)} (where the app sent the browser when it opened "
-                f"{place(asked, app.url, mask)}; a check starts at /)\n" + self.load.ui_snapshot
+                f"{place(asked, app.url, mask)}; a check starts at /)\n"
             )
         elif home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and
             # the drafting model is told its address, because a check still starts at "/".
-            self.load.ui_snapshot = (
+            self.page_said = (
                 f"Page address: {home} (where the app puts a person who has signed in; a check starts at /, so a "
-                f"check about this page begins with a goto to {home})\n" + self.load.ui_snapshot
+                f"check about this page begins with a goto to {home})\n"
             )
+        if self.load.ui_snapshot and self.load.loading:
+            self.page_said += "This page was still loading when it was read: what it shows once it has loaded is not known.\n"
+        self.load.ui_snapshot = self.page_said + self.load.ui_snapshot
         return self.load
 
     def _signed_in_home(self, app: RunningApp) -> str:
@@ -349,6 +375,13 @@ class VerificationSession:
         if not landed.path or landed.netloc.rpartition("@")[2] != base.netloc.rpartition("@")[2] or landed.path.rstrip("/") == base.path.rstrip("/"):
             return ""
         return landed.path
+
+    async def put_data_back(self, app: RunningApp) -> str | None:
+        """Run ``[app] reset`` once, so a page read now shows the data every check starts from. Answers why it failed."""
+        reset = self.reset_before_each(app) if self.reset else None
+        problem = await reset() if reset is not None else None
+        self.data_left = problem or ""
+        return problem
 
     def reset_before_each(self, app: RunningApp) -> ResetBeforeEach | None:
         """What puts the app's data back before each check, or None when the project has no such command.
@@ -431,10 +464,13 @@ class VerificationSession:
 
         ``origin`` is where a goal nobody typed came from (a GitHub issue); the drafting prompt quotes it as data.
         ``ui_snapshot`` is what was read of the app when more than the first page was (``gate/grounding.py``).
+        The model is also given what the project's reset command puts in the app's data (#351). What code
+        makes of its answer is in ``contract/drafted.py``.
         """
         ui = ui_snapshot if ui_snapshot is not None else (self.load.ui_snapshot if self.load and self.load.success else "")
-        analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin)
-        return Contract.from_analysis(analysis, contract_id)
+        rows = starting_data(self.project_dir, self.reset, self.data)
+        analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin, start_data=rows)
+        return as_drafted(Contract.from_analysis(analysis, contract_id), ui)
 
     async def verify(
         self,
@@ -462,7 +498,9 @@ class VerificationSession:
         outcomes: list[ContractOutcome] = []
         app_error: str | None = None
         sign_in_failed = ""
-        if not load.success:
+        if self.no_browser:
+            app_error = self.no_browser
+        elif not load.success:
             # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
             why = " ".join(str(load.error or "").split("Call log")[0].split())
             app_error = browser_problem(load.error) or f"Application unreachable at {app.shown_url}: {why}"
@@ -489,6 +527,11 @@ class VerificationSession:
                     app.repo_context,
                     **extra,
                 )
+                ran = [r.check_result for r in verification.criteria_results if r.check_result is not None]
+                self.no_browser = next((check.no_browser for check in ran if check.no_browser), "")
+                if self.no_browser:  # some of the checks are not all of them: none of their verdicts is kept
+                    outcomes, app_error = [], self.no_browser
+                    break
                 outcomes.append(ContractOutcome(contract=contract, verification=verification))
 
         decision = decide(
@@ -536,6 +579,7 @@ class VerificationSession:
             sign_in_seconds=round(self.sign_in_seconds, 2),
             sign_in_tries=self.sign_in_tried,
             browser=self.browser,
+            no_browser=self.no_browser,
             install_problem=app.install_problem if app else "",
         )
         made.decision = made.told(decision)

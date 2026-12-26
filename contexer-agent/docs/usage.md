@@ -284,9 +284,26 @@ model with one real request. A key the provider accepts is saved at once;
 the model and the rest are saved only once the model answers. Supported
 providers: OpenRouter (including free models), Anthropic, OpenAI, Azure AI
 Foundry, Google Gemini, Groq, DeepSeek, Mistral, Together AI, xAI,
-Fireworks, Cerebras, NVIDIA, a local Ollama, your Claude Code login with no
-key (`--provider claude-code`), or any OpenAI-compatible endpoint
-(`--provider custom --base-url ...`).
+Fireworks, Cerebras, NVIDIA, a local Ollama, your OpenCode or Claude Code
+login with no second key (`--provider opencode`, `--provider claude-code`),
+or any OpenAI-compatible endpoint (`--provider custom --base-url ...`).
+
+With `--provider opencode` Contexer runs on any model your OpenCode is signed
+in to, named as OpenCode names it, and OpenCode codes with the same one unless
+you give it another with `--agent-model`:
+
+```bash
+contexer models --provider opencode       # what it is signed in to
+contexer setup --provider opencode --model anthropic/claude-sonnet-5-5
+```
+
+The first call of a command waits for OpenCode to start, which can take half a
+minute. In GitHub Actions use a provider with a key: the Actions do not sign
+OpenCode or Claude Code in for Contexer's own calls.
+
+When you change from `--provider azure` to `--provider opencode`, the address
+of your Azure resource stays saved (`azure_endpoint`), so that OpenCode can
+still be given a deployment there as `azure/<deployment>`.
 
 ```bash
 contexer models --providers               # the providers, and which keys you already have
@@ -402,6 +419,13 @@ the same; the exit code stays 0. A contract with such a reading has the key
 `narrowed`: a merge gate pinned to a version before it refuses that contract, so
 move the pin first.
 
+Under the checks you may also read "On the page, and in no check", for example
+`The form "Quick add loan" on the page also has a date field without a name. No
+check uses it.` The checks use most fields of that form and not this one. If the
+goal means it, add a check or say so in the goal. If not, approve: it is a note,
+it changes no result, and the pull request says it too. The contract then has the
+key `unused_fields`, and the line above about a pinned merge gate holds for it.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:
@@ -414,6 +438,39 @@ becoming a check that tests nothing:
 
 A file that cannot be read (cut off, in UTF-16, an unknown `action`) is one
 sentence with the place in the file, in every command, and exit code 3.
+
+### When an answer is cut off
+
+A model writes at most so many tokens in one answer, and a deployment can set
+that limit lower than the model's own. What the model had not finished
+writing when it was cut off is not saved. With OpenCode, Contexer then asks
+the same session to go on in smaller pieces, up to three times in a turn, as
+long as a file was written or a command was run in between. When that does
+not help, the turn ends and says so
+(`was cut off at its output limit (4,096 tokens)`).
+
+Choose another model with `--model`, or give this one a higher limit in your
+`opencode.json`. OpenCode asks for at most 32,000 tokens an answer unless
+told otherwise, and wants both numbers of a model's `limit`.
+
+On Azure, a DeepSeek deployment stopped at 4,096 tokens through the Responses
+API, whatever limit was asked for (seen 2026-12-25), and did not through the
+chat API. Contexer tells OpenCode to use the chat API for a deployment whose
+name begins with `deepseek`. For another deployment with the same trouble,
+give it a provider of its own in `opencode.json` and name that:
+`--model azurechat/<deployment>`.
+
+```json
+{
+  "provider": {
+    "azurechat": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "https://<resource>.services.ai.azure.com/openai/v1", "apiKey": "{env:AZURE_OPENAI_API_KEY}" },
+      "models": { "<deployment>": { "limit": { "context": 128000, "output": 32000 } } }
+    }
+  }
+}
+```
 
 ## Hand it over as a pull request
 
@@ -757,6 +814,11 @@ lists the names it does define. `{url}` and `{port}` are filled in, as for
 `reset`. The command replaces the reset for that check, so it must also remove
 what other checks stored.
 
+`contexer contract draft` and `contexer verify "GOAL"` run `[app] reset` once
+more before they read the page, so the checks expect the data every check
+starts from and not what an earlier run left. When that fails, the draft says
+so beside "Drafted from".
+
 If a reset or a data command fails, its check is not run: it is unverified
 (exit code 2), never refuted, and the result says why. `contexer run` runs
 `[app] reset` once on the app as it is before the coding agent starts, and a
@@ -904,7 +966,8 @@ restart that fails at once (the process ended, the port is still held) is
 tried once more; if that fails too, or the app does not answer within
 `[app] ready_timeout`, the attempt ends as "App did not start". When the
 reason is a port that is taken, the run ends there as "needs human" and leaves
-the files in place, since no coding turn can free a port. An app that
+the files in place, since no coding turn can free a port. It ends in the same
+way when Chromium does not start, after a second try: no coding turn is spent on that. An app that
 answered before and gives only server errors for 15 seconds after a restart
 counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
 that it is still starting, and it is waited for. An app at `--url` is yours to
@@ -1161,6 +1224,69 @@ It needs `[auth]`, uses no model, sends only `GET` requests to the app's own
 address, and is advice: the verdict and the exit code do not change, because
 some data is public on purpose. It does not see one account reading
 another account's data.
+
+## How your pages look
+
+An agent can pass every check and still hand over a page that scrolls
+sideways on a phone, or a purple gradient in an app that has none. Contexer
+measures that in the browser and tells you. It never passes or fails
+anything: only an approved check does.
+
+In `contexer run` it is on by default. Before the coding agent starts, your app
+is started once and measured at 375, 768 and 1280 px, and the agent is told
+the colours, fonts, sizes and corners your app really uses. (An app that is slow
+to start delays the first turn by that much.) An app that was started only for
+this is stopped again, and what its start wrote is taken back. When its
+dependencies are not installed yet, they are not installed for this: the report
+then says that the look before the change is not known. After each attempt
+the pages the passed checks ended on are measured again. The report's "How it
+looks" section, the terminal and the pull request then name what is new:
+
+| Kind | What is reported |
+| --- | --- |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load |
+| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards |
+| New to this app | A colour, font, text size, corner or shadow the app did not use before |
+
+What your app had before the change is not reported, whatever it is. Something
+your goal asked for ("a gradient header") is not held against the change. When
+nothing says whether the change made it, the report counts it and says so. A page
+that answered with an error before the change counts as unknown, not as new.
+
+```toml
+[look]
+mode = "report"            # "off": measure nothing; "repair": the coding agent also gets one turn to fix
+                           # what is broken or looks generated, undone if a check breaks
+                           # or more is broken after it than before
+widths = [375, 768, 1280]  # screen widths in px
+allow = ["gradient"]       # rules this project does not want to hear about
+```
+
+You can also look without a run:
+
+```bash
+contexer look                              # / and the pages the approved checks open
+contexer look settings pricing --width 390
+contexer look --save before.json           # before a change
+contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
+```
+
+It opens the pages, signed in when `[auth]` says how, and clicks nothing else.
+The pages of a check with `login: false` are left out: name one to measure it.
+It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
+when nothing could be measured. `--json` prints the findings: `origin` is `new`
+or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
+
+What it does not see: hover, menus no check opened, dark mode, frames, pages
+no check visits, and text over an image or a gradient (its contrast is counted
+as not judged). It has no opinion on whether a layout is good. While a page is
+measured, the data it asks your server for is held back: measuring a page that a
+check opened uses up no request limit and changes nothing. The pages opened
+before the first turn are requests of their own, at most ten and ten more for
+signed-out checks. They are opened `[checks] pause` apart, and none is opened
+after your app answered `429`. Measuring takes about a second a check, and stops
+after a minute in one replay; the report says when pages were left out. That
+time counts towards the hour a run may take, as the replays do.
 
 ## Gate merges in CI
 

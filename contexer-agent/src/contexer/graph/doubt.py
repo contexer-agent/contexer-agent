@@ -8,7 +8,8 @@ Two things, kept apart:
 
 * **A rule stops repairs.** When a failure is one of the facts ``crew/checkfacts.py`` computes (its step acts
   inside an item a "... only" filter just hid, or a sibling check expects that item hidden, or all that holds a
-  name it expects to be gone is an older element, or the page does not tell which item is under a heading), no coding turn is spent on that check and no lead about it
+  name it expects to be gone is an older element, or the page does not tell which item is under a heading, or the value it
+  expects of a row it does not touch was never on the page), no coding turn is spent on that check and no lead about it
   reaches the coding agent. Other failures are still repaired; when only doubted ones are left the run ends as
   ``needs_human``. The check is replayed as before and still decides: nothing here passes a run, fails one or
   drops a check.

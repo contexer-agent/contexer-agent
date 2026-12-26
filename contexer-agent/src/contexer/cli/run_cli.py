@@ -35,6 +35,7 @@ from contexer.cli.gate_cli import (
     print_drafted_by,
     print_drafted_from,
     print_readings,
+    print_unused,
     sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
@@ -97,6 +98,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEE
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
+from contexer.crew.reviewer import ReviewNote
 from contexer.crew.to_read import A_MODELS
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
@@ -126,6 +128,7 @@ from contexer.graph.context import RunEvent
 from contexer.graph.resume_point import FilesNotPutBack, left_asking, settle_left_asking
 from contexer.intent.store import IntentStore
 from contexer.llm import discovery
+from contexer.look.words import widths_said
 from contexer.oneline import one_line
 from contexer.riskscan import scan_project
 from contexer.verification.checks import masked_first
@@ -332,6 +335,7 @@ def run(
         call_timeout=config.agent.call_timeout,
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
+        look=config.look.mode,
         judged_policy=config.gate.judged,
         flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
         replay_others=not no_replay,
@@ -521,7 +525,9 @@ def _finish(
                 "checks": outcome.final.decision.total if outcome.final is not None else None,
                 "cost_usd": coding_cost(outcome),
                 "crew_cost_usd": outcome.crew_cost_usd,
-                "review_notes": len(outcome.review),
+                # What reading the diff found; what was measured on the pages is counted apart.
+                "review_notes": sum(1 for note in outcome.review if note.source != "browser"),
+                "look_notes": sum(1 for note in outcome.review if note.source == "browser"),
                 # What a run that succeeded does not know (a project command that did not finish, a coding turn
                 # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
                 "caveats": outcome.caveats,
@@ -532,6 +538,8 @@ def _finish(
                 "narrowed": [reading.model_dump() for reading in outcome.narrowed],
                 "approved_readings": [reading.model_dump() for reading in outcome.approved_readings],
                 "assumed": outcome.assumed,
+                # Fields of a form on the page that no check changes, one sentence for a form; empty for none (#409).
+                "unused_fields": outcome.unused_fields,
                 # What a person has to read before merging, one short line each; empty for nothing (#355).
                 "read_first": outcome.read_first,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
@@ -650,6 +658,7 @@ def _asker(
             console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
         print_readings(console, [Narrowed.model_validate(reading) for reading in request.get("narrowed", [])])
+        print_unused(console, [str(line) for line in request.get("unused_fields", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
             console.print()
@@ -710,6 +719,7 @@ def _asker(
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, flagged_lines(edited))
                 print_readings(console, edited.narrowed)
+                print_unused(console, edited.unused_lines())
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -1099,7 +1109,7 @@ def _draft(
         cid = contract_id or store.unique_id(goal)
         try:
             with open_app(project, url) as app:
-                await session.observe_to_draft(app)
+                await session.observe_to_draft(app, origin=origin)
                 grounding = await read_goal_pages(session, app, goal)
                 if read is not None:
                     read.append(grounding)
@@ -1272,6 +1282,27 @@ def attempts_line(outcome: RunOutcome) -> str:
     return line
 
 
+def _look_rows(outcome: RunOutcome, looks: list[ReviewNote]) -> list[tuple[str, str]]:
+    """What the change did to how the pages look (graph/look.py), in at most four lines.
+
+    That nothing is new is said only when every page was measured before and after. Anything less is in the report.
+    """
+    look = outcome.look
+    open_ = look is None or look.unclear or look.allowed or look.why or look.partly or (look.why_before and not look.new_app)
+    if look is not None and look.pages and not (looks or look.found or open_):
+        clear = "nothing broken or generated-looking" if look.new_app else "nothing new"
+        return [("Looks", f"{clear} on {look.pages} page{'' if look.pages == 1 else 's'} at {widths_said(look.widths)}")]
+    listed = sum(1 for found in look.found if not found.asked_for) + look.more if look is not None else 0
+    total = max(len(looks), listed)
+    shown = looks[: 4 if total <= 4 else 3]
+    if not shown:
+        return []
+    said = [f"[{'yellow' if n.severity == 'medium' else 'dim'}]{escape(n.explanation)}[/] [dim]{escape(n.seen)}[/]" for n in shown]
+    if total > len(shown):
+        said.append(f"[dim]and {total - len(shown)} more in the report[/]")
+    return [("Looks" if index == 0 else " ", line) for index, line in enumerate(said)]
+
+
 def _what_settles(reading: Narrowed, contract_id: str) -> str:
     """What a person does about a reading no person settled, whether it is what they meant or not."""
     return (
@@ -1294,15 +1325,16 @@ def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
     """What reading the diff found: the notes themselves, the ones that need a person first."""
     order = {"high": 0, "medium": 1, "low": 2}
     rows: list[tuple[str, str]] = []
-    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
+    of_diff = [note for note in outcome.review if note.source != "browser"]  # how the pages look has rows of its own
+    for index, note in enumerate(sorted(of_diff, key=lambda n: order.get(n.severity, 3))[:4]):
         where = f"{note.file}:{note.line}" if note.file and note.line else note.file
         style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
         # A model's sentence is one line here and marked as its own, whatever a program did with it: all of it is in the report.
         said = f"{A_MODELS}: {one_line(masked_first(note.explanation))}" if note.source == "reviewer" else note.explanation
         text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said)
         rows.append(("Review" if index == 0 else " ", text))
-    if len(outcome.review) > 4:
-        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    if len(of_diff) > 4:
+        rows.append((" ", f"[dim]and {len(of_diff) - 4} more in the report[/]"))
     return rows
 
 
@@ -1338,6 +1370,8 @@ def _render(
         rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
     for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
         rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
+    for index, line in enumerate(outcome.unused_fields):
+        rows.append(("On the page" if index == 0 else " ", escape(line)))
     review = _review_rows(outcome)
     if outcome.passed_line and outcome.read_first:
         rows += review  # right under the line that counts them
@@ -1378,6 +1412,7 @@ def _render(
         rows.append(("Pull request", f"[dim]none: {why}[/]"))
     if not (outcome.passed_line and outcome.read_first):
         rows += review
+    rows += _look_rows(outcome, [note for note in outcome.review if note.source == "browser"])
     # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
     for note in outcome.review:
         if note.check is not None:

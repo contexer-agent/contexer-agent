@@ -16,7 +16,7 @@ Version 0.11.1, and the fixes on `main` since (under "Unreleased" in the
   failures go back with what the browser saw; an attempt that makes things
   worse is undone; the diff of a passing run is read once. It can wait for
   an answer, be stopped with Ctrl+C, and continue with `--resume`.
-- **Nine agents of Contexer's own**, on any of 16 providers with your key:
+- **Nine agents of Contexer's own**, on any of 17 providers, with your key or your coding agent's login:
   Intent, Planner, Tester, Challenger, Triage, Diagnoser and Reviewer, and
   after a review that left notes the Prover and the Referee. None of them decides
   whether the work is done. With no model configured, fixed rules decide
@@ -72,7 +72,8 @@ Honest gaps:
   and 2026-12-21, both before 0.11.0 was released.
 - **The checks of the live runs were approved with `--yes`**, not read by a
   person first. The removed confirmation above is what that costs.
-- **Web apps only**, in Chromium. No visual-design checks. Sign-in sessions
+- **Web apps only**, in Chromium. How pages look is
+  measured and reported, never judged. Sign-in sessions
   kept only in `sessionStorage` are not carried into checks.
 - **Project skills show no saving.** Over twelve runs the Tester took as
   many steps with saved skills as without

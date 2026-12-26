@@ -36,6 +36,11 @@ Everything is optional; detection fills the gaps. Example::
 
     [hook]
     max_blocks = 3               # how many times in a row the stop hook keeps a coding agent working
+
+    [look]
+    mode = "report"              # how the pages look before and after a run's change: off, report, or repair
+    widths = [375, 768, 1280]    # measured at these widths
+    allow = ["gradient"]         # rules never said of this app
 """
 
 from __future__ import annotations
@@ -46,11 +51,12 @@ import re
 import tomllib
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from contexer.addresses import without_credentials
+from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
     _LOCATOR_KEY_ALIASES,
@@ -543,6 +549,59 @@ class ChecksSettings(BaseModel):
         return {pattern: fixture.strip() for pattern, fixture in value.items()}
 
 
+LookMode = Literal["off", "report", "repair"]
+# How many widths a page is measured at, at most, and the narrowest and widest: a watch is no page, and each width takes time.
+_MAX_WIDTHS, _NARROWEST, _WIDEST = 5, 240, 3840
+
+
+class LookSettings(BaseModel):
+    """How the pages look before and after a change, measured in the browser of ``contexer run`` (``look/``).
+
+    ```toml
+    [look]
+    mode = "repair"          # default "report"; "off" measures nothing and tells the coding agent nothing
+    widths = [390, 1440]     # default [375, 768, 1280]: 1 to 5 widths in px, 240 to 3840
+    allow = ["gradient"]     # rules never said of this app
+    ```
+
+    ``report`` says what the change broke, what does not belong to this app and what looks generated: in the
+    terminal, the report and the pull request. ``repair`` also gives the coding agent one turn for it, which is
+    undone when a check breaks. Neither changes a pass, a fail or an exit code.
+
+    ``allow`` takes the names of ``look/models.py``: a project that wants its gradients says so once. A name that
+    is no rule is an error that lists them, not one that is quietly never allowed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: LookMode = "report"
+    # Strict: TOML's `true` is not one pixel, and "375" is not a number.
+    widths: list[Annotated[int, Field(strict=True)]] = Field(default_factory=lambda: list(DEFAULT_WIDTHS))
+    allow: list[str] = Field(default_factory=list)
+
+    @field_validator("widths")
+    @classmethod
+    def _widths_of_a_screen(cls, value: list[int]) -> list[int]:
+        if not 1 <= len(value) <= _MAX_WIDTHS:
+            raise ValueError(f"must hold 1 to {_MAX_WIDTHS} widths, and holds {len(value)}")
+        outside = [width for width in value if not _NARROWEST <= width <= _WIDEST]
+        if outside:
+            raise ValueError(f"each width must be between {_NARROWEST} and {_WIDEST} px, and {outside[0]} is not")
+        twice = next((width for width in value if value.count(width) > 1), None)
+        if twice is not None:
+            raise ValueError(f"{twice} is there twice")
+        return value
+
+    @field_validator("allow")
+    @classmethod
+    def _rules_there_are(cls, value: list[str]) -> list[str]:
+        rules = (*BROKEN, *SLOP, *DRIFT)
+        unknown = next((name for name in value if name not in rules), None)
+        if unknown is not None:
+            raise ValueError(f'"{unknown[:60]}" is not a rule; the rules are {", ".join(rules)}')
+        return value
+
+
 class HookSettings(BaseModel):
     """The stop hook of a coding agent a person works in (``contexer hook stop``, set up by ``contexer init --agent``).
 
@@ -575,6 +634,7 @@ class ProjectConfig(BaseModel):
     review: ReviewSettings = Field(default_factory=ReviewSettings)
     checks: ChecksSettings = Field(default_factory=ChecksSettings)
     hook: HookSettings = Field(default_factory=HookSettings)
+    look: LookSettings = Field(default_factory=LookSettings)
 
 
 class ProjectConfigError(Exception):

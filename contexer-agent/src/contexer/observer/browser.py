@@ -46,6 +46,12 @@ def browser_problem(error: str | None) -> str | None:
     return None
 
 
+def did_not_start(error: BrowserStartError) -> str:
+    """Why there is no browser, in one line for a person: the fix where it is known, else what the second start said."""
+    first = (str(error).strip().splitlines() or ["it did not say why"])[0]
+    return browser_problem(str(error)) or f"Chromium did not start, and was started twice: {first[:300]}"
+
+
 def _folder_of(error: str) -> Path | None:
     """The folder Playwright keeps the browser in (``ms-playwright/chromium-1234``), by the program it named, when it is there."""
     program = _PROGRAM.search(error)
@@ -62,9 +68,9 @@ async def chromium_status() -> tuple[bool, str]:
     try:
         async with chromium(headless=True) as browser:
             return True, f"Chromium {browser.version}"
-    except BrowserStartError:
-        return False, SLOW_HINT
     except Exception as exc:
+        if isinstance(exc, BrowserStartError) and exc.__cause__ is None:  # Playwright said nothing until the time was up
+            return False, SLOW_HINT
         problem, folder = browser_problem(str(exc)), _folder_of(str(exc))
         if folder is not None and problem != LINUX_DEPS_HINT:
             return False, f"{DOES_NOT_START}. It is in {folder} and answered: {str(exc).splitlines()[0][:300]}"

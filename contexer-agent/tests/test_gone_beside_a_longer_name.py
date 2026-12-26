@@ -10,6 +10,9 @@ opens a dialog with "Delete"; the dialog closes, the milk stays, and "Delete Mil
 things instead. The evidence names the element that holds the name, and that it was there before. And when no step
 of the check acted on it, the failure is a check in doubt (``crew/checkfacts.py``): no coding turn is spent on it,
 and a person decides.
+
+A check can also say that it means the one called exactly that (``"exactly": true``). Then the older one is not in its way,
+under the same conditions and no others.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import pytest
 from contexer.controller.prompts import repair_prompt
 from contexer.crew.checkfacts import suspected
 from contexer.graph.doubt import doubted_labels, only_doubted
-from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
+from contexer.verification.checks import Check, CheckResult, Expectation, ExpectationOutcome
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
 from tests.test_repair_prompt import run_result, todo
@@ -64,6 +67,7 @@ PAGES = {
     "no-dialog": (LIST, ""),
     "delete-all": (ALL, "on('Delete all', () => dialog('Delete'));"),
     "clear": (LIST + "<button>Clear list</button>", "on('Clear list', () => dialog('Delete'));"),
+    "clear-not-saved": (LIST + "<button>Clear list</button>", "on('Clear list', () => dialog('Delete', () => { document.querySelector('ul').innerHTML = ''; }));"),
     "toolbar": (
         "<button>Delete Milk</button><button>Delete Eggs</button><p><button>Delete selected</button></p>",
         "on('Delete selected', () => dialog('Delete', () => { document.querySelector('p').remove(); }));",
@@ -86,6 +90,10 @@ def click(*names: str) -> list[dict[str, Any]]:
 
 def hidden(name: str, role: str = "button") -> dict[str, Any]:
     return {"kind": "hidden", "target": {"role": role, "name": name}}
+
+
+def exactly(name: str, role: str = "button") -> dict[str, Any]:
+    return {**hidden(name, role), "exactly": True}
 
 
 def none(name: str) -> dict[str, Any]:
@@ -189,10 +197,21 @@ async def test_an_older_control_no_step_acted_on_puts_the_check_in_doubt(
 
 
 @pytest.mark.anyio
-async def test_a_page_opened_again_forgets_what_was_there_before(runner: CheckRunner, app_url: str) -> None:
-    again = {"action": "goto", "value": "/form.html"}
-    result = await ran(runner, app_url, "form", [*click("Add loan", "Cancel"), again], hidden("Save"))
+async def test_another_page_forgets_what_was_there_before_and_the_same_one_does_not(runner: CheckRunner, app_url: str) -> None:
+    """Seen live: "Save", then the page opened again to see that the value is kept. The other button was there all the time."""
+    for address, held in (("/form.html", True), ("/form-stays.html", False)):
+        again = {"action": "goto", "value": address}
+        result = await ran(runner, app_url, "form", [*click("Add loan", "Cancel"), again], hidden("Save"))
+        assert not result.passed and result.outcomes[0].held_before is held, result.summary()
+
+
+@pytest.mark.anyio
+async def test_what_was_gone_and_is_back_when_the_page_is_opened_again_is_repaired(runner: CheckRunner, app_url: str) -> None:
+    """The list was cleared in the page and never saved. "Delete Milk" is not the one that was there all the time."""
+    again = {"action": "goto", "value": "/clear-not-saved.html"}
+    result = await ran(runner, app_url, "clear-not-saved", [*click("Clear list", "Delete"), again], hidden("Delete"))
     assert not result.passed and not result.outcomes[0].held_before, result.summary()
+    assert suspected([], result) is None
 
 
 @pytest.mark.anyio
@@ -200,6 +219,81 @@ async def test_a_target_that_is_not_there_is_waited_for_once(app_url: str) -> No
     runner = CheckRunner(action_timeout=3.0, expect_timeout=0.5, replay_failed=False)
     result = await ran(runner, app_url, "form", click("No such button"), hidden("Save"))
     assert result.blocked and result.duration_seconds < 5.8, result.duration_seconds
+
+
+# -- a check that says it means the one called exactly that --------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("page", "steps"),
+    [
+        ("form", click("Add loan", "Cancel")),
+        ("form", click("Add loan", "Save")),
+        ("form", [*click("Add loan"), ESCAPE]),
+        ("drawn-again", click("Add loan", "Cancel")),
+        ("form", [*click("Add loan", "Cancel"), {"action": "goto", "value": "/form.html"}]),
+    ],
+)
+async def test_the_one_called_exactly_that_is_gone(runner: CheckRunner, app_url: str, page: str, steps: list[dict[str, Any]]) -> None:
+    result = await ran(runner, app_url, page, steps, exactly("Save"))
+    [seen] = result.outcomes
+    assert result.passed and not seen.held_before, result.summary()
+    assert "nothing is called exactly that any more" in seen.actual and SAVES in seen.actual  # never a silent pass
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("page", "steps", "expected"),
+    [
+        ("form-stays", click("Add loan", "Cancel"), exactly("Save")),
+        ("form-renamed", click("Add loan", "Cancel"), exactly("Save")),  # the form is open, and its button has another name
+        ("form", click("Add loan")[:0], exactly("Save")),  # nothing was ever called that
+        ("delete-does-nothing", click("Delete Milk", "Delete"), exactly("Delete")),
+        ("delete-does-nothing", [*KEY, *click("Delete")], exactly("Delete")),
+        ("delete-draws-again", click("Delete Milk", "Delete"), exactly("Delete")),
+        ("no-dialog", click("Delete Milk"), exactly("Delete")),
+        ("upgrade", click("Upgrade to Pro", "Upgrade"), exactly("Upgrade")),
+        ("filter", click("Show stopped only"), exactly("Metformin", "listitem")),
+    ],
+)
+async def test_it_does_not_pass_a_wrong_app(
+    runner: CheckRunner, app_url: str, page: str, steps: list[dict[str, Any]], expected: dict[str, Any]
+) -> None:
+    result = await ran(runner, app_url, page, steps, expected)
+    assert not result.passed and not result.outcomes[0].held_before, result.summary()
+
+
+@pytest.mark.anyio
+async def test_it_is_no_way_around_a_name_that_came_back(runner: CheckRunner, app_url: str) -> None:
+    again = {"action": "goto", "value": "/clear-not-saved.html"}
+    result = await ran(runner, app_url, "clear-not-saved", [*click("Clear list", "Delete"), again], exactly("Delete"))
+    assert not result.passed, result.summary()
+
+
+def test_who_approves_it_reads_that() -> None:
+    assert Expectation.model_validate(exactly("Save")).describe() == 'button "Save" is hidden or absent (the one called exactly that)'
+
+
+def test_a_check_without_it_is_the_check_it_was() -> None:
+    """The key is not in what an approval covers unless it is set, so no approved contract changes."""
+    for said in (hidden("Save"), {**hidden("Save"), "exactly": False}, {**hidden("Save"), "exactly": None}):
+        assert "exactly" not in Expectation.model_validate(said).model_dump(exclude_none=True)
+    assert Expectation.model_validate(exactly("Save")).model_dump(exclude_none=True)["exactly"] is True
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        {**none("Save"), "exactly": True},
+        {"kind": "visible", "target": button("Save"), "exactly": True},
+        {"kind": "hidden", "target": {"text": "Save"}, "exactly": True},
+        {"kind": "hidden", "target": button("Save"), "within": {"role": "dialog"}, "exactly": True},
+    ],
+)
+def test_it_is_for_a_role_and_a_name_that_are_gone_from_the_page(expected: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="'exactly' belongs to"):
+        Expectation.model_validate(expected)
 
 
 # -- with no browser ---------------------------------------------------------------------------------------------------
@@ -232,6 +326,11 @@ def test_a_check_with_something_else_to_repair_is_repaired() -> None:
     other = ExpectationOutcome(description='text "You are on Pro" is visible', passed=False, actual="<no matching element>")
     assert suspected([], failed(HELD, other)) is None
     assert suspected([], failed(failed_step="step 2 'click button \"Save\"'", blocked=True)) is None
+
+
+def test_a_person_is_told_how_the_check_can_say_which_one_it_means() -> None:
+    [(_label, fact)] = doubted_labels(run_result({"complete-decrements": failed(HELD)})).items()
+    assert '"exactly": true' in fact
 
 
 def test_the_fact_holds_no_text_of_the_page() -> None:
