@@ -87,6 +87,8 @@ same app before the change (`look/`).
   loaded only on scrolling are not looked at. Hover, keyboard focus, dark mode and the
   app's own frames are. Pages no check opens are not, unless links are followed; the
   report names each page that was opened because of one.
+- [0008](0008-a-list-a-person-approved-to-go-decides.md) narrows this for one kind of
+  run: there a person approved a list of looks to go.
 - The page is the coding agent's, and one that wants to look well while it is
   measured can. The measure catches carelessness; it is no guard against a liar.
 - Moving to `repair` as the default needs a count of false alarms on real

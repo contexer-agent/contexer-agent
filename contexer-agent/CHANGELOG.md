@@ -4,6 +4,15 @@
 
 ### Added
 
+- **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
+  generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
+  choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's
+  own words (`--like "a printed timetable"` says in words what you want). After your approval the coding agent does the
+  work. Checks made from the untouched pages prove that headings and controls are still there, and the pages are measured
+  again, also at four widths from 320 to 2560 px that are drawn by chance once the work is done. A run ends Needs human
+  when something on the approved list is left or may be left under another name, a page could not be measured again, or
+  the look you chose is on no page. `--dry-run` only lists. What a run may not say, and why a list you approved can hold
+  it: decision 0008.
 - **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
   to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
   `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain

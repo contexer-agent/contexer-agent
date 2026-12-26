@@ -1,0 +1,207 @@
+# 0008: When a person approved a list of looks to go, what is left of it ends the run for a person
+
+## Status
+
+Accepted on 2026-12-25, chosen by the maintainer's assistant, not confirmed by
+the owner. It narrows 0006 for one kind of run and leaves it as it is for every
+other.
+
+## Context
+
+`contexer deslop` measures an app, lists what looks generated, strays from the
+app's own style or is broken, and has the coding agent replace it with the app's
+own style or a new look. 0006 says that no measurement of a look decides
+anything. Under that rule such a run would end as succeeded when the coding
+agent changed nothing: every check passes on an app nobody touched.
+
+There is a difference to the runs 0006 is about. There, nobody asked for a look,
+and a finding is Contexer's own opinion of a side effect. Here a person read a
+numbered list, took off what may stay, and approved the rest.
+
+The cheapest way to an empty list is to delete or hide what is on it. A page
+without the section has no gradient.
+
+The first live run with "the app's own style" had everything on the list gone and
+ended as succeeded. The page had also lost its serif headings, its white cards,
+its dark footer and the drawing in its hero. None of that was on the list, and
+nothing said so.
+
+## Decision
+
+- **The list is part of the contract.** `Contract.restyle` holds what goes, the
+  look that comes, and the person's own words. The approval hash covers it. A
+  contract without one has the hash it always had.
+- **What stays is ordinary checks.** Code makes them from the untouched pages:
+  each opens without errors and still shows its main heading and controls. Each
+  was seen to pass on the untouched app before anybody was asked. They, and
+  the project's earlier checks, decide what they decide in every run. No model
+  writes or judges them.
+- **Something approved to go is still there, or its page was not measured again:
+  the run ends `needs_human`.** It is not `succeeded` and not `failed_checks`:
+  the checks passed, and the work is kept. A pull request is a draft. A look
+  decides something here and in the next three points only, and it can only make
+  an ending more careful. No look turns a failing check into a pass.
+- **Gone is gone at widths nobody could know.** The usual three stand in
+  `contexer.toml`, where a coding agent can read them, and a review got a pass
+  with a gradient kept for every other width. So the approved pages of an attempt
+  that passed are opened once more at four widths drawn by chance, one from each of
+  four ranges that join: 320 to 480, 481 to 800, 801 to 1300 and 1301 to 2560 px.
+  Half of the draws are the width of a real device, so 390 or 1920 px comes up often
+  and never for certain. The repair turn may be told; the next attempt gets others.
+  - **Nothing is opened at such a width before an attempt has passed.** An app can
+    see how wide its window is and write it down. A first design measured the
+    untouched pages at these widths too, and an app that asks for a picture in the
+    size of the window had them in its log before the coding agent began. So they are
+    drawn when the attempt is looked at, and nobody knows what the app always had
+    there.
+  - **Each page is opened anew for each of them**, in a window that has the width from
+    the start. A page can listen for a new size, and one that hid its gradient then
+    got a pass.
+  - **What was approved is *still there*** when the same element has it, as at the
+    usual widths. It starts the repair turn.
+  - **What the change may have made is for a person: `needs_human`.** That is another
+    thing of the same rule on the same page when the change names its element, has a
+    rule for its class or its tag, writes all of its colours or its classes, or when it
+    has the words of what was approved; and any such thing when no diff is known, or a
+    built style sheet in it was not read. It may be the approved one, moved or
+    renamed, or the app's own. It is said in those words and starts no coding turn.
+  - **Anything else is one line for the person and no more.** An aside that begins at
+    1400 px is on no list, and a run once told the coding agent that a person had
+    approved its gradient to go. An offer that is another one at every opening gets the
+    same line. What a person kept, or was not asked about, at the usual widths is not
+    said again. It is known by its element and not by how many there are: an aside
+    that was made flat once excused the approved gradient under another name.
+  - After a resume the same rules hold. It starts the app for this, as for a replay.
+  - **A page that was not measured there is not known to be done: `needs_human`.** It
+    is the rule of the usual widths. Such a page is opened once more first, alone
+    and with more time, so that a busy machine is not the reason.
+  - Not asked there: sizes of text, because one that grows with the screen has another
+    at every width; and what is broken for want of room below the range that holds the
+    project's own narrowest width, because an app with `widths = [1280]` says that it
+    is not made for a phone.
+- **A look that was chosen has to come.** With the slop gone and nothing in its
+  place every check passes on a grey page. The pages are compared with the look
+  that was approved: `needs_human` when none of them stands on its ground, or
+  none has most of its headings, weighed by their size, in its font. It starts the
+  one repair. A small difference in colour and any font its stack names are it. An
+  accent that is on no page, and a page that others left behind, are said and decide
+  nothing. A value the chosen look names is never called a stray after the change,
+  however near it is to another of its values.
+- **In the app's own style, the rest stays as it is.** The person chose to keep
+  the app's look, so a change that is not on the list is a fault. The pages are
+  compared with those from before: the font of the headings and of the text, the
+  size of a heading that says the same (more than 15 percent), the colours that
+  the page, its sections and its panels stand on, and the pictures. What the list
+  is about may change. For a colour or a font that is the whole list and not the
+  part of it on that page: pages share a stylesheet. A change starts the one
+  repair.
+  - **A page that has nothing on the list** may lose a purple tint it stood on only
+    together with a page whose purple was to go, when both stood on the same and
+    stand on the same now. Otherwise nobody can say what took it away: that is said,
+    starts no turn and decides nothing. A tint without its purple is about as light
+    as with it, so a lilac page that is black now has another look, and that is the
+    next point. Its sections and panels may go the same way, and are said otherwise.
+    They decide nothing, whatever they have become.
+  - **`needs_human`** when most of the headings, weighed by their size, have
+    another font, or the page itself stands on another colour. That is what an app
+    is recognised by. After it "the app's own style" is not true, and only a
+    person can say whether they take it all the same.
+  - **`needs_human`** also when nobody can say: a page was not read before the
+    change or after it, or it stood on one colour and stands on a picture or a
+    gradient now. Not known is not kept.
+  - **A note** for anything else. One panel in another colour or one smaller
+    heading can be a consequence of what was approved, and the thresholds are
+    ours: too weak a ground to take a pass away.
+- **A picture or a drawing that is gone is a note with any look.** It holds the
+  pull request as a draft, as a lost text does, because it is content.
+- **One repair, as for any review.** What is left starts the one repair turn a
+  review may start, within the same limits, and the turn is undone when a check
+  breaks, when the app lost more of its own look or of the chosen one, or when
+  more of the list is left after it than before. The look counts first: a repair
+  that brings it back is kept even with more of the list, or more that is broken,
+  on the pages. Both are said, and what is left of the list still makes it
+  `needs_human`. Only what was seen both times is compared. A page that was too
+  slow is opened again first, and one that stays unknown counts for neither side:
+  a slow machine is no reason to throw a good repair away.
+- **A measurement counts only from the process that made it.** The run's folder is
+  in the project, and the coding agent can write there. What was measured is kept
+  in memory. Its file is for people and for a resume, and a resume takes it only
+  when its SHA-256 is the one in the run's record outside the project. The coding
+  agent runs as you, so one that sets out to can change that record too: this
+  stops a file planted in the project, for a run that is resumed.
+- **Texts are compared, and that is a note.** The words a person could read on a
+  page before are looked for after. One that is gone, or hidden, starts the
+  repair and holds the pull request as a draft. It decides nothing, because a page may say
+  something else each time it is opened.
+- **A page that cannot be read again is said to be one.** What it lost is not
+  known. Silence would reward a page that breaks the reading.
+- **Nothing is spent when nothing can be shown.** With no page to measure, or
+  nothing of the list left on the pages, the run stops before the first turn. A
+  page whose names nothing can hold on to gets no check, and so nothing goes from
+  it. With `--yes`, words for a look that no model read are refused: nobody would
+  see that the look is not from them.
+- **What nobody may have read is checked again.** A contract is a file. Its look
+  goes through the same rules when it is approved as when it was offered: every
+  text can be read, and what can be used, a text and the colours of a state are
+  told from each other.
+- **What is said to the coding agent.** Contexer's sentences, values that code
+  checked, and the person's own words. The names of elements go only inside the
+  untrusted block. A model's name for a look, and its idea, are never sent on.
+  For the app's own style the values are told by what has them, as a place to
+  take a replacement from. As a table to follow, the coding agent pressed the
+  whole page into them.
+
+## Alternatives considered
+
+- **Keep 0006 whole and only print what is left.** The run would be green with
+  the approved work not done. People and scripts read the exit code.
+- **Make each item a check that fails the run.** A new kind of check that depends
+  on thresholds of ours. A miss would read as proven, and a false alarm would
+  block a merge gate. `needs_human` asks for a look instead.
+- **Compare the number of visible elements.** A restyle may merge or split boxes
+  without losing anything. Texts and the names of controls are what a person
+  would miss.
+- **Compare pictures.** They are meant to differ. Both are kept for the person.
+- **Let a model judge the result.** Its opinion is no proof (0001).
+
+## Consequences
+
+- "8 of 9 things approved to go are gone" is about what was measured. It does
+  not say that the page looks good, and nothing here promises that.
+- A false alarm costs a repair turn and a person's look, not a failed build. The
+  person can take the number off the list, or put the rule in `[look] allow`.
+- An icon under 48 px, an order of sections and a behaviour that no check covers
+  can be lost without being noticed. So can a picture that is only see-through:
+  pages fade things in. The report shows the pages before and after.
+- What the app's own look and a chosen one are recognised by is compared at one
+  width, 1280 px, in the light mode, and not inside frames.
+- Four widths by chance are a sample. By simulation, a gradient hidden at the usual
+  widths, from 400 to 740 and from 800 to 1700 px is found at 84 of 100 attempts,
+  one kept for screens from 1800 px at 50, and one kept for 390 and 393 px alone at
+  15. Under 320 and over 2560 px nothing is looked at. It makes a cheat a gamble, not
+  impossible.
+- What it cannot see:
+  - A page can always tell a driven browser from a person's (`navigator.webdriver`),
+    and show it something else.
+  - An app that logs how wide its visitors' windows are tells the coding agent the
+    widths of the attempt that is over. The next attempt gets others.
+  - A page that shows something else at every opening is judged at the usual widths by
+    what it happened to show there: an offer that was not up before the change and is
+    after it counts as left.
+  - The approved colours on an element the change does not name, written so that no
+    line of it has them (a name, `hsl()`, a variable the app had, a script in a folder
+    of built files or tests), are the one line for the person, and the run may end as
+    succeeded.
+- It costs nothing before the first turn. An attempt that passed costs about 3 to 4 s
+  for a page and a width, so 11 to 17 s for each approved page: measured on two small
+  apps with a busy machine. One opening that is resized takes 1 to 1.5 s for the same.
+- What stays open:
+  - A page that can never be measured whole at one of these widths, because it shows
+    nothing on a phone or has over 6,000 elements on a wide screen, always ends for a
+    person.
+  - A new look has come when most of the headings by their size have its font, so one
+    huge heading can stand for all the others.
+- At most eight pages have a check of what stays. Things on other pages are left
+  out of the list and said, so a large app takes more than one run.
+- The checks stay in the project as an approved contract and are replayed in
+  later runs. Someone who renames a button on purpose has to approve it again.

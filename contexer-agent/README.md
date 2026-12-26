@@ -75,6 +75,7 @@ The same groups as `contexer --help`:
 | `contexer verify "GOAL"` | Compile a goal into a draft contract grounded in the running UI, then prove it |
 | `contexer verify --contract ID` / `--all` | Prove saved contracts; no LLM calls |
 | `contexer look [PAGES]` | Measure how pages look at phone, tablet and desktop width; `--against` a saved look says what is new. Never a gate; no LLM calls |
+| `contexer deslop [PAGES]` | List what looks generated, choose what goes and which look comes (the app's own, or a new one), and have the coding agent replace it. Checks keep what the pages do. `--dry-run` only lists ([how](docs/usage.md#replace-what-looks-generated)) |
 | `contexer contract draft "GOAL"` / `list` / `show ID` | Create and review contracts |
 | `contexer contract approve ID` | Lock a contract at its current content (sha256). Any later edit needs re-approval |
 | `contexer contract remove ID` | Delete a contract of the project. A draft is removed at once; one that was approved is asked about first (`--yes` does not ask) |
