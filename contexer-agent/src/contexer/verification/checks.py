@@ -311,7 +311,7 @@ class Expectation(BaseModel):
     Comparators combine with AND. ``contains`` is case-insensitive and
     whitespace-normalised; ``equals`` is exact after whitespace normalisation;
     ``matches`` is a regular expression; ``changed`` compares against the value
-    captured before any step ran.
+    read on the page the steps begin on, before the first that does something.
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True, populate_by_name=True)
@@ -930,6 +930,13 @@ def _and(names: list[str]) -> str:
 _MAX_OTHER_CHARS = 240
 
 
+# How the evidence of a `changed` ends that nobody can judge by its first text (runner.py: _compare, #420).
+NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
+SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
+SAME_AT_FIRST = "the page the check came from said the same before the steps"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -943,7 +950,8 @@ class ExpectationOutcome(BaseModel):
     # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
     held_before: bool = False
     # A failed one only: its item is named ``under`` a heading the page has, and the page does not tell which item that
-    # is (runner.py: _not_told, #350). Such a check is doubted too: the page may be right.
+    # is (runner.py: _not_told, #350), or ``actual`` ends with one of ``UNTOLD``. Such a check is doubted
+    # too: the page may be right.
     not_told: bool = False
 
 
@@ -1117,8 +1125,11 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         failed = [o for o in self.outcomes if not o.passed]
-        if self.not_told or any(o.not_told for o in failed):
+        whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
+        if self.not_told or "" in whys:
             return "the page does not tell which item the check means"
+        if whys and len(whys) == len(failed):  # one that plainly fails is the code's to repair
+            return whys[0]
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
         if failed and not self.failed_step and self.page_said_as_found:

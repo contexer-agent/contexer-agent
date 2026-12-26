@@ -347,8 +347,8 @@ one that was gone until its time was over, and a correct page failed.
   A page that hides the covered row and shows another in its place, or uses
   its element for another item, is still read wrongly in that wait.
 - An expectation looks its element up at every read (every 0.1 s). The value
-  `changed` compares with is read once, before the steps; when the element is
-  replaced during that read, it is read again.
+  `changed` compares with is looked up in the same way before the first step
+  that acts, until it is there (section 6).
 
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
@@ -482,8 +482,8 @@ be set. A redirect is reported as the status it is, and not followed.
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
 `matches` only). Comparators, ANDed: `equals` (exact after whitespace
 normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
-(differs from the value read before the steps ran). `attribute "checked"` is
-rewritten to `checked`/`unchecked`.
+(differs from the value read before the first step that acts, section 6).
+`attribute "checked"` is rewritten to `checked`/`unchecked`.
 
 A field that a kind does not read, such as `contains` on `visible` or on
 `count`, is refused by name in a check nobody has approved (#427): the check
@@ -771,11 +771,67 @@ into.
   (not the settle time).
 - `before_each` (the `[app] reset`) runs before every check; a failure blocks
   that check as unverified, never refuted.
-- Execution (`_exercise`): `goto` with `wait_until="load"`, read baselines for
-  `changed` comparators, run the steps, settle, then evaluate expectations.
-  A missing or hidden target makes the check `blocked` with an ARIA snapshot
-  of what the page offered; a target that was there but did not respond is
-  a refutation.
+- Execution (`_exercise`): `goto` with `wait_until="load"`, run the steps,
+  settle, then evaluate expectations. A missing or hidden target makes the
+  check `blocked` with an ARIA snapshot of what the page offered; a target
+  that was there but did not respond is a refutation.
+- What `changed` compares with (`_first_texts`, #420) is read right before the
+  first step that is no `goto`, `wait` or answer to a dialog; when a check has
+  no such step, after its last `goto`. Only a check with a `changed` waits for
+  it: until the page has made no request for half a second, and then for an
+  element that is not there, both within one expectation timeout. A button
+  that did nothing passed when the text was read as soon as the first page had
+  loaded: the list was not drawn yet, or the check was not on its page yet. A
+  replay whose page is never quiet waits for quiet once, and not again on the
+  pages after it: what a click shows for a second or two would be gone. Its
+  element is then looked for during half a second more.
+  - An element that was not there and is there after the steps has changed,
+    also on a page the app went to (a link, a form, a new address): that is its
+    answer. A text that was there is compared on such a page too.
+  - When a check leaves its first page with a `goto`, that page is read first,
+    once and without waiting. An element that was not there before the steps has
+    not changed when the app is back at that address and it says what it said
+    there: a Save that stores nothing leads back to the list too. When only the
+    query or the `#` of the address differs (`/?saved=1`, or a search at
+    `/?q=Milk`), or the page with the button had an element of that name too (a
+    breadcrumb), code cannot tell, and the check is in doubt.
+  - One that is gone has changed when six looks in a row do not find it, and
+    none does within the expectation timeout: after a reload, or in a list that
+    is fetched again and again, it is only not drawn again yet.
+  - While the element is not there it gets one more look before each later
+    step that acts, once that step's target is there, and `changed` compares
+    with what it says then. The look waits for the target as long as the step
+    would, and the step does not wait for it again. A text that is still the
+    same at the end came up by an earlier step, and the last ones did nothing to
+    it: "add, then close the drawer" is right, "open the tab, then press a
+    button that does nothing" is not, and code cannot tell them apart. One that
+    is gone again is as before the steps, so nothing changed.
+  - After a `goto` to another address that comes later than that, a text that
+    differs says nothing of the steps. Nor does one that could not be read
+    before them: its `within` matched several elements, or it was no field yet.
+    A `goto` back keeps the comparison.
+  - What code cannot tell fails in doubt (`not_told`, section 9), also when its
+    `equals`, `contains` or `matches` holds. The evidence ends with `nothing to
+    compare with was read on this page before the steps`, with `an earlier step
+    brought it up, and the steps after that changed nothing in it`, or with `the
+    page the check came from said the same before the steps`. The failure is an
+    ordinary one when `equals`, `contains` or `matches` does not hold, when the
+    text should stay the same and the later page does not have it, and when
+    another expectation of the check plainly fails.
+  - A right app ends in doubt too when the text comes or changes before the last
+    step of the check, or a step that acts comes before its last `goto`: "add,
+    then the Cart link", an error shown on leaving a field and then "Create",
+    "accept the cookies, `goto` the product, add". So does an item `under` a
+    heading that was not there before the steps, and a sign-in that leads back
+    to the first page, checked on the heading. Naming the text (`contains`,
+    without `changed`) settles it.
+  - A button that does nothing still passes beside a text that changes by
+    itself: a clock, a list drawn later than the time above, a value that
+    comes over an open connection, by a timer after half a second, or after a
+    `goto` that changes only what is behind the `#`. It also does when an
+    earlier step has the element fetched and the button is there before it. And
+    it does when it leads back to the first page and that one draws its list
+    late.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
@@ -1989,7 +2045,9 @@ before the change is doubted for `not_told` only. Such a failure is set
 aside: the repair prompt names it and does not show it, the Diagnoser is told
 of it and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
-The other failures get their repair turns as before. When every failure
+The other failures get their repair turns as before. A `changed` that cannot
+be told (#420, section 6) is set aside only when nothing else of its check
+plainly failed. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
 "the check may be one no correct page can pass" (with "or the app did not do
 it" for a fact the replay saw), the fact, and what to do

@@ -35,25 +35,27 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 ## Rules
 
-- The vocabulary is closed: a step or expectation outside it is refused.
+- The vocabulary is closed: what is outside it is refused.
 - A verdict comes from the running app. A step that could not run is "not found", never "broken".
 - A step looks its `within` up again while it waits, and acts once (#372).
+- `changed` compares with before the first acting step; if absent, each later one.
 - A replay the app's 429s or a lost session stopped is made once more (a wait or sign-in). Stopped again:
-  unverified, or failed when it had failed before (#295).
-- Of two replays that fail differently, the further one counts (`CheckResult.reached`).
+  unverified, or failed if it had failed.
+- Of two replays that fail differently, the further one counts.
 - Secrets are `${NAME}` values, expanded when a step runs, redacted from every result. A name must be
   allowed first (`allow_secret_names`).
-- A result is masked where it is made (`CheckRunner.masker`): `[auth]` values, known keys, key-shaped text.
+- A result is masked where it is made (`masker`): `[auth]` values, known keys, key-shaped text.
 - What `near.py` and `shown_name.py` read from a page is data: short, no field's value, masked, then cut.
 - A trace keeps typed values, cookies and request bodies: with a sign-in or a `${NAME}`, only on `--trace on`.
 - An `upload` value is a path inside the project: never a secret file (`secretfiles.py`),
-  local data or a file git ignores (`checkpoint/shadow.py: left_out`, `ignored_by_git`).
+  local data or a file git ignores.
 - A route's fixture is in the project and never a secret file; an unusable route refuses the replay; a check
-  a route answered says so (`CheckResult.stubbed`).
+  a route answered says so (`stubbed`).
 - The access probe sends `GET` only, to the app, keeps no answer body, changes no verdict.
 
 ## Tests
 
+`tests/test_changed_without_a_first_text.py`,
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_routes.py`, `tests/test_near_target.py`, `tests/test_shown_name.py`,
