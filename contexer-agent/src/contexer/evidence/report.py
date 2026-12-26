@@ -68,6 +68,7 @@ def render_report(result: RunResult) -> str:
         _caveats(result),
         _earlier_section(result),
         _agent_run_section(result),
+        _restyle_section(result),
         _look_section(result),
         *(_contract_section(o, result.run_dir, set(decision.stale), set(decision.not_judged)) for o in _ordered(result.contracts)),
         _load_section(result),
@@ -424,7 +425,7 @@ def _agent_run_section(result: RunResult) -> str:
   {records}
   {_limit_waits(run)}
   {table}
-  {_loop_details(run)}
+  {_loop_details(run, result.run_dir)}
   {diff}
 </section>"""
 
@@ -440,6 +441,12 @@ def _limit_waits(run: AgentRunSummary) -> str:
 
 # A prompt longer than this is cut in the report; the file in the attempt's folder is whole.
 _PROMPT_CHARS = 60_000
+
+
+def _transcript(run_dir: str, agent: str) -> str:
+    """The file with what an agent did. The designer of ``contexer deslop`` worked before the run, in the folder of the list."""
+    before = agent == "designer" and not (Path(run_dir or ".") / "agents" / "designer.jsonl").is_file()
+    return "<span class='muted'>before the run, for its look</span>" if before else f"<code>agents/{_e(agent)}.jsonl</code>"
 
 
 def _prompt(run_dir: str, n: int) -> str:
@@ -502,7 +509,7 @@ def _command_ending(command: CommandRow) -> str:
     return f"{_e(command.status)} in {command.seconds:.0f} s"
 
 
-def _loop_details(run: AgentRunSummary) -> str:
+def _loop_details(run: AgentRunSummary, run_dir: str) -> str:
     """What only the graph engine records: the intent, each triage decision, and Contexer's own agents."""
     parts: list[str] = []
     if run.intent_id or run.corrections:
@@ -561,7 +568,7 @@ def _loop_details(run: AgentRunSummary) -> str:
         rows = "".join(
             f"<tr><td>{_e(a.agent)}</td><td>{a.steps}</td><td>{a.tokens_in:,} in · {a.tokens_out:,} out</td>"
             f"<td>{f'${a.cost_usd:.4f}' if a.cost_usd is not None else '—'}</td>"
-            f"<td><code>agents/{_e(a.agent)}.jsonl</code></td></tr>"
+            f"<td>{_transcript(run_dir, a.agent)}</td></tr>"
             for a in run.agents
         )
         parts.append(
@@ -575,6 +582,35 @@ _LOOK_KINDS = {"broken": "Broken", "slop": "Looks generated", "drift": "New to t
 # A report is one file that is mailed and uploaded: pictures of this many pages, at the narrowest and the widest width.
 _LOOK_PAGES = 6
 _REST_PAGES = 3  # and of this many that no check ends on
+
+
+_RESTYLED = {"gone": "ok", "still there": "bad", "not measured": "warn", "unclear": "warn"}
+
+
+def _restyle_section(result: RunResult) -> str:
+    """The list a person approved to go, and what became of each thing on it. '' for a run that had no such list."""
+    look = result.agent_run.look if result.agent_run is not None else None
+    if look is None or look.restyle is None:
+        return ""
+    restyle = look.restyle
+    gone = sum(item.state == "gone" for item in restyle.items)
+    comes = f"A new look comes instead: {_e(restyle.look)}." if restyle.style == "fresh" else "What is not on the list was to stay: the app&#x27;s own style."
+    rows = "".join(
+        f"<tr><td>{_e(item.said)}<div class='muted'>{_e(item.seen)}</div></td><td><code>{_e(item.path)}</code></td>"
+        f"<td class='{_RESTYLED[item.state]}'>{_e(item.state)}{f' at {_e(_widths(item.widths))}' if item.widths else ''}</td></tr>"
+        for item in restyle.items
+    )
+    measured = (
+        "The run ended before the pages were measured to the end: a thing nobody can tell of is not measured."
+        if restyle.cut_short
+        else "Measured in the browser after the change."
+    )
+    approved = "A person approved this list with the checks." if restyle.by_person else "It was approved with --yes: nobody reviewed this list."
+    return (
+        f"<section class='card'><h2>What was approved to go</h2><p>{gone} of {len(restyle.items)} gone. {comes}</p>"
+        f"<p class='muted'>{measured} {approved}</p>"
+        f"<table class='diff attempts'><tr><th>What</th><th>Page</th><th>Now</th></tr>{rows}</table></section>"
+    )
 
 
 def _look_section(result: RunResult) -> str:

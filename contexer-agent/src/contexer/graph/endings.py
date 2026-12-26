@@ -21,6 +21,7 @@ from contexer.evidence.test_report import AgentUsage
 from contexer.graph.context import ASKING_FILE, STOPPED_FILE, RunContext
 from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
 from contexer.graph.kept_secrets import named, put_back_at_the_end
+from contexer.graph.restyle import left_by_a_cut_short_run
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
 
@@ -138,7 +139,10 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     if remains and best is None:
         put_back += f", except {named(remains)}"
     kept += f" {said}" if said else ""
+    look, not_known = left_by_a_cut_short_run(ctx, best)
+    kept += not_known
     outcome = _outcome(ctx, state, scored)
+    outcome.look = look
     outcome.terminal = terminal
     outcome.reason = reason(put_back, kept)
     outcome.best_attempt = best

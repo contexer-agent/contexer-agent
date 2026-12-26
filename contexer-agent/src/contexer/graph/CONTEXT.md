@@ -12,8 +12,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
 | `found_code.py` | Asks the code as found why an earlier check fails |
-| `look.py`, `look_record.py` | How pages look: notes, never a verdict; is a kept look still the one measured? |
-| `untouched_rows.py` | The page before turn one: is a value doubted? |
+| `look.py`, `look_record.py` | How pages look: no verdict |
+| `restyle.py` | Is what a person approved to go gone? (0008) |
+| `untouched_rows.py` | Before turn one: is a value doubted? |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Questions about the state and results |
 | `endings.py` | A run cut short: stopped, crashed |

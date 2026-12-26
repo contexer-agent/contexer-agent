@@ -45,6 +45,7 @@ from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Look, Looks, PageFacts
 from contexer.look.pages import Pages, may_follow
 from contexer.look.paths import page_of
+from contexer.look.said import SaidMeter
 from contexer.look.words import explain, headline, seen, style_brief
 from contexer.verification.access import pages_of
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, Check, masking
@@ -104,6 +105,7 @@ CannotCheck = Callable[[RunContext], Awaitable[str | None]]
 StartApp = Callable[[RunContext, list[str]], str | None]
 GoBack = Callable[[RunContext, str], None]  # `_go_back`: the files of a snapshot
 Restart = Callable[[RunContext, str, str], None]  # `_restart_if_dependencies_changed`, between two snapshots
+RunIt = Callable[[RunContext], Awaitable[str]]  # `_run_as_for_a_replay`: the app runs and is signed in to, or why not
 
 
 def _on(ctx: RunContext) -> bool:
@@ -119,6 +121,22 @@ def _may_follow(ctx: RunContext, wanted: int) -> tuple[int, str]:
     config = ctx.config()
     limited = ctx.runner.limits.pace > 0 or (config is not None and config.checks.pause > 0)
     return may_follow(wanted, url=ctx.url, limited=limited)
+
+
+def _linked_pages(ctx: RunContext) -> int:
+    """How many pages a person wants opened because one links to them. None where their look is to be replaced: there the pages
+    were named, and they are opened again after the change, with a sign-in that a link could end."""
+    return 0 if _replaces_the_look(ctx) else _settings(ctx).linked_pages
+
+
+def _replaces_the_look(ctx: RunContext) -> bool:
+    """Whether the run is there to replace how the pages look (``contract/restyle.py``, ``graph/restyle.py``)."""
+    return ctx.contract is not None and ctx.contract.restyle is not None
+
+
+def _meter(ctx: RunContext, folder: Path, widths: list[int]) -> LookMeter:
+    """What measures the pages. Where their look is to be replaced it reads their texts too: none of them may go with it."""
+    return SaidMeter(folder, widths, twice=folder.name == BASELINE_DIR) if _replaces_the_look(ctx) else LookMeter(folder, widths)
 
 
 def _settings(ctx: RunContext) -> LookSettings:
@@ -258,7 +276,7 @@ async def _open_pages(ctx: RunContext, app: RunningApp, watch: _Watch, meter: Lo
         if apart.stopped:
             return _LIMITED
     if pages:
-        linked, why_not = _may_follow(ctx, _settings(ctx).linked_pages)
+        linked, why_not = _may_follow(ctx, _linked_pages(ctx))
         watch.pages = Pages(
             _openable(pages), meter.looks, most=MAX_PAGES_BEFORE, linked=linked, sign_in=session.auth.url if session.auth is not None else ""
         )
@@ -348,10 +366,11 @@ def _no_page_yet(ctx: RunContext, state: LoopState) -> bool:
 def with_style(ctx: RunContext, state: LoopState, prompt: str) -> str:
     """``prompt`` with how the app looks today after it, wherever a session is told the whole job. As it is when that is not known.
 
-    The Planner's brief stays last: it is a model's text, and what code wrote stands before it.
+    The Planner's brief stays last: it is a model's text, and what code wrote stands before it. A run that replaces the look
+    has the approved one in its job (``prompts.py: restyle_brief``): to be told to match what is there would say the opposite.
     """
     found = state.get("look_before")
-    if not _on(ctx) or found is None:
+    if not _on(ctx) or found is None or _replaces_the_look(ctx):
         return prompt
     try:
         goal = ctx.contract.goal if ctx.contract is not None else ""
@@ -422,7 +441,7 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
     ended_on = {look.path for look in after.looks if look.pages}
     then = {look.path for look in before.looks if look.pages and not look.after}
     known = [address for address, path in before.opened.items() if path in then and path not in ended_on]
-    wanted = _settings(ctx).linked_pages
+    wanted = _linked_pages(ctx)
     if not wanted and not known:
         return ""
     linked, why = _may_follow(ctx, wanted or 1)  # one that is opened again is a page more too
@@ -430,7 +449,7 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
         return why
     not_new = [*before.opened, *(path for look in before.looks for path in (look.path, *look.links))]
     folder = ctx.attempt_dir(n).path / LINKED_DIR
-    meter = LookMeter(folder, _settings(ctx).widths)
+    meter = _meter(ctx, folder, _settings(ctx).widths)
     session = _session(ctx, folder)
     pages = Pages(
         known, meter.looks, most=MAX_PAGES_AFTER, linked=min(linked, wanted), not_new=not_new, links_from=after.looks, by_link=before.linked,
@@ -490,7 +509,7 @@ class _Watch:
         widths = _settings(ctx).widths
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            return cls(ctx, folder, LookMeter(folder, widths), widths)
+            return cls(ctx, folder, _meter(ctx, folder, widths), widths)
         except Exception as exc:  # noqa: BLE001 - as everywhere here
             return cls(ctx, folder, None, widths, _said(ctx, exc))
 

@@ -252,6 +252,13 @@ class VerificationSession:
         """The browser state the last sign-in got, None when none was made or it failed. Asking for it signs nobody in."""
         return self._signed_in_state
 
+    def forget_sign_in(self) -> None:
+        """The state this session holds lets nobody in any more, because a page that was opened with it ended the session.
+
+        Whoever asks ``signed_in_state`` next signs in again. Nothing is typed for it now: maybe nobody asks.
+        """
+        self._signed_in_state = None
+
     async def sign_in_again(self, app: RunningApp, used: dict[str, Any]) -> dict[str, Any] | None:
         """A new signed-in state for a check that ended on the sign-in page with ``used``; None when none is made (#290).
 
