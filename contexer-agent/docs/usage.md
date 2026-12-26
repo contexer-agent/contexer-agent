@@ -364,8 +364,8 @@ The coding agent gets from `.env` only the key of the provider its model is from
 typed by the agent would otherwise use it before the one in `.env.local`. If your
 agent needs a key it does not get, for an MCP server for example, export it.
 
-`[auth]` finds a name in your exported variables and in `.env`, not in
-`.env.local`. Keep the test account in one of those two.
+`[auth]` finds a name in your exported variables, in `.env` and in the files
+beside it (`.env.local` and others); see "Apps behind a login" for which one counts.
 
 Up to 0.11.1 every process Contexer started was given all of `.env`.
 
@@ -734,9 +734,16 @@ expect = [{ kind = "url", contains = "/dashboard" }]
 
 It signs in once per run and starts every check signed in; a check marked
 `"login": false` runs as a signed-out visitor. `${NAME}` values come from the
-environment (CI secrets) or the project's `.env`. They are never written to
-contracts, and typed secrets and password fields are masked in reports and in
-what the coding agent sees.
+environment (CI secrets), then from the project's `.env`, and a name that is in
+neither from `.env.development.local`, `.env.local` or `.env.development`, in
+this order. They are never written to contracts, and typed secrets and password
+fields are masked in reports and in what the coding agent sees.
+
+If `.env` and `.env.local` hold different accounts, the one of `.env` is typed.
+An app in development goes by `.env.local`, so the sign-in can fail; the message
+and `contexer doctor` then name both files. Export the values that the app uses.
+Do the same with a password that holds `$`, `#`, a backtick or a backslash:
+the app's own reader may understand it in another way.
 
 What real projects ran into:
 

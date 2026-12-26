@@ -336,7 +336,7 @@ every check from that signed-in browser state (cookies and local storage, kept
 in memory only). Use a dedicated test account:
 
 - `${NAME}` values are read from the environment (CI secrets) or the project's
-  `.env` at run time. They are never written to contracts. Typed `${NAME}`
+  `.env` or `.env.local` at run time. They are never written to contracts. Typed `${NAME}`
   values and password fields are masked in `result.json`, `report.html` and
   repair prompts.
 - A Playwright trace keeps what each step typed, every input's value

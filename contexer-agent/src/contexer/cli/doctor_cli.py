@@ -355,11 +355,11 @@ def _opencode_finding(settings: ProjectConfig) -> Finding | None:
 
 
 def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
-    from contexer.config.project import load_project_env, with_app_values
+    from contexer.config.project import for_a_sign_in, load_project_env, where_values_differ
 
     secrets = auth.as_check().secrets()
     load_project_env(project)  # read as a run reads it, so what the sign-in will not find is missing here too
-    known = with_app_values()
+    known = for_a_sign_in()
     missing = [name for name in secrets if name not in known]
     if missing:
         return Finding(
@@ -375,6 +375,8 @@ def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
             f"[auth] signs in at {without_credentials(auth.url)} with credentials written in contexer.toml",
             'Use a test account and reference it as value = "${CONTEXER_TEST_PASSWORD}"',
         )
+    if differ := where_values_differ(secrets):
+        return Finding("Sign-in", "warn", f"[auth] signs in at {without_credentials(auth.url)}", differ)
     using = f" with {', '.join(secrets)}" if secrets else ""
     return Finding("Sign-in", "ok", f"[auth] signs in at {without_credentials(auth.url)}{using}")
 

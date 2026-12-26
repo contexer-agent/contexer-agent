@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from contexer.addresses import without_credentials, without_credentials_in
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
-from contexer.config.project import ProjectConfigError, load_project_config, with_app_values
+from contexer.config.project import ProjectConfigError, every_reading_of_a_sign_in, for_a_sign_in, load_project_config
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
@@ -613,7 +613,7 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
         if not (_SECRET_FIELD.search(field) or any(_SECRET_NAME.search(name) for name in names)):
             continue
         try:
-            values.append(expand_secrets(step.value, with_app_values() if env is None else dict(env)))
+            values.append(expand_secrets(step.value, for_a_sign_in() if env is None else dict(env)))
         except MissingSecretError:
             continue  # never typed, so it cannot appear anywhere
     return values
@@ -622,11 +622,15 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
 def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     """The passwords and codes the ``[auth]`` sign-in types, for masking: in the server log and in every agent's prompt.
 
-    Read from the environment as it is, and from the project's .env (``config/project.py: with_app_values``).
+    Read from the environment as it is, and from the project's environment files: each value a name has in any of them, the
+    one that is typed first (``config/project.py: every_reading_of_a_sign_in``).
     Nothing is typed with these values, so the rule about which names a check may read does not apply, and a
     name that is not set is skipped.
     """
-    return credential_secrets(auth.as_check(), with_app_values()) if auth is not None else []
+    if auth is None:
+        return []
+    flow = auth.as_check()
+    return list(dict.fromkeys(value for reading in every_reading_of_a_sign_in() for value in credential_secrets(flow, reading)))
 
 
 def project_secrets(project: Path) -> list[str]:

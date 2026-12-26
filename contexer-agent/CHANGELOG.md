@@ -25,6 +25,11 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **A sign-in finds a test account in `.env.local` (#449).** Many Next.js and Vite projects keep everything there, and
+  the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
+  `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
+  from there. When the files hold different values, a failed sign-in and `contexer doctor` say which files disagree, and
+  all of the values are masked.
 - **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
   a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
   used one, and the form that was built had the amount and nothing else. The drafting model is

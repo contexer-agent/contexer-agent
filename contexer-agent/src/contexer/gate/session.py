@@ -21,10 +21,11 @@ from contexer.config.project import (
     AuthSettings,
     ProjectConfig,
     ProjectConfigError,
+    for_a_sign_in,
     given_to_the_app,
     load_project_config,
     load_project_env,
-    with_app_values,
+    where_values_differ,
 )
 from contexer.contract.drafted import as_drafted
 from contexer.contract.models import Contract, utc_now
@@ -75,8 +76,8 @@ CheckWatcher = Callable[[str, ReplayProgress], None]
 
 
 def unset_sign_in_values(auth: AuthSettings | None) -> list[str]:
-    """The variables ``auth`` names that neither the environment nor the project's .env sets."""
-    known = with_app_values()
+    """The variables ``auth`` names that neither the environment nor one of the project's environment files sets."""
+    known = for_a_sign_in()
     return [name for name in auth.as_check().secrets() if name not in known] if auth is not None else []
 
 
@@ -298,6 +299,8 @@ class VerificationSession:
         if self.unset_sign_in_values:  # nothing was opened or typed, so nothing else can be what is wrong
             return said.rstrip()
         said += "Check the test credentials and the [auth] steps"
+        if self.auth is not None and (differ := where_values_differ(self.auth.as_check().secrets())):
+            said += f". {differ}"
         if app.kind == "dev":
             # Seen on a real app: it refused the sign-in because of the address, not the password.
             said += (

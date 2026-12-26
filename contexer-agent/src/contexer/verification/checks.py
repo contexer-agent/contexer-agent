@@ -769,12 +769,12 @@ def expand_secrets(value: str, env: dict[str, str] | None = None) -> str:
     """Replace ``${NAME}`` with the environment variable's value (never stored in contracts).
 
     Against the real environment only the allowed names are read (see ``allow_secret_names``), and a name the
-    project's .env sets is found there too (``config/project.py: with_app_values``). A mapping passed in is the
+    project's .env sets is found there too (``config/project.py: for_a_sign_in``). A mapping passed in is the
     caller's own and is used as it is.
     """
-    from contexer.config.project import with_app_values  # imports this module
+    from contexer.config.project import for_a_sign_in  # imports this module
 
-    source = with_app_values() if env is None else env
+    source = for_a_sign_in() if env is None else env
 
     def lookup(match: re.Match[str]) -> str:
         name = match.group(1)

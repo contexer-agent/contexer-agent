@@ -50,7 +50,7 @@ import hashlib
 import os
 import re
 import tomllib
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal, get_args
 
@@ -713,6 +713,10 @@ _AWS_REGION = re.compile(r"[a-z]{2,4}(-[a-z]+)+-\d+")
 _env_loaded: set[str] = set()
 # Every other name of the .env files read so far: the project's own file first, then the first to name each.
 _APP_VALUES: dict[str, str] = {}
+# For a sign-in alone (#449): what the project's `.env` and the files beside it (envfile.py: BEFORE_ENV) hold, by file.
+_BY_FILE: dict[str, dict[str, str]] = {}
+# Of the files beside `.env`: the value the app would take, and no name whose value may not be filled in.
+_BESIDE_ENV: dict[str, str] = {}
 # The ``CONTEXER_LLM_BASE_URL`` a file gave, and the provider whose key it goes with. A later file does not change that provider.
 _paired: tuple[str, str] | None = None
 # What a file gave Contexer's environment, with its value and the file (``from_a_file``, ``address_from_file``).
@@ -939,12 +943,44 @@ def app_values() -> dict[str, str]:
 
 
 def with_app_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """``env`` (Contexer's environment), and under it :func:`app_values`: an exported variable wins over a file.
-
-    For a sign-in: ``[auth]`` can name a variable only the project's .env sets. It is read here, where it is used, and
-    is never put in Contexer's environment, which the coding agent and Playwright's driver inherit.
-    """
+    """``env`` (Contexer's environment), and under it :func:`app_values`: an exported variable wins over a file."""
     return {**_APP_VALUES, **(os.environ if env is None else env)}
+
+
+def for_a_sign_in() -> dict[str, str]:
+    """Where a name that ``[auth]`` or a check uses is looked up: what is exported, ``.env``, and then the files beside it.
+
+    ``.env`` before ``.env.local``, although an app in development goes by the second: one that was built, or that is started
+    with ``node --env-file=.env``, does not read it, and a file that a coding agent adds must not change whose account is used.
+    Where they disagree a sign-in that fails says so (:func:`where_values_differ`).
+
+    It is read here, where it is used, and is never put in Contexer's environment, which the coding agent and Playwright's
+    driver inherit. Who asks takes the names it is allowed (``verification/checks.py: secret_allowed``) and no other.
+    """
+    return {**_BESIDE_ENV, **with_app_values()}
+
+
+def every_reading_of_a_sign_in() -> list[dict[str, str]]:
+    """:func:`for_a_sign_in`, and the same as each file alone would have it. For masking: the app or a test can print the
+    password that is not typed."""
+    known = for_a_sign_in()
+    return [known, *({**known, **values} for values in (_APP_VALUES, *_BY_FILE.values()))]
+
+
+def where_values_differ(names: Iterable[str]) -> str:
+    """Which of ``names`` have another value in another place than the one that was used. Names and files, never a value."""
+    from contexer.config.envfile import BEFORE_ENV
+
+    known, found = for_a_sign_in(), []
+    for name in names:
+        places = {} if name not in os.environ or from_a_file(name) else {"the environment": os.environ[name]}
+        places |= {file: _BY_FILE[file][name] for file in (".env", *reversed(BEFORE_ENV)) if name in _BY_FILE.get(file, {})}
+        others = [place for place, value in places.items() if value != known.get(name)]
+        if others:
+            used = next((place for place, value in places.items() if value == known[name]), "a .env above the project")
+            which = "that one" if len(others) == 1 else "one of those"
+            found.append(f"{name} was taken from {used} and has another value in {' and '.join(others)}. If the app goes by {which}, export it")
+    return ". ".join(found)
 
 
 def _endpoint_key(name: str, provider: str = "custom") -> str | None:
@@ -1119,7 +1155,7 @@ def load_nearest_env() -> None:
 
 
 def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] | None = None) -> None:
-    """Read ``<project>/.env``, once per process (see :func:`load_env_file`).
+    """Read ``<project>/.env``, once per process (see :func:`load_env_file`), and for a sign-in the files beside it.
 
     Model and agent keys and ``[auth]`` test credentials can live there. The keys and ``CONTEXER_TEST_*``
     go into Contexer's environment, which the coding agent inherits; the rest is the app's.
@@ -1130,6 +1166,42 @@ def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] 
     """
     if _first_read("project", project_dir):
         load_env_file(Path(project_dir) / ".env", on_refused, own=True)
+        _read_for_a_sign_in(Path(project_dir))
+
+
+def _read_for_a_sign_in(project: Path) -> None:
+    """Note what ``project``'s environment files hold, for :func:`for_a_sign_in` and what goes with it. Nothing else reads it."""
+    from contexer.config.envfile import BEFORE_ENV, file_values  # it imports this module
+
+    _BY_FILE.clear()  # another project's
+    _BESIDE_ENV.clear()
+    try:
+        auth = load_project_config(project).auth
+    except ProjectConfigError:
+        auth = None  # whoever uses the file says what is wrong with it
+    signs_in_with = auth.as_check().secrets() if auth is not None else []
+    known = with_app_values()  # what a file here may refer to
+    for file in (".env", *BEFORE_ENV):
+        path = project / file
+        try:
+            if not path.is_file():
+                continue
+            # The app reads a file with an accent of another encoding in a comment too.
+            values, left_out = file_values(path.read_bytes().decode("utf-8-sig", errors="replace").encode(), known)
+        except OSError:
+            continue
+        _BY_FILE[file] = {name: value for name, value in values.items() if value is not None}
+        if file == ".env":
+            continue
+        _BESIDE_ENV.update(_BY_FILE[file])
+        for name, reference in left_out.items():
+            _BESIDE_ENV.pop(name, None)  # the app goes by this file, so a weaker one does not have its value
+            if _on_left_out is not None and name in signs_in_with and name not in known:
+                _on_left_out(
+                    name,
+                    f"was not taken from {file}: its value refers to {reference}, and Contexer does not pass a key on under "
+                    "another name. Write its value there or export it.",
+                )
 
 
 def load_project_config(project_dir: str | Path) -> ProjectConfig:
