@@ -32,6 +32,12 @@
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
 
+- **A run finds a field that loses what is typed into it, when no check changes that field (#446).** Seen live: a form to edit
+  a loan had five fields, the server dropped two of them without a word, all ten checks passed, and the run said "Succeeded".
+  When every check has passed, Contexer now changes the other fields of the form itself, saves, opens the page again and reads
+  them. A lost field is sent for one repair with what was typed and what came back, and the run does not end as succeeded
+  while it is still lost. The result also names the fields that were tried and kept their value, and those that could not be
+  tried. It uses no model and adds no check.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The

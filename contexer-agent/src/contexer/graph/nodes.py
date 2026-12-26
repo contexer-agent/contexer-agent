@@ -51,6 +51,7 @@ from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
+from contexer.contract.otherfields import FormField, Way
 from contexer.contract.reading import Narrowed, smaller_choices
 from contexer.contract.store import open_readings, settled_readings
 from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
@@ -188,6 +189,7 @@ from contexer.graph.look import (
     undo_look_repair,
     with_style,
 )
+from contexer.graph.other_fields import lost_line, lost_note, names_of, tried_lines, try_other_fields, unsettled_note
 from contexer.graph.replays import (
     _NOT_STARTED,
     _carried_from_baseline,
@@ -212,11 +214,14 @@ from contexer.graph.untouched_rows import doubt_what_it_always_said, read_before
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
+from contexer.verification.formfields import fields_of_the_form
 from contexer.verification.models import AcceptanceCriterion
-from contexer.verification.runner import CheckRunner, ReplayProgress
+from contexer.verification.runner import CheckRunner, Judged, ReplayProgress
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
+# The folder of the run the replays of the other fields of a form leave their pictures in (#446).
+OTHER_FIELDS_FOLDER = "other-fields"
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
 # How often a run replays the checks the app stopped (a 429, signed out) once more before it ends as needs
@@ -1285,6 +1290,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]
+        # What the checks leave unchanged in the form they save is changed once, by code (#446).
+        updates.update(await _other_fields(ctx, state, contract, found))
         # One note that quotes the goal and has no test is put to the browser, once in a run (#314).
         updates.update(await _review_check(ctx, state, contract, found))
         if found.status != "scan_only":
@@ -1610,7 +1617,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # A browser saw a sentence of the goal not hold on the files that are handed over, with a check drafted
         # from the review's note (crew/review_check.py). Something ran and was refuted, so the run does not end
         # as succeeded; nobody approved that check, so it ends for a person to judge, with the check in the reason.
-        refuted = refuted_line([ReviewNote.model_validate(note) for note in state.get("review", [])])
+        handed_over = [ReviewNote.model_validate(note) for note in state.get("review", [])]
+        # So was a field of the form that loses what is typed into it, by a check code made (graph/other_fields.py).
+        refuted = " ".join(filter(None, [lost_line(handed_over), refuted_line(handed_over)]))
         # An earlier check fails on the code as it was found too. Rows the checks stored do that, and so does a migration of
         # this change: code cannot tell them apart. The attempt that proved the goal is kept, and a person decides. The reason
         # says already which check it is, what it saw on both codes and where to look (`not_judged_line`, #370).
@@ -1715,7 +1724,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.narrowed = open_readings(ctx.contract) if ctx.contract is not None else []
         outcome.approved_readings = settled_readings(ctx.contract) if ctx.contract is not None else []
         outcome.assumed = ctx.assumed(state)
-        outcome.unused_fields = ctx.contract.unused_lines() if ctx.contract is not None else []
+        outcome.unused_fields = [*(ctx.contract.unused_lines() if ctx.contract is not None else []), *state.get("tried_fields", [])]
         outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
@@ -2208,6 +2217,59 @@ def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cann
     return {"prompt": ctx.for_the_coder(f"{state['prompt']}\n\n{must_keep(guarded)}")} if guarded else {}
 
 
+async def _replay_alone(
+    ctx: RunContext, contract: Contract, check: Check, folder: str, why: str, say: str, on_judged: Judged | None = None
+) -> CheckResult | None:
+    """One replay of a check that is no part of the contract, on the files the review read; None when the app does not run.
+
+    ``say`` is told once the app runs: before that nothing is replayed. ``on_judged`` is called with the page the check ended on.
+    """
+    # A project command, or a test, may have changed them since.
+    if _start_app(ctx, []) is not None or ctx.app is None:
+        return None
+    if say:
+        ctx.event("phase-quiet", say, actor="chromium")
+    runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
+    if on_judged is not None:
+        runner.on_judged = on_judged
+    where = RunDir(run_id=f"{ctx.run.run_id}/{folder}", path=ctx.run.path / folder)
+    where.path.mkdir(parents=True, exist_ok=True)
+    session = VerificationSession(ctx.project, where, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
+    criterion = AcceptanceCriterion(id=folder, description=why, verification_method="interactive_test", check=check)
+    one = Contract(id=folder, goal=contract.goal, criteria=[criterion])
+    replayed = await session.verify(ctx.app, [one], require_approval=False, judged_policy=ctx.settings.judged_policy)
+    results = [r.check_result for outcome in replayed.contracts for r in (outcome.verification.criteria_results if outcome.verification else [])]
+    return results[0] if results else None
+
+
+async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
+    """Try the fields of the form that no check changes; what is lost is a note of the review, the rest a line (``tried_fields``)."""
+    told = False
+
+    async def replay(check: Check, way: Way) -> list[FormField] | None:
+        nonlocal told
+        if ctx.elapsed() >= ctx.settings.wall_clock:
+            return None
+        read: list[list[FormField]] = []
+
+        async def look(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
+            read.append(await fields_of_the_form(page, way))
+
+        say = "" if told else "Trying the fields of the form that no check changes"
+        told = True
+        await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, "The fields of the form that no check changes", say, look)
+        return read[-1] if read else None
+
+    tried = await try_other_fields(contract.goal, [(c.id, c.check) for c in contract.criteria if c.check is not None], replay)
+    mask = ctx.runner.masker(ctx.app.url if ctx.app is not None else "") if ctx.runner is not None else CheckRunner().masker()
+    lines = tried_lines(tried, mask)
+    for line in lines:
+        ctx.event("strategy", line)
+    said = [lost_note(tried, contract.goal, mask), unsettled_note(state.get("lost_fields", []), tried, contract.goal, mask)]
+    found.notes = [*(note for note in said if note is not None), *found.notes]
+    return {"tried_fields": lines, "lost_fields": names_of([one.name for one in tried.lost], mask)}
+
+
 async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
     """Put the review's one note that quotes the goal to the browser; what the state keeps of it (``review_check``).
 
@@ -2222,19 +2284,8 @@ async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, f
         return {}
 
     async def replay(check: Check) -> CheckResult | None:
-        # The app runs the files the review read: a project command, or a test, may have changed them since.
-        if _start_app(ctx, []) is not None or ctx.app is None:
-            return None
-        folder = RunDir(run_id=f"{ctx.run.run_id}/{REVIEW_CHECK_FOLDER}", path=ctx.run.path / REVIEW_CHECK_FOLDER)
-        folder.path.mkdir(parents=True, exist_ok=True)
-        ctx.event("phase-quiet", "Replaying the check drafted from the review's note", actor="chromium")
-        runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
-        session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
-        criterion = AcceptanceCriterion(id="review-check", description="Drafted from the review's note", verification_method="interactive_test", check=check)
-        one = Contract(id="review-check", goal=contract.goal, criteria=[criterion])
-        replayed = await session.verify(ctx.app, [one], require_approval=False, judged_policy=ctx.settings.judged_policy)
-        results = [r.check_result for outcome in replayed.contracts for r in (outcome.verification.criteria_results if outcome.verification else [])]
-        return results[0] if results else None
+        say = "Replaying the check drafted from the review's note"
+        return await _replay_alone(ctx, contract, check, REVIEW_CHECK_FOLDER, "Drafted from the review's note", say)
 
     kept = state.get("review_check")
     if kept is not None:
