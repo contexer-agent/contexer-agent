@@ -1265,10 +1265,13 @@ def attempts_line(outcome: RunOutcome) -> str:
     earlier check had gone away by itself. The attempt whose files are kept is the one that made them.
     """
     line = str(len(outcome.attempts))
+    hung = sum(1 for a in outcome.attempts if a.hung)
+    if hung:
+        line += f" ({hung} of them stopped in a command before a file changed)"
     best = outcome.best_attempt
     if best:
         line += f" · attempt {best} kept"
-    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not (a.changed_files or a.outside_changes)]
+    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not (a.changed_files or a.outside_changes or a.hung)]
     if not unchanged:
         return line
     line += f" · attempt{'s' if len(unchanged) > 1 else ''} {_listed(unchanged)} changed no file"
