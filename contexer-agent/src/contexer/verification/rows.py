@@ -110,8 +110,17 @@ def script() -> str:
 
 
 async def register(playwright: Any) -> None:
-    """Make the engine known to a Playwright that was just started, before it opens a page."""
-    await playwright.selectors.register(ENGINE, script=script(), content_script=True)
+    """Make the engine known to a Playwright that was just started, before it opens a page.
+
+    It is asked in a world of its own, and the driver loads it into the page's own one too, where `Node` can be the app's
+    class. The script asks `Node.prototype` for what it needs, so it is run at the first question and not before (#462).
+    """
+    on_demand = f"""(() => {{
+      let engine;
+      const made = () => (engine = engine || {script().strip().rstrip(";")});
+      return {{ queryAll: (root, body) => made().queryAll(root, body), query: (root, body) => made().query(root, body) }};
+    }})()"""
+    await playwright.selectors.register(ENGINE, script=on_demand, content_script=True)
 
 
 async def resolve(page: Page, row: RowName) -> Resolved:
