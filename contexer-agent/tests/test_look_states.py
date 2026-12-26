@@ -334,6 +334,23 @@ new MutationObserver(hear('written')).observe(document, { subtree: true, childLi
 </script>"""
 
 
+async def test_a_state_that_is_taken_away_starts_no_transition_of_the_page(page: Any) -> None:
+    """The state and what holds the transitions still go one after the other: at once, the page's own transition runs. That
+    showed only where no frame came in between, so it is done many times."""
+    css = "button{transition:all 1s}button:hover{color:#335577}"
+    await page.set_content(document(f"<button>Save</button><button>Send</button>{COUNTS}", css))
+    world = await World.of(page)
+    plan = (await world.call("facts", measure._options(1280, states=True)))["states"]
+    for _ in range(20):
+        await world.call("calm", True)
+        forced = await states_module._Forced.on(world, plan)
+        await forced.set(range(plan["nodes"]), "hover")
+        await world.call("facts", measure._options(1280))
+        await states_module.release(world)
+    await page.wait_for_timeout(100)
+    assert await page.evaluate("heard") == {}
+
+
 @pytest.mark.parametrize("hears_of_focus", [True, False])
 async def test_no_script_of_the_page_hears_of_the_pointer_or_the_keyboard(page: Any, hears_of_focus: bool) -> None:
     css = (
