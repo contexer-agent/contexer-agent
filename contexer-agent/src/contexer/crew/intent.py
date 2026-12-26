@@ -68,7 +68,7 @@ from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.intent.store import IntentSpec, SavedCheck
 from contexer.oneline import ONE_LINE, one_line
-from contexer.verification.checks import Check, knows_secrets, masked_first
+from contexer.verification.checks import DRAFTED, Check, knows_secrets, masked_first
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 
 MAX_QUESTIONS = 3
@@ -902,7 +902,7 @@ def _validated(
 
 def _why_invalid(raw: Any) -> str:
     try:
-        Check.model_validate(raw)
+        Check.model_validate(raw, context=DRAFTED)
     except ValidationError as exc:
         parts = []
         for error in exc.errors()[:3]:

@@ -40,6 +40,10 @@
 
 ### Fixed
 
+- **A text on `visible` or `count` is not dropped without a word any more (#427).** `{"kind": "visible", "target": ...,
+  "contains": "Bread"}` passed on a page without "Bread": only `text` and a few others compare. Such a field is now
+  refused when a check is drafted, edited or approved, with the kind to use. If you have approved one before, it runs
+  as it did, and its line says `not checked: contains "Bread"`: write it with `text`, then approve again.
 - **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
   worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
