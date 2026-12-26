@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from contexer.contract.keys import UnknownKey, unknown_keys
 from contexer.contract.models import CONTRACT_VERSION, Contract, slugify
 from contexer.contract.reading import Narrowed
+from contexer.verification.checks import DRAFTED
 
 CONTEXER_DIR = ".contexer"
 CONTRACTS_DIR = "contracts"
@@ -221,6 +222,9 @@ class ContractStore:
         if not contract.criteria:
             # An approval of nothing: every replay of it ended "ERROR: 0 verified" with no word about why.
             raise _NothingToApprove(f"Contract '{contract.id}' has no criteria, so there is nothing to approve in {path}")
+        if contract.status != "approved":  # what a person approved before stays as it is, and its line says what is not checked
+            if why := not_read(contract):
+                raise ContractError(f"Contract '{contract.id}' cannot be approved ({path}): {why}")
         contract = contract.approved_by(by or current_user(self.project_dir))
         _write(contract, path)
         return contract
@@ -250,6 +254,17 @@ class ContractStore:
         if contract.id != path.stem and path.resolve().parent == self.root:
             raise ContractError(f"Invalid contract file {path}: {_not_its_file_name(contract.id, path)}")
         return contract
+
+
+def not_read(contract: Contract) -> str:
+    """Why ``contract`` is not to be approved: a field that its expectation does not read, such as a text on ``visible``.
+    The check would pass without it (#427). '' when there is none."""
+    data = contract.model_dump(mode="json")
+    try:
+        Contract.model_validate(data, context=DRAFTED)
+    except ValidationError as exc:
+        return _problems(exc, data)
+    return ""
 
 
 def _newer(data: Any) -> bool:

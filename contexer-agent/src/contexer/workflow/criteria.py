@@ -16,7 +16,7 @@ from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import UNTRUSTED_RULE, quoted_goal, untrusted
 from contexer.llm.base import LLMProvider
 from contexer.llm.structured import parse_json_object
-from contexer.verification.checks import Check, Expectation, Locator
+from contexer.verification.checks import DRAFTED, Check, Expectation, Locator
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 from contexer.workflow.inspector import RepositoryContext
 
@@ -523,7 +523,7 @@ def _parse_check(criterion_id: str, raw: Any) -> Check | None:
     if raw is None:
         return None
     try:
-        return Check.model_validate(raw)
+        return Check.model_validate(raw, context=DRAFTED)
     except ValidationError as exc:
         first = exc.errors()[0]
         location = ".".join(str(part) for part in first.get("loc", ()))

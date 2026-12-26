@@ -485,6 +485,15 @@ normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
 (differs from the value read before the steps ran). `attribute "checked"` is
 rewritten to `checked`/`unchecked`.
 
+A field that a kind does not read, such as `contains` on `visible` or on
+`count`, is refused by name in a check nobody has approved (#427): the check
+would pass whatever it says. The message names the kind that reads it. A draft
+goes back to the drafting model with it, the Tester gets it as an error, and
+`contract approve` refuses the contract. A contract that was approved with one
+before still loads and runs, so no run and no merge gate stops; each line of
+that expectation, in the report too, ends `(not checked: contains "Bread")`
+(`verification/checks.py: DRAFTED`).
+
 An option of a select is never `visible`: while the list is closed the
 browser draws no option, and it draws an open list outside the page. To
 say a select offers an option, count it: `{"kind": "count", "target":
