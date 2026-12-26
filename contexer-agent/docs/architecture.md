@@ -180,7 +180,7 @@ there only because `langchain-anthropic` needs it.
   separators, `ensure_ascii=False`) over `goal` and each criterion's `id`,
   `description`, `verification_method` and `check` (by alias, nulls
   excluded), and over what the checks leave out (`unchecked`,
-  `unobservable`, `narrowed`) when there is any. `summary`, `source` and dates are not hashed.
+  `unobservable`, `narrowed`, `unused_fields`) when there is any. `summary`, `source` and dates are not hashed.
 - **Status**: `draft` (no approval), `approved` (hash matches), `modified`
   (approved, but the content changed since). A modified contract never runs
   as approved.
@@ -248,7 +248,9 @@ is gone; what holds the name now was in sight before the first step, called
 the same, though the page may have drawn it anew; and no step acted on one of
 them, in it or around it. For a `count` no step may have acted on the one
 called exactly that either: after "Clear list" and "Delete", a "Delete Milk"
-is a row that was not deleted. The evidence then says "button "Save profile and
+is a row that was not deleted. A `goto` to another address starts over. One to
+the same address does not, but what was gone just before it and is back after
+it is no older element: that list was never saved. The evidence then says "button "Save profile and
 spending" holds that name, and it was there before the check's steps", and
 the check is one in doubt (section 9). Without the first condition a search
 that hides nothing would be doubted: an item's text is always longer than the
@@ -590,6 +592,133 @@ before and after at 120 characters each.
 
 ## 6. Proving checks in a browser
 
+### The row a check means (`verification/rows.js`, `rows.py`)
+
+"The row named Car loan, under Saved loans" is how a person says which of
+several buttons is meant. One script finds it (#350, #351, decision
+[0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
+language and `CheckRunner` do not ask it yet.
+
+| Python (`rows.py`) | Answer |
+| --- | --- |
+| `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
+| `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
+| `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
+| `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |
+
+`untold` means that the page can be read in two ways. It is no "no": a
+caller must not pass a check on it, nor start a repair.
+
+1. **Heading.** Exactly one heading in sight says Y (a count behind it is
+   allowed, and in brackets only when Y ends in a number: "Order 100" is not
+   "Order 1001"), and it is the last one before the row, headings inside other
+   rows aside. A list that is empty is often not drawn, so nothing between them
+   may begin another list: a short text or one that ends in a colon, an empty
+   list, a label on a block around the row, a list of another template, a row
+   of column titles that says other ones than the first. A
+   sentence is a description, but no second one may follow it. A row above X
+   is none of this when it has a button of X's row, or says a text in the same
+   cells of the table; a row in another state is refused, because a title with
+   a count and a button looks like one. A heading that has a list or boxes to
+   tick in its own block, as in a sidebar, is not the heading of what stands
+   beside that block.
+2. **Name.** A whole line of the page says X: one text, or neighbouring texts
+   in one line read together. "Car loan B" does not say "Car loan", and "Anna"
+   with "Maria" below it does not say "Anna Maria". Signs that look alike are
+   one: an accent of its own, any dash, a space or a hyphen that does not break
+   the line, marks that nobody sees.
+
+   X has to be the first thing the row says: a manager in the third column
+   names no row, and behind "Day 1" the block is a group that has only this
+   row, with a button of its own. So a text, a button or the value of a field
+   before X refuses the row, unless each row beside it says exactly the same
+   there ("Name:"), or its own initials. A list that begins with a time or a
+   number is refused for that, and is found by both together ("08:00 Aspirin")
+   when they stand in one line.
+
+   A second row that says X behind a badge ("New") makes X two rows, and so
+   does a row in a row: neither is told. In a table another column is no second
+   row. A button, a link or a tab that says X and nothing else is a row in a
+   list of its own ("<li><a>X</a></li>"), and never beside other buttons or
+   when a text follows that list: over a list it is a filter, and it stays when
+   the row goes. What a toast, a menu or an option says does not count, nor
+   what is folded, also by `max-height: 0` alone.
+
+   When no heading is asked for, every other place that says X counts against
+   the row, and the reason names them: `"Monstera 40 cm Water" under "Plants",
+   "Monstera 40 cm 08:00" under "Due today"`.
+3. **Row.** The blocks around the name that have another beside them: an item
+   (`<li>`, `<tr>`, `<article>`, an item's role) or a block with a twin, the
+   same class, the same fixed words and controls, names and numbers left out.
+   The smallest one bounds what is the row's. The list ends at the next
+   heading, and the title of a card with another such card beside it is none.
+4. **A second name** in that block (a text that looks like the name, or one in
+   a block with a control of its own) may begin another thing, such as a reply.
+   Then only the part without it is told. The label of a field to type in is
+   no name, and a block with a button that says the row's name is the row's. Two
+   names drawn alike in a plain block without a button may be two people.
+5. **"Not in the row"** is told only of what stands in another row, when the
+   list holds nothing but rows. A plain block is one only when it shares a
+   button with X's row: a panel that opened below the row may be drawn like one.
+6. **"No such row"** needs a heading, a list with a row like the others in it
+   and nothing else, no group of rows among them (nobody looked into those),
+   no line and no label of a picture that says the name, alone or with more, and
+   nothing empty in the list or beside it (a wheel, a row that is not filled
+   yet). Nothing may be folded, cut or drawn only while in view, and no control
+   may bring more rows: in the line of the heading, over the list or behind it,
+   or a tab that is not open. An empty field to type in and the footer of the
+   page itself are none. An "Add" button looks like "Next", so most pages are
+   refused here until the row was found once (rule 8). One row alone is not
+   enough: it may be the one asked for, in another state.
+7. **One row only.** It has to come right below the heading. Its texts are
+   told. A button beside them may be the row's ("Edit") or the list's ("Add
+   one"), in the same markup, so it is told only when it says the name.
+
+8. **After a step.** A row that was found before (`row.after`) is `missing`
+   when all the other names of its list are there, in their order, and nothing
+   else is. The controls beside the list have to be set as they were: after
+   "Show less", in another filter or with fewer rows on a page the others are
+   there too. It is `one`, and a form, when fields stand between the same rows
+   and one shows the whole name of the row, or a number of two digits or more
+   that the row said while no field is empty. A form to add a row stands there
+   too, and begins with "Member" or 1.
+   A name is compared with all its pieces ("Report" and "2"). Another name,
+   several rows gone at once, a wheel, a question or an error in its place:
+   untold. So is a list whose only row was deleted.
+
+9. **The outline** (`inventory`) offers less than the other rules would tell,
+   because a check is drafted from it. A row in it has another like it beside
+   it, or is an item that stands alone. A block that holds rows itself, a title
+   ("To do:", "Day 1" over an exercise, a ribbon over the heading of a card), a
+   header line that the table does not mark, a menu and a filter are none. The
+   columns of a board are headings and not rows. A row has a name only when
+   rules 1 and 2 find it by that name.
+
+What is told falsely all the same is listed as `KNOWN` in
+`tests/row_attacks.py`: two pages with the same markup and another meaning. Each
+says what a check that is drafted on such a page would do.
+
+The script keeps nothing between two questions. What was told before is in the
+question, so it outlives a reload, and a Playwright error that quotes the
+selector quotes those names and what stood in the fields beside the list, a
+search for example. What is in a password field is not read.
+
+The script is a selector engine that `browser/launch.py` registers with each
+Playwright it starts, as a content script: it runs in Playwright's own world
+of the page. What the page did to `Array.prototype` or
+`document.querySelector` does not reach it, it leaves no trace the page can
+see, and an answer in words comes back as the text of an element that is in no
+document. A form field named `children` or an image named `body` would reach
+it (they replace `form.children` and `document.body` in every world), so
+elements are read through their prototypes. What a page can still do is show a
+person something false, and then the rule reads the same.
+
+Limits: a component's own tree (shadow DOM) and a frame are not read. When
+the name is in an open one or in a frame of the same origin, "no such row"
+becomes `untold`; a closed one and a frame of another site cannot be looked
+into.
+
 ### CheckRunner (`verification/runner.py`)
 
 | Setting | Default |
@@ -919,12 +1048,30 @@ cut at 4,000 characters (a check that failed reads more and cuts it around
 what it looked for, above). Password input values in the snapshot are replaced
 with `••••••` before the snapshot goes anywhere.
 
-A page that checks are drafted from (`patient`) is waited for longer, 30 s at
-most: while a request to the app for a page, code or data is open (`Answers`).
+A page that checks are drafted from (`patient`) is waited for longer, 15 s at
+most from the start, 30 s for a dev server Contexer started, and never less than
+10 s after the page was opened: while a request to the app for a page, code or data is open (`Answers`).
 Once the page shows something, that ends 10 s after the first 6 s, and an address
 that keeps answering is taken for a poll and not waited for (never a `POST`: a
 GraphQL server has one address for every question). When the app goes on to
 another page while this one is read, that page is read instead.
+No open request does not say that a page is there: it may run its own script
+first (#419). So it is looked at once the browser is idle, twice in a row
+(`_LOADING_JS`). What stands around the page is left out: menus, headers and
+buttons come first.
+
+- It says that it loads and little else ("Loading...", or nothing but an
+  `aria-busy` part or a progress mark without a value; "Analyzing your data..."
+  or one word with three dots only when there is nothing to press): it is waited
+  for until that time is up. If that is still all it shows,
+  `BrowserObservation.loading` says so to the draft.
+- It may be loading: one part says so, a wheel turns beside other texts, nothing
+  at all is shown, or "Analyzing your data" stands there without dots. It is
+  waited for as long as a page that asks for things, and nothing is said of it.
+- "Nothing here yet...", "Pending approval..." and "Coming soon..." are pages.
+
+Not recognised is a sentence without dots in another language, and a script that
+holds the page for longer than that.
 
 A Chromium that does not start says nothing about the app (#429). `browser/launch.py:
 chromium` makes the start once more, with a new driver, and raises
@@ -1182,8 +1329,19 @@ it. A contract that names data the project does not define is an error before
 any check runs (`VerificationSession.undefined_data`; `verify`, `replay` and
 the MCP replay say it before the app is started). The approval hash covers the
 field when it is set and is unchanged for a check without it.
+The page a draft is made from is read after a reset too, by
+`VerificationSession.observe_to_draft` (`put_data_back`): seen live, a check of
+an earlier run had saved 8,111, and the next draft expected it although every
+check starts from 8,000 (#351). It runs before the sign-in, which it may end.
+When it fails the page is read all the same and the draft says so. For a goal
+that came from an issue nothing is run on an app a person runs (`--url`): the
+checks are not tried there before an approval either. A run with a crew model
+has just tried the reset when it drafts, so it runs it again only for a later
+correction. What the page says before the change (`graph/untouched_rows.py`) is
+read after a reset as well: a row an earlier wrong change spoiled is not what
+the page has always said.
 `starting_data` lists each name, its command and the files it names for the
-Intent agent, with at most 12,000 characters of file text over all of them,
+agent that drafts, with at most 12,000 characters of file text over all of them,
 and a drafted check that names data the project lacks is sent back once.
 
 ### Process trees (`procutil.py`)
@@ -1778,7 +1936,9 @@ A further fact is what the replay saw: all that failed is a name expected to
 be gone that only an older element with a longer name still holds
 (`held_before`, #346, section 5). Another is that the page has the heading an
 item is `under` and does not tell where the item is (`not_told`, #350,
-section 5); it counts whatever else of the check failed. A fact is the failure
+section 5); it counts whatever else of the check failed. And a third is a
+value of a row that no step of the check touches, where the page has always
+said another one (`never_said`, #404, below). A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1798,6 +1958,51 @@ doubted it and that the change is to be read. Limits: a filter named
 hides it stops the run for a person instead of a repair; a lead that says
 the same in other words is not caught; nothing compares a diff with the
 goal's sentences.
+
+**A value nobody changes** (#404, `contract/untouched.py`). Seen live: a
+check edited one loan and expected "Balance $20,000 | Rate 0%" of the other,
+which has always said 6%; the app was right and was repaired for it. The rule
+compares an expected text with the rows of the page (below). It speaks only
+when one row has the same text with other numbers, shares at least one of them
+and more than any other row does; no step names that row, and a step names
+another row of the same list; and the numbers that differ are typed by no step,
+are not given by the goal in a sentence with the same word, are not a count
+that goes on by one, and are not the number of another row in that place. A
+value in words ("Paused") is not compared.
+
+- In a draft it is a flag. It goes back once when the check says that the other
+  rows stay as they are, and `settle` takes the page's own text there and nothing
+  else. That is read by `contract/stays.py`, from whole statements about what the
+  list holds: "the other loans stay unchanged", "changes only that loan", "is not
+  saved". "The other loans keep their balance and get the new interest" and
+  "changes only the selected currency" say no such thing, nor does a statement
+  with "not", "until" or "except" about it. A share or a total has to change, and
+  so has a row that gets something from another: when the goal or the check says
+  that, nothing is asked and no check is doubted. A sentence it does not know is
+  taken for one that says nothing: the flag stays, and a person reads it.
+- A replay that fails keeps what the page says instead
+  (`CheckResult.page_says`), and says it beside the expectation. That alone
+  is no doubt: the change may have broken the row. `score` compares it with
+  the page before the change (`graph/untouched_rows.py`): the rows the checks
+  were drafted from in this run, or else what was read in `baseline`, before the
+  first turn, of at most three pages of the app that the approved checks open
+  (`runner.py: app_address`, as for a `goto`). That reads and
+  presses nothing. The same text on both, for all that failed, is a doubt. What
+  was not read is no doubt, and the check is repaired.
+
+**What code reads of a page** (`verification/readfacts.py`). The rows of its
+lists are those of `rows.js` (decision 0007), and its fields are grouped by form
+and by the heading above them, without a sign-in, a search box or a single
+field. They are read for a draft and for a failed check, and are never a reason
+for a check to pass. The script stops after 8 s and gives no rows then: half a
+list would read like all of it. A draft gets them as lines after the outline of the page,
+at most 4,000 characters, the lists the goal names first
+(`pagefacts.py: fact_lines`): masked, each text as JSON on one line. Whoever has
+that text has the facts (`rows_in`, `fields_in`). They are read back only from
+right under the heading Contexer writes, so a line like them anywhere else is
+the page's text and no fact. What is not sure is left out: a page of more than
+10,000 elements has no rows here, no more than 400 fields are read, each reading
+has 15 seconds, and a row that has a secret in two of its texts is dropped.
 
 **The coding agent's own doubt** (`doubt.py: doubt_sentences`). What the
 coding agent says while it works and in its last message is searched for a
@@ -2036,6 +2241,22 @@ changed nothing (`go_on_after`), while a repair round is left.
   run`: "Drafted from: /dashboard (after sign-in),
   /dashboard/opportunities", or that the checks were drafted from the
   goal alone. `contexer verify "GOAL"` reads and says them the same way.
+- **What a draft is given of a page** (#351, `grounding.py: page_for_goal`).
+  The whole outline when it has at most 12,000 characters. Of a longer page
+  first a menu or header that a page before it has in the same words is one
+  line, then an option list of more than 12 is its first six options, the chosen
+  one and those the goal names, and then the page is cut around the names the
+  goal uses, as for a failed check (section 5, `pagecut.py`): headings whose
+  words stand in the goal in one piece ("saved loan" is "Saved loans"), what the
+  goal quotes, then other names. A line says how many lines are left out, and
+  the flags that say "on no page the draft read" are not given for a page that
+  was cut. The outline is masked first and is never written to a run's folder;
+  `result.json` keeps the first 4,000 characters, as before.
+- **The app's starting data goes to both drafters** (#351): the reset command
+  and the files it names (`appserver/reset.py: starting_data`), as untrusted
+  data. `VerificationSession.compile` gives it to the drafter of `contract
+  draft`, `verify "GOAL"` and of `run` without a crew model; the Intent agent had
+  it before.
 - **A redirect is said** (#342): "/dashboard/profile (the app sent the
   browser to /onboarding)". `gate/landing.py` decides from the two addresses
   and the goal's words. `Grounding.held`: it is a step somebody has to finish
@@ -2181,7 +2402,8 @@ changed nothing (`go_on_after`), while a repair round is left.
   steps or for its flags, never both, so it stays one more model call).
   The model proposes and code decides (`settle`). A check that had such
   an expectation is taken back under the same id only with the same
-  steps, with every expectation that could fail still in it, and with
+  steps, with every expectation that could fail still in it (that a row is
+  there is one, though a button of the page holds its name), and with
   fewer flags. A check nothing was said about is never replaced. A new
   check is taken only when it closes a gap (one that only its new
   names reveal does not count against it, #326; and never more new
@@ -2196,6 +2418,67 @@ changed nothing (`go_on_after`), while a repair round is left.
   said what the checks cannot see. The redraft is kept: no flag is
   left.` What is still flagged is printed as before, and nothing is
   refused: `--yes` approves a flagged contract as it did.
+- **A check does not ask for a row beside its own open form** (#405,
+  `contract/openform.py`). "Not saved" is not seen next to the form: an app
+  that shows the form in place of the row is right too. When a check names a
+  row in its steps, expects something of the open form (a field or a "Save" the
+  page did not have, or the message of a refusal the goal quotes), and also
+  expects a text the list had before, code takes the check apart, whatever the
+  model is told. The texts are expected after the same steps and the form's own
+  "Cancel" (`ID-kept`), where an app that changed the row in the page fails, and,
+  when something was typed or emptied, after the same steps and the page opened
+  again (`ID-reopened`), where an app that stored the refused value fails. The
+  second only when the check itself opens the page the list is on. What the list
+  shows while the form is open is then not looked at, and `ID-kept` says so. The
+  control has to be called "Cancel", "Close", "Discard" or the like and nothing
+  more ("Cancel subscription" ends something else, "Dismiss" takes a message
+  away), and to be in this check, in one that presses the same button in the same
+  row, or quoted in the goal. "Cancel" goes first; of two others none is taken.
+  An address with a "#" is opened without it first, or nothing is loaded. With none
+  the check is left as it is and flagged. Not when the goal says
+  where the form opens or that the row stays in sight. Both drafters do it,
+  before the draft is tried or flagged (`contract/drafted.py: mended`).
+- **What a form's fields hold is not expected as text** (same module,
+  `values_of_the_open_form`). Seen live: a check pressed "Edit" and expected the
+  texts "8000", "4.5" and "150". A field holds no text, so no right app passes, and
+  the coding agent wrote a line into the app for it. It is told by a number the
+  row writes with a sign or commas ("$8,000", "4.5%"), right after a control
+  opened the form and before anything is typed. The check goes back to the model
+  once. Its answer is taken when each value is read from a field of its own by a
+  `value` expectation that `equals` it, all else is as it was, and no other flag
+  is new. The field has to have a name: nobody can tell which one a selector
+  finds. And it must not have held that value on the page the draft read, or the
+  check would pass with a button that opens nothing. "8,000" is not taken for
+  8000: a field is compared letter by letter. A number is known however a country
+  writes it ("8.000 €", "49,90 €"). What is left is flagged.
+- **A control that is always there and is expected to be gone is flagged** (#346,
+  `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
+  button "Save profile and spending", because the longer name is used where
+  nothing is called exactly "Save". Code does not take the expectation out and
+  no model is asked for another: with "Archive" and "Archive all" the page looks
+  the same, and there it is all that catches an app that archives nothing. In a
+  run the check is doubted (section 5). Not when a step acts on the longer name
+  or the goal says it: a "Delete Milk" that is still there is what the check is
+  about. Nor for a count of none, which means the rows' buttons too.
+- **A field no check changes is named** (#409, `contract/unused.py`). The fields
+  of a form on the pages the draft read are compared with the names the checks
+  use. A check changes a field when a step puts something into it, by the closest
+  of its names (label, placeholder, test id): "Email address" is not "Address".
+  A label that is there is no change, nor is a value that is read: an app may show
+  a field and not save it. Nothing is said when a step types by a CSS selector or
+  an unknown test id. It is said of a form the checks are about: they use at least
+  two of its fields and more than half, or they press "Edit" of a row and type into
+  one field that is called as in the form for such a row. When all that the goal
+  orders to change are fields it names ("change the rate of a loan"), only those
+  count. One order that names none ("edit a loan") means them all, and a sentence
+  that is no order ("changing the amount updates the total") says nothing here.
+  The others go back to the model once, in one line for a form, so that one
+  check can change them all. What is left is kept in the contract
+  (`unused_fields`, under its hash, only when there is one) and said beside the
+  checks, in the result (`run.json`, `result.json`, the last `--json` event,
+  the report) and in the pull request: `The form "Quick add loan" on the page
+  also has a date field without a name. No check changes it.` It changes no
+  verdict and adds no check: the goal may not mean that field.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
   of drafted checks missed, read from the names the checks press and

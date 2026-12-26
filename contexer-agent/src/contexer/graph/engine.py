@@ -515,6 +515,7 @@ class GraphController:
             "flagged": len(contract_flags(contract)),
             "assumptions": [],
             "narrowed": [r.model_dump() for r in contract.narrowed],
+            "unused_fields": contract.unused_lines(),
             "unchecked": contract.unchecked_lines(),
             "not_checked": contract.unobservable_lines(),
             "no_app": "",

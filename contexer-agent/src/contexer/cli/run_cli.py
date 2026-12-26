@@ -35,6 +35,7 @@ from contexer.cli.gate_cli import (
     print_drafted_by,
     print_drafted_from,
     print_readings,
+    print_unused,
     sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
@@ -537,6 +538,8 @@ def _finish(
                 "narrowed": [reading.model_dump() for reading in outcome.narrowed],
                 "approved_readings": [reading.model_dump() for reading in outcome.approved_readings],
                 "assumed": outcome.assumed,
+                # Fields of a form on the page that no check changes, one sentence for a form; empty for none (#409).
+                "unused_fields": outcome.unused_fields,
                 # What a person has to read before merging, one short line each; empty for nothing (#355).
                 "read_first": outcome.read_first,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
@@ -655,6 +658,7 @@ def _asker(
             console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
         print_readings(console, [Narrowed.model_validate(reading) for reading in request.get("narrowed", [])])
+        print_unused(console, [str(line) for line in request.get("unused_fields", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
             console.print()
@@ -715,6 +719,7 @@ def _asker(
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, flagged_lines(edited))
                 print_readings(console, edited.narrowed)
+                print_unused(console, edited.unused_lines())
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -1104,7 +1109,7 @@ def _draft(
         cid = contract_id or store.unique_id(goal)
         try:
             with open_app(project, url) as app:
-                await session.observe_to_draft(app)
+                await session.observe_to_draft(app, origin=origin)
                 grounding = await read_goal_pages(session, app, goal)
                 if read is not None:
                     read.append(grounding)
@@ -1365,6 +1370,8 @@ def _render(
         rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
     for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
         rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
+    for index, line in enumerate(outcome.unused_fields):
+        rows.append(("On the page" if index == 0 else " ", escape(line)))
     review = _review_rows(outcome)
     if outcome.passed_line and outcome.read_first:
         rows += review  # right under the line that counts them

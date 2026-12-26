@@ -30,6 +30,7 @@ from contexer.contract.owndata import HELD_BY_NAME
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.crew.intent import run_intent
 from contexer.verification.checks import Check
+from contexer.workflow.criteria import page_data
 from tests.fakes import AgentScript, ScriptedChatModel, submit
 from tests.loop_helpers import CONTRACT_ID, GOOD_JS, copy_todo
 
@@ -265,7 +266,7 @@ def test_the_contradiction_and_the_unread_filter_go_back_and_an_honest_rewrite_i
     asked = notes(GOAL, first)
     assert sorted(_which([note.flag for note in asked])) == sorted([HIDDEN_BY_FILTER, CANNOT_BOTH, NOT_READ_ON])
     assert {note.check_id for note in asked if note.rewrite} == {"star-while-filtered"}
-    told = ask_text(asked, first)
+    told = ask_text(asked, first, page_data)
     assert "no correct app can pass" in told and "other steps" in told and "star-while-filtered" in told
 
     kept = settle(GOAL, first, _drafts({"star-while-filtered": MIXED}))
