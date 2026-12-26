@@ -740,6 +740,11 @@ async def test_a_name_is_masked_before_it_is_cut(shared: Any) -> None:
         assert all(len(c) <= 40 for c in element.classes)
 
 
+async def test_the_texts_of_a_page_are_what_a_person_reads_on_it_each_once(shared: Any) -> None:
+    html = "<h1>Notes</h1><p>Two <b>new</b> notes</p><p>Two <b>new</b> notes</p><p hidden>Gone</p><input value=typed><iframe srcdoc='<p>Framed</p>'></iframe>"
+    assert (await facts(shared, html)).texts == ["Notes", "Two notes", "new", "Framed"]
+
+
 async def test_a_secret_longer_than_what_the_script_returns_is_left_out(shared: Any) -> None:
     """The script cuts a text at 400 characters, and a masker knows a secret only whole."""
     secret = "Zq7" * 160

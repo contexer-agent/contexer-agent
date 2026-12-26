@@ -37,7 +37,7 @@ from urllib.parse import urljoin
 from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
-from contexer.look.models import DEFAULT_WIDTHS, Decor, Look, Looks, PageFacts, Problem
+from contexer.look.models import DEFAULT_WIDTHS, MOST_TEXTS, Decor, Look, Looks, PageFacts, Problem
 from contexer.look.pages import LEFT_THE_APP, SENDS
 from contexer.look.paths import followed, page_of
 from contexer.look.states import STATES_SECONDS, States, answers_dark, look_at_states, release
@@ -352,7 +352,7 @@ def _height(width: int) -> int:
 
 
 def _options(width: int, *, states: bool = False) -> dict[str, Any]:
-    return {"width": width, "height": _height(width), "elements": MAX_ELEMENTS, "text": _TEXT, "states": states}
+    return {"width": width, "height": _height(width), "elements": MAX_ELEMENTS, "text": _TEXT, "texts": MOST_TEXTS, "states": states}
 
 
 async def _twice(look: Callable[[], Awaitable[dict[str, Any]]], first: dict[str, Any]) -> dict[str, Any]:
@@ -377,13 +377,14 @@ def _add(facts: dict[str, Any], inside: dict[str, Any]) -> None:
             same.update(count=same["count"] + one["count"], by_browser=same["by_browser"] and one["by_browser"])
     facts["problems"] += inside["problems"]
     facts["decor"] += inside["decor"]
+    facts["texts"] = list(dict.fromkeys([*facts["texts"], *inside["texts"]]))[:MOST_TEXTS]
     facts["truncated"] |= inside["truncated"]
     for number in ("elements", "unknown_contrast", "frames_left_out"):
         facts[number] += inside[number]
 
 
 def _add_states(facts: PageFacts, found: States) -> None:
-    clean = _cleaner()({"problems": list(found.problems), "used": [], "decor": list(found.decor)})
+    clean = _cleaner()({"problems": list(found.problems), "used": [], "decor": list(found.decor), "texts": []})
     facts.problems += [Problem.model_validate(one) for one in clean["problems"]]
     facts.decor += [Decor.model_validate(one) for one in clean["decor"]]
     facts.tried = cast(Any, list(found.tried))
@@ -646,6 +647,7 @@ def _cleaner() -> Callable[[dict[str, Any]], dict[str, Any]]:
                 item["element"] = element(item["element"])
                 if item.get("prop") == "font":
                     item["value"] = text(item["value"], _LONGEST["name"])
+        facts["texts"] = list(dict.fromkeys(cut for one in facts["texts"] if (cut := text(one, _LONGEST["name"]))))
         return facts
 
     return clean

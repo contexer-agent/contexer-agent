@@ -31,6 +31,7 @@ from contexer.look.models import (
     BROKEN,
     DRIFT,
     MOST_PER_RULE,
+    MOST_TEXTS,
     SLOP,
     Element,
     Finding,
@@ -352,6 +353,10 @@ class _Before:
         ]
         return max(had, default=None)
 
+    def texts(self, look: Look, width: int) -> set[str]:
+        """What stood on this page, reached in this way."""
+        return {text for then in self._same_state(look) for page in then.pages if page.scheme == self.scheme and page.width == width for text in page.texts}
+
     def lists_all(self, path: str, width: int, rule: str, state: str) -> bool:
         return (path, width, rule, state) not in self._full
 
@@ -386,6 +391,7 @@ class _Judge:
         self._change = change
         self._new_app = new_app
         self._states: dict[tuple[str, str, bool, int, str, str], tuple[str, int]] = {}
+        self._same_words: dict[tuple[str, int, str], bool] = {}
 
     def before(self, place: _Place) -> _Before:
         return self._before[place.page.scheme]
@@ -406,12 +412,24 @@ class _Judge:
         """Whether something no look from before has must be the change's.
 
         Not when the page has more elements than it had. A check may have made them: a list that was empty before the change
-        has rows now, and they are as old as the app. With no diff nothing could say so, and the user asked what is new.
+        has rows now, and they are as old as the app. With no diff nothing could say so, and the user asked what is new. Nor on
+        a page that was opened once checks had changed the data, when that shows on it.
         """
+        if place.look.after_checks and not was_there and not self._says_the_same(place):
+            return False
         known, elements = self._known(place, state)
         if not known or not self.before(place).lists_all(place.look.path, place.page.width, rule, state):
             return False
         return known == "missing" or was_there or not self._change.known or place.page.elements <= elements
+
+    def _says_the_same(self, place: _Place) -> bool:
+        """Whether the page has every text it had, and none more but those of the change. Not told when it has too many."""
+        key = place.look.path, place.page.width, place.page.scheme
+        if key not in self._same_words:
+            then, now = self.before(place).texts(place.look, place.page.width), set(place.page.texts)
+            full = max(len(then), len(now)) >= MOST_TEXTS
+            self._same_words[key] = not full and then <= now and all(self._change.names(Element(name=text)) for text in now - then)
+        return self._same_words[key]
 
     def origin(self, place: _Place, element: Element, rule: str = "", state: str = "", was_there: bool = False) -> Origin:
         """The origin of something no look from before has. ``rule``: of a problem, which are listed up to a limit."""

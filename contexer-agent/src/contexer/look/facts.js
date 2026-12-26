@@ -31,7 +31,7 @@ async (options) => {
   const computed = (el, which) => getComputedStyle(behind.get(el) || el, which);
   const root = document.documentElement;
   const body = document.body;
-  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [] };
+  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [], texts: [] };
   if (!root || !body) return facts;
   const FRAME = 24; // px: a smaller one, or one nobody sees, holds nothing for a person
   if (options.framed) {
@@ -292,6 +292,8 @@ async (options) => {
   // -- what an element is called ----------------------------------------------------------------------------------
 
   const typedInto = (el) => el.isContentEditable || !!closest(el, TYPED);
+  // What stands on the page to read, but for what somebody typed: `compare.py` asks whether the page says what it said.
+  facts.texts = [...new Set(seen.filter((e) => e.lines.length && readable(e.text) && !typedInto(e.el)).map((e) => e.text.slice(0, options.text)))].slice(0, options.texts);
   // The words that are shown in `el`, without anything a person typed or chose.
   const wordsIn = (el) => {
     if (typedInto(el)) return "";

@@ -57,11 +57,11 @@ class Pages:
     """The addresses to open, one at a time: whoever opens one puts its look into ``looks`` before asking for the next.
 
     ``known`` are opened whatever they are, up to all of them; ``linked`` is how many more may be opened because a page
-    links to them, and ``most`` how many there may be together. ``linked_first`` is for the look after a change: the pages
-    that are new in the links come first, and the known ones with what is left of ``most``. ``not_new`` are pages that no
-    link has to lead to: they were seen, or left out, before. ``links_from`` are looks that were there already, whose links
-    count too. ``by_link`` are those of ``known`` that were first found through a link: they are held to what a linked page
-    is. ``sign_in`` is the page the app asks for a sign-in on; given, the pages are opened signed in.
+    links to them, and ``most`` how many there may be together. The known ones come first: a link can end the session on the
+    server and show nothing of it. ``not_new`` are pages that no link has to lead to: they were seen, or left out, before.
+    ``links_from`` are looks that were there already, whose links count too. ``by_link`` are those of ``known`` that were
+    first found through a link: they are held to what a linked page is. ``sign_in`` is the page the app asks for a sign-in
+    on; given, the pages are opened signed in.
     """
 
     def __init__(
@@ -73,7 +73,6 @@ class Pages:
         linked: int,
         not_new: Iterable[str] = (),
         links_from: Iterable[Look] = (),
-        linked_first: bool = False,
         by_link: Iterable[str] = (),
         sign_in: str = "",
     ) -> None:
@@ -82,7 +81,6 @@ class Pages:
         self._looks = looks
         self._most = most
         self._linked = linked
-        self._linked_first = linked_first
         self._sign_in = page_of(sign_in) if sign_in else ""
         self._taken = {self._key(path) for path in (*self._known, *not_new)}
         self._found: dict[str, str] = {}  # the page -> the first address that led to it, in the order they were found
@@ -98,7 +96,7 @@ class Pages:
         self._by_link = set(by_link)
         self._sent = 0  # linked pages that wanted to send something
         # A page ended the session, so the signed-in state the pages were opened with lets nobody in: it is not to be used
-        # again. A cookie that the first page takes as well is no sign of it: a message that is shown once is kept in one.
+        # again. A cookie that the start page takes as well is no sign of it: a message that is shown once is kept in one.
         self.signed_out = False
         self._lost_anyway: set[str] = set()
 
@@ -120,12 +118,8 @@ class Pages:
         return len(self._waiting()) + self._sent
 
     def __iter__(self) -> Iterator[str]:
-        if self._linked_first:
-            yield from self._follow(min(self._linked, self._most))
-            yield from self._go_through(self._known[: max(0, self._most - len(self.opened))])
-        else:
-            yield from self._go_through(self._known)
-            yield from self._follow(min(self._linked, self._most - len(self._known)))
+        yield from self._go_through(self._known)
+        yield from self._follow(min(self._linked, self._most - len(self._known)))
 
     def _go_through(self, paths: list[str]) -> Iterator[str]:
         self.following = False
@@ -161,7 +155,7 @@ class Pages:
             return
         look = self._looks[-1]
         lost = set(look.lost_cookies)
-        if not self.unasked and not self.opened:
+        if not self.opened and page_of(path) == "/":
             self._lost_anyway = lost
         ended = not lost <= self._lost_anyway
         # A session can end on the server alone: the cookie stays, and the app shows who has it a page for everybody.

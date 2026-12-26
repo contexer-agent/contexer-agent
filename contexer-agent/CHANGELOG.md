@@ -14,9 +14,8 @@
   requests. The report and `contexer look` name every page that was opened because of a link.
 - **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
-  opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too. A
-  run on files that an earlier run measured takes that look and does not start the app for it, where the files say how the
-  app looks: a site of plain files that names no other host, or an app whose data `[app] reset` puts back.
+  opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
+  Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.

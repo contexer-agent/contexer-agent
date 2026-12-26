@@ -66,6 +66,7 @@ def _ctx(tmp_path: Path, *, linked: int = 4, pause: float = 0.0, **more: Any) ->
         "settings": RunSettings(look="report"),
         "config": lambda: SimpleNamespace(look=settings, checks=SimpleNamespace(pause=pause)),
         "contract": None,
+        "others": [],
         "looks": {},
         "look_findings": {},
         "run": SimpleNamespace(path=tmp_path, run_id="20270101-000000-abcd"),
@@ -251,7 +252,7 @@ def _ran(tmp_path: Path, *, links: Iterable[str] = ("/a", "/b"), **more: Any) ->
     return _ctx(tmp_path, looks={0: before, 1: Looks(looks=[_look("/", "goal/opens", links)])}, **more)
 
 
-async def test_after_a_pass_the_pages_no_check_ended_on_are_measured_and_the_new_ones_first(
+async def test_after_a_pass_the_pages_no_check_ended_on_are_measured_and_then_the_new_ones(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace
 ) -> None:
     site = _site(monkeypatch, {"/new": ["/newer", "/b"]})
@@ -259,10 +260,10 @@ async def test_after_a_pass_the_pages_no_check_ended_on_are_measured_and_the_new
     ctx.look_findings[1] = []
     await graph_look.look_at_the_rest(ctx, STATE)
 
-    assert site.rounds == [["/new", "/newer", "/a", "/b"]] and session.resets == 1
+    assert site.rounds == [["/a", "/b", "/new", "/newer"]] and session.resets == 1
     after = ctx.looks[1]
-    assert [look.path for look in after.looks] == ["/", "/new", "/newer", "/a", "/b"] and after.why_not_opened == ""
-    assert list(after.opened) == ["/new", "/newer", "/a", "/b"]
+    assert [look.path for look in after.looks] == ["/", "/a", "/b", "/new", "/newer"] and after.why_not_opened == ""
+    assert list(after.opened) == ["/a", "/b", "/new", "/newer"]
     assert 1 not in ctx.look_findings  # what was found before these were measured is not all there is
     kept = Looks.model_validate_json((tmp_path / "attempt-1" / "look.json").read_text(encoding="utf-8"))
     assert kept.opened == after.opened
@@ -341,16 +342,16 @@ async def test_nobody_signs_in_for_it_and_a_page_that_ends_the_session_is_the_la
             self.states.append(options["storage_state"])
             for path in paths:
                 self.rounds.append([path])
-                meter.looks.append(_look("/login"))
+                meter.looks.append(_look("/login" if path == "/bye" else path))
 
     ends = SignsOut({})
     monkeypatch.setattr(graph_look, "measure_pages", ends)
     ctx = _ran(tmp_path, links=["/bye", "/more"], signed_in_state={"cookies": []})
     await graph_look.look_at_the_rest(ctx, STATE)
-    assert ends.rounds == [["/bye"]] and ends.states == [{"cookies": []}] and "session may have ended" in ctx.looks[1].why_not_opened
-    # What it showed is no page of the app. Whoever opens a page after this is signed in again.
-    assert [look.path for look in ctx.looks[1].looks] == ["/"] and ctx.looks[1].opened == {}
-    assert session.sign_ins == 1 and ctx.signed_in_state == {"cookies": [{"name": "sid", "value": "new"}]}
+    assert ends.rounds == [["/a"], ["/b"], ["/bye"]] and ends.states == [{"cookies": []}] and "session may have ended" in ctx.looks[1].why_not_opened
+    # What it showed is no page of the app. The next replay signs in by itself, and a sign-in more could be the one too many.
+    assert [look.path for look in ctx.looks[1].looks] == ["/", "/a", "/b"] and "/bye" not in ctx.looks[1].opened
+    assert session.sign_ins == 0 and ctx.signed_in_state is None
 
 
 async def test_a_session_that_ended_before_the_first_turn_is_not_used_again_and_costs_no_sign_in(
@@ -456,6 +457,14 @@ def test_a_page_that_is_gone_is_said_and_an_item_that_is_gone_is_not(tmp_path: P
     assert "has no page any more" in found.said
     for path in ("/notes/12", "/notes/a1b2c3d4e5f6", "/page-2"):  # a check may have deleted it
         assert graph_look._broke(_with_after(tmp_path, path, _look(page_of(path), missing=True)), 1) == []
+
+
+def test_a_page_that_is_gone_after_the_checks_changed_the_data_may_be_what_they_deleted(tmp_path: Path) -> None:
+    assert graph_look._broke(_with_after(tmp_path, "/posts/hello", _look("/posts/hello", missing=True, after_checks=True)), 1) == []
+    [found] = graph_look._broke(_with_after(tmp_path, "/settings", _error("/settings", 500).model_copy(update={"after_checks": True})), 1)
+    assert "error (500)" in found.said and "may be why" in found.said
+    [found] = graph_look._broke(_with_after(tmp_path, "/", _look("/", missing=True, after_checks=True)), 1)  # no check deletes that one
+    assert "no page any more" in found.said and "may be why" in found.said
 
 
 @pytest.mark.parametrize("status", [401, 403, 429])

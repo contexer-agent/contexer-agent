@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 DEFAULT_WIDTHS: tuple[int, ...] = (375, 768, 1280)
 # `facts.js` names this many problems of one rule and stops: there may be more. With so many before, one more proves nothing.
 MOST_PER_RULE = 100
+MOST_TEXTS = 400  # and so many texts of a page
 
 # What is broken for whoever uses the page. A rule of WCAG or plain geometry; nobody's taste.
 BrokenRule = Literal[
@@ -154,7 +155,7 @@ class Decor(BaseModel):
     # stripe: its width in px; icon-tile: the tile's longer side; hover-move: px it moves or grows by; eyebrow: the font size
     # of the heading under it, 0 when that is not known.
     size: float = 0.0
-    aside: bool = False  # eyebrow: it stands at the side, and not in the middle over the words of the heading
+    aside: bool = False  # eyebrow: not in the middle over the words of the heading, or a link: only what announces something counts
     group: int = 1  # emoji-icon, icon-tile, nested-card, filled-control, feature-card, hover-move: how many alike stand together
 
 
@@ -174,6 +175,7 @@ class PageFacts(BaseModel):
     problems: list[Problem] = Field(default_factory=list)
     used: list[Used] = Field(default_factory=list)
     decor: list[Decor] = Field(default_factory=list)
+    texts: list[str] = Field(default_factory=list)  # what stands on the page to read, each text once, masked and cut like a name
 
 
 class Look(BaseModel):
@@ -186,6 +188,8 @@ class Look(BaseModel):
     missing: bool = False
     # The check only opened the page: its state is the page as it opens, whatever `after` says.
     as_opened: bool = True
+    # It was opened after checks had changed the app's data, which nothing put back: an item can be gone, and a list empty.
+    after_checks: bool = False
     pages: list[PageFacts] = Field(default_factory=list)
     # Pictures by width, relative to the run folder.
     shots: dict[int, str] = Field(default_factory=dict)

@@ -262,11 +262,12 @@ def test_a_page_whose_turn_was_cut_off_does_not_count_as_opened() -> None:
 # -- after a change -------------------------------------------------------------------------------------------
 
 
-def test_after_a_change_the_new_links_come_first_and_then_the_pages_from_before() -> None:
+def test_after_a_change_the_pages_from_before_come_first_and_then_the_new_links() -> None:
+    """A link can end the session on the server and show nothing of it. The pages a run compares were measured by then."""
     looks = [Look(path="/", after="goal/opens", links=["/about", "/new", "/old-and-never-opened"], pages=FACTS)]
-    pages = Pages(["/about", "/notes/3"], looks, most=10, linked=2, not_new=["/", "/about", "/old-and-never-opened"], linked_first=True)
+    pages = Pages(["/about", "/notes/3"], looks, most=10, linked=2, not_new=["/", "/about", "/old-and-never-opened"])
     site = {"/new": ["/newer", "/newest"]}
-    assert pages.any and _open(pages, looks, site) == ["/new", "/newer", "/about", "/notes/3"]
+    assert pages.any and _open(pages, looks, site) == ["/about", "/notes/3", "/new", "/newer"]
     assert pages.left == 1
 
 
@@ -274,3 +275,13 @@ def test_with_nothing_to_open_no_browser_is_asked_for() -> None:
     looks = [Look(path="/", links=["/about"], pages=FACTS)]
     assert not Pages([], looks, most=10, linked=5, not_new=["/about"]).any
     assert Pages([], looks, most=10, linked=5).any and not Pages([], looks, most=10, linked=0).any
+
+
+def test_a_page_that_signs_out_is_noticed_when_it_is_the_first_one_too() -> None:
+    """Only what the start page takes as well, such as a message that is shown once, says nothing of the session."""
+    for first, ended in (("/", False), ("/logout", True)):
+        looks: list[Look] = []
+        pages = Pages([first, "/a"], looks, most=10, linked=0)
+        for path in pages:
+            looks.append(Look(path=path, pages=FACTS, lost_cookies=["sid"] if path == first else []))
+        assert pages.signed_out is ended, first

@@ -1199,7 +1199,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     async def review_node(state: LoopState) -> dict[str, Any]:
         n = state["n"]
         updates: dict[str, Any] = {"reviewed": n}
-        await look_at_the_rest(ctx, state)  # the pages no check opens, once the checks are done with the app
+        await look_at_the_rest(ctx, state)  # the pages no check ended on, once the checks are done with the app
         looks = look_notes(ctx, state)  # said here, with the review off too
         if not ctx.settings.review:
             return updates

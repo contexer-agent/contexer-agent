@@ -92,6 +92,8 @@ _CODE_FILES = (
 )  # fmt: skip
 _NOT_THE_PROJECT = frozenset({"node_modules", "vendor", "bower_components", "site-packages", ".venv", "venv", CONTEXER_DIR})
 
+_ONLY_LOOKS = ("goto", "wait", "hover")  # the steps of a check that leave the app's data as it is
+
 _BEGAN_EARLIER = "the run began before Contexer measured this"  # a checkpoint of an older version
 
 T = TypeVar("T")
@@ -389,10 +391,11 @@ async def measured(ctx: RunContext, n: int, replay: Awaitable[T], session: Verif
 async def look_at_the_rest(ctx: RunContext, state: LoopState) -> None:
     """Measure the pages no check ended on, on the attempt whose checks just passed: a change to a shared style breaks them too.
 
-    Those that were opened before the first turn, the start page among them. Where links are followed (``[look]
-    linked_pages``) those the pages link to now and did not before come first. Once for an attempt, when it is about to be
-    reviewed or handed over: never between two attempts, where a page more is time and requests the repair needs. As before the first turn, no sign-in is spent on it unless one of the pages ended the
-    session, the app is not started for it, and ``[app] reset`` runs once: the checks left their data behind.
+    Those that were opened before the first turn, the start page among them, and where links are followed (``[look]
+    linked_pages``) those the pages link to now and did not before. Once for an attempt, when it is about to be reviewed or
+    handed over: never between two attempts, where a page more is time and requests the repair needs. As before the first
+    turn, no sign-in is spent on it, the app is not started for it, and ``[app] reset`` runs once: the checks left their data
+    behind. Without a reset the pages show that data, and less can be put down to the change (``Look.after_checks``).
     """
     n = state["n"]
     after, first = _looks(ctx, n) if _on(ctx) else None, state.get("look_before") or {}
@@ -430,8 +433,8 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
     meter = LookMeter(folder, _settings(ctx).widths)
     session = _session(ctx, folder)
     pages = Pages(
-        known, meter.looks, most=MAX_PAGES_AFTER, linked=min(linked, wanted), not_new=not_new, links_from=after.looks, linked_first=True,
-        by_link=before.linked, sign_in=session.auth.url if session.auth is not None else "",
+        known, meter.looks, most=MAX_PAGES_AFTER, linked=min(linked, wanted), not_new=not_new, links_from=after.looks, by_link=before.linked,
+        sign_in=session.auth.url if session.auth is not None else "",
     )  # fmt: skip
     if not pages.any:
         return ""
@@ -443,17 +446,25 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
     put_back = session.reset_before_each(app)
     if put_back is not None and await put_back() is not None:
         return "the [app] reset did not work"
-    ctx.event("phase-quiet", "Looking at the pages no check opens", actor="chromium")
+    acted = put_back is None and _checks_act(ctx)
+    ctx.event("phase-quiet", "Looking at the pages no check ended on", actor="chromium")
     try:
         await asyncio.wait_for(_measure(ctx, app, session, pages, meter, ctx.signed_in_state), AFTER_SECONDS)
     except TimeoutError:
         pages.stopped = f"opening them took longer than {AFTER_SECONDS:g} s"
     finally:
-        after.looks += _with_pictures_of(ctx, folder, meter.looks)
+        after.looks += [look.model_copy(update={"after_checks": acted}) for look in _with_pictures_of(ctx, folder, meter.looks)]
         after.opened, after.linked, after.not_opened = dict(pages.opened), list(pages.followed), pages.left
-    if pages.signed_out:  # whoever opens a page after this is to be signed in
-        ctx.signed_in_state = await session.signed_in_state(app)
+    if pages.signed_out:  # as before the first turn: the next replay signs in by itself, and one more now might be one too many
+        ctx.signed_in_state = None
     return pages.why
+
+
+def _checks_act(ctx: RunContext) -> bool:
+    """Whether a check of this run does more than open pages. What it did is in the app's data after it: an item less, an empty cart."""
+    replayed = [*([ctx.contract] if ctx.contract is not None else []), *ctx.others]
+    steps = [step for contract in replayed for criterion in contract.criteria if criterion.check is not None for step in criterion.check.steps]
+    return any(step.action not in _ONLY_LOOKS for step in steps)
 
 
 async def _watched(ctx: RunContext, watch: _Watch, replay: Awaitable[T]) -> T:
@@ -629,10 +640,10 @@ _STATUS = re.compile(r"\((\d{3})\)$")
 
 
 def _broke(ctx: RunContext, n: int) -> list[LookFound]:
-    """The pages that opened before the change and answer with an error after it. No check opens them, or it would say so.
+    """The pages that opened before the change and answer with an error after it. No check ends on them, or it would say so.
 
-    A page of one item is not said to be gone: a check may have deleted the item, and the address was taken from a list.
-    Nor is one that asks for a sign-in, or that the app had no time for.
+    A page of one item is not said to be gone: a check may have deleted the item. Where the checks changed the data that can
+    be any page but the first, whatever its address says. Nor is one that asks for a sign-in, or that the app had no time for.
     """
     before, after = _looks(ctx, 0), _looks(ctx, n)
     if before is None or after is None:
@@ -645,12 +656,16 @@ def _broke(ctx: RunContext, n: int) -> list[LookFound]:
         if look is None or path not in opened:
             continue
         status = _STATUS.search(look.problem)
+        of_an_item = ":id" in path or re.search(r"\d", path) is not None or (look.after_checks and path != "/")
         if status is not None and int(status.group(1)) >= 500:
-            said = f"The app answers with an error ({status.group(1)}) where it had a page before this change. No check opens it."
-        elif look.missing and ":id" not in path and not re.search(r"\d", path):
-            said = "The app has no page any more where it had one before this change. No check opens it."
+            said = f"The app answers with an error ({status.group(1)}) where it had a page before this change."
+        elif look.missing and not of_an_item:
+            said = "The app has no page any more where it had one before this change."
         else:
             continue
+        said += " No check ends on that page."
+        if look.after_checks:
+            said += " The checks had changed the app's data by then, which may be why."
         found.append(LookFound(rule="", family="broken", said=said, seen=path))
     return found
 

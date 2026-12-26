@@ -17,7 +17,7 @@ from contexer.look.compare import (
     absolute,
     findings,
 )
-from contexer.look.models import Decor, Element, Finding, Look, Looks, PageFacts, Problem, Used
+from contexer.look.models import MOST_TEXTS, Decor, Element, Finding, Look, Looks, PageFacts, Problem, Used
 from contexer.look.words import MAX_ELEMENTS, explain, headline, style_brief
 
 WIDTHS = (375, 768, 1280)
@@ -92,6 +92,41 @@ def _added(*lines: str, path: str = "src/App.jsx", removed: tuple[str, ...] = ()
     old, new = len(removed) + len(context), len(lines) + len(context)
     body = [*(f" {c}" for c in context), *(f"-{r}" for r in removed), *(f"+{a}" for a in lines)]
     return "\n".join([f"diff --git a/{path} b/{path}", f"--- a/{path}", f"+++ b/{path}", f"@@ -1,{old} +1,{new} @@", *body]) + "\n"
+
+
+# after the checks have changed the app's data
+
+
+def _says(*texts: str, checks: bool = False, **more: Any) -> Looks:
+    look = _look(after_checks=checks, **more)
+    for page in look.pages:
+        page.texts = list(texts)
+    return _looks(look)
+
+
+SAID = ("Your cart", "Delivered by Friday")
+PALE: dict[str, Any] = {"problems": [_pale("Delivered by Friday", "note")]}
+
+
+@pytest.mark.parametrize(
+    ("now", "origin"),
+    [
+        (SAID, "new"),  # the page shows nothing of what the checks did
+        ((*SAID, "Our new help page"), "new"),  # and what it says more is in the change
+        ((*SAID, "Milk"), "unclear"),  # a check put it into the cart
+        (("Your cart is empty", "Delivered by Friday"), "unclear"),  # a check emptied it
+        ((*SAID, *(f"row {n}" for n in range(MOST_TEXTS))), "unclear"),  # not all of its texts are known
+    ],
+)
+def test_what_a_page_shows_once_checks_changed_the_data_is_the_changes_only_while_it_says_the_same(now: tuple[str, ...], origin: str) -> None:
+    diff = _added("<a href='/help'>Our new help page</a>")
+    assert _said(findings(_says(*SAID), _says(*now, checks=True, **PALE), diff=diff)) == [("low-contrast", origin)]
+    assert _said(findings(_says(*SAID), _says(*now, **PALE), diff=diff)) == [("low-contrast", "new")]  # with the data as it was
+
+
+def test_what_the_change_names_is_its_own_whatever_the_checks_did() -> None:
+    after = _says("Your cart is empty", "Our new help page", checks=True, problems=[_pale("Our new help page")])
+    assert _said(findings(_says(*SAID), after, diff=_added("<a href='/help'>Our new help page</a>"))) == [("low-contrast", "new")]
 
 
 # silence
