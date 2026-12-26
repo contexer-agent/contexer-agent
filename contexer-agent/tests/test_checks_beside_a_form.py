@@ -23,8 +23,9 @@ from contexer.contract.openform import apart_from_the_form, beside_the_form
 from contexer.contract.sendback import notes
 from contexer.crew.intent import run_intent
 from contexer.pagefacts import PageRow, fact_lines
-from contexer.verification.checks import Check
+from contexer.verification.checks import Check, CheckResult
 from contexer.verification.runner import CheckRunner
+from contexer.workflow.app_server import StaticAppServer
 from contexer.workflow.criteria import GoalAnalyzer
 from tests import loan_page
 from tests.fakes import AgentScript, submit
@@ -223,6 +224,16 @@ _FORM = (
 )
 
 
+async def _replay(root: Path, checks: list[tuple[str, Check]], **limits: float) -> list[CheckResult]:
+    """Over http, as Contexer opens every app.
+
+    Of a page opened as a file, Chromium loses what a click stored in the browser about once in 200 times, for good:
+    no wait helps, and a test that expects a wrong app to fail was red for it (#460).
+    """
+    with StaticAppServer(root) as server:
+        return await CheckRunner(action_timeout=5.0, **limits).run(server.url, checks)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("in_place", [True, False])
 async def test_both_layouts_pass_and_a_refused_amount_that_is_taken_fails(tmp_path: Path, in_place: bool) -> None:
@@ -231,7 +242,7 @@ async def test_both_layouts_pass_and_a_refused_amount_that_is_taken_fails(tmp_pa
     async def came(wrong: str) -> list[bool]:
         script = f"const IN_PLACE={json.dumps(in_place)},WRONG={json.dumps(wrong)};{_FORM}"
         root = loan_page.project(tmp_path / f"{in_place}-{wrong}", loan_page.page(script=script))
-        found = await CheckRunner(expect_timeout=3.0, action_timeout=5.0).run((root / "index.html").as_uri(), drafts)
+        found = await _replay(root, drafts, expect_timeout=3.0)
         return [r.passed for r in found]
 
     right, saved, shown = await asyncio.gather(came(""), came("saved"), came("shown"))
@@ -248,7 +259,7 @@ async def test_a_page_with_a_fragment_that_is_opened_again_is_loaded_again(tmp_p
     reopened = apart_from_the_form(GOAL, [draft], SEEN)[0][2]
     for script, passed in ((f"const IN_PLACE=true,WRONG='';{_FORM}", True), (f"const IN_PLACE=true,WRONG='saved';{_FORM}", False)):
         (root / "index.html").write_text(loan_page.page(script=script), encoding="utf-8")
-        [result] = await CheckRunner(expect_timeout=1.0, action_timeout=5.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
+        [result] = await _replay(root, [(reopened[0], reopened[2])], expect_timeout=1.0)
         assert result.passed is passed and not result.failed_step, result.summary()
 
 
@@ -264,7 +275,7 @@ async def test_an_address_the_app_or_the_browser_writes_otherwise_is_loaded_agai
     ways = [[there, press, {"action": "goto", "value": "index.html"}, there], *([] if goes_to else [[there, press, there]])]
     for steps in ways:
         check = Check.model_validate({"steps": steps, "expect": [shows(CAR[1])]})
-        [result] = await CheckRunner(expect_timeout=1.0, action_timeout=5.0).run((root / "index.html").as_uri(), [("again", check)])
+        [result] = await _replay(root, [("again", check)], expect_timeout=1.0)
         assert not result.passed and not result.failed_step, steps
 
 
@@ -273,7 +284,7 @@ async def test_a_page_that_asks_before_it_is_left_can_be_opened_again(tmp_path: 
     script = f"const IN_PLACE=true,WRONG='';{_FORM};addEventListener('beforeunload',e=>{{if(document.querySelector('#a'))e.preventDefault()}})"
     root = loan_page.project(tmp_path / "asks", loan_page.page(script=script))
     reopened = apart_from_the_form(GOAL, [LIVE], SEEN)[0][2]
-    [result] = await CheckRunner(expect_timeout=3.0, action_timeout=5.0, navigation_timeout=10.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
+    [result] = await _replay(root, [(reopened[0], reopened[2])], expect_timeout=3.0, navigation_timeout=10.0)
     assert result.passed, result.failed_step
 
 

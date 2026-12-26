@@ -26,6 +26,7 @@ from contexer.observer.network import (
     NetworkErrors,
     RateLimits,
     RequestLog,
+    Unanswered,
     watch_answers,
     watch_rate_limits,
     watch_requests,
@@ -339,14 +340,23 @@ async def _put_data_back(before_each: BeforeEach | None, check: Check) -> str | 
 # How long a ``no_errors`` check waits for the page's own short timers to finish before it counts errors.
 QUIET_TIMEOUT_MS = 3000
 
+# How long a check waits for the answer to what its steps made the page send, before it opens a page again or asks the
+# server itself (#460). Longer than a step: an app that is still saving is not done, however slow its server.
+SAVE_TIMEOUT = 10.0
+# A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
+_SENT_WITHIN_MS = 1000
+
 # Counts the page's pending short timers, so "no errors" is asked once the app has finished starting and
-# not after a fixed wait a slow machine can outlast. The app's timers run exactly as before: the same
-# callback, delay, arguments and id. A timer longer than LIMIT, and one given as a string, is not counted.
+# not after a fixed wait a slow machine can outlast. With ``upTo`` and ``within`` only the timers made until then
+# (``made``) and at most that long: a clock makes a new one each time and would never be done. The app's timers run
+# exactly as before: the same callback, delay, arguments and id. A timer longer than LIMIT, and one given as a string,
+# is not counted.
 _PENDING_TIMERS_SCRIPT = """
 (() => {
   if (window.__contexerPendingTimers) return;
   const LIMIT = 2000;
-  const pending = new Set();
+  const pending = new Map();
+  let made = 0;
   const set = window.setTimeout, clear = window.clearTimeout;
   window.setTimeout = function (fn, delay, ...args) {
     if (typeof fn !== "function" || (Number(delay) || 0) > LIMIT) return set.call(this, fn, delay, ...args);
@@ -354,14 +364,16 @@ _PENDING_TIMERS_SCRIPT = """
       pending.delete(id);
       return fn.apply(this, arguments);
     }, delay, ...args);
-    pending.add(id);
+    pending.set(id, { nr: ++made, delay: Number(delay) || 0 });
     return id;
   };
   window.clearTimeout = function (id) {
     pending.delete(id);
     return clear.call(this, id);
   };
-  Object.defineProperty(window, "__contexerPendingTimers", { value: () => pending.size });
+  const count = (upTo = Infinity, within = Infinity) => [...pending.values()].filter((t) => t.nr <= upTo && t.delay <= within).length;
+  count.made = () => made;
+  Object.defineProperty(window, "__contexerPendingTimers", { value: count });
 })();
 """
 
@@ -459,6 +471,7 @@ class CheckRunner:
         # more patience for what its steps lead to.
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
+        self.save_timeout = SAVE_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
         self.cold = False
@@ -978,6 +991,8 @@ class CheckRunner:
         dialogs: list[str] = []
         armed: list[str] = []  # how to answer the next dialogs, in order
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
+        left_unanswered: list[str] = []  # what the steps made the page send, with no answer when the check went on
+        acted_at: list[float] = []  # when the steps acted on the page as it is open now
         hidden = mask_here()  # for the page's events (a request, a dialog), which run outside this context
         limits = RateLimits(mask=hidden)  # the requests the app's own server answered 429
         # What the app's server did not answer in time, and what the check sent it (#353): evidence, never a failure.
@@ -1030,6 +1045,7 @@ class CheckRunner:
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
                 two_names=list(self._two_names.get(page, [])) if page is not None else [],
                 stubbed=list(stubbed),
+                left_unanswered=list(left_unanswered),
                 rate_limited=list(limits.requests),
                 retry_after=limits.retry_after,
                 signed_out=out,
@@ -1080,6 +1096,7 @@ class CheckRunner:
             watch_rate_limits(page, url, limits)
             under_way = _UnderWay(page) if first_load else None
             watch_answers(page, asked)
+            open_requests = Unanswered(page, clock=lambda: time.monotonic())
             self._asked[page] = asked
 
             async def answer(dialog: Any) -> None:
@@ -1140,7 +1157,12 @@ class CheckRunner:
                     self.cold = False  # nothing waits for a page after the step any more, so the step does
                 elif under_way is not None and step.target is not None:
                     await _first_page(page, step.target, left, under_way)
+                if step.action in ("goto", "request") and acted_at:
+                    left_unanswered += await self._let_it_save(page, open_requests, acted_at)
+                    acted_at = []
                 came = (n not in acting and n != first_at) or await self._first_texts(page, compared, step.target, asked_for, firsts)
+                if step.action not in ("goto", "request", "wait"):
+                    acted_at.append(time.monotonic())
                 try:
                     if not came and step.target is not None:  # it was waited for as long as the step would
                         scope, problem, missing = await _within(page, step.target)
@@ -1236,6 +1258,33 @@ class CheckRunner:
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, _short(exc))
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
+
+    async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
+        """Wait until what the steps at ``acted_at`` made the page save has its answer; what has none in ``save_timeout``.
+
+        Opening the page again ends what is on its way, or shows what the server has before it stored the rest: a wrong
+        app that stores what it refuses passed the check that is there for it, and a right one failed (#460). A save can
+        be sent a moment later, or after the answer to another request, so the page has to be done twice in a row. Of
+        what only reads, the requests right after the last step are waited for: a page that polls sends them all the time.
+        """
+        deadline = time.monotonic() + self.save_timeout
+        await asyncio.sleep(self.settle_ms / 1000)  # what is stored in the browser itself needs a moment too
+
+        async def ask(script: str, *given: Any) -> int | None:
+            try:
+                left = max(0.1, deadline - time.monotonic())
+                return await asyncio.wait_for(page.evaluate(f"(given) => window.__contexerPendingTimers ? {script} : 0", list(given)), left)
+            except Exception:  # noqa: BLE001 - another page is being opened by what was sent, or this one is busy: not done
+                return None
+
+        settled = time.monotonic()
+        made, done = await ask("window.__contexerPendingTimers.made()"), 0
+        while done < 2 and time.monotonic() < deadline and not page.is_closed():
+            timers = await ask("window.__contexerPendingTimers(...given)", made or 0, _SENT_WITHIN_MS)
+            waits = sent.writes(acted_at[0]) or sent.reads(acted_at[-1], settled)
+            done = done + 1 if timers == 0 and not waits else 0
+            await asyncio.sleep(0.1)
+        return sent.writes(acted_at[0], mask_here())
 
     async def _wait_for_quiet(self, page: Page) -> None:
         """Wait until the page has no short timer pending, at most ``QUIET_TIMEOUT_MS``.
