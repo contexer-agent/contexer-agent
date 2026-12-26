@@ -427,7 +427,7 @@ async def test_every_browser_that_starts_knows_the_rule_and_each_knows_it_once()
                 assert (await resolve(page, RowName("x"))).state == "untold"
 
 
-@pytest.mark.parametrize("name", ["Node", "Element", "Document"])
+@pytest.mark.parametrize("name", ["Node", "Document"])
 async def test_an_app_with_a_class_of_that_name_is_read_as_any_other(tmp_path: Path, name: str) -> None:
     """The driver loads every engine into the page's own world too, for whatever reads a list of elements there (#462)."""
     body = "<ol><li><strong>A</strong><span>First message</span><button onclick=\"this.textContent='Pinned'\">Pin</button></li></ol>"
@@ -442,6 +442,18 @@ async def test_an_app_with_a_class_of_that_name_is_read_as_any_other(tmp_path: P
     runner = CheckRunner(action_timeout=2.0, expect_timeout=0.5, replay_failed=False)
     results = await runner.run(start["value"], [(name, Check.model_validate(check)) for name, check in checks.items()])
     assert [result.passed for result in results] == [True, False, True], [result.summary() for result in results]
+
+
+@pytest.mark.parametrize("breaks", ["class Element {}", "Array.prototype.map = () => { throw new Error('no') }"], ids=["Element", "map"])
+async def test_a_page_that_cannot_be_read_is_no_proof_that_something_is_gone(tmp_path: Path, breaks: str) -> None:
+    """With an app's own `class Element` the driver itself fails to list elements, in its versions of late 2026 (#462)."""
+    body = "<ol><li><strong>A</strong><span>First message</span><button>Pin</button></li></ol>"
+    (tmp_path / "index.html").write_text(f"<title>x</title>{body}<script>{breaks}</script>", encoding="utf-8")
+    item, start = {"role": "listitem", "name": "A First message"}, {"action": "goto", "value": (tmp_path / "index.html").as_uri()}
+    expects: list[dict[str, Any]] = [{"kind": "hidden", "target": item}, {"kind": "count", "target": item, "max": 0}, {"kind": "hidden", "target": {"role": "button", "name": "Pin", "within": item}}]
+    checks = [(str(at), Check.model_validate({"steps": [start], "expect": [expect]})) for at, expect in enumerate(expects)]
+    results = await CheckRunner(action_timeout=2.0, expect_timeout=0.5, replay_failed=False).run(start["value"], checks)
+    assert not any(result.passed for result in results), [result.outcomes for result in results]
 
 
 def test_the_script_ships_inside_the_package() -> None:

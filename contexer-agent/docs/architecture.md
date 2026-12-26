@@ -232,9 +232,12 @@ and "5". A name found in pieces that ends in a number is the whole number:
 "$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
 and "2 left"). A piece ends where an element begins or ends; text nodes side
 by side are one, as a person sees them. The pieces hold the label of an
-`<input type=submit>` and an open shadow root, and no scripts or styles, so
-an item that is there is not missed by `hidden`. Inside a `within` an
-expectation reads names the same way (#415), and so does a step.
+`<input type=submit>` and an open shadow root, and no scripts or styles.
+Inside a `within` an expectation reads names the same way (#415). A step does
+for a list item, a row, a cell, an article or a tree item, and never for what
+is pressed: it acts at once, and "Save", "3" is often another button than the
+"Save" still to come. A page that cannot be read raises, and the check does not
+pass: that a name was not found is a proof for `hidden`.
 
 What an element says is what a person sees of it (`says.py`, #413): not what
 a closed dropdown in it offers, but the option that is chosen, and not a part
@@ -242,19 +245,21 @@ that is not drawn (`display: none`, what a closed `<details>` holds). A text tha
 for a screen reader counts. So a row "Lunch" whose dropdown offers "Rent" is
 not the row "Rent", and the evidence says "only an option of a closed dropdown
 in listitem "Lunch" says that". The driver's own text search reads all of it,
-which is why this is a selector engine of its own, like `rows.js`. `text`
-reads an element the same way (#455): the browser's `innerText` gives every
-option. A dropdown itself is still called by all it offers, because many have
-no other name, and a button that shows no word (an icon) by the words it holds
-unseen. An element that holds others of its own role (a list item with
-a list in it, an `article` in an `article`, a tree item) is their group (#414):
-it says a name when its own words or a label of its own do, not when only one
-of the others does. So a "Milk" under "Dairy" is one `listitem "Milk"`. Where
-that is not told, the group is found as before, because "not there" is a proof
-for `hidden`: a list item with a "Delete" of its own and no other word is as
-well a card whose fields are list items. A table or a list for the layout only
-(`role=presentation`) holds no items, and a button in a card that is itself
-pressed is no item of a group.
+which is why this is a selector engine of its own, like `rows.js`. `text` is
+the browser's `innerText`, which gives every option: with a closed dropdown in
+the element, it is put together the same way with the chosen one alone (#455).
+A dropdown itself is still called by all it offers, because many have no other
+name. A button is called by its tooltip too (`visibility: hidden` until the
+mouse is over it), and one that shows no letter (an icon) by all the words it
+holds. An element that holds others of its own role (a list item with a list in
+it, an `article` in an `article`, a tree item) is their group (#414): it says a
+name when its own words, a label or a field of its own do, not when only one of
+the others does. So a "Milk" under "Dairy" is one `listitem "Milk"`. A group with
+no words but those of its buttons is found as before, because it is as well a
+card whose fields are list items; a button in its heading is its name. A table
+or a list for the layout only (`role=presentation`) holds no items, an item
+without a box is not taken out of its group, and a button in a card that is
+itself pressed is no item of a group.
 
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
@@ -2138,7 +2143,8 @@ never changes what a run ends as.
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round; or every
 approved check passed and a browser check drafted from the review's note was
-refuted, `crew/review_check.py`),
+refuted, `crew/review_check.py`, or a field of the form loses what is typed into
+it, `graph/other_fields.py`),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,
 `cancelled`, `internal_error` (a fault in Contexer: the files are put back as
 for a stopped run, and the traceback is kept in the run folder as `crash.txt`).
@@ -3089,7 +3095,45 @@ changed nothing (`go_on_after`), while a repair round is left.
     nobody approved it, and shows its steps and what the browser
     saw. `[review] prove_notes = false` turns the Checker off too.
 
-  A note from the first two is `backed`: code saw it. A note from the
+  - **the fields no check changes** (`graph/other_fields.py`, #446).
+    Seen live: a form had five fields, the server dropped two of them
+    and answered 200, every check typed into the amount only, and the
+    run ended "Succeeded". So code changes the others itself, with no
+    model. An approved check shows the way (`contract/otherfields.py:
+    way_in`): it opens the page, presses an edit, types a value, saves
+    and sees the value. The check made from it does the same and also
+    changes every field no check saves a value in, by a small step
+    from what is there (`new_value`); then it opens the page and the
+    form again, and `verification/formfields.py` reads what the fields
+    hold. The approved check's own value is the witness: it came back,
+    so the app has stored this save, and a field beside it with its
+    old value was lost. The form is the `<form>` or dialog of the save
+    button; without one, the smallest part of the page that has the
+    button and the witness, and of a form a press opened only what came
+    with that press, as a field beside the form was never saved. Without the witness (the app refused the save)
+    nothing is said, and up to six fields are tried alone. A third
+    value is the app's own doing (a rounded amount) and is not called
+    lost. Two more replays doubt a loss: one types and does not save
+    (`typed_only`), as a value the page refused while it was typed,
+    or that went into another form's field, was never lost; and one
+    is the whole way again. A form
+    with a password or a card is left alone; an email, a phone number
+    and a file are not tried. Lost, it is a `backed` note: `high`, and
+    asked for in the one repair, when the goal says that changes are
+    kept (`gaps.py: says_kept`); else `medium` and for a person, as
+    the field may be older than the work. Still lost after the repair,
+    or no longer to be found (`unsettled_note`: a repair that takes
+    the field out of the form settles nothing), the run ends
+    `needs_human`. The fields that kept their value, and
+    those code could not try, are said beside the result
+    (`tried_fields`). It takes two replays, or four with a loss, their pictures
+    are in `other-fields/` of the run folder, and it adds nothing to
+    the contract. Known limits: a form that only adds things is not
+    tried, as it is empty after a reload, and neither is one that a
+    check opens in more steps than a page and an edit.
+
+  A note from the first two is `backed`: code saw it. So is one about a
+  lost field. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn

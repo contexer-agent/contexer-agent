@@ -6,14 +6,15 @@ list was each of the items in it, so one "Milk" was counted twice.
 
 So a name is looked for in what a person sees or a screen reader reads: not in the options of a closed dropdown, but the
 chosen one, and not in what is not drawn. An element that holds others of its own kind is their group: it says a name when
-its own words do, and not when only one of the others does. Where that cannot be told it is found as before: a wrong "not
-there" is a proof for a check that expects something to be gone.
+its own words, labels or fields do, and not when only one of the others does. A group with no words but those of its buttons
+is found as before, as it may be a card: a wrong "not there" is a proof for a check that expects something to be gone.
 
 What a person presses or picks from is called by more than it shows: a dropdown by all it offers, because many have no other
-name, and an icon by the words it only holds unseen. A button inside a clickable card is no item of a group.
+name, a button by its tooltip, and an icon by all the words it holds. A button inside a clickable card is no item of a group.
 
-Like ``rows.js`` this is a selector engine of Playwright, registered for each browser that starts (``browser/launch.py``),
-so a page cannot change what it runs with. It gives back the element it is asked about, or nothing.
+Like ``rows.js`` this is a selector engine of Playwright, registered for each browser that starts (``browser/launch.py``). A
+page cannot change what the engine runs with. ``pieces`` and ``TEXT_JS`` run beside the page's own scripts: a page that breaks
+them makes the check fail, not pass. The engine gives back the element it is asked about, or nothing.
 """
 
 from __future__ import annotations

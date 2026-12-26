@@ -32,6 +32,12 @@
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
 
+- **A run finds a field that loses what is typed into it, when no check changes that field (#446).** Seen live: a form to edit
+  a loan had five fields, the server dropped two of them without a word, all ten checks passed, and the run said "Succeeded".
+  When every check has passed, Contexer now changes the other fields of the form itself, saves, opens the page again and reads
+  them. A lost field is sent for one repair with what was typed and what came back, and the run does not end as succeeded
+  while it is still lost. The result also names the fields that were tried and kept their value, and those that could not be
+  tried. It uses no model and adds no check.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
@@ -45,15 +51,21 @@
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
   sees of it: the chosen option, and no part that is not drawn. When only such a part has the name, the evidence says so.
   **What changes for you:** a check that found a row only by such a part fails now.
-- **A group is not counted as one of its own items (#414).** In a list "Dairy" with one "Milk" in it, `listitem "Milk"` was two, so a
-  check that adds a second one passed on an app that dropped it, and a click in the row "Milk" was refused. A group
-  counts when its own words say the name.
+- **A group with a heading or words of its own is not counted as one of its items (#414).** In a list "Dairy" with one "Milk"
+  in it, `listitem "Milk"` was two, so a check that adds a second one passed on an app that dropped it, and a click in the
+  row "Milk" was refused. A group counts when its own words, a label or a field of its own say the name. One with no
+  words but those of its buttons is counted as before, because it may be a card whose fields are list items.
 - **A row whose words run together is found inside a `within` too (#415).** React writes "RentDelete" for a name and a
   button. On the whole page that row was found, and in `region "Expenses"` it was not, so an app that was right failed.
-  A step finds such a row now too.
+  A click on such a list item, table row or tree item finds it now too. A button or a link is still pressed only by a name
+  it has as it is, so "Save" does not press "Save", "3" or "Saved".
 - **An app with its own global `class Node` is read as any other (#462).** On such a page, common for lists, trees and
   graphs, a row whose words sit in neighbouring elements was not found, so a check that expects it to be gone passed, and
-  a click within a row failed. The same for `Element` and `Document`.
+  a click within a row failed. The same for `Document`. When a page cannot be read at all, as with a `class Element` and
+  the newest Playwright, no check passes any more because something was not found on it.
+- **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
+  was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
+  an answer nobody waited for.
 - **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
   Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
   So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for

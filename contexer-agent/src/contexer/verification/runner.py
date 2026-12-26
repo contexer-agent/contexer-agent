@@ -2140,15 +2140,14 @@ async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False
     says the name gives the spelling ``_locate`` then looks for. The spelling is of the name alone, so the
     item is still the one found after its button or its badge changes. Elements spelled the same stay several.
     ``page`` may be the element ``loc`` is looked for in (#415).
+    Raises when the page cannot be read: it changed under the read, and the caller's wait tries again, or it
+    never can be (#462). That the name is not there would be a proof for `hidden`.
     """
     if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
         return loc
-    try:
-        if await _locate(page, loc, hidden=hidden).count() > 0:
-            return loc
-        read = await says.pieces(page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None), loc.role, reads="all" if hidden else "seen")
-    except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
+    if await _locate(page, loc, hidden=hidden).count() > 0:
         return loc
+    read = await says.pieces(page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None), loc.role, reads="all" if hidden else "seen")
     for pieces in read:
         spelled = _spelling(loc.name, pieces)
         if spelled is not None:
@@ -2672,6 +2671,17 @@ async def _expected(page: Page | PWLocator, loc: Locator) -> PWLocator:
     visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet."""
     exact = await _first_seen(_locate_exact(page, loc))
     return exact if exact is not None else await _first_visible(_locate(page, loc))
+
+
+async def control_of(page: Page, step: Step) -> PWLocator | None:
+    """The element ``step`` would act on now, for what reads the page beside a check; None when it is not there."""
+    if step.target is None:
+        return None
+    scope, _why, _missing = await _within(page, step.target)
+    if scope is None:
+        return None
+    _first, matched, _called_so = await _step_target(scope, step.target)
+    return (await came_last(page, matched) if scope is page else None) or next(iter(matched), None)
 
 
 async def _visible(loc: PWLocator) -> list[PWLocator]:
