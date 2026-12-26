@@ -108,7 +108,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
-| `look/` | How a page looks: measured at three widths (`measure.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict |
+| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
@@ -231,10 +231,35 @@ read together over such an end, and two cells or blocks never at all: "Item
 and "5". A name found in pieces that ends in a number is the whole number:
 "$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
 and "2 left"). A piece ends where an element begins or ends; text nodes side
-by side are one, as a person sees them. The pieces are
-what the driver's own text search puts together, with the label of an
-`<input type=submit>` and an open shadow root and without scripts and styles,
-so an item that is there is not missed by `hidden`.
+by side are one, as a person sees them. The pieces hold the label of an
+`<input type=submit>` and an open shadow root, and no scripts or styles.
+Inside a `within` an expectation reads names the same way (#415). A step does
+for a list item, a row, a cell, an article or a tree item, and never for what
+is pressed: it acts at once, and "Save", "3" is often another button than the
+"Save" still to come. A page that cannot be read raises, and the check does not
+pass: that a name was not found is a proof for `hidden`.
+
+What an element says is what a person sees of it (`says.py`, #413): not what
+a closed dropdown in it offers, but the option that is chosen, and not a part
+that is not drawn (`display: none`, what a closed `<details>` holds). A text that is only
+for a screen reader counts. So a row "Lunch" whose dropdown offers "Rent" is
+not the row "Rent", and the evidence says "only an option of a closed dropdown
+in listitem "Lunch" says that". The driver's own text search reads all of it,
+which is why this is a selector engine of its own, like `rows.js`. `text` is
+the browser's `innerText`, which gives every option: with a closed dropdown in
+the element, it is put together the same way with the chosen one alone (#455).
+A dropdown itself is still called by all it offers, because many have no other
+name. A button is called by its tooltip too (`visibility: hidden` until the
+mouse is over it), and one that shows no letter (an icon) by all the words it
+holds. An element that holds others of its own role (a list item with a list in
+it, an `article` in an `article`, a tree item) is their group (#414): it says a
+name when its own words, a label or a field of its own do, not when only one of
+the others does. So a "Milk" under "Dairy" is one `listitem "Milk"`. A group with
+no words but those of its buttons is found as before, because it is as well a
+card whose fields are list items; a button in its heading is its name. A table
+or a list for the layout only (`role=presentation`) holds no items, an item
+without a box is not taken out of its group, and a button in a card that is
+itself pressed is no item of a group.
 
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
@@ -2311,7 +2336,7 @@ After that `plan` leads to `coder_turn`. Checks approved again after work began 
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when a failing check
 passed, or failed for another reason, on the replay it makes for a cause that is not in the code (`score_again`
 in the state). `guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
-changed nothing (`go_on_after`), while a repair round is left.
+changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HUNG_TURNS`).
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -3712,11 +3737,18 @@ missing (slim containers), a detached command is not ended. A server the
 person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
 message says that the command may still be running.
 
-Files the turn had changed are kept and checked. A turn that had changed
-none uses a repair round: `guard_snapshot` leads back to `coder_turn`
-(`go_on_after`), which sends the job again in the same session; with no
-round left the run ends `agent_error`. Every later prompt names the last
-three such commands once and says not to run them again in the same way
+Files the turn had changed are kept and checked. After a turn that had
+changed none, `guard_snapshot` leads back to `coder_turn`
+(`go_on_after`), which sends the job again in the same session. No repair
+round is used for it (`Attempt.hung`): nothing was built that one could
+repair. Seen live (#434): two searches that hung used two of three
+attempts, and none was left for the one mistake in the work. A run goes
+on like that at most three times (`facts.py: MAX_HUNG_TURNS`) and then
+ends `agent_error`; its time and its budget are asked before every turn,
+as for any other. Such a turn is no attempt for the rules that compare
+attempts: the same failure again, Triage, the switch to a second model.
+Every later prompt names the last three such commands once and says not to
+run them again in the same way, and to search with the agent's own tool
 (`stopped_commands`, `prompts.py: stopped_commands_note`), quoted as
 untrusted text.
 
@@ -5397,6 +5429,7 @@ provider's bare error.
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `report` | How the pages look, measured in a run: `report` tells a person, `repair` also lets what is broken or looks generated start the one repair turn a review may start, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |
+| `[look] linked_pages` | 0 | Pages no check opens that are measured too, found through the links of those that were opened, 0 to 20. None by default, because to open a page can change data. Such a page may send nothing, and the report names it (`look/pages.py`, `look/measure.py: measure_pages`) |
 | `[look] allow` | `[]` | Rules not reported in this project, by name (`look/models.py`); an unknown name is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
@@ -5706,7 +5739,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
 - No GitHub App (check runs, an approve button) and no run database yet:
   `contexer runs` reads each run's `run.json`.
 - How a page looks is measured where a check ends or a page opens, and never
-  decides (decision 0006): no hover, no menu no check opened, no dark mode.
+  decides (decision 0006): no menu no check opened, no frame of another site.
 - `sessionStorage` sign-ins are not carried over.
 - Draft quality depends on the model (33/40 seeded bugs from one-line goals on
   the pinned free model on 2026-10-26; 46/46 with hand-written contracts on

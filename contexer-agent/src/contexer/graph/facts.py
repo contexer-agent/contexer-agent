@@ -723,14 +723,48 @@ SAME_FAILURE_LIMIT = 3
 DOUBTED_CHECK_LIMIT = 2
 
 
+# How often a run goes on after a turn that was stopped in a command before it changed a file (#324). Apart from the
+# repair rounds, which are for work that was checked: seen live, two searches that hung used two of three attempts, and
+# none was left for the one mistake in the work (#434). An agent that always hangs still ends the run.
+MAX_HUNG_TURNS = 3
+
+
+def checked(attempts: Sequence[Attempt]) -> list[Attempt]:
+    """The attempts that can be compared with one another: without the turns that hung, in which nothing was built or checked."""
+    return [attempt for attempt in attempts if not attempt.hung]
+
+
+def hung_turns(attempts: Sequence[Attempt]) -> int:
+    """How many of the attempts are turns that were stopped in a command before they changed a file."""
+    return len(attempts) - len(checked(attempts))
+
+
+def checked_before(attempts: Sequence[Attempt]) -> int:
+    """The attempt the latest one is a repair of, or 0 when it is the first that built something."""
+    before = checked(attempts[:-1])
+    return before[-1].n if before else 0
+
+
+def sign_in_repairs(attempts: Sequence[Attempt]) -> dict[int, list[str]]:
+    """What each repair changed that was sent because Contexer could not sign in: a person reads it (#286)."""
+    built = checked(attempts)
+    return {
+        after.n: after.changed_files
+        for before, after in zip(built, built[1:], strict=False)
+        if before.could_not_sign_in and after.reverted_to is None
+    }
+
+
 def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     """For each failure of the latest attempt: how many attempts in a row, the latest among them, failed in that way.
 
     Counted for each check on its own (#250): seen live, attempt 1 had six failures and attempts 2 and 3 the
     same one, and a count of whole attempts that failed alike never reached three. The same way: the same
     signature (``controller/shared.py: signatures``), so the same check, the same failed expectations and the
-    same values. A repair that changed no file is no second try of anything, so a count ends before it.
+    same values. A repair that changed no file is no second try of anything, so a count ends before it. A turn that
+    hung is no try at all, and is passed over.
     """
+    attempts = checked(attempts)
     if not attempts:
         return {}
     runs: dict[str, int] = {}
