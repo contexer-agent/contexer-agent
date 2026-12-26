@@ -226,6 +226,12 @@ def test_an_edit_alone_approves_nothing(project: Path, tmp_path: Path, monkeypat
     [
         ("open(path, 'w', encoding='utf-8').write('not json at all')\n", "not a valid contract"),
         (
+            "data = json.loads(open(path, encoding='utf-8').read())\n"
+            "data['criteria'][0]['check']['expect'] = [{'kind': 'visible', 'target': {'role': 'listitem'}, 'contains': 'Bread'}]\n"
+            "open(path, 'w', encoding='utf-8').write(json.dumps(data))\n",
+            "has no use for contains",
+        ),
+        (
             "data = json.loads(open(path, encoding='utf-8').read())\ndata['id'] = 'another'\n"
             "open(path, 'w', encoding='utf-8').write(json.dumps(data))\n",
             "id",

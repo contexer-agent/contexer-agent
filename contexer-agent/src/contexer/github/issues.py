@@ -36,6 +36,7 @@ from pydantic import ValidationError
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING
 from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, smaller_choices
+from contexer.contract.store import not_read
 from contexer.gate.models import RunResult
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.oneline import drawn
@@ -340,10 +341,12 @@ def find_draft(comments: list[dict[str, Any]], own: str = "") -> tuple[dict[str,
         try:
             contract = Contract.model_validate(json.loads(block.group("json")))
         except (json.JSONDecodeError, ValidationError) as exc:
-            first = str(exc).splitlines()[0][:200]
+            first = (exc.errors()[0]["msg"].removeprefix("Value error, ") if isinstance(exc, ValidationError) else str(exc)).splitlines()[0][:200]
             raise IssueFlowError(f"The contract JSON in the draft comment is not valid ({first}). Fix it, or reply `/contexer draft`.") from exc
         if not contract.criteria:
             raise IssueFlowError("The contract in the draft comment has no checks.")
+        if why := not_read(contract):
+            raise IssueFlowError(f"The contract JSON in the draft comment cannot be approved: {why}. Fix it, or reply `/contexer draft`.")
         return comment, contract.model_copy(update={"approval": None}), contract.content_hash() != marker.group("sha")
     raise IssueFlowError("There is no Contexer draft on this issue yet. Reply `/contexer draft` first.")
 
