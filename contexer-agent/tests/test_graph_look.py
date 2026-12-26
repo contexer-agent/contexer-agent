@@ -25,7 +25,7 @@ from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.reviewer import ReviewNote, look_section
 from contexer.graph import GraphController
-from contexer.look.models import Finding, Look, Looks, PageFacts
+from contexer.look.models import DEFAULT_WIDTHS, Finding, Look, Looks, PageFacts
 from tests.loop_helpers import BROKEN_JS, CONTRACT_ID, FIXTURE, GOOD_JS, RecordingAgent, copy_todo, fast_runner
 from tests.test_baseline_reuse import _committed
 
@@ -217,6 +217,30 @@ async def test_a_look_that_is_not_fixed_gets_no_second_turn(project: Path) -> No
     agent = RecordingAgent([SLOP, {**SLOP, "app.js": GOOD_JS + "// tried\n"}, CLEAN])
     outcome = await _graph(project, agent, look="repair").run(_contract(project))
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 2 and "purple-gradient" in _rules(outcome)
+
+
+@pytest.mark.parametrize(
+    ("page", "when", "repairs"),
+    [
+        ({}, "", True),
+        ({"problem": "it was not looked at in dark mode"}, "", True),  # what it has in light was seen
+        ({"problem": "it was not looked at in dark mode"}, "in dark mode", False),
+        ({"tried": ["dark"]}, "in dark mode", True),
+        ({"problem": "it took too long", "widths": [375]}, "", False),
+        ({"problem": "a part was not scrolled to", "unfinished": True}, "", False),
+        ({"problem": "the app answered with an error (500)", "widths": []}, "", False),
+        ({"truncated": True}, "", False),
+        ({"elements": 0}, "", False),  # a blank page hides everything
+        ({"missing": True, "widths": []}, "", True),
+    ],
+)
+def test_a_turn_is_spent_only_on_what_was_looked_for_before_the_change(page: dict[str, Any], when: str, repairs: bool) -> None:
+    given = {key: page[key] for key in ("problem", "missing", "unfinished") if key in page}
+    facts = {"height": 800, "tried": page.get("tried", []), "truncated": page.get("truncated", False), "elements": page.get("elements", 30)}
+    look = Look(path="/", pages=[PageFacts(width=width, **facts) for width in page.get("widths", [375, 1280])], **given)
+    ctx: Any = SimpleNamespace(settings=SimpleNamespace(look="repair"), looks={0: Looks(looks=[look], widths=[375, 1280])})
+    finding = Finding(rule="purple-gradient", family="slop", path="/", when=when)
+    assert graph_look._may_repair(ctx, {"look_before": {"why": ""}}, finding) is repairs  # type: ignore[typeddict-item]
 
 
 async def test_a_page_nobody_looked_at_before_starts_no_repair(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -440,8 +464,8 @@ CUT_SHORT = "only 1 of 3 widths was measured: it took longer than 12 s"
 
 
 def test_a_page_whose_look_before_was_cut_short_starts_no_repair() -> None:
-    facts = [PageFacts(width=375, height=812)]
-    whole, short = Look(path="/", pages=facts), Look(path="/", pages=facts, problem=CUT_SHORT)
+    facts = [PageFacts(width=width, height=812, elements=30) for width in DEFAULT_WIDTHS]
+    whole, short = Look(path="/", pages=facts), Look(path="/", pages=facts[:1], problem=CUT_SHORT)
     [note] = graph_look.look_notes(*_compared(whole, whole))
     assert not note.for_person
     [note] = graph_look.look_notes(*_compared(short, whole))
@@ -593,7 +617,8 @@ def _context(tmp_path: Path, **more: Any) -> Any:
         contract=None,
         looks={},
         look_findings={},
-        run=SimpleNamespace(path=tmp_path),
+        project=tmp_path,
+        run=SimpleNamespace(path=tmp_path, run_id="20270101-000000-abcd"),
         attempt_dir=lambda n: SimpleNamespace(path=tmp_path / f"attempt-{n}"),
         runner=SimpleNamespace(on_judged=None),
         event=lambda *_args, **_kwargs: None,
@@ -874,6 +899,7 @@ async def test_two_contracts_and_a_reset(project: Path, monkeypatch: pytest.Monk
 
 
 async def test_an_earlier_check_that_is_not_replayed_brings_its_look_from_the_run_that_did(tmp_path: Path) -> None:
+    """Its pass was taken from there too (#261)."""
     project, new, earlier = _committed(tmp_path)
 
     async def looks() -> dict[str, dict[int, str]]:
@@ -983,12 +1009,18 @@ def test_the_looks_of_checks_that_were_not_replayed_come_from_the_run_that_did(t
     def look(after: str) -> Look:
         return Look(path="/", after=after, pages=[PageFacts(width=375, height=800)], shots={375: "look/a.jpg"})
 
-    kept = tmp_path / "earlier" / "baseline" / "look.json"
-    kept.parent.mkdir(parents=True)
-    kept.write_text(Looks(looks=[look("old/passes"), look("old/fails"), look("old/here"), look("")]).model_dump_json(), encoding="utf-8")
-    ctx: Any = SimpleNamespace(run=SimpleNamespace(path=tmp_path / "now"))
-    found = {"reused_from": "earlier", "passed": ["old/passes", "old/here"]}
+    def run(name: str) -> Any:
+        return SimpleNamespace(project=tmp_path, looks={}, run=SimpleNamespace(run_id=name, path=tmp_path / name))
+
+    earlier, ctx = "20270101-000000-aaaa", run("20270101-010000-bbbb")
+    looks = Looks(looks=[look("old/passes"), look("old/fails"), look("old/here"), look("")])
+    graph_look._keep(run(earlier), 0, looks)
+    found = {"reused_from": earlier, "passed": ["old/passes", "old/here"]}
     reused = graph_look._reused(ctx, found, Looks(looks=[look("old/here")]))
     assert [(r.after, r.shots) for r in reused] == [("old/passes", {})]  # its pictures are in the other run's folder
     assert graph_look._reused(ctx, {"passed": ["old/passes"]}, Looks()) == []
-    assert graph_look._reused(ctx, {**found, "reused_from": "gone"}, Looks()) == []
+    assert graph_look._reused(ctx, {**found, "reused_from": "20270101-000000-cccc"}, Looks()) == []
+    # Its folder is in the project, where the coding agent works: what is there now may not be what was measured.
+    looks.looks[0].pages[0].elements = 9
+    (tmp_path / earlier / "baseline" / "look.json").write_text(looks.model_dump_json(indent=1), encoding="utf-8")
+    assert graph_look._reused(ctx, found, Looks()) == []

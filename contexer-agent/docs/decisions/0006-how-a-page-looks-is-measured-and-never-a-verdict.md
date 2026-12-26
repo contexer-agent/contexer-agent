@@ -49,6 +49,13 @@ same app before the change (`look/`).
   a page is measured its own data requests are held and never sent. A page that
   shows something else until such an answer comes is measured in that state, before
   the change and after it alike.
+- **Links are followed only when a person asks for it.** To open a page can change
+  data. With `[look] linked_pages` or `contexer look --linked`, a few pages that the
+  measured ones link to are opened too: plain links to plain words, on this machine. What
+  such a page sends is held back, and one that wanted to send something is not measured.
+- **What a check left behind is not the change's.** Pages that are opened after the checks
+  show their data too. Without an `[app] reset`, on a page that says something else than
+  before, only what the change names, or what was there and got worse, is put down to it.
 - **Page text stays data.** Sentences for the coding agent hold Contexer's words
   and numbers. A control's name goes only inside the untrusted block.
 
@@ -62,6 +69,12 @@ same app before the change (`look/`).
 - **Replay every check at every width.** A layout that hides a control on a phone
   would fail a check for a reason nobody approved, and each run would take three
   times as long. Resizing the page that is already open takes under a second.
+- **Follow links in every run.** Built, and taken back before a release: a review showed
+  a run with default settings that opened a shop's "Empty cart" link and left the cart
+  empty. No list of words knows every such link.
+- **Take the look from an earlier run on the same files.** Built, and taken back before a
+  release. It saves an app start of a few seconds. Two reviews in a row found apps whose
+  pages change while their files do not, and a wrong "before" costs a repair turn.
 - **Ask a model for taste, as advice.** Possible later, as a note without backing.
   It would be the first time a screenshot is sent to a model by a run.
 
@@ -70,8 +83,10 @@ same app before the change (`look/`).
 - A run costs a little more time: each passed check's page is measured before its
   context closes (a minute at most in one replay), and the untouched project is
   started and opened once before the first turn.
-- Hover states, open menus no check opened, dark mode, frames, closed shadow roots
-  and pages no check visits are not looked at. The report says which pages were.
+- Open menus no check opened, frames of another site, closed shadow roots and what is
+  loaded only on scrolling are not looked at. Hover, keyboard focus, dark mode and the
+  app's own frames are. Pages no check opens are not, unless links are followed; the
+  report names each page that was opened because of one.
 - The page is the coding agent's, and one that wants to look well while it is
   measured can. The measure catches carelessness; it is no guard against a liar.
 - Moving to `repair` as the default needs a count of false alarms on real

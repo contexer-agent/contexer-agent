@@ -7,13 +7,15 @@ project's files only with the checkpoint beside them would take a weakened contr
 So each run also keeps, under the per-user folder (``CONTEXER_HOME``, by default ``~/.contexer``)::
 
     runs/<project hash>/<run id>.json   the contract's id, every content hash a person approved in the run,
-                                        the digest of the files that define done, and the commit the run began
-                                        on with the paths git ignored then (``checkpoint/ignored.py``) and what
+                                        the digest of the files that define done, the digest of each
+                                        measurement of how the pages look, and the commit the run began on
+                                        with the paths git ignored then (``checkpoint/ignored.py``) and what
                                         the run's first snapshot left out (``checkpoint/shadow.py: begin``)
 
-written when the run starts, when its checks are approved and when Contexer itself rewrites those files. A
-resume is refused when the project's copies disagree with it (``graph/engine.py: _prepare_resume``). When the run
-has finished, only where it began is kept, for `contexer restore`; `contexer runs prune` removes that with the run.
+written when the run starts, when its checks are approved, when Contexer itself rewrites those files and when
+the pages were measured. A resume is refused when the project's copies of what was approved disagree with it
+(``graph/engine.py: _prepare_resume``), and it takes no measurement that disagrees (``graph/look.py: _looks``). When
+the run has finished, only where it began is kept, for `contexer restore`; `contexer runs prune` removes that with the run.
 
 This is defence in depth, not a sandbox: the agent's code runs as the same user and could write this folder
 too. It has to know to, and a project's ``.env`` cannot move it (``config/project.py`` refuses
@@ -47,6 +49,8 @@ class RunRecord:
     approved: list[str] = field(default_factory=list)
     # The digest of the files that define done, as Contexer last wrote or accepted them.
     guard: dict[str, str] = field(default_factory=dict)
+    # The digest of what was measured of the pages, by the file it was written to in the run folder.
+    looks: dict[str, str] = field(default_factory=dict)
     # The commit the checkout was on before any agent ran, and what git ignored then. '' for a run of 0.11.1 or earlier.
     start: str = ""
     ignored: list[str] = field(default_factory=list)
@@ -77,16 +81,17 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         approved = data.get("approved") or []
-        guard = data.get("guard") or {}
+        guard, looks = data.get("guard") or {}, data.get("looks") or {}
         ignored = data.get("ignored") or []
         untracked, left_out, links = data.get("untracked"), data.get("left_out"), data.get("links") or {}
-        lists = (approved, ignored, untracked or [], left_out or [])
-        if not all(isinstance(value, list) for value in lists) or not isinstance(guard, dict) or not isinstance(links, dict):
+        lists, tables = (approved, ignored, untracked or [], left_out or []), (guard, looks, links)
+        if not all(isinstance(value, list) for value in lists) or not all(isinstance(value, dict) for value in tables):
             raise ValueError("unexpected shape")
         return RunRecord(
             contract_id=str(data.get("contract_id") or ""),
             approved=[str(h) for h in approved],
             guard={str(k): str(v) for k, v in guard.items()},
+            looks={str(k): str(v) for k, v in looks.items()},
             start=str(data.get("start") or ""),
             ignored=[str(path) for path in ignored],
             untracked=None if untracked is None else [str(path) for path in untracked],
@@ -111,6 +116,13 @@ def keep_guard(project: Path, run_id: str, guard: dict[str, str]) -> None:
     """Note the files that define done as they are now. Raises OSError when the record cannot be written."""
     record = _current(project, run_id)
     record.guard = dict(guard)
+    _write(project, run_id, record)
+
+
+def keep_look(project: Path, run_id: str, file: str, digest: str) -> None:
+    """Note what this run measured and writes to ``file`` of its folder. Raises OSError when the record cannot be written."""
+    record = _current(project, run_id)
+    record.looks[file] = digest
     _write(project, run_id, record)
 
 
@@ -157,7 +169,7 @@ def _write(project: Path, run_id: str, record: RunRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(
         {"project": str(Path(project).resolve()), "run_id": run_id, "contract_id": record.contract_id,
-         "approved": record.approved, "guard": record.guard, "start": record.start, "ignored": record.ignored,
+         "approved": record.approved, "guard": record.guard, "looks": record.looks, "start": record.start, "ignored": record.ignored,
          "untracked": record.untracked, "left_out": record.left_out, "links": record.links},
         indent=2,
         sort_keys=True,

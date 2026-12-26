@@ -566,6 +566,7 @@ class LookSettings(BaseModel):
     mode = "repair"          # default "report"; "off" measures nothing and tells the coding agent nothing
     widths = [390, 1440]     # default [375, 768, 1280]: 1 to 5 widths in px, 240 to 3840
     allow = ["gradient"]     # rules never said of this app
+    linked_pages = 4         # default 0: pages no check opens, found in the links of those that were opened; 0 to 20
     ```
 
     ``report`` says what the change broke, what does not belong to this app and what looks generated: in the
@@ -574,6 +575,10 @@ class LookSettings(BaseModel):
 
     ``allow`` takes the names of ``look/models.py``: a project that wants its gradients says so once. A name that
     is no rule is an error that lists them, not one that is quietly never allowed.
+
+    ``linked_pages`` is how many pages are opened, before the first turn and again after an attempt that passed, only
+    because another page links to them: a change to a shared style breaks pages no check visits. None unless a person says
+    so: a plain link can empty a cart when it is opened, and no rule knows every link that does (``look/paths.py``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -582,6 +587,7 @@ class LookSettings(BaseModel):
     # Strict: TOML's `true` is not one pixel, and "375" is not a number.
     widths: list[Annotated[int, Field(strict=True)]] = Field(default_factory=lambda: list(DEFAULT_WIDTHS))
     allow: list[str] = Field(default_factory=list)
+    linked_pages: Annotated[int, Field(strict=True, ge=0, le=20)] = 0
 
     @field_validator("widths")
     @classmethod
