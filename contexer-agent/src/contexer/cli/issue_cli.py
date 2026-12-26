@@ -220,9 +220,9 @@ def draft(
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
-        # `publish` cuts the note at 600 characters, so first what whoever approves has to know: that the checks are of
-        # another page than the issue's (#342). Then a live server: drafting tried steps on it, and a build will (#406).
-        left.note = " ".join(part for part in (read[0].warning if read else "", left.note, *live) if part)
+        # `publish` cuts the note at 600 characters, so first whether the checks are of use, then that they are of another
+        # page than the issue's (#342), then a live server: drafting tried steps on it, and a build will (#406).
+        left.note = " ".join(part for part in (left.note, read[0].warning if read else "", *live) if part)
         if hand_over is not None:
             _leave(hand_over, left)
             console.print(f"[green]✓[/] Drafted {len(contract.criteria)} checks for issue #{number}; left in {escape(str(hand_over))} to be posted")
