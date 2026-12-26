@@ -212,7 +212,7 @@ from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
 from contexer.verification.formfields import fields_of_the_form
 from contexer.verification.models import AcceptanceCriterion
-from contexer.verification.runner import CheckRunner, ReplayProgress
+from contexer.verification.runner import CheckRunner, Judged, ReplayProgress
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
@@ -2193,11 +2193,21 @@ def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cann
     return {"prompt": ctx.for_the_coder(f"{state['prompt']}\n\n{must_keep(guarded)}")} if guarded else {}
 
 
-async def _replay_alone(ctx: RunContext, contract: Contract, check: Check, folder: str, runner: CheckRunner, why: str) -> CheckResult | None:
-    """One replay of a check that is no part of the contract, on the files the review read; None when the app does not run."""
+async def _replay_alone(
+    ctx: RunContext, contract: Contract, check: Check, folder: str, why: str, say: str, on_judged: Judged | None = None
+) -> CheckResult | None:
+    """One replay of a check that is no part of the contract, on the files the review read; None when the app does not run.
+
+    ``say`` is told once the app runs: before that nothing is replayed. ``on_judged`` is called with the page the check ended on.
+    """
     # A project command, or a test, may have changed them since.
     if _start_app(ctx, []) is not None or ctx.app is None:
         return None
+    if say:
+        ctx.event("phase-quiet", say, actor="chromium")
+    runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
+    if on_judged is not None:
+        runner.on_judged = on_judged
     where = RunDir(run_id=f"{ctx.run.run_id}/{folder}", path=ctx.run.path / folder)
     where.path.mkdir(parents=True, exist_ok=True)
     session = VerificationSession(ctx.project, where, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
@@ -2221,12 +2231,9 @@ async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, f
         async def look(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
             read.append(await fields_of_the_form(page, way))
 
-        if not told:
-            ctx.event("phase-quiet", "Trying the fields of the form that no check changes", actor="chromium")
+        say = "" if told else "Trying the fields of the form that no check changes"
         told = True
-        runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
-        runner.on_judged = look
-        await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, runner, "The fields of the form that no check changes")
+        await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, "The fields of the form that no check changes", say, look)
         return read[-1] if read else None
 
     tried = await try_other_fields(contract.goal, [(c.id, c.check) for c in contract.criteria if c.check is not None], replay)
@@ -2253,9 +2260,8 @@ async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, f
         return {}
 
     async def replay(check: Check) -> CheckResult | None:
-        ctx.event("phase-quiet", "Replaying the check drafted from the review's note", actor="chromium")
-        runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
-        return await _replay_alone(ctx, contract, check, REVIEW_CHECK_FOLDER, runner, "Drafted from the review's note")
+        say = "Replaying the check drafted from the review's note"
+        return await _replay_alone(ctx, contract, check, REVIEW_CHECK_FOLDER, "Drafted from the review's note", say)
 
     kept = state.get("review_check")
     if kept is not None:
