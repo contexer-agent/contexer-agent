@@ -10,6 +10,7 @@ asked for, because code cannot tell (`CheckResult.in_doubt`).
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections.abc import Iterator
@@ -19,6 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+from playwright.async_api import Page
 
 from contexer.crew.checkfacts import suspected
 from contexer.verification import runner as runner_module
@@ -94,8 +96,8 @@ def text(target: dict[str, Any] = MILK, *, changed: bool = True, **more: Any) ->
     return {"kind": "text", "target": target, "changed": changed, **more}
 
 
-def check(*steps: dict[str, Any], expect: dict[str, Any] | None = None) -> Check:
-    return Check.model_validate({"steps": list(steps), "expect": [expect or text()]})
+def check(*steps: dict[str, Any], expect: dict[str, Any] | list[dict[str, Any]] | None = None) -> Check:
+    return Check.model_validate({"steps": list(steps), "expect": expect if isinstance(expect, list) else [expect or text()]})
 
 
 async def results(runner: CheckRunner, pages: dict[str, str], checks: dict[str, Check], first: str = "") -> dict[str, CheckResult]:
@@ -192,6 +194,21 @@ async def test_a_page_that_changes_by_itself_needs_no_step(runner: CheckRunner) 
     }  # fmt: skip
 
 
+async def test_what_changes_while_a_check_only_waits_is_compared_with_before_the_wait(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    perform = CheckRunner._perform
+
+    async def step(self: CheckRunner, page: Any, step: Any, url: str) -> None:
+        await perform(self, page, step, url)
+        if step.action == "wait":
+            await page.evaluate("document.querySelector('p').textContent = 'Welcome'")
+
+    monkeypatch.setattr(CheckRunner, "_perform", step)
+    pages = {"index": HEAD, "once": HEAD + "<p>Loading the shop</p>"}
+    wait = {"action": "wait", "value": "10"}
+    checks = {"waited for": check(goto("once"), wait, expect=text({"css": "p"})), "not waited for": check(goto("once"), expect=text({"css": "p"}))}
+    assert await verdicts(runner, pages, checks) == {"waited for": "passed", "not waited for": "failed"}
+
+
 # -- what is not there before the steps -----------------------------------------------------------------
 
 
@@ -223,8 +240,8 @@ async def test_what_could_not_be_read_before_the_steps_leaves_the_check_in_doubt
     assert await verdicts(runner, pages, checks) == {"edit": "in doubt", "two": "in doubt"}
 
 
-@pytest.mark.parametrize(("looks", "ends"), [(1, "failed"), (2, "in doubt")], ids=["between two looks", "after the last look"])
-async def test_a_page_that_is_drawn_too_late_was_not_looked_at(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch, looks: int, ends: str) -> None:
+@pytest.mark.parametrize(("does", "ends"), [(DEAD, "failed"), (WORKS, "passed")], ids=["dead", "works"])
+async def test_a_page_that_is_drawn_between_two_looks(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch, does: str, ends: str) -> None:
     """The step waits for its button, and the list comes with it: it is not there because of the click."""
     runner.first_text_timeout = 0.2
     read, made = CheckRunner._read_or_none, 0
@@ -232,13 +249,41 @@ async def test_a_page_that_is_drawn_too_late_was_not_looked_at(runner: CheckRunn
     async def look(self: CheckRunner, page: Any, *args: Any) -> str | None:
         nonlocal made
         text, made = await read(self, page, *args), made + 1
-        if made == looks:
+        if made == 1:
             await page.evaluate("document.body.innerHTML = window.all; draw()")
         return text
 
     monkeypatch.setattr(CheckRunner, "_read_or_none", look)
-    page = shop(DEAD, drawn="window.all = document.body.innerHTML; document.body.innerHTML = 'Loading';")
-    assert await verdicts(runner, {"index": page}, {"dead": check(TAKE)}) == {"dead": ends}
+    page = shop(does, drawn="window.all = document.body.innerHTML; document.body.innerHTML = 'Loading';")
+    assert await verdicts(runner, {"index": page}, {"it": check(TAKE)}) == {"it": ends}
+
+
+async def test_a_target_that_never_comes_is_waited_for_once(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The look before the step waits for what the step acts on, and the step does not wait again. It says what it says without a look."""
+    runner.action_timeout = 0.5
+    perform, done = CheckRunner._perform, []
+
+    async def step(self: CheckRunner, page: Any, step: Any, url: str) -> None:
+        done.append(step.action)
+        await perform(self, page, step, url)
+
+    monkeypatch.setattr(CheckRunner, "_perform", step)
+    rows = "<h2>Now</h2><ul><li>Eggs 1</li><li>Eggs 2</li></ul><h2>Later</h2><ul><li>Tea</li></ul>"
+    button = {"role": "button", "name": "Take one"}
+    targets = {
+        "on the page": button,
+        "in a row that is not there": {**button, "within": {"role": "listitem", "name": "Bread"}},
+        "in one of several rows": {**button, "within": {"role": "listitem", "name": "Eggs"}},
+        "in a row under another heading": {**button, "within": {"role": "listitem", "name": "Tea", "under": "Now"}},
+        "in a row that has none": {**button, "within": {"role": "listitem", "name": "Tea"}},
+    }
+    expects = {"changed": text(), "plain": {"kind": "visible", "target": MILK}}
+    checks = {f"{name}: {how}": check({"action": "press", "value": "Escape"}, {"action": "click", "target": target}, expect=expect) for name, target in targets.items() for how, expect in expects.items()}
+    seen = await results(runner, {"index": HEAD + rows}, checks)
+    said = {name: result.model_dump(include={"failed_step", "blocked", "missing_target", "near", "not_told", "refused_item"}) for name, result in seen.items()}
+    for name in targets:
+        assert said[f"{name}: changed"] == said[f"{name}: plain"] and "step 2" in said[f"{name}: plain"]["failed_step"], name
+    assert done == ["press", "press", "click"] * len(targets)
 
 
 async def test_a_list_that_is_drawn_again_has_not_gone(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -252,6 +297,20 @@ async def test_a_list_that_is_drawn_again_has_not_gone(runner: CheckRunner, monk
 
     monkeypatch.setattr(CheckRunner, "_probe", look)
     assert await verdicts(runner, {"index": shop("document.querySelector('li').remove()")}, {"dead": check(TAKE)}) == {"dead": "failed"}
+
+
+async def test_a_list_that_comes_and_goes_has_not_gone(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is fetched again all the time, and away at every other look. The time to come back is over at the first one."""
+    runner.first_text_timeout = 0.0
+    probe = CheckRunner._probe
+
+    async def look(self: CheckRunner, page: Any, *args: Any) -> tuple[bool, str]:
+        seen = await probe(self, page, *args)
+        await page.evaluate("document.querySelector('li') ? document.querySelector('li').remove() : draw()")
+        return seen
+
+    monkeypatch.setattr(CheckRunner, "_probe", look)
+    assert await verdicts(runner, {"index": shop(DEAD)}, {"dead": check(TAKE)}) == {"dead": "failed"}
 
 
 # -- another page after the first text ------------------------------------------------------------------
@@ -339,6 +398,40 @@ draw();
     }  # fmt: skip
 
 
+async def test_an_app_that_goes_back_to_where_the_check_came_from(runner: CheckRunner) -> None:
+    """A Save that stores nothing leads to the list too, and the list says what it said when the check was opened."""
+    runner.first_text_timeout = 0.2
+    app = HEAD + """<div></div><script>
+const draw = () => { document.querySelector("div").innerHTML = location.pathname === "/"
+  ? `<ul><li>Milk ${localStorage.n ?? 2} left</li></ul><p data-testid="count">${localStorage.c ?? 3} items</p><button>Sort</button>` : `<button onclick="DOES">Save</button>`; };
+draw();
+</script>"""
+    leads = {"load": "location.href = '/'", "one page": "history.pushState({}, '', '/'); draw()"}
+    pages = {"index": app}
+    for how, where in leads.items():
+        pages |= {f"{how[:3]}-dead": app.replace("DOES", where), f"{how[:3]}-works": app.replace("DOES", f"localStorage.n = 5; localStorage.c = 2; {where}")}
+    # Found by a search what the first page lists too: at another address, so the search did it.
+    pages["search"] = HEAD + "<button onclick=\"document.querySelector('ul').innerHTML = '<li>Milk 2 left</li>'\">Save</button><ul></ul>"
+    save, count = click("Save"), {"test_id": "count"}
+    does = {
+        "save, dead": ([goto("loa-dead"), save], text(), "failed"),
+        "save, works": ([goto("loa-works"), save], text(), "passed"),
+        "save in one page, dead": ([goto("one-dead"), save], text(), "failed"),
+        "save in one page, works": ([goto("one-works"), save], text(), "passed"),
+        "delete, dead": ([goto("loa-dead"), save], text(count), "failed"),
+        "delete, works": ([goto("loa-works"), save], text(count), "passed"),
+        "cancel, right": ([goto("loa-dead"), save], text(changed=False), "passed"),
+        "cancel, wrong": ([goto("loa-works"), save], text(changed=False), "failed"),
+        "save, dead, and a step on the list": ([goto("loa-dead"), save, click("Sort")], text(), "failed"),
+        "save, dead, and the list opened again": ([goto("loa-dead"), save, goto("")], text(), "failed"),
+        "search": ([goto("search"), save], text(), "passed"),
+    }
+    seen = await results(runner, pages, {name: check(*steps, expect=expect) for name, (steps, expect, _) in does.items()})
+    assert {name: ended(result) for name, result in seen.items()} == {name: ends for name, (_, _, ends) in does.items()}
+    # It is not said to have come up: a coding agent would look for what is wrong with that.
+    assert seen["save, dead"].outcomes[0].actual == '"Milk 2 left" → "Milk 2 left"'
+
+
 async def test_a_sign_in_that_leads_to_what_was_not_there(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     pages = {"login": HEAD + "<button onclick=\"location.href = '/home'\">Sign in</button>", "stays": HEAD + "<button>Sign in</button>", "home": HEAD + "<p id=user>Ann</p>"}
     flow = check(click("Sign in"), expect=text({"css": "#user"}))
@@ -347,6 +440,15 @@ async def test_a_sign_in_that_leads_to_what_was_not_there(runner: CheckRunner, m
         monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1.0)
         with pytest.raises(SignInError):
             await runner.sign_in(url, "/stays", flow)
+
+
+async def test_a_sign_in_on_a_slow_dev_server_has_more_time_for_the_first_text(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    scale = 300.0
+    runner.first_text_timeout, runner.expect_timeout, runner.action_timeout = 0.1, 1 / scale, 10 / scale
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1 / scale)
+    with served({"login": shop(DEAD, drawn=LATE)}) as url:
+        with pytest.raises(SignInError):
+            await runner.sign_in(url, "/login", check(TAKE), timeout_scale=scale)
 
 
 # -- what a step before the last one brings up ----------------------------------------------------------
@@ -406,7 +508,27 @@ async def test_what_is_still_on_its_way_before_the_last_step(runner: CheckRunner
     assert await verdicts(runner, pages, {"dead": check(*steps)}) == {"dead": "in doubt"}
 
 
+async def test_a_page_behind_a_link_has_the_time_of_the_step_to_draw_what_the_step_acts_on(runner: CheckRunner) -> None:
+    runner.first_text_timeout = 0.1
+    whole = "const all = document.body.innerHTML; document.body.innerHTML = ''; fetch('/held').then(() => { document.body.innerHTML = all; draw(); });"
+    pages = {"index": HEAD + "<a href='/dead'>Dead</a><a href='/works'>Works</a>", "dead": shop(DEAD, drawn=whole), "works": shop(WORKS, drawn=whole)}
+    checks = {name: check(click(name, "link"), TAKE) for name in ("Dead", "Works")}
+    assert await verdicts(runner, pages, checks) == {"Dead": "in doubt", "Works": "passed"}
+
+
 # -- what is said, and what else the expectation asks ---------------------------------------------------
+
+
+async def test_a_doubt_does_not_hide_what_plainly_fails(runner: CheckRunner) -> None:
+    """The button does nothing: the text may be right, and "Taken" is not there. That is the code's to repair."""
+    pages = {"index": HEAD, "tab": shop(DEAD, drawn="", more='<button onclick="draw()">Open</button>'), "other": HEAD + "<ul><li>Milk, on the shopping list</li></ul>"}
+    taken = {"kind": "visible", "target": {"text": "Taken"}}
+    there = {"kind": "visible", "target": MILK}
+    flows = {"since an earlier step": [goto("tab"), OPEN, TAKE], "another page": [goto("tab"), OPEN, TAKE, goto("other")]}
+    checks = {f"{name}, {how}": check(*steps, expect=expect) for name, steps in flows.items() for how, expect in {"one fails": [text(), taken], "one holds": [text(), there], "two in doubt": [text(), text({"css": "li"})]}.items()}
+    seen = await results(runner, pages, checks)
+    assert {name: ended(result) for name, result in seen.items()} == {f"{name}, {how}": ends for name in flows for how, ends in {"one fails": "failed", "one holds": "in doubt", "two in doubt": "in doubt"}.items()}
+    assert all((suspected([], result) is None) == name.endswith("one fails") for name, result in seen.items())
 
 
 async def test_what_else_is_expected_of_the_text_is_judged_by_itself(runner: CheckRunner) -> None:
@@ -444,3 +566,45 @@ async def test_only_a_check_with_changed_waits_for_the_page(runner: CheckRunner)
 
     runner.first_text_timeout = 1.0  # and one with `changed` goes on when its time is over
     assert await verdicts(runner, {"index": busy}, {"changed": check(TAKE)}) == {"changed": "passed"}
+
+
+async def test_a_page_that_is_never_quiet_is_waited_for_once(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each wait takes its whole time there, and a "Copied!" that stays for a second is gone when it is over."""
+    waits: list[str] = []
+
+    async def never(self: Any, state: str = "load", **_: Any) -> None:
+        waits.append(state)
+        await self.evaluate("document.querySelector('[role=status]')?.remove()")
+        raise TimeoutError(state)
+
+    monkeypatch.setattr(Page, "wait_for_load_state", never)
+    says = "document.body.append(Object.assign(document.createElement('p'), {role: 'status', textContent: 'Done'}))"
+    page = HEAD + "".join(f"<label>F{i} <input></label>" for i in range(5)) + f'<button onclick="{says}">Copy</button>'
+    fields = [{"action": "fill", "target": {"label": f"F{i}"}, "value": "x"} for i in range(5)]
+    for steps in ([], fields):
+        waits.clear()
+        assert await verdicts(runner, {"index": page}, {"copy": check(*steps, click("Copy"), expect=text({"role": "status"}))}) == {"copy": "passed"}
+        assert waits == ["networkidle"]
+
+
+async def test_a_page_that_is_never_quiet_is_still_looked_at(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wait for quiet takes all the time there is, and a list that is fetched again all the time is away at one look."""
+    monkeypatch.setattr(runner_module, "_BUSY_LOOK_SECONDS", 30.0, raising=False)
+    runner.first_text_timeout = 0.1
+
+    async def never(self: Any, state: str = "load", **_: Any) -> None:
+        await asyncio.sleep(0.2)
+        raise TimeoutError(state)
+
+    within, looks = runner_module._within, 0
+
+    async def look(page: Any, loc: Any) -> Any:
+        nonlocal looks
+        looks += loc.name == "Milk"
+        if looks == 3:
+            await page.evaluate("draw()")
+        return await within(page, loc)
+
+    monkeypatch.setattr(Page, "wait_for_load_state", never)
+    monkeypatch.setattr(runner_module, "_within", look)
+    assert await verdicts(runner, {"index": shop("draw()", drawn="")}, {"dead": check(TAKE)}) == {"dead": "failed"}

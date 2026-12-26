@@ -288,11 +288,13 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     text of the page: it goes into a prompt outside what is quoted.
 
     ``not_told`` is seen by the runner too (``CheckResult.not_told``, ``ExpectationOutcome.not_told``), and one is
-    enough whatever else failed: nothing of such a check is shown to the coding agent.
+    enough whatever else failed: nothing of such a check is shown to the coding agent. Of what only ``changed`` cannot
+    tell (``UNTOLD``), nothing else may have failed (``CheckResult.in_doubt``).
     """
     failed = [o for o in result.outcomes if not o.passed]
-    not_told = next((f"it expects {o.description}" for o in failed if o.not_told), "")
-    if (why := result.in_doubt()) in UNTOLD:
+    why = result.in_doubt()
+    not_told = next((f"it expects {o.description}" for o in failed if o.not_told and why), "")
+    if why in UNTOLD:
         return CheckFact("not_told", f"{not_told}, and {why}. The page may be right: let the check say what it has to show.")
     if result.not_told:
         not_told = "one of its steps acts in an item under a heading"

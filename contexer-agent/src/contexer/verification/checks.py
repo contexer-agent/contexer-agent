@@ -1060,9 +1060,11 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         failed = [o for o in self.outcomes if not o.passed]
-        doubted = next((o.actual for o in failed if o.not_told), None)
-        if self.not_told or doubted is not None:
-            return next((why for why in UNTOLD if (doubted or "").endswith(why)), "the page does not tell which item the check means")
+        whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
+        if self.not_told or "" in whys:
+            return "the page does not tell which item the check means"
+        if whys and len(whys) == len(failed):  # one that plainly fails is the code's to repair
+            return whys[0]
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
         return ""
