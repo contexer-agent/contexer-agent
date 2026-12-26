@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from functools import lru_cache
 
 from contexer.look.colour import RGB, alike, oklch, parse_hex
+from contexer.look.rules import is_purple
 from contexer.look.values import ANOTHER_FONT, SAME_SIZE_PX, font_key, font_name, px, written_font
 
 _ASKED = {
@@ -27,6 +28,12 @@ _ASKED = {
         "emoji-icons": r"emojis?",
         "icon-tiles": r"tiles?|icons? in (?:an? |the )?(?:\w+ )?(?:box|circle|square|badge)(?:s|es)?",
         "nested-cards": r"cards?",
+        "purple-accent": r"purple|violet|indigo|lilac|lavender|mauve",
+        # "A feature to export notes" is no row of cards, "a features section" is.
+        "feature-cards": r"cards?|features (?:section|grid|list|page|row|area|block|overview)|feature (?:section|grid|list|tiles?|row|overview)"
+        r"|benefits|highlights|(?:two|three|four|2|3|4)[ -]columns?",
+        "eyebrow-pill": r"eyebrows?|kickers?|pills?|badges?|chips?|tag ?lines?|announc\w+|banners?",
+        "hover-lift": r"hover\w*|mouse ?overs?|under the (?:pointer|mouse|cursor)|lift(?:s|ed|ing)?|zoom\w*|animat\w+|bounc\w+|tilt\w*|micro-?interactions?",
         "new-colour": r"(?:dark|light|night)[ -]?(?:mode|theme|appearance)|themes?|theming|re-?(?:design|style|brand|skin)\w*"
         r"|colou?r(?:ed|ful|[- ]coded)|(?:new|own|other|another|different|bright) (?:colou?rs?|palette)",
         "new-font": r"(?:new|other|another|different|change the) (?:fonts?|typefaces?)",
@@ -36,7 +43,7 @@ _ASKED = {
         "new-shadow": r"shadows?|elevat(?:ed|ion)|glow(?:s|ing|y)?|neon",
     }.items()
 }
-_PURPLE_WORD = re.compile(r"\b(?:purple|violet|indigo|lilac|lavender|mauve)\b")
+_PURPLE_WORD = _ASKED["purple-accent"]
 
 # The same words with another meaning, taken out of the goal before anything else is read.
 _DATABASE = re.compile(r"\b(?:postgres\w*|databases?|db|sql|serverless|drizzle|prisma)\b")
@@ -100,6 +107,8 @@ def asks_for(goal: str, rule: str, value: str = "") -> bool:
         return _wants([clause for clause in clauses if _PURPLE_WORD.search(clause) or not _COLOUR_WORD.search(clause)], words)
     if _wants(clauses, words):
         return True
+    if rule == "purple-accent":
+        return _wants(clauses, _HEX_IN_GOAL, lambda text: is_purple(parse_hex(text) or (0, 0, 0)))
     if rule == "new-colour":
         colour = parse_hex(value)
         return colour is not None and (

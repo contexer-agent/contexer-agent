@@ -65,8 +65,11 @@ async def came_last(page: Page, matched: Sequence[PWLocator]) -> PWLocator | Non
     if len(matched) < 2:
         return None
     try:
-        handles = [await one.element_handle(timeout=500) for one in matched]
+        # With no time limit of its own: a page that is busy answers late, and the first one would be the wrong form (#469).
+        handles = [handle for one in matched for handle in await one.element_handles()]
+        if len(handles) != len(matched):
+            return None  # one of them has just left the page: nothing is known, the first is used
         at = await page.evaluate(_CAME_LAST, handles)
-    except Exception:  # noqa: BLE001 - one of them has just left the page: nothing is known, the first is used
+    except Exception:  # noqa: BLE001 - the page itself has just been left
         return None
     return matched[at] if isinstance(at, int) and 0 <= at < len(matched) else None
