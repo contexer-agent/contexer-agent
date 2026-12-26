@@ -19,6 +19,9 @@ from pydantic import BaseModel, Field
 
 # The widths a page is measured at, with the height of a usual screen of that width: a phone, a tablet, a laptop.
 DEFAULT_WIDTHS: tuple[int, ...] = (375, 768, 1280)
+# `facts.js` names this many problems of one rule and stops: there may be more. With so many before, one more proves nothing.
+MOST_PER_RULE = 100
+MOST_TEXTS = 400  # and so many texts of a page
 
 # What is broken for whoever uses the page. A rule of WCAG or plain geometry; nobody's taste.
 BrokenRule = Literal[
@@ -29,6 +32,7 @@ BrokenRule = Literal[
     "low-contrast",  # under 4.5:1, or 3:1 for large text (WCAG 2.2 AA, 1.4.3)
     "small-target",  # under 24 x 24 px with no room around it (WCAG 2.2 AA, 2.5.8)
     "broken-image",  # an image that did not load
+    "hidden-focus",  # nothing shows which control the keyboard is on (WCAG 2.2 AA, 2.4.7)
 ]
 # A value the app did not use before.
 DriftRule = Literal["new-colour", "new-font", "new-size", "new-radius", "new-shadow"]
@@ -43,6 +47,10 @@ SlopRule = Literal[
     "emoji-icons",
     "icon-tiles",
     "nested-cards",
+    "purple-accent",  # indigo or violet buttons
+    "feature-cards",  # three or more cards alike in a row: an icon, a heading, a sentence
+    "eyebrow-pill",  # a small pill of text over the main heading
+    "hover-lift",  # cards that move or grow under the pointer
 ]
 Rule = BrokenRule | DriftRule | SlopRule
 Family = Literal["broken", "drift", "slop"]
@@ -55,6 +63,7 @@ BROKEN: tuple[str, ...] = (
     "broken-image",
     "low-contrast",
     "small-target",
+    "hidden-focus",
 )
 SLOP: tuple[str, ...] = (
     "gradient-text",
@@ -66,6 +75,10 @@ SLOP: tuple[str, ...] = (
     "emoji-icons",
     "icon-tiles",
     "nested-cards",
+    "purple-accent",
+    "feature-cards",
+    "eyebrow-pill",
+    "hover-lift",
 )
 DRIFT: tuple[str, ...] = ("new-font", "new-colour", "new-shadow", "new-radius", "new-size")
 
@@ -85,6 +98,7 @@ class Element(BaseModel):
     name: str = ""  # aria-label, label, placeholder, alt or own text; never a field's value. Masked, then cut
     id: str = ""  # data-testid, else id; "" for one that looks generated
     classes: list[str] = Field(default_factory=list)
+    framed: bool = False  # it stands in a frame of the page, one of the app's own
 
     def describe(self) -> str:
         """``button "Save"``; ``div.card`` for an element with no name. Page text: data, not a sentence."""
@@ -103,6 +117,8 @@ class Problem(BaseModel):
     element: Element
     found: str = ""  # "2.9:1", "34 px past the edge", "16 x 16 px"
     needed: str = ""  # "4.5:1", "24 x 24 px"; "" where the rule needs no number
+    # When it is so: "" as the page stands, "hover" under the pointer, "focus" with the keyboard on it.
+    when: Literal["", "hover", "focus"] = ""
 
 
 class Used(BaseModel):
@@ -124,18 +140,23 @@ class Used(BaseModel):
 class Decor(BaseModel):
     """A decorative feature of one element, as raw numbers. ``rules.py`` says which are worth a word."""
 
-    kind: Literal["gradient", "shadow", "stripe", "glass", "emoji-icon", "icon-tile", "nested-card"]
+    kind: Literal[
+        "gradient", "shadow", "stripe", "glass", "emoji-icon", "icon-tile", "nested-card", "filled-control", "feature-card", "eyebrow", "hover-move"
+    ]
     element: Element
     area: float = 0.0  # of the element, in px²
     stops: list[RGBA] = Field(default_factory=list)  # gradient: its colours in order
     clips_text: bool = False  # gradient: painted into the text
-    colour: RGBA | None = None  # shadow, stripe: its colour
+    colour: RGBA | None = None  # shadow, stripe, filled-control, eyebrow: its colour (of the last two: what fills it)
     blur: float = 0.0  # shadow, glass: px
     spread: float = 0.0  # shadow: px
     offset: float = 0.0  # shadow: the longer of its two offsets, px
     alpha: float = 1.0  # glass: how opaque the element's own background is
-    size: float = 0.0  # stripe: its width in px; icon-tile: the tile's longer side
-    group: int = 1  # emoji-icon, icon-tile, nested-card: how many alike stand together
+    # stripe: its width in px; icon-tile: the tile's longer side; hover-move: px it moves or grows by; eyebrow: the font size
+    # of the heading under it, 0 when that is not known.
+    size: float = 0.0
+    aside: bool = False  # eyebrow: not in the middle over the words of the heading, or a link: only what announces something counts
+    group: int = 1  # emoji-icon, icon-tile, nested-card, filled-control, feature-card, hover-move: how many alike stand together
 
 
 class PageFacts(BaseModel):
@@ -143,12 +164,18 @@ class PageFacts(BaseModel):
 
     width: int
     height: int
+    scheme: Literal["light", "dark"] = "light"  # what the browser said the person prefers; dark only where the page answers to it
+    # What was looked at beside the page as it stands, whether or not it showed anything: "dark" on the light page that was
+    # asked for its dark mode. A look without it (an older file, a page that took too long) says nothing about that.
+    tried: list[Literal["hover", "focus", "dark"]] = Field(default_factory=list)
     elements: int = 0  # visible elements looked at
     truncated: bool = False  # the page has more elements than are looked at
     unknown_contrast: int = 0  # texts over an image, a gradient or a see-through layer: not judged, never failed
+    frames_left_out: int = 0  # frames of another site: not the app's, so not looked at
     problems: list[Problem] = Field(default_factory=list)
     used: list[Used] = Field(default_factory=list)
     decor: list[Decor] = Field(default_factory=list)
+    texts: list[str] = Field(default_factory=list)  # what stands on the page to read, each text once, masked and cut like a name
 
 
 class Look(BaseModel):
@@ -161,11 +188,22 @@ class Look(BaseModel):
     missing: bool = False
     # The check only opened the page: its state is the page as it opens, whatever `after` says.
     as_opened: bool = True
+    # It was opened after checks had changed the app's data, which nothing put back: an item can be gone, and a list empty.
+    after_checks: bool = False
     pages: list[PageFacts] = Field(default_factory=list)
     # Pictures by width, relative to the run folder.
     shots: dict[int, str] = Field(default_factory=dict)
+    dark_shot: str = ""  # the one picture of the page as somebody sees it who prefers dark
     # Why it was not measured, or not in full; `pages` holds what was done.
     problem: str = ""
+    unfinished: bool = False  # parts that show only when they are scrolled to were not all looked at
+    # The page was in the same state as one measured already in this go: these are the numbers of that look (its `after`).
+    same_as: str = ""
+    # Where the page links to: paths of this app, as `measure.py: links_of` cleans them. Page text: data.
+    links: list[str] = Field(default_factory=list)
+    # The cookies of the signed-in state it was opened with that were gone or empty after it, by name and place. For
+    # `pages.py`, in the same go: it is in no file.
+    lost_cookies: list[str] = Field(default_factory=list, exclude=True)
 
 
 class Looks(BaseModel):
@@ -175,6 +213,13 @@ class Looks(BaseModel):
     widths: list[int] = Field(default_factory=lambda: list(DEFAULT_WIDTHS))
     # Why nothing was measured, in one line; "" when something was.
     why: str = ""
+    # The pages that were opened by their address and not left there by a check: the address -> the `path` of its look.
+    opened: dict[str, str] = Field(default_factory=dict)
+    # Of these, and of those whose look was thrown away, the addresses that were opened only because a page links to them.
+    linked: list[str] = Field(default_factory=list)
+    # How many more pages these link to that were not opened, and why no more were, in Contexer's words (`pages.py`).
+    not_opened: int = 0
+    why_not_opened: str = ""
 
     @property
     def measured(self) -> bool:
@@ -202,3 +247,5 @@ class Finding(BaseModel):
     count: int = 1  # how many elements, those not named included
     # The goal asks for it in words ("a gradient header"): said, never held against the change.
     asked_for: bool = False
+    # Seen by who prefers dark, under the pointer or with the keyboard: in Contexer's words, "" for the page as it stands.
+    when: str = ""

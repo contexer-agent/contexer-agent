@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
+import re
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -17,7 +18,6 @@ from typing import Any
 
 import pytest
 
-from contexer.look import measure
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check, CheckResult, masked_first
@@ -274,7 +274,7 @@ async def test_what_a_look_holds_back_never_leaves_and_leaves_nothing_behind(mon
 
 async def test_pages_load_their_data_and_ask_for_nothing_more_while_they_are_measured() -> None:
     meter = LookMeter(widths=[375, 1280])
-    theme = Route("/narrow.css", "path", Fixture("theme.json", 200, {"content-type": "text/css"}, b"h1{color:#553311}"), measure.re.compile("/narrow.css"))
+    theme = Route("/narrow.css", "path", Fixture("theme.json", 200, {"content-type": "text/css"}, b"h1{color:#553311}"), re.compile("/narrow.css"))
     with Served({**ASSETS, "/notes": NOTES}) as app:
         await measure_pages(app.url, ["/", "/notes"], meter, routes=[theme])
         assert app.api == ["GET /api/notes"] and "GET /narrow.css" not in app.asked
@@ -282,6 +282,20 @@ async def test_pages_load_their_data_and_ask_for_nothing_more_while_they_are_mea
     assert [u.element.name for u in first.pages[0].used if u.value == "#553311"] == ["Notes"]  # `[checks.routes]` still answers
     assert [seen.elements for seen in notes.pages] == [5, 5]  # the page, its heading, its button and what the data says
     assert [look.problem for look in meter.looks] == ["", ""]
+
+
+async def test_a_frame_of_the_app_asks_for_nothing_either() -> None:
+    """The frame hears of the new width as the page does, and what it asks for by itself is held as the page's is."""
+    kind, html = ASKS
+    framed = {**ASSETS, "/": page("<h1>Shop</h1><iframe src=/inside style='width:100vw;height:400px;border:0'></iframe>"), "/inside": (kind, html)}
+    meter = LookMeter(widths=[375])
+    with Served(framed) as app:
+        await measure_pages(app.url, ["/"], meter)
+        await asyncio.sleep(0.2)
+        assert "GET /inside" in app.asked and "GET /narrow.css" in app.asked and app.api == []
+    [seen] = meter.looks[0].pages
+    assert meter.looks[0].problem == ""
+    assert [u.element.name for u in seen.used if u.value == "#224466"] == ["Notes"]  # it would read "Offline" if one had failed
 
 
 async def test_a_service_worker_lets_none_of_them_through() -> None:
