@@ -1740,7 +1740,9 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
         return False, f"{_MISSING} to count in"  # nothing to look in proves nothing
     if total > MAX_WITHIN:
         return False, f"{total} items to count in, and at most {MAX_WITHIN} are looked at: name fewer with `within`"
-    counts = [await _counted(items.nth(i), await _as_read(items.nth(i), exp.target)) for i in range(total)]
+    counts = [await _counted(items.nth(i), exp.target) for i in range(total)]
+    if 0 in counts and await _says_in_pieces(page, exp.target):  # asked once of the page, not of each item
+        counts = [n or await _counted(items.nth(i), await _as_read(items.nth(i), exp.target)) for i, n in enumerate(counts)]
     wrong = [i for i, n in enumerate(counts) if (exp.min is not None and n < exp.min) or (exp.max is not None and n > exp.max)]
     if not wrong:
         low, high = min(counts), max(counts)
@@ -1998,6 +2000,14 @@ def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
             if spelled.search(raw):
                 return spelled
     return None
+
+
+async def _says_in_pieces(page: Page, loc: Locator) -> bool:
+    """Whether an element on the page says ``loc``'s name when it is read piece by piece (``_as_read``)."""
+    if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001
+        return False
+    read = await says.pieces(page.get_by_role(cast(Any, loc.role)), loc.role)
+    return any(_spelling(loc.name, pieces) is not None for pieces in read)
 
 
 async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> Locator:
@@ -2423,15 +2433,16 @@ def _holds_letters(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
 
 
 # What an element is called: as near to its accessible name as its own attributes say it, and never what is typed in a field.
-_NAME_SCRIPT = """(el) => {
-  const text = (node) => (node ? node.innerText || node.textContent || "" : "").replace(/\\s+/g, " ").trim();
+_NAME_SCRIPT = f"""(el) => {{
+  const chosen = {says.TEXT_JS};
+  const text = (node) => (node ? chosen(node) || node.innerText || node.textContent || "" : "").replace(/\\s+/g, " ").trim();
   const ids = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean);
   const labels = ids.map((id) => text(document.getElementById(id))).join(" ").trim();
   let own = text(el);
   if (el.nodeName === "INPUT" && ["submit", "button", "reset"].includes(el.type)) own = el.value;
   else if (["INPUT", "SELECT", "TEXTAREA"].includes(el.nodeName)) own = Array.from(el.labels || [], text).join(" ") || el.placeholder || "";
   return labels || el.getAttribute("aria-label") || own || el.getAttribute("alt") || el.getAttribute("title") || "";
-}"""
+}}"""
 # Of each element: what it is called, whether a person sees it, and whether a step acts on it, in it or around it.
 _HOLDERS_JS = f"""(found, target) => found.map((el) => {{
   const called = {_NAME_SCRIPT};
@@ -2485,8 +2496,11 @@ async def _first_seen(loc: PWLocator | None) -> PWLocator | None:
 
 async def _said_unseen(page: Page | PWLocator, loc: Locator) -> str:
     """What of an element says a name that nothing in sight says, for whoever wonders why it was not found (#413); else ''."""
+    if not (loc.role and loc.name):
+        return ""
+    loc = await _as_read(page, loc, hidden=True)
     everywhere = _locate(page, loc, reads="all")
-    if not (loc.role and loc.name) or not await everywhere.count():
+    if not await everywhere.count():
         return ""
     offered = _locate(page, loc, reads="offered")
     if await offered.count():
@@ -2551,6 +2565,9 @@ async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = 
         return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)
     candidates = await _visible(found)
+    if not candidates and not exactly and (spelled := await _as_read(page, loc)) is not loc:  # read as an expectation reads it (#313)
+        found = _locate(page, spelled)
+        candidates = await _visible(found)
     if not candidates:
         return found.first, [], False  # nothing to see yet: Playwright's own wait applies
     return candidates[0], candidates, False

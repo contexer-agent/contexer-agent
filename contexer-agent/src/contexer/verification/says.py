@@ -6,8 +6,11 @@ list was each of the items in it, so one "Milk" was counted twice.
 
 So a name is looked for in what a person sees or a screen reader reads: not in the options of a closed dropdown, but the
 chosen one, and not in what is not drawn. An element that holds others of its own kind is their group: it says a name when
-its own words do, and not when only one of the others does. A dropdown itself is still called by all it offers, because
-many have no other name.
+its own words do, and not when only one of the others does. Where that cannot be told it is found as before: a wrong "not
+there" is a proof for a check that expects something to be gone.
+
+What a person presses or picks from is called by more than it shows: a dropdown by all it offers, because many have no other
+name, and an icon by the words it only holds unseen. A button inside a clickable card is no item of a group.
 
 Like ``rows.js`` this is a selector engine of Playwright, registered for each browser that starts (``browser/launch.py``),
 so a page cannot change what it runs with. It gives back the element it is asked about, or nothing.
@@ -28,22 +31,30 @@ ENGINE = "contexer_says"
 # How much of an element is read: what a person sees, that and what a closed dropdown offers, or all there is in the page.
 Reads = Literal["seen", "offered", "all"]
 
+# Two of the scripts below run beside the page's own, where `Node`, `Map` or `Array.from` may be the app's: they are not used.
+#
 # `piecesOf` gives the text of an element in pieces. A piece ends where an element begins or ends: text nodes side by side
 # are one (React writes `{start}–{end}` as three). An empty piece says that the next one stands apart: a person sees the
 # two in different cells, blocks or lines, not in one run of text. The label of an input button is text, and so is what an
 # open shadow root holds; a script and a style are not. `without` holds elements whose text is left out.
 _READ_JS = """
+  const ELEMENT = 1, TEXT = 3;
+  // The elements that have a role with no `role` of their own, as the driver counts them.
   const TAGS = {
     listitem: "li", article: "article", row: "tr", list: "ul,ol,menu", table: "table", group: "fieldset,details,optgroup",
-    region: "section[aria-label],section[aria-labelledby],section[title]", form: "form[aria-label],form[aria-labelledby],form[title]",
-    cell: "td", dialog: "dialog", complementary: "aside", navigation: "nav", button: "button", link: "a[href]",
+    region: "section[aria-label],section[aria-labelledby]", form: "form[aria-label],form[aria-labelledby]",
+    cell: "td", dialog: "dialog", complementary: "aside", navigation: "nav",
   };
-  const is = (el, selector) => Element.prototype.matches.call(el, selector);
+  const PRESSED = ["button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "switch"];
+  const hasWord = (text) => /[\\p{L}\\p{N}]/u.test(text);
+  const isLabelled = (el) => el.nodeName === "INPUT" && ["submit", "button", "reset"].includes(el.type);
   const isClosed = (el) => el.nodeName === "SELECT" && !el.multiple && el.size <= 1;
   const isDrawn = (el) => getComputedStyle(el).display === "contents" || el.checkVisibility();
   const isSeen = (el) => getComputedStyle(el).visibility === "visible";
-  function piecesOf(root, asked, without = []) {
-    const reads = is(root, "select, optgroup, datalist") ? "all" : asked;  // called by what it offers
+  // Its box is drawn and what is in it is not: of a closed `<details>` only the summary is.
+  const isFolded = (el) => (el.nodeName === "DETAILS" && !el.open) || getComputedStyle(el).contentVisibility === "hidden";
+  const inSight = (el) => !isFolded(el) ? [...el.childNodes] : el.nodeName === "DETAILS" ? [...el.children].filter((one) => one.nodeName === "SUMMARY").slice(0, 1) : [];
+  function textOf(root, reads, without) {
     const pieces = [];
     let apart = false;
     const put = (text) => {
@@ -54,19 +65,20 @@ _READ_JS = """
     };
     const read = (node) => {
       if (["SCRIPT", "NOSCRIPT", "STYLE"].includes(node.nodeName) || without.includes(node)) return;
-      if (node.nodeType === Node.ELEMENT_NODE && node !== root && reads !== "all" && !isDrawn(node)) {
+      const isElement = node.nodeType === ELEMENT, isWhole = reads === "all" || !isElement;
+      if (!isWhole && node !== root && !isDrawn(node)) {
         if (reads === "seen" || !node.closest("option, optgroup, datalist")) return;
       }
-      if (node.nodeName === "INPUT" && ["submit", "button", "reset"].includes(node.type)) return put(node.value);
+      if (isLabelled(node)) return put(node.value);
       if (node !== root && reads === "seen" && isClosed(node)) {
-        for (const option of node.selectedOptions) put(option.label || option.textContent);
+        if (isSeen(node)) for (const option of [...node.selectedOptions]) put(option.label || option.textContent);
         return;
       }
-      const says = reads === "all" || node.nodeType !== Node.ELEMENT_NODE || isSeen(node);
+      const says = isWhole || isSeen(node);
       let text = "";
-      for (const child of node.childNodes) {
-        if (child.nodeType === Node.TEXT_NODE && says) text += child.nodeValue;
-        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      for (const child of isWhole ? [...node.childNodes] : inSight(node)) {
+        if (child.nodeType === TEXT && says) text += child.nodeValue;
+        if (child.nodeType !== ELEMENT) continue;
         put(text);
         text = "";
         const breaks = child.nodeName === "BR" || !["inline", "contents"].includes(getComputedStyle(child).display);
@@ -84,36 +96,59 @@ _READ_JS = """
     read(root);
     return pieces;
   }
+  function piecesOf(root, role, reads, without = []) {
+    if (root.matches("select, optgroup, datalist")) return textOf(root, "all", without);  // called by what it offers
+    const pieces = textOf(root, reads, without);
+    return PRESSED.includes(role) && !hasWord(pieces.join("")) ? textOf(root, "all", without) : pieces;  // an icon
+  }
   // The elements of the same kind in it, those a person can see: of a row of a table, the rows of a table in one of its cells.
+  // One in a table or a list that is there for the layout only is none, and what stands in a card that is pressed is another button.
   function innerOf(el, role, reads) {
-    const tags = TAGS[role] ? `, :is(${TAGS[role]}):not([role])` : "";
-    const inner = Array.from(el.querySelectorAll(`[role="${role}"]${tags}`));
-    return reads === "all" ? inner : inner.filter((one) => isDrawn(one) && isSeen(one));
+    if (PRESSED.includes(role) && !role.startsWith("menuitem")) return [];
+    const isLayout = (one) => {
+      const of = one.hasAttribute("role") ? "" : { LI: "ul, ol", TR: "table", TD: "table" }[one.nodeName];
+      return !!of && !!one.closest(of)?.matches("[role=none], [role=presentation]");
+    };
+    const inner = [...el.querySelectorAll(`[role="${role}"]${TAGS[role] ? `, :is(${TAGS[role]}):not([role])` : ""}`)].filter((one) => !isLayout(one));
+    return reads === "all" ? inner : inner.filter((one) => isDrawn(one) && isSeen(one) && !one.closest("[aria-hidden=true]"));
   }
 """
 
 _ENGINE_JS = f"""(() => {{
 {_READ_JS}
   const flat = (text) => text.replace(/[\\u200b\\u00ad]/g, "").trim().replace(/\\s+/g, " ").toLowerCase();
-  const letters = (text) => flat(text).replace(/ /g, "");
-  // All text there is, without a look at how it is drawn: most rows of a list do not even have the letters.
-  const allOf = (node) => Array.from(node.childNodes, (child) => child.nodeValue || allOf(child)).join("") + (node.type ? node.value || "" : "")
-    + (node.shadowRoot ? allOf(node.shadowRoot) : "");
+  // A first look at all text there is, without how it is drawn: most rows of a list do not even have the words. It may only
+  // leave out what `piecesOf` cannot find: each run of letters is looked for by itself, whatever stands between them.
+  const allOf = (node) => [...node.childNodes].map((child) => child.nodeType === TEXT ? child.nodeValue : child.nodeType === ELEMENT ? allOf(child) : "").join("")
+    + (isLabelled(node) ? node.value : node.nodeName === "OPTION" ? node.label : "") + (node.shadowRoot ? allOf(node.shadowRoot) : "");
+  const bare = (text) => text.toLowerCase().replace(/\\u03c2/g, "\\u03c3");  // how a sigma is written depends on what comes after it
+  const runs = (words) => bare(words).match(/[\\p{{L}}\\p{{N}}]+/gu) || [];
+  function mayHold(el, words) {{
+    const all = runs(allOf(el)).join("");
+    return runs(words).every((run) => all.includes(run));
+  }}
   function labelOf(el) {{
     const ids = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean);
     return el.getAttribute("aria-label") || ids.map((id) => el.getRootNode().getElementById?.(id)?.textContent || "").join(" ");
   }}
   return {{
     queryAll(root, body) {{
-      if (root.nodeType !== Node.ELEMENT_NODE) return [];
+      if (root.nodeType !== ELEMENT) return [];
       const {{ role, words, pattern, flags, reads, named }} = JSON.parse(body);
-      if (!named && !letters(allOf(root)).includes(letters(words))) return [];
+      if (!named && !mayHold(root, words)) return [];
       const test = pattern === undefined ? (text) => flat(text).includes(flat(words)) : (text) => new RegExp(pattern, flags).test(text);
-      const says = (el, without) => test(piecesOf(el, reads, without).join(""));
-      const inner = innerOf(root, role, reads);
-      if (named && (!inner.length || test(labelOf(root)))) return [root];
-      if (inner.length && says(root, inner)) return [root];  // in words of its own
+      const says = (el) => test(piecesOf(el, role, reads).join(""));
       if (!named && !says(root)) return [];
+      const inner = innerOf(root, role, reads);
+      if (!inner.length || (named && test(labelOf(root)))) return [root];
+      // A group. Its own words are read with a space between them too: "Ann" and "Nice post" are two paragraphs.
+      const isOwn = (el) => !inner.some((one) => one.contains(el));
+      const labels = [...root.querySelectorAll("[alt], [aria-label], [title]")].filter(isOwn).flatMap((el) => ["alt", "aria-label", "title"].map((name) => el.getAttribute(name)));
+      const own = [...piecesOf(root, role, reads, inner), ...labels].filter(Boolean);
+      if (test(own.join("")) || test(own.join(" "))) return [root];
+      // With controls of its own and no other words it is as well a card whose fields are such elements: found as before.
+      const controls = [...root.querySelectorAll("button, a[href], input, select, textarea, [role=button], [role=link], [role=checkbox], [role=switch]")].filter(isOwn);
+      if (controls.length && !hasWord(piecesOf(root, role, reads, [...inner, ...controls]).join(""))) return [root];
       return inner.some((el) => says(el) || test(labelOf(el))) ? [] : [root];
     }},
     query(root, body) {{
@@ -126,29 +161,36 @@ _ENGINE_JS = f"""(() => {{
 # of the rest only their own words.
 _PIECES_JS = f"""(found, [role, reads]) => {{
 {_READ_JS}
-  const inner = new Map(found.map((el) => [el, innerOf(el, role, reads)]));
-  const single = found.filter((el) => !inner.get(el).length), groups = found.filter((el) => inner.get(el).length);
-  return [...single, ...groups].map((el) => piecesOf(el, reads, inner.get(el)));
+  const all = [...found].map((el) => [el, innerOf(el, role, reads)]);
+  return [...all.filter(([, inner]) => !inner.length), ...all.filter(([, inner]) => inner.length)].map(([el, inner]) => piecesOf(el, role, reads, inner));
 }}"""
 
 # For `evaluate`: what `innerText` gives, with the chosen option alone of a closed dropdown in the element, where `innerText`
-# gives all it offers. Null when there is none in it.
+# gives all it offers. Null when there is none in it. A sign stands where a block, a cell or an option begins or ends, and each
+# run of them becomes what `innerText` has there: a line, a tab or a space.
 TEXT_JS = f"""(root) => {{
 {_READ_JS}
-  if (!Array.from(root.querySelectorAll("select")).some(isClosed)) return null;
-  const cased = (text, how) => how === "uppercase" ? text.toUpperCase() : how === "lowercase" ? text.toLowerCase() : text;
+  const [OPTION, CELL, BLOCK] = ["\\u0001", "\\u0002", "\\u0003"];
+  const holdsOne = (el) => [...el.querySelectorAll("select")].some(isClosed);
+  if (!holdsOne(root)) return null;
+  const CASED = {{
+    uppercase: (text) => text.toUpperCase(), lowercase: (text) => text.toLowerCase(),
+    capitalize: (text) => text.replace(/(^|[^\\p{{L}}\\p{{N}}'’])(\\p{{L}})/gu, (_, before, letter) => before + letter.toUpperCase()),
+  }};
   const read = (el) => {{
-    if (isClosed(el)) return ` ${{Array.from(el.selectedOptions, (option) => option.label || option.textContent).join(" ")}} `;
-    if (!Array.from(el.querySelectorAll("select")).some(isClosed)) return el.innerText ?? el.textContent;
-    const style = getComputedStyle(el);
-    return Array.from(el.childNodes, (child) => {{
-      if (child.nodeType === Node.TEXT_NODE) return isSeen(el) ? cased(child.nodeValue.replace(/\\s+/g, " "), style.textTransform) : "";
-      if (child.nodeType !== Node.ELEMENT_NODE || !isDrawn(child)) return "";
-      const apart = child.nodeName === "BR" || !/^(inline|contents)/.test(getComputedStyle(child).display);
-      return apart ? `\\n${{read(child)}}\\n` : read(child);
+    if (isClosed(el)) return isSeen(el) ? OPTION + [...el.selectedOptions].map((option) => option.label || option.textContent).join(" ") + OPTION : "";
+    if (!holdsOne(el)) return el.innerText ?? [...el.querySelectorAll("text")].map((one) => one.textContent).join(" ");
+    const cased = CASED[getComputedStyle(el).textTransform] || ((text) => text);
+    return inSight(el).map((child) => {{
+      if (child.nodeType === TEXT) return isSeen(el) ? cased(child.nodeValue.replace(/\\s+/g, " ")) : "";
+      if (child.nodeType !== ELEMENT || !isDrawn(child)) return "";
+      const how = getComputedStyle(child).display;
+      const sign = how === "table-cell" ? CELL : child.nodeName === "BR" || !/^(inline|contents)/.test(how) ? BLOCK : "";
+      return sign + read(child) + sign;
     }}).join("");
   }};
-  return read(root).trim();
+  const between = (signs) => signs.includes(BLOCK) ? "\\n" : signs.includes(CELL) ? "\\t" : " ";
+  return read(root).replace(/ *[\\u0001-\\u0003][ \\u0001-\\u0003]*/g, between).trim();
 }}"""
 
 
