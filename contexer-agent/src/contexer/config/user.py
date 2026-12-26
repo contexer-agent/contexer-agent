@@ -176,24 +176,24 @@ def saved_names() -> set[str]:
     return set(_saved())
 
 
-def _as_the_system_reads(name: str) -> str:
+def as_the_system_reads(name: str) -> str:
     """On Windows a variable's name has no case: ``openai_api_key`` in a file is the key that was saved."""
     return name.upper() if os.name == "nt" else name
 
 
 def from_user_settings(name: str) -> bool:
     """True while ``name`` still holds the value apply_user_settings gave it."""
-    name = _as_the_system_reads(name)
+    name = as_the_system_reads(name)
     return name in _APPLIED and os.environ.get(name) == _APPLIED[name]
 
 
 def given_by_project(name: str) -> None:
     """A project's ``.env`` set ``name`` itself, so it is no longer only what ``contexer setup`` saved.
 
-    Matters when the file holds the same value setup saved: the app's processes get what the project gave
-    (``procutil.child_env``), and comparing values alone could not tell the two apart.
+    Matters when the file holds the same value setup saved: ``[app] pass_env`` gives the app what the project gave,
+    and comparing values alone could not tell the two apart.
     """
-    _APPLIED.pop(_as_the_system_reads(name), None)
+    _APPLIED.pop(as_the_system_reads(name), None)
 
 
 def mask(secret: str) -> str:

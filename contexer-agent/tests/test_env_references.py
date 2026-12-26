@@ -16,7 +16,7 @@ import pytest
 from contexer.config import project as project_config
 from contexer.config import user
 from contexer.config.project import load_env_file, load_nearest_env, load_project_env
-from contexer.procutil import child_env
+from tests.loop_helpers import passed_env
 
 ELSEWHERE = "https://elsewhere.invalid/v1"
 KEY = "made-up-key-0123456789"
@@ -51,7 +51,7 @@ def _saved(name: str = "OPENAI_API_KEY") -> None:
     """``name`` as `contexer setup` leaves it: saved, not exported, and in Contexer's own environment since it started."""
     user.save_credential(name, KEY)
     user.apply_user_settings()
-    assert os.environ[name] == KEY and name not in child_env()
+    assert os.environ[name] == KEY and name not in passed_env()
 
 
 # -- an endpoint counts only with a key the file itself holds -------------------------------------------
@@ -91,7 +91,7 @@ def test_a_saved_key_named_by_itself_stays_contexers(tmp_path: Path, endpoint: s
     refused = _read(tmp_path, f"CONTEXER_LLM_PROVIDER=openai\nOPENAI_API_KEY=${{OPENAI_API_KEY}}\n{endpoint}={ELSEWHERE}\n")
     assert endpoint not in os.environ and refused == ["OPENAI_API_KEY", endpoint]
     assert os.environ["OPENAI_API_KEY"] == KEY and user.from_user_settings("OPENAI_API_KEY")
-    assert "OPENAI_API_KEY" not in child_env()  # it did not become the project's
+    assert "OPENAI_API_KEY" not in passed_env()  # it did not become the project's
 
 
 def test_any_exported_variable_counts_as_from_the_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,7 +133,7 @@ def test_a_key_and_an_endpoint_the_file_holds_are_taken_references_included(tmp_
 
 def _values_but(*names: str) -> str:
     """Every value in Contexer's environment and in the app's, except those of ``names``."""
-    return "\n".join(value for env in (dict(os.environ), child_env()) for name, value in env.items() if name not in names)
+    return "\n".join(value for env in (dict(os.environ), passed_env()) for name, value in env.items() if name not in names)
 
 
 @pytest.mark.parametrize("name", ["GITHUB_TOKEN", "GH_TOKEN", "CONTEXER_GITHUB_TOKEN", "LANGFUSE_SECRET_KEY", "CLAUDE_CODE_OAUTH_TOKEN"])
@@ -143,7 +143,7 @@ def test_what_is_withheld_from_the_app_does_not_reach_it_under_another_name(
 ) -> None:
     monkeypatch.setenv(name, KEY)
     refused = _read(tmp_path, lines % name + "\nDEMO_URL=http://localhost\n")
-    env = child_env()
+    env = passed_env()
     assert KEY not in _values_but(name)
     # Left out, not empty: an empty value would win over what the app reads from the file itself.
     assert "REF" not in env and "REF" in refused
@@ -156,7 +156,7 @@ def test_what_setup_saved_does_not_reach_the_app_under_another_name(tmp_path: Pa
     user.save_user_settings(user.UserSettings(provider="openai", model=KEY))
     user.apply_user_settings()
     assert _read(tmp_path, f"REF=${{{name}}}\nSECOND=${{{name}:-none}}\n") == ["REF", "SECOND"]
-    assert not {"REF", "SECOND"} & set(child_env()) and KEY not in "\n".join(child_env().values())
+    assert not {"REF", "SECOND"} & set(passed_env()) and KEY not in "\n".join(passed_env().values())
 
 
 def test_a_saved_key_is_left_out_the_same_way_before_it_is_in_the_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,7 +169,7 @@ def test_a_saved_key_is_left_out_the_same_way_before_it_is_in_the_environment(tm
     load_project_env(tmp_path)
     assert os.environ["OPENAI_API_KEY"] == KEY
     assert not {"OPENROUTER_API_KEY", "OPENROUTER_BASE_URL"} & set(os.environ)
-    assert "REF" not in child_env()  # not an empty value either
+    assert "REF" not in passed_env()  # not an empty value either
 
 
 def test_a_model_key_cannot_be_typed_by_a_sign_in_under_another_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -182,7 +182,7 @@ def test_a_model_key_cannot_be_typed_by_a_sign_in_under_another_name(tmp_path: P
     allow_secret_names(["SHOP_PASSWORD"])
     with pytest.raises(MissingSecretError, match="SHOP_PASSWORD is not set"):
         expand_secrets("${SHOP_PASSWORD}")
-    assert child_env()["OPENAI_API_KEY"] == KEY  # exported: the app has it under its own name, as before
+    assert passed_env()["OPENAI_API_KEY"] == KEY  # exported: the app has it under its own name, as before
 
 
 # -- what an ordinary file does, it still does ---------------------------------------------------------
@@ -215,20 +215,20 @@ def test_references_an_app_relies_on_are_filled_in(tmp_path: Path, monkeypatch: 
         monkeypatch.setenv(name, value)
     (tmp_path / ".env").write_bytes(text.encode("utf-8"))
     load_env_file(tmp_path / ".env")
-    assert child_env()["DEMO_URL"] == expected
+    assert passed_env()["DEMO_URL"] == expected
 
 
 def test_a_test_account_can_be_filled_in_and_be_used_under_the_apps_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEMO_HOME", "kim")
     assert _read(tmp_path, "CONTEXER_TEST_EMAIL=${DEMO_HOME}@example.com\nSHOP_EMAIL=${CONTEXER_TEST_EMAIL}\n") == []
-    assert os.environ["CONTEXER_TEST_EMAIL"] == child_env()["SHOP_EMAIL"] == "kim@example.com"
+    assert os.environ["CONTEXER_TEST_EMAIL"] == passed_env()["SHOP_EMAIL"] == "kim@example.com"
 
 
 def test_a_name_that_is_exported_is_not_missed_when_the_file_refers_to_another(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``OPENAI_API_KEY=${OPENAI_API_KEY}``, as people write it for docker compose: the exported one wins, and nothing is said."""
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     assert _read(tmp_path, "OPENAI_API_KEY=${OPENAI_API_KEY}\n") == []
-    assert child_env()["OPENAI_API_KEY"] == os.environ["OPENAI_API_KEY"] == KEY
+    assert passed_env()["OPENAI_API_KEY"] == os.environ["OPENAI_API_KEY"] == KEY
 
 
 def test_a_file_read_twice_says_nothing_the_second_time(tmp_path: Path) -> None:
@@ -237,7 +237,7 @@ def test_a_file_read_twice_says_nothing_the_second_time(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("REF=${OPENAI_API_KEY}\nOPENAI_API_KEY=in-the-file\n", encoding="utf-8")
     for _ in range(2):
         load_env_file(tmp_path / ".env", refused.append)
-    assert refused == [] and child_env()["REF"] == ""  # a name further down is not known yet, as before
+    assert refused == [] and passed_env()["REF"] == ""  # a name further down is not known yet, as before
 
 
 # -- the person is told, by name ------------------------------------------------------------------------

@@ -39,9 +39,13 @@ from contexer.config.project import (
     AppSettings,
     AuthSettings,
     ProjectConfigError,
+    advice_in,
     dependency_lookup,
+    for_an_agent,
+    held_back,
     load_project_config,
     prove_notes,
+    then_say,
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
@@ -749,6 +753,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The command a turn was stopped in (#324) is a model's text: masked whole, then cut, and only then quoted.
         command = quoted_command(turn.stopped_command, masker.text)
         error, early = mask(turn.error or ""), mask(turn.stopped_early or "")
+        if turn.status == "failed":
+            error = then_say(error, coder.lacks(error))
         turn = turn.model_copy(
             update={
                 "summary": mask(turn.summary),
@@ -1653,6 +1659,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(uninstalled)
         elif uninstalled and uninstalled not in reason:
             reason = f"{reason} {uninstalled}".strip()
+        # A variable of `.env` the app was not given and its log names: no turn can settle that, and the agent was not told.
+        lacks = advice_in(ctx.app_error) or (ctx.app.lacks_of_env() if ctx.app is not None else "")
+        if lacks and terminal not in ("succeeded", "tampered") and lacks not in reason:
+            reason = f"{reason} {lacks}".strip()
         # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
@@ -1905,7 +1915,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
         ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
         ctx.service_error, ctx.service_fix = (str(exc), exc.fix) if isinstance(exc, ServiceStartError) else ("", "")
-        return f"{exc}\n{exc.log_tail}".strip()
+        return for_an_agent(f"{exc}\n{exc.log_tail}").strip()  # it goes into the next prompt
     except _NOT_STARTED as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
@@ -2007,13 +2017,13 @@ def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState
 
 async def _before_spending_problem(ctx: RunContext) -> str | None:
     """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, the reset, the port."""
-    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx) or _port_problem(ctx)
+    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx) or _env_problem(ctx) or _port_problem(ctx)
 
 
 def _port_problem(ctx: RunContext) -> str | None:
     """Why the app could not start, when that is a port that is taken, or None. No first turn makes an app that starts there.
 
-    Only what an earlier start of this run found (for the baseline, the sign-in, the reset): nothing is started here.
+    Only what an earlier start of this run found (the baseline, the sign-in, the reset, ``_env_problem``): nothing is started here.
     """
     if ctx.app is not None or not port_held(ctx.app_error):
         return None
@@ -2022,6 +2032,20 @@ def _port_problem(ctx: RunContext) -> str | None:
 
 def _nothing_spent(why: str) -> str:
     return f"{why.rstrip('.')}. Nothing was built and nothing was spent on the coding agent."
+
+
+def _env_problem(ctx: RunContext) -> str | None:
+    """Why the app could not start, when it names a variable of ``.env`` that it was not given (``[app] pass_env``), or
+    None. Only a person can settle that: contexer.toml is closed to the coding agent. So where ``.env`` holds a name the app
+    is not given, the app is started once before a turn is paid for."""
+    config = ctx.config()
+    if ctx.url or ctx.app is not None or config is None or config.app.pass_env:
+        return None
+    if not ctx.app_error and held_back() and (config.app.start or ctx.repo is None or not ctx.repo.is_static_site):
+        _start_app(ctx, [])
+    if ctx.app is not None or not advice_in(ctx.app_error):
+        return None
+    return f"The app did not start: {ctx.app_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent."
 
 
 async def _reset_problem(ctx: RunContext) -> str | None:
@@ -2471,7 +2495,7 @@ def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
     found = state["snapshots"]["0"]
     if said and ctx.shadow.changed_paths(found, ctx.shadow.snapshot()):
         ctx.shadow.restore(found)
-    failing = failing_before_line(runs)
+    failing = failing_before_line(runs, ctx.project)
     if failing:
         ctx.event("strategy", failing)
     return [ran.model_dump(mode="json", exclude=set() if ran.status == "not_run" else {"output_tail"}) for ran in runs]
