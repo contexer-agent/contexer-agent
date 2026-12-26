@@ -21,6 +21,7 @@ from contexer.config.project import (
     AuthSettings,
     ProjectConfig,
     ProjectConfigError,
+    given_to_the_app,
     load_project_config,
     load_project_env,
     with_app_values,
@@ -160,8 +161,8 @@ class VerificationSession:
         self.reset: str | None = config.app.reset if config else None
         # [app.data]: the starting data a check can name instead, each a command like the reset.
         self.data: dict[str, str] = dict(config.app.data) if config else {}
-        self._app_env: dict[str, str] = dict(config.app.env) if config else {}
         load_project_env(self.project_dir)  # [auth] secrets can live in the project's .env
+        self.app_env: dict[str, str] = given_to_the_app(config.app) if config else {}
         if self.auth is not None:
             allow_secret_names(self.auth.as_check().secrets())  # what the person's own sign-in steps name
         # What [auth] types is masked in every check result, where the result is made (verification/runner.py).
@@ -413,7 +414,7 @@ class VerificationSession:
             try:
                 with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # what the command printed is cut to a few lines
                     problem = await asyncio.to_thread(
-                        run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
+                        run_reset, reset_command(template, app.url), self.project_dir, self.app_env, started=started
                     )
             except asyncio.CancelledError:
                 for tree in started:  # Ctrl+C: otherwise the worker thread, and the process, wait for the command
@@ -583,6 +584,9 @@ class VerificationSession:
             install_problem=app.install_problem if app else "",
         )
         made.decision = made.told(decision)
+        lacks = app.lacks_of_env() if app is not None and decision.outcome != "pass" else ""
+        if lacks and lacks not in made.decision.caveats:
+            made.decision.caveats.append(lacks)
         return made
 
 

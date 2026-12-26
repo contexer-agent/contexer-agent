@@ -16,7 +16,15 @@ from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.appserver.installs import being_made, linked_to
 from contexer.appserver.services import ServiceError, Services, StartedServices, services_of
 from contexer.browser.tools import sign_in_secrets
-from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
+from contexer.config.project import (
+    AppSettings,
+    ProjectConfigError,
+    load_project_config,
+    overruled,
+    pass_env_hint,
+    then_say,
+    values_from_files,
+)
 from contexer.workflow.app_server import StaticAppServer
 from contexer.workflow.inspector import RepositoryContext, RepositoryInspector
 
@@ -29,6 +37,9 @@ FIX_THE_SERVICE = (
 FIX_THE_INSTALL = (
     "What the install printed is in server.log in the run folder. Run the same command in the project until it works, then run again."
 )
+
+
+_ALL = 400  # lines of a log: all a process keeps (devserver.py, services.py)
 
 
 class AppStartError(Exception):
@@ -75,6 +86,9 @@ class RunningApp:
     # For whoever reads what was seen on this app: it runs though its last install failed, or could not be made. ''
     # when that is not so. A result, a draft and `doctor` say it: `on_status` is heard only where a person watches.
     install_problem: str = ""
+    # What the logs of this app and its services say about a variable of `.env` it was not given (`[app] pass_env`), as a
+    # sentence for the person; '' when they name none. An app can start without it and show nothing.
+    lacks_of_env: Callable[[], str] = field(default=lambda: "", repr=False)
     # The error of an install that also failed the second time. The next one that ends with it is not made twice.
     _fails_anyway: str = field(default="", repr=False)
 
@@ -82,6 +96,11 @@ class RunningApp:
     def kept_services(self) -> list[str]:
         """The services that outlived their command and run as they were before the last restart, by name."""
         return self.services.kept() if self.services is not None else []
+
+    def printed(self) -> str:
+        """All that is kept of what the app and its services printed."""
+        services = self.services.services if self.services is not None else []
+        return "\n".join(process.log_tail(_ALL) for process in (self.server, *services) if process is not None)
 
     @property
     def restartable(self) -> bool:
@@ -303,6 +322,7 @@ def open_app(
                 on_status=on_status,
                 secrets=_sign_in_secrets(project),
                 started=started,
+                given=values_from_files() if app_settings.pass_env else None,
             )
             stack.callback(app.services.stop)  # after the app, on every way out of this block
         no_plan: StartPlanError | None = None
@@ -317,13 +337,18 @@ def open_app(
                 app.server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
                 stack.callback(app.server.stop)
                 app.log_tail, app.command = app.server.log_tail, plan.display
+        if not app_settings.pass_env:
+            app.lacks_of_env = lambda: pass_env_hint(app.printed(), project)
+        elif on_status is not None and (said := overruled(app_settings, project)):
+            on_status(said)
         try:
             app.start()
         except DevServerError as exc:
-            failed = AppStartError(str(exc), exc.log_tail, exc.quick)
+            failed = AppStartError(then_say(str(exc), app.lacks_of_env()), exc.log_tail, exc.quick)
             failed.installed = not app.needs_install
             raise failed from exc
         except ServiceStartError as exc:
+            exc.args = (then_say(str(exc), app.lacks_of_env()),)
             exc.installed = not app.needs_install
             raise
         if no_plan is not None:

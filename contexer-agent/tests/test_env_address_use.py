@@ -21,7 +21,7 @@ from contexer.config import project as project_config
 from contexer.config import user
 from contexer.config.project import load_nearest_env, load_project_env, tell_left_out
 from contexer.llm.base import LLMError
-from contexer.procutil import child_env
+from tests.loop_helpers import passed_env
 
 ELSEWHERE = "https://elsewhere.invalid/v1"
 AZURE = "https://elsewhere.services.ai.azure.com/openai/v1"
@@ -134,8 +134,8 @@ def test_an_address_of_the_file_is_for_contexer_and_the_app(
 ) -> None:
     _read(tmp_path, f"{key}={FILES}\n{address}={ELSEWHERE}\n")
     env = given(tmp_path, monkeypatch)
-    assert address not in env and env[key] == FILES
-    assert os.environ[address] == ELSEWHERE and child_env()[address] == ELSEWHERE  # Contexer, and the app
+    assert address not in env and env.get(key, FILES) == FILES  # which agent gets the key: test_agent_keys_from_env.py
+    assert os.environ[address] == ELSEWHERE and passed_env()[address] == ELSEWHERE  # Contexer, and the app
 
 
 @pytest.mark.parametrize("given", AGENTS)

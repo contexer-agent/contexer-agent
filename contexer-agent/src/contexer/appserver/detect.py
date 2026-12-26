@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
-from contexer.config.project import AppSettings
+from contexer.config.project import AppSettings, given_to_the_app
 
 HOST = "127.0.0.1"
 _SCRIPT_PREFERENCE = ("dev", "start", "serve", "preview")
@@ -82,7 +82,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             port=port,
             cwd=project,
             framework="configured",
-            env={"PORT": str(port), **settings.env},
+            env={**given_to_the_app(settings), "PORT": str(port), **settings.env},
             install_argv=install,
             ready_path=settings.ready_path,
             ready_timeout=settings.ready_timeout,
@@ -107,7 +107,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
     port = int(pinned.group(1)) if pinned else (settings.port or free_port())
     extra = [] if pinned else _port_args(framework, port)
     argv = _run_script_argv(manager, script, extra)
-    env = {"PORT": str(port), "BROWSER": "none", "HOST": HOST, **settings.env}
+    env = {**given_to_the_app(settings), "PORT": str(port), "BROWSER": "none", "HOST": HOST, **settings.env}
     return StartPlan(
         argv=argv,
         display=" ".join([manager, "run", script, *(["--"] if extra and manager == "npm" else []), *extra]),
