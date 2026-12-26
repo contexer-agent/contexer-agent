@@ -9,11 +9,12 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
 from contexer.cli import app, look_cli, run_cli
-from contexer.cli.look_cli import _as_json, _pages_of, _render
+from contexer.cli.look_cli import _as_json, _page, _pages_of, _render
 from contexer.controller import RunSettings
 from contexer.look.models import Finding, Look, Looks, Origin, PageFacts
 from contexer.look.paths import MOST_LINKS
@@ -96,6 +97,15 @@ def test_a_page_is_a_path_of_the_app_and_nothing_else(project: Path, asked: str)
     result = _look(asked, "--dir", str(project))
     assert result.exit_code == 2 and "a path of the app" in " ".join(result.output.replace("│", " ").split())
     assert not (project / ".contexer").exists()  # refused before anything was opened or written
+
+
+@pytest.mark.parametrize("asked", ["C:/Program Files/Git/", "C:/Program Files/Git/settings"])
+def test_a_page_that_git_bash_made_a_folder_of_says_what_to_write_for_the_start_page_too(asked: str) -> None:
+    """Without its slash ``/`` is nothing at all, so "without the slash" was no help for it."""
+    with pytest.raises(typer.BadParameter) as refused:
+        _page(asked)
+    assert str(refused.value).endswith('write settings, without the slash, and "" for the start page')
+    assert _page("") == "/" and _page("settings") == "/settings"
 
 
 @pytest.mark.parametrize("width", ["100", "9000"])

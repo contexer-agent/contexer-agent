@@ -226,7 +226,8 @@ def _page(asked: str) -> str:
         raise typer.BadParameter(f"{asked!r} is not a path of the app, such as settings; --url says which app")
     if _DRIVE.match(asked):
         raise typer.BadParameter(
-            f"{asked!r} is a folder, not a path of the app. Git Bash turns /settings into one: write settings, without the slash"
+            f"{asked!r} is a folder, not a path of the app. Git Bash turns /settings into one: write settings, without the slash, "
+            'and "" for the start page'
         )
     return asked if asked.startswith("/") else f"/{asked}"
 
