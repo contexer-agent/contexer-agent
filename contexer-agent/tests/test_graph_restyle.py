@@ -34,7 +34,7 @@ from contexer.evidence.test_report import AgentUsage
 from contexer.graph import GraphController
 from contexer.graph.context import ASKING_FILE
 from contexer.look.directions import CURATED, colours, font_stack
-from contexer.verification.checks import Check, Expectation, Locator
+from contexer.verification.checks import Check, Expectation, Locator, Step
 from contexer.verification.models import AcceptanceCriterion
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import BROKEN_JS, FIXTURE, GOOD_JS, copy_todo, fast_runner, wait_in_run
@@ -83,11 +83,11 @@ def _kept(*buttons: str) -> AcceptanceCriterion:
 THE_GRADIENT = Item(rule="purple-gradient", path="/", said="A purple gradient on 1 element.", seen="/: section.banner")
 
 
-def _contract(project: Path, *, buttons: tuple[str, ...] = ("Take the tour",), **restyle: Any) -> Contract:
+def _contract(project: Path, *, buttons: tuple[str, ...] = ("Take the tour",), more: tuple[AcceptanceCriterion, ...] = (), **restyle: Any) -> Contract:
     made = Contract(
         id=CID,
         goal="Replace what looks generated on 1 page with the app's own look.",
-        criteria=[_kept(*buttons)],
+        criteria=[_kept(*buttons), *more],
         restyle=Restyle(**{"style": "own", "pages": ["/"], "remove": [THE_GRADIENT], **restyle}),
     ).approved_by("tester")
     ContractStore(project).save(made)
@@ -743,13 +743,16 @@ AND_ABOUT = '</section><p><a href="about.html">About us</a></p>'
     ids=["the-lilac-went-from-both", "the-other-page-is-black"],
 )
 async def test_a_page_with_nothing_on_the_list_keeps_what_it_stands_on(project: Path, black: str, ends: str) -> None:
-    """Both pages stood on a lilac of one stylesheet, and only the start page had a gradient, which was to go."""
+    """Both pages stood on a lilac of one stylesheet, and only the start page had a gradient, which was to go. A person named
+    both, so there is a check for each (``cli/deslop_cli.py: _contract``), and a page that a check opens is measured again."""
     (project / "style.css").write_text(SLOP_CSS + LILAC, encoding="utf-8")
     (project / "index.html").write_text(WITH_BANNER.replace("</section>", AND_ABOUT, 1), encoding="utf-8")
     (project / "about.html").write_text(ABOUT, encoding="utf-8")
     turn: dict[str, str | None] = {**RESTYLED, "about.html": ABOUT.replace("</head>", black or "</head>")}
     agent = ScriptedAgent([turn, {**turn, "notes.txt": "It is black, and that is fine.\n"}])
-    outcome = await _graph(project, agent).run(_contract(project))
+    opens_about = Check(steps=[Step(action="goto", value="/about.html")], expect=[Expectation(kind="visible", target=Locator(role="heading", name="About us"))])
+    about = AcceptanceCriterion(id="page-2", description="The page /about.html still shows its heading", verification_method="interactive_test", check=opens_about)
+    outcome = await _graph(project, agent).run(_contract(project, more=(about,)))
     assert outcome.terminal == ends, outcome.reason
     if not black:
         assert len(agent.prompts) == 1 and "not on the list" not in outcome.reason and not outcome.caveats
