@@ -367,7 +367,9 @@ def _server_for(model: str | None, call: _Call) -> _Server:
     executable = installed()
     if not executable:
         raise LLMError(INSTALL_HINT)
-    env = agent_environment()
+    from contexer.agents.opencode_agent import names_in_the_config
+
+    env = agent_environment((model or "").split("/")[0] or None, names_in_the_config())
     settings = _settings(model, env)
     key = json.dumps(settings, sort_keys=True)
     while not _LOCK.acquire(timeout=0.2):  # another call's start can take a minute

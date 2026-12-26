@@ -72,7 +72,8 @@ Severity = Literal["low", "medium", "high"]
 # What a model may call its note; `look` is for what a program measured on the page (graph/look.py).
 ModelCategory = Literal["security", "tests", "debug", "logic", "convention", "other"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other", "look"]
-Source = Literal["scan", "command", "reviewer", "browser"]
+# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py).
+Source = Literal["scan", "command", "reviewer", "browser", "form"]
 CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
@@ -238,7 +239,7 @@ def found_by(note: ReviewNote) -> str:
     For a model's ``high`` note it also says what that means for the pull request: held because no program
     checked it, or not held because its own test ran and did not support it (``holding_notes``).
     """
-    if note.source == "browser":
+    if note.source in ("browser", "form"):
         return "a program, in the browser"
     if note.source != "reviewer":
         return "a program"
@@ -788,10 +789,11 @@ def _needs_install(project_dir: Path) -> bool:
 
 
 def command_env() -> dict[str, str]:
-    """The environment a project command gets: the person's own and the project's .env, without anything named like a credential."""
-    from contexer.config.project import with_app_values
+    """The environment a project command gets: the person's own, without anything named like a credential, and nothing of a
+    ``.env``: a test suite that reads no file and falls back to a local database would empty the one named there (#442)."""
+    from contexer.config.project import from_a_file
 
-    env = {name: value for name, value in without_agent_session(with_app_values()).items() if not _SECRET_NAME.search(name)}
+    env = {name: value for name, value in without_agent_session(dict(os.environ)).items() if not _SECRET_NAME.search(name) and not from_a_file(name)}
     env["CI"] = "1"  # test runners that watch for changes by default run once instead
     env["NO_COLOR"] = "1"  # what a command prints is quoted in a note and in a prompt: text, not colour codes
     env.pop("FORCE_COLOR", None)
@@ -869,15 +871,21 @@ def _told_since(on_command: OnCommand | None, before: Sequence[CommandRun]) -> O
     return told
 
 
-def failing_before_line(runs: Sequence[CommandRun]) -> str:
-    """One sentence naming the commands that failed before the change, or '' when none did."""
+def failing_before_line(runs: Sequence[CommandRun], project_dir: Path) -> str:
+    """One sentence naming the commands that failed before the change, or '' when none did. And one more when their
+    output names a variable of ``.env``, which they are not given."""
+    from contexer.config.project import named_of_env
+
     failing = [f"`{run.command}`" for run in runs if run.status == "failed" or run.unstable]
     if not failing:
         return ""
     one = len(failing) == 1
+    named = named_of_env("\n".join(run.output_tail for run in runs if run.status == "failed" or run.unstable), project_dir)
+    lacks = f" The output names {', '.join(named)}, and Contexer gives a project's own commands nothing of .env: export what they need." if named else ""
     return (
         f"{' and '.join(failing)} {'fails' if one else 'fail'} before this change (the project as it was found). "
         f"If {'it fails' if one else 'they fail'} after it too, that is said in the review and no repair turn is spent on {'it' if one else 'them'}."
+        f"{lacks}"
     )
 
 
@@ -2071,6 +2079,14 @@ def _where(note: ReviewNote) -> str:
 # -- what a repair is told ---------------------------------------------------------------------------
 
 
+_LOST = (
+    "The app loses what is typed into some fields of the form. A program changed them in the browser together with a field the "
+    "checks change, saved, opened the page again and opened the form again. The app had stored the field the checks change, and "
+    "these had their old values. Find where they are lost between the form and the place they are stored (a name the server does "
+    "not know is one cause) and fix it there. The fields, as the page names them:"
+)
+
+
 def review_section(notes: Sequence[ReviewNote]) -> str:
     """What code saw in the change, as a section of a prompt for the coding agent. '' when there is nothing."""
     todo = [note for note in blocking_notes(notes) if note.source != "browser"]  # those are in `look_section`
@@ -2079,6 +2095,9 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
     lines = ["A program read your change and found this. Each point is a fact about the files as they are now:", ""]
     for number, note in enumerate(todo, 1):
         where = _where(note)
+        if note.source == "form":  # its explanation names fields as the page does (graph/other_fields.py)
+            lines += [f"{number}. {_LOST}", untrusted("page", note.evidence)]
+            continue
         lines.append(f"{number}. {f'`{where}`: ' if where else ''}{note.explanation}")
         proof = note.proof
         if proof is not None:
