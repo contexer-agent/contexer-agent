@@ -187,6 +187,27 @@ async def test_the_text_of_a_row_changes_when_another_option_is_chosen(tmp_path:
     assert chosen.passed and not not_chosen.passed, (chosen.outcomes, not_chosen.outcomes)
 
 
+async def test_a_first_text_is_read_where_the_text_after_the_steps_is(tmp_path: Path) -> None:
+    """Inside a `within`, of a name that runs together. As nothing was found there, every text after the steps was a change (#420)."""
+    row = '<li onclick="{does}"><b>Milk</b><i id="n">2 left</i></li>'
+    pages = {"dead": "", "works": "n.textContent=\'1 left\'"}
+    for name, does in pages.items():
+        (tmp_path / f"{name}.html").write_text(f'<title>x</title><section aria-label="Stock"><ul>{row.format(does=does)}</ul></section>', encoding="utf-8")
+    (tmp_path / "index.html").write_text("<title>x</title>", encoding="utf-8")
+    milk = _item("Milk", within={"role": "region", "name": "Stock"})
+    changed = {"kind": "text", "target": milk, "changed": True}
+    checks = [
+        (name, Check.model_validate({"steps": [{"action": "goto", "value": f"/{name}.html"}, {"action": "click", "target": target}], "expect": [changed]}))
+        for name in pages
+        for target in (milk, _item("Milk"))
+    ]
+    runner = CheckRunner(action_timeout=2.0, expect_timeout=0.3, replay_failed=False, settle_ms=50)
+    with StaticAppServer(tmp_path) as server:
+        results = await runner.run(server.url, checks)
+    assert [(result.criterion_id, result.passed) for result in results] == [("dead", False)] * 2 + [("works", True)] * 2, [result.summary() for result in results]
+    assert not any(result.failed_step for result in results), [result.failed_step for result in results]
+
+
 async def test_the_text_of_a_dropdown_itself_is_what_it_offers(app_url: str) -> None:
     [offered] = await _asked(app_url, "offered", {"kind": "text", "target": {"role": "combobox"}, "contains": "Rent"})
     assert offered[0], offered

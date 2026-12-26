@@ -1629,10 +1629,9 @@ class CheckRunner:
                 scope, problem, missing = await _within(page, exp.target)
                 if scope is None and not missing:
                     raise ScopeNotOne(problem, missing=False)
-                named = exp if exp.target.within is not None else exp.model_copy(update={"target": await _as_read(page, exp.target)})
-                assert named.target is not None
-                if scope is not None and await _locate(scope, named.target).count():
-                    return await self._read(page, named, scope)
+                target = await _as_read(scope, exp.target) if scope is not None else exp.target
+                if scope is not None and await _locate(scope, target).count():
+                    return await self._read(page, exp.model_copy(update={"target": target}), scope)
             except Exception:
                 if time.monotonic() >= ends:
                     raise
@@ -2392,7 +2391,7 @@ async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: 
 async def _found(page: Page, loc: Locator) -> PWLocator:
     """Every element ``loc`` names, inside what it is ``within``; none when that is not one element."""
     scope, _problem, _missing_scope = await _within(page, loc)
-    return _locate(scope, loc) if scope is not None else page.locator(_NOWHERE)
+    return _locate(scope, await _as_read(scope, loc)) if scope is not None else page.locator(_NOWHERE)
 
 
 async def _target_shows(page: Page, loc: Locator) -> bool:

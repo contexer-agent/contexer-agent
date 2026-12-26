@@ -57,10 +57,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 
 ## Tests
 
-`tests/test_changed_without_a_first_text.py`,
-`tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
-`tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
-`tests/test_check_routes.py`, `tests/test_near_target.py`, `tests/test_shown_name.py`,
-`tests/test_item_under_a_heading.py`, `tests/test_page_around_the_check.py`,
-`tests/test_the_form_that_just_opened.py`, `tests/test_what_an_element_says.py`.
+`tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has a file named after what it
+settles, as `tests/test_near_target.py`, `tests/test_scope_drawn_anew.py` or `tests/test_what_an_element_says.py`;
+`grep -l CheckRunner tests/*.py` lists them.
 Reference: `docs/architecture.md`.
