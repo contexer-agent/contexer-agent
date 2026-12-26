@@ -358,6 +358,9 @@
   // What a page that insists tells its scripts of a transition stops here.
   let deaf = false;
   const calmly = (on) => {
+    // The page goes back to how it stood while transitions are still held. When the state it was drawn in and what holds
+    // them go in one step, the way back is a transition of the page's own.
+    if (!on) void document.documentElement.getBoundingClientRect();
     deaf = on;
     withoutTransitions(on);
   };
