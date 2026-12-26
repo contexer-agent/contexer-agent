@@ -516,17 +516,22 @@ def hand_off(
     branch = _free_branch(plan, f"contexer/{contract.id}")
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
     try:
-        _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
+        if paths := _known_to_git(plan.root, paths):  # without a path, `git add --all` takes everything
+            _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
         unstaged = _unstage_secret_files(plan)
         private = _ignored_before(plan, [(mode, path) for mode, _blob, path in _staged_entries(plan.root, "HEAD") or []])
         _unstage(plan.root, private)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     head = _git(plan.root, "rev-parse", "HEAD")
-    try:
-        _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
-    except HandoffError as exc:  # a pre-commit hook, usually
-        raise HandoffError(f"{exc}\nThe changes are staged on branch {branch}; commit and push them yourself.") from exc
+    # An agent that committed all of its work left nothing here: then its commits are the change (#357).
+    if _git(plan.root, "diff", "--cached", "--quiet", "--ignore-submodules=none") is None:
+        try:
+            _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
+        except HandoffError as exc:  # a pre-commit hook, usually
+            raise HandoffError(f"{exc}\nThe changes are staged on branch {branch}; commit and push them yourself.") from exc
+    elif head == plan.start:
+        raise HandoffError(f"there is nothing to commit: what the run changed is as it was before, or left out. {_back_to_base(plan, branch, quiet)}")
     # Everything below is read from the commits, and pushed by this id. A hook of the repository's can have put more into the
     # commit than was staged, or made commits of its own. The diff a run keeps is cut to size, and a lockfile alone can fill it.
     commit = _git(plan.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or ""
@@ -812,6 +817,19 @@ def _ignored(root: Path, paths: list[str], *how: str) -> list[str]:
     return [path for path in paths if path in found]
 
 
+def _known_to_git(root: Path, paths: list[str], index: Path | None = None) -> list[str]:
+    """``paths`` without those that are neither in the folder nor in the index. `git add` refuses such a path, and stops there.
+
+    The old name of a file the agent moved with `git mv`, and one it deleted with `git rm` (#357): that it is gone is staged already.
+    """
+    gone = [path for path in paths if not os.path.lexists(root / path)]
+    if not gone:
+        return paths
+    data = _raw_or_fail(root, "ls-files", "-z", "--", *(f":(top,literal){path}" for path in gone), index=index)
+    known = set(data.decode("utf-8", errors="surrogateescape").split("\0"))
+    return [path for path in paths if path not in gone or path in known]
+
+
 def _unstage_secret_files(plan: HandoffPlan) -> list[str]:
     """Take the files that hold secrets (``secretfiles.py``) out of what is staged, and return them.
 
@@ -972,7 +990,8 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     with tempfile.TemporaryDirectory() as scratch:
         index = Path(scratch) / "index"
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
-        _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
+        if paths := _known_to_git(plan.root, paths, index=index):
+            _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
         # HEAD holds what the agent committed itself. A secret file there is as it was before the run in the patch,
         # which a workflow uploads: left out by its path, like one that was not committed.
         def staged() -> list[tuple[str, str]]:
