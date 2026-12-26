@@ -326,6 +326,23 @@ async def test_a_field_beside_the_form_is_none_of_it(tmp_path: Path) -> None:
     assert result == Tried() and len(browser.replayed) == 1
 
 
+# The fields come at one place and "Save" at another, in a form that holds nothing else. The app loses the payment.
+APART = """<!doctype html><title>Loans</title><main><label>Note <input></label><p id="row"></p><button id="edit">Edit Car loan</button><div id="place"></div>
+<footer id="foot"></footer></main><script>const at = (id) => document.getElementById(id), amount = () => Number(localStorage.getItem('amount') || 8000);
+const show = () => { at('row').textContent = 'Balance $' + amount().toLocaleString('en-US') }; show();
+at('edit').onclick = () => {
+  at('place').innerHTML = '<label>Loan amount <input type="number" id="a"></label><label>Monthly payment <input type="number" id="p" value="150"></label>';
+  at('foot').innerHTML = '<form><button id="save">Save</button></form>'; at('a').value = amount();
+  at('save').onclick = (event) => { event.preventDefault(); localStorage.setItem('amount', at('a').value); at('place').innerHTML = at('foot').innerHTML = ''; show(); };
+};</script>"""
+
+
+@pytest.mark.anyio
+async def test_a_button_away_from_the_fields_saves_what_came_with_it(tmp_path: Path) -> None:
+    result, _ = await tried(tmp_path, APART)
+    assert [one.name for one in result.lost] == ["Monthly payment"] and not result.kept and not result.not_told
+
+
 SETTINGS = """<!doctype html><title>Settings</title><main><section><label>Display name <input id="name"></label><button id="save">Save name</button></section>
 <section><label>Greeting <input></label></section></main><script>const name = document.getElementById('name'); name.value = localStorage.getItem('name') || 'Ada';
 document.getElementById('save').onclick = () => localStorage.setItem('name', name.value);</script>"""
