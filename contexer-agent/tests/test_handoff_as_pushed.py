@@ -486,6 +486,41 @@ def test_a_resumed_run_says_when_its_beginning_is_not_known(checkout: Path, note
     assert ("not on record what git ignored" in handoff.note) is (noted != "all of it")
 
 
+@pytest.mark.parametrize("asked", ["answered", "did not answer"])
+@pytest.mark.parametrize("record", ["none", "of 0.11.1", "cannot be read"])
+def test_nothing_that_nobody_read_is_pushed_when_its_beginning_is_not_known(checkout: Path, record: str, asked: str) -> None:
+    """A commit from before the resume can be the agent's, with a file git ignored until then. A push is not taken back."""
+    if record != "none":
+        runrecord.keep_approval(checkout, RUN, "todo-basics", "0" * 64)
+    if record == "cannot be read":
+        runrecord.record_path(checkout, RUN).write_text("{", encoding="utf-8")
+    pushed = git(checkout, "rev-parse", "HEAD")
+    _write(checkout, {".gitignore": ".env\n"})
+    git(checkout, "add", "-A")
+    git(checkout, "commit", "--quiet", "-m", "chore")
+    assert "seed.csv" in git(checkout, "ls-files").split()
+    remote, away = checkout.parent / "remote.git", checkout.parent / "away.git"
+    if asked == "did not answer":
+        remote.rename(away)
+    plan = plan_handoff(checkout, resumed=RUN)
+    if asked == "did not answer":
+        away.rename(remote)
+    assert any("Until" in said and "local branch" in said for said in plan.warnings), plan.warnings
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and handoff.draft
+    assert "Not pushed: " in handoff.note and "before the run was resumed" in handoff.note
+    if asked == "answered":  # the remedy starts where the remote is, so what it leaves out is in no commit it sends
+        assert f"git reset --soft {pushed}" in handoff.note
+
+
+def test_commits_that_the_remote_has_by_then_keep_nothing_here(checkout: Path) -> None:
+    _write(checkout, {"notes.txt": "mine\n"})
+    _commit(checkout, "my own")
+    git(checkout, "push", "--quiet", "origin", "HEAD:main")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN))
+    assert _is_ready(checkout, handoff, fake) and "not on record what git ignored" in handoff.note
+
+
 def test_a_run_that_was_not_resumed_says_nothing_of_it(checkout: Path) -> None:
     handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
     assert "not on record" not in handoff.note

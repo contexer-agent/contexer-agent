@@ -135,6 +135,10 @@ class HandoffPlan:
     links: list[str] = field(default_factory=list)
     resumed: bool = False  # the run began before this plan was made: a commit since ``start`` can be the person's too
     unnoted: bool = False  # it did, and nobody noted where: ``start`` and both lists are as they were when it was resumed
+    # Then: whether the remote may lack a commit from before the resume, and the last one that it is known to have (or '').
+    # Such a commit can be the agent's and hold what git ignored until then, so none is pushed.
+    unread: bool = False
+    common: str = ""
     withheld: list[str] = field(default_factory=list)  # what ``make_patch`` left out of the patch because it is on that list
 
 
@@ -205,6 +209,13 @@ def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
         plan.warnings, there = _base_on_remote(plan, remote)
         if began is not None and there and _is_published(plan, remote, there):
             plan.start = there  # pulled while the run was stopped: it is on the remote, and nothing of this run's
+        if plan.unnoted and (not there or _git(root, "merge-base", "--is-ancestor", start, there) is None):
+            plan.unread, plan.common = True, (there and _git(root, "merge-base", start, there)) or ""
+            plan.warnings.append(
+                "Nobody noted where this run began (0.11.1 and earlier did not), so a commit that is only on this computer can be the coding "
+                f"agent's, with files that git ignored until then. Until {remote} has them all, the work stays on a local branch: look "
+                "through them, and push them yourself if all of it may be published."
+            )
     return plan
 
 
@@ -301,9 +312,11 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> tuple[list[str], str]:
             it, its, holds = ("it", "its name", "says it holds") if len(kept) == 1 else ("them", "their names", "say they hold")
             began = f"git did not have {it} when the run began, " if plan.resumed else ""
             first = f"Look at {drawn(_listed(kept))} there first: {began}git is told to ignore {it}, or {its} {holds} secrets, and any push of this branch publishes {it}."
+        elif plan.unnoted:
+            first = ""  # not "push them": see ``unread``
         return [
             f"{base} has {ahead} commit{'' if one else 's'} that {remote} does not have, so the pull request will show "
-            f"{'it' if one else 'them'} beside this run's work. {first}"
+            f"{'it' if one else 'them'} beside this run's work. {first}".rstrip()
         ], there
     return [], there
 
@@ -468,7 +481,7 @@ def hand_off(
     if plan.unnoted:
         note += (
             "It is not on record what git ignored or did not have when this run began (0.11.1 and earlier did not note it). So this goes by "
-            "what was so when the run was resumed, and a commit from before that was not read: look through the branch before you merge. "
+            "what was so when the run was resumed: look through the branch before you merge. "
         )
     ignored = _ignored(plan.root, paths)
     if ignored:
@@ -616,6 +629,11 @@ def hand_off(
             f"{names} {was} in the project before the run and not in git, so the commit holds all of {it}, not only the lines the run changed. "
             f"{put_in(mine)}Before the next run, commit {it} yourself or add {it} to .gitignore. "
         )
+    if plan.unread:
+        why.append(
+            f"commits from before the run was resumed are not on {plan.remote}, as far as it could be asked. They can be the coding agent's, "
+            "with files that git ignored until then, and they were not read. "
+        )
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
     if staged is None or entries is None or own is None:
         why.append("the change could not be read back to scan it for secrets. ")
@@ -728,9 +746,12 @@ _REMOTE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 def _without_it(plan: HandoffPlan, branch: str) -> str:
     """How to push the branch without what a note names. A commit on top that takes it out would still send it, so all since the
     start becomes one commit. No command holds a file's name: an agent may have chosen it."""
+    if plan.unread and not plan.common:
+        return f"`git fetch {plan.remote}` and `git log --stat` show which commits it does not have." if _REMOTE_NAME.fullmatch(plan.remote or "") else ""
+    start, since = (plan.common, f"that {plan.remote} does not have") if plan.unread else (plan.start, "since the run began")
     push = f"`git push -u {plan.remote} {branch}`" if _REMOTE_NAME.fullmatch(plan.remote or "") else "push the branch"
     return (
-        f"`git reset --soft {plan.start}` makes one change of every commit since the run began (`git status` lists it). Take each file named here out of it with "
+        f"`git reset --soft {start}` makes one change of every commit {since} (`git status` lists it). Take each file {'that may not go' if plan.unread else 'named here'} out of it with "
         "`git restore --staged` and its name, or change the line and `git add` the file. Then `git commit -C ORIG_HEAD`, and when "
         f"`git show` has none of it any more, {push}."
     )

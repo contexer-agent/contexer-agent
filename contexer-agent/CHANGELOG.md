@@ -295,7 +295,8 @@
     a file git ignored, a workflow or a secret. The note names it.
   - `--resume RUN --pr` goes by what was ignored, or not in git, when the run first began, and reads the commits made since then too, but
     not those the remote's base branch has: what you pulled in while the run was stopped is not this run's. A run that
-    0.11.1 or earlier began goes by what is so when it is resumed, and the note says so.
+    0.11.1 or earlier began goes by what is so when it is resumed, and the note says so. While such a run has commits that
+    the remote does not have, its work stays on the local branch, because one of them can be the agent's and nobody read it.
 - **A note that says "Not pushed" names every reason at once** and the commands that push the branch without what it
   names. They make one commit of all since the run began, because a commit that takes a file out again still sends it.
 - **The warning before a run about commits that the remote does not have** names the files in them that git is told to
