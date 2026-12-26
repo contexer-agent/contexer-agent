@@ -12,6 +12,13 @@
   no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
   one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
   in the run folder.
+- **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
+  opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
+  then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
+  another. Every call goes to an OpenCode server that Contexer starts for itself: every tool refused, in an empty
+  folder, without your MCP servers, behind a password, and with no conversation kept. Contexer keeps no credential of
+  OpenCode's. A provider that refuses, or a model that keeps calling tools it does not have, ends the call with the reason.
+  Tried live with OpenCode 1.4.3 and DeepSeek V4.1 on Azure. A login for Codex is not built yet.
 - **`contexer look`: how the pages look, measured.** It opens your app's pages at 375, 768 and 1280 px and reports what
   is broken there (a page that scrolls sideways, a control cut off or covered, text that is clipped or too pale, click
   targets under 24 px, images that did not load) and looks that generated pages are known for (purple gradients, glows,

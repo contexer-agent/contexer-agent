@@ -16,7 +16,7 @@ import re
 import shutil
 import socket
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,6 +30,7 @@ from contexer.agents.lean import Lean, nothing_off
 from contexer.agents.opencode_lean import LEAN_TOOLS, asked_for, lean_config, mcp_server_names
 from contexer.agents.records import RECORD_PATHS, names_records
 from contexer.checkpoint.shadow import SECRET_FILES
+from contexer.llm.catalog import opencode_azure
 from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePart, OpenCodePermission
 from contexer.procutil import ProcessTree, spawn_tree
@@ -438,7 +439,7 @@ def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str
     reading the project's secret files and reading Contexer's own records (.contexer/runs, .contexer/shadow.git),
     and that refuse whatever OpenCode would ask a person.
     ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
-    here (:func:`_azure_provider`). ``lean`` names the tools and MCP servers the server goes without
+    here (:func:`contexer.llm.catalog.opencode_azure`). ``lean`` names the tools and MCP servers the server goes without
     (agents/opencode_lean.py); the rules above are the same with it and without."""
     env = agent_env()
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
@@ -461,7 +462,7 @@ def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str
     # browser; the editor's diagnostics are not needed for that.
     config.setdefault("lsp", False)
     lean_config(config, lean)
-    azure = _azure_provider(model, os.environ)  # with an address of a .env too, which `env` does not hold
+    azure = opencode_azure(model, os.environ)  # with an address of a .env too, which `env` does not hold
     providers = config.get("provider")
     providers = dict(providers) if isinstance(providers, dict) else {}
     if azure and "azure" not in providers:  # a person who configured it themselves keeps what they wrote
@@ -469,35 +470,6 @@ def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str
     env.setdefault("OPENCODE_DISABLE_LSP_DOWNLOAD", "true")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     return env
-
-
-def _azure_provider(model: str | None, env: Mapping[str, str]) -> dict[str, Any] | None:
-    """OpenCode's `azure` provider for the deployment in ``model`` (``azure/<deployment>``), or None.
-
-    OpenCode knows the provider and not the resource: it needs the address and, for a deployment whose
-    name is not a model it lists, the name. The address is the one Contexer itself calls, without `/v1`
-    (tried on OpenCode 1.4.3). The key is named, not copied: OpenCode reads `AZURE_OPENAI_API_KEY` from
-    its own environment. The name has to be there: the address can be one from a project's .env, and
-    without a name OpenCode chooses the credential itself.
-
-    OpenCode calls an azure model through the Responses API. A DeepSeek deployment stops at 4,096 output tokens there,
-    whatever limit is asked for, and the file it was writing is lost (#425): it is called through the chat API, whose
-    address ends in `/v1`. The provider's own switch for that (`useCompletionUrls`) does nothing in 1.4.3.
-    """
-    from contexer.llm.catalog import normalize_endpoint
-
-    provider, _, deployment = (model or "").partition("/")
-    if provider != "azure" or not deployment or not env.get("AZURE_OPENAI_API_KEY", "").strip():
-        return None
-    saved = env.get("CONTEXER_LLM_BASE_URL", "") if env.get("CONTEXER_LLM_PROVIDER", "").lower() == "azure" else ""
-    endpoint = normalize_endpoint(saved.strip() or env.get("AZURE_OPENAI_ENDPOINT", "").strip())
-    if not endpoint.lower().endswith("/openai/v1"):
-        return None
-    chat = deployment.lower().startswith("deepseek")
-    return {
-        "options": {"baseURL": endpoint if chat else endpoint[: -len("/v1")], "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
-        "models": {deployment: {"provider": {"npm": "@ai-sdk/openai-compatible"}} if chat else {}},
-    }
 
 
 _TARGET_KEYS = ("filePath", "path", "command", "pattern", "url")

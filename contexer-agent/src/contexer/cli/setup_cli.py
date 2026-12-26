@@ -33,7 +33,15 @@ from contexer.llm.base import LLMProvider
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities, save_measurement
 from contexer.llm.catalog import PROVIDERS, ProviderSpec, is_azure, normalize_endpoint, provider_spec
 from contexer.llm.chat import ModelChoice, ToolCallingError, chat_model_from, check_tool_calling, clean_error
-from contexer.llm.discovery import DiscoveryError, ModelInfo, ProviderUnreachable, check_key, list_models, try_model
+from contexer.llm.discovery import (
+    DiscoveryError,
+    ModelInfo,
+    ProviderUnreachable,
+    check_key,
+    list_models,
+    suggested_model,
+    try_model,
+)
 from contexer.verification.checks import masked_first
 
 AGENT_BINARIES = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
@@ -112,15 +120,18 @@ def setup(
     if keep_key:
         save_credential(spec.key_env, api_key or "")
 
+    default = spec.default_model
     try:
-        available = list_models(spec, api_key, url)
+        with console.status(f"[dim]Asking {escape(spec.label.split(' (')[0])} for its models...[/]"):
+            available = list_models(spec, api_key, url)
+            default = suggested_model(spec)
     except DiscoveryError as exc:
         console.print(f"[yellow]![/] Could not list models: {escape(str(exc))}")
         available = []
     azure = spec.id == "azure" or is_azure(url)
     asking = not model and not yes  # someone is at the prompt, so a model that fails is one more question
     while True:
-        chosen = _choose_model(console, spec, model, available, yes, azure)
+        chosen = _choose_model(console, spec, model, available, yes, azure, default)
         if not test:
             break
         llm = build_provider(spec, chosen, api_key, url)
@@ -147,6 +158,7 @@ def setup(
         provider=spec.id,
         model=chosen,
         base_url=url if url != spec.base_url else None,
+        azure_endpoint=_azure_kept(spec, before),
         agent=before.agent,
         agent_model=before.agent_model if same else None,
     )
@@ -419,31 +431,38 @@ def _choose_key(console: Console, spec: ProviderSpec, key: str | None, yes: bool
 
 
 def _choose_model(
-    console: Console, spec: ProviderSpec, model: str | None, available: list[ModelInfo], yes: bool, azure: bool = False
+    console: Console, spec: ProviderSpec, model: str | None, available: list[ModelInfo], yes: bool, azure: bool, suggested: str
 ) -> str:
-    """The model Contexer itself runs on. On Azure that is a deployment, and ``available`` lists them."""
+    """The model Contexer itself runs on. On Azure that is a deployment, and ``available`` lists them.
+
+    ``suggested`` is the one to offer (:func:`discovery.suggested_model`). A coding agent's login with none is not
+    given the first of its list: that is somebody's paid model as easily as not.
+    """
     known = {m.id for m in available}
     if model:
         if available and model not in known:
             console.print(f"[yellow]![/] {escape(model)} is not in {escape(spec.label)}'s model list; using it anyway.")
         return model
-    suggestions = _suggest(spec, available)
-    default = spec.default_model if (not available or spec.default_model in known) else ""
-    default = default or (suggestions[0].id if suggestions else "")
+    suggestions = _suggest(spec, available, suggested)
+    default = suggested if (not available or suggested in known or spec.cli) else ""
+    default = default or (suggestions[0].id if suggestions and not spec.cli else "")
     if yes:
         if not default:
             raise typer.BadParameter(f"pass --model; `contexer models --provider {spec.id}` lists them")
         return default
     if azure and suggestions:
-        _model_table(console, f"Your {spec.label} deployments", suggestions, spec.default_model, None)
+        _model_table(console, f"Your {spec.label} deployments", suggestions, suggested, None)
     elif azure:
         console.print("[yellow]![/] Azure listed no deployments for this resource. Deploy a model at https://ai.azure.com first.")
         console.print("[dim]If you have one, type the name you gave the deployment (not the name of the model it serves).[/]")
     elif spec.cli:
-        _model_table(console, f"{spec.label} models", suggestions, spec.default_model, None)
-        console.print(f"[dim]`{spec.default_model}` is the model your `{spec.cli}` is set to. A full model id works too.[/]")
+        _model_table(console, f"{spec.label} models", suggestions, suggested, None)
+        if suggested:
+            console.print(f"[dim]`{escape(suggested)}` is the model your `{spec.cli}` is set to. A full model id works too.[/]")
+        if len(available) > len(suggestions):
+            console.print(f"[dim]`contexer models --provider {spec.id}` lists all {len(available)}.[/]")
     elif suggestions:
-        _model_table(console, f"Some {spec.label} models", suggestions, spec.default_model, None)
+        _model_table(console, f"Some {spec.label} models", suggestions, suggested, None)
         console.print(f"[dim]Any id from `contexer models --provider {spec.id}` works.[/]")
     # One model is asked for here; the coding agent's model comes with the agent, in the next question.
     console.print("[dim]This model is Contexer's own: it drafts the checks from your goal and runs its tester and reviewer.[/]")
@@ -469,6 +488,17 @@ def _say_if_not_installed(console: Console, name: str) -> None:
     else:
         why, get = f"is not installed: there is no `{command}` command on the PATH", "Install it"
     console.print(f"[yellow]![/] {escape(name)} {why}, so `contexer run` will not start with it. {get} (`{INSTALL[name]}`), or {instead}.")
+
+
+def _azure_kept(spec: ProviderSpec, before: UserSettings) -> str | None:
+    """The address of the Azure resource that was set up before, once Azure is no longer Contexer's own provider.
+
+    Its key stays saved, and OpenCode can still be asked for a deployment there (``azure/<deployment>``). It has to be
+    told where that is, and Contexer's own address now belongs to another provider.
+    """
+    if spec.id == "azure":
+        return None
+    return before.base_url if before.provider == "azure" else before.azure_endpoint
 
 
 def _choose_agent(
@@ -528,13 +558,13 @@ def _unknown_agent(answer: str) -> str:
     return f"unknown agent '{answer}' (choose {', '.join(AGENT_BINARIES)})"
 
 
-def _suggest(spec: ProviderSpec, available: list[ModelInfo]) -> list[ModelInfo]:
+def _suggest(spec: ProviderSpec, available: list[ModelInfo], suggested: str) -> list[ModelInfo]:
     if spec.id == "openrouter":
         # Free models that can call tools first (a coding agent needs tools), biggest context first.
         picks = sorted((m for m in available if m.free and m.tools), key=lambda m: -(m.context or 0))
     else:
         picks = list(available)
-    default = next((m for m in available if m.id == spec.default_model), None)
+    default = next((m for m in available if m.id == suggested), None)
     if default is not None:
         picks = [default, *(m for m in picks if m.id != default.id)]
     return picks[:_SUGGESTIONS]
@@ -598,6 +628,8 @@ def _show(console: Console) -> None:
         console.print(f"  drafting  {escape(settings.provider)} · {escape(settings.model or 'default model')}")
         if settings.base_url:
             console.print(f"  endpoint  {escape(without_credentials(settings.base_url))}")
+        if settings.azure_endpoint:
+            console.print(f"  azure     {escape(without_credentials(settings.azure_endpoint))}")
         console.print(f"  building  {escape(settings.agent or 'not chosen')}{f' · {escape(settings.agent_model)}' if settings.agent_model else ''}")
     try:
         for name, value in load_credentials(strict=True).items():
@@ -610,6 +642,7 @@ def _show(console: Console) -> None:
         "CONTEXER_LLM_PROVIDER": settings.provider,
         "CONTEXER_LLM_MODEL": settings.model,
         "CONTEXER_LLM_BASE_URL": settings.base_url,
+        "AZURE_OPENAI_ENDPOINT": settings.azure_endpoint,
         "CONTEXER_AGENT": settings.agent,
         "CONTEXER_AGENT_MODEL": settings.agent_model,
         **load_credentials(),
@@ -628,9 +661,9 @@ def build_provider(spec: ProviderSpec, model: str, api_key: str | None, base_url
     from contexer.llm.openrouter import OpenAICompatibleProvider, OpenAIProvider, OpenRouterProvider
 
     if spec.cli:
-        from contexer.llm.agent_cli import ClaudeCodeProvider
+        from contexer.llm.agent_cli import login_of
 
-        return ClaudeCodeProvider(model=model)
+        return login_of(spec.cli).provider(model)
     if spec.id == "openrouter":
         return OpenRouterProvider(api_key=api_key, model=model, base_url=base_url)
     if spec.id == "anthropic":

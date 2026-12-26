@@ -284,9 +284,26 @@ model with one real request. A key the provider accepts is saved at once;
 the model and the rest are saved only once the model answers. Supported
 providers: OpenRouter (including free models), Anthropic, OpenAI, Azure AI
 Foundry, Google Gemini, Groq, DeepSeek, Mistral, Together AI, xAI,
-Fireworks, Cerebras, NVIDIA, a local Ollama, your Claude Code login with no
-key (`--provider claude-code`), or any OpenAI-compatible endpoint
-(`--provider custom --base-url ...`).
+Fireworks, Cerebras, NVIDIA, a local Ollama, your OpenCode or Claude Code
+login with no second key (`--provider opencode`, `--provider claude-code`),
+or any OpenAI-compatible endpoint (`--provider custom --base-url ...`).
+
+With `--provider opencode` Contexer runs on any model your OpenCode is signed
+in to, named as OpenCode names it, and OpenCode codes with the same one unless
+you give it another with `--agent-model`:
+
+```bash
+contexer models --provider opencode       # what it is signed in to
+contexer setup --provider opencode --model anthropic/claude-sonnet-5-5
+```
+
+The first call of a command waits for OpenCode to start, which can take half a
+minute. In GitHub Actions use a provider with a key: the Actions do not sign
+OpenCode or Claude Code in for Contexer's own calls.
+
+When you change from `--provider azure` to `--provider opencode`, the address
+of your Azure resource stays saved (`azure_endpoint`), so that OpenCode can
+still be given a deployment there as `azure/<deployment>`.
 
 ```bash
 contexer models --providers               # the providers, and which keys you already have
