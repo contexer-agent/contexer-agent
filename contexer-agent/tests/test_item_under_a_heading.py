@@ -446,7 +446,7 @@ SAVES = {
 
 @pytest.mark.anyio
 async def test_the_row_a_step_used_is_found_again_and_no_other_is_read_for_it(tmp_path: Path) -> None:
-    # `changed` compares with the page as it was opened, before the first step.
+    # `changed` compares with what the row says before the first step that acts.
     _serve(tmp_path, {"index.html": APP % "", **{f"s{n}.html": APP % body for n, body in enumerate(SAVES.values())}})
     left = {"test_id": "left"}
     expect = {

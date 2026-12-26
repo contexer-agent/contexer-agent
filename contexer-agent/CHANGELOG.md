@@ -43,6 +43,25 @@
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
+- **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
+  Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
+  So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for
+  `.env.test` emptied the database of `.env`, and so did a test suite that reads no file and falls back to a local
+  database. This is so in 0.6.0 to 0.11.1. If you have used one of them on a project whose `.env` names a live server or
+  database, look at what is stored there.
+  **What changes for you:** nothing of `.env` is given to the app, its services, the install, the reset, your test
+  commands or a git hook that runs when a change is handed over. They read their files themselves. If your app reads none,
+  write `pass_env = true` under `[app]` in `contexer.toml`. When the app or the reset fails, or a check fails, and what was
+  printed names a variable of `.env`, the message names it and the setting, and a run stops before a coding turn is paid
+  for. Do not use the setting beside a `.env.local`: the value of `.env` would win, and the start says for which names. A value that changes in `.env` during a
+  run now reaches the app at its next restart (#361).
+- **The coding agent gets no key from `.env` but that of its own model (#448).** It got every name that ends in `_API_KEY`, `_AUTH_TOKEN`
+  or `_ORG_ID` and four `AWS_` names, `STRIPE_API_KEY` among them. A variable wins over a file, so `npm test` typed by the
+  agent used the live key of `.env` although `.env.local` holds a test key. It now gets the key of the provider its model
+  is from (the `AWS_` names for Bedrock), and names that OpenCode's configuration refers to as `{env:NAME}`. If the agent
+  needs another one, for example for an MCP server, export it. When a turn fails and names such a variable, or its model is
+  not found, the message says what was not given. An app that uses the same provider as your agent still gets that key in
+  what the agent types.
 - **A text on `visible` or `count` is not dropped without a word any more (#427).** `{"kind": "visible", "target": ...,
   "contains": "Bread"}` passed on a page without "Bread": only `text` and a few others compare. Such a field is now
   refused when a check is drafted, edited or approved, with the kind to use. If you have approved one before, it runs
@@ -238,6 +257,18 @@
   that one is refused too, and the reason says to write the whole name. An element that is there twice is refused
   with the same words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because a
   dialog or a message that names the row may stand beside it for a moment.
+- **"The text changes" no longer passes on an app that did nothing (#420).** `changed` compares with the text from before
+  the steps, and that was read once, as soon as the first page had loaded. A list that the app still had to fetch was
+  not there yet, and a check that begins with a `goto` was not on its page yet. Any later text then counted as a change,
+  so a button that does nothing passed; "stays the same" failed on a right app for the same reason. The text is now read
+  right before the first step that acts, on that step's page, once the page has fetched its data. An element that is not
+  there gets the time an expectation has, and one that the steps bring up still counts as a change.
+  - **A check that passed before can fail now**, and is left to a person: no coding turn is spent on it. That is so when
+    a later `goto` opens another page where the text differs, and when an earlier step brought the text up and the last
+    ones changed nothing in it. Let such a check say what the page has to show (`equals`, `contains`), without `changed`.
+  - A check with `changed` takes about half a second longer. When the element is not there before the steps, or the page
+    never stops asking for something, that is about 2 s (5 s on a dev server), once, however many steps the check has. An
+    element that is gone after the steps takes as long again. No other check takes longer.
 - **An app that is slow to answer after a restart is not taken for stopped (#432).** An app or a service can outlive its
   start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
   second counted as a free port. The app was then started again beside the old one, and the checks judged the code from

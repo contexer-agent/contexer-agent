@@ -17,8 +17,9 @@ import pytest
 from contexer.appserver.devserver import DevServer
 from contexer.appserver.reset import run_reset
 from contexer.config import project as project_config
-from contexer.config.project import load_project_env
-from contexer.procutil import REPOSITORY_TOKENS, child_env
+from contexer.config.project import AppSettings, given_to_the_app, load_project_env
+from contexer.procutil import REPOSITORY_TOKENS
+from tests.loop_helpers import passed_env
 
 TOKENS = {"GITHUB_TOKEN": "ghx-repo-token", "GH_TOKEN": "ghx-cli-token", "CONTEXER_GITHUB_TOKEN": "ghx-contexer"}
 
@@ -27,11 +28,11 @@ def test_the_environment_for_the_apps_own_processes_has_no_repository_token(monk
     for name, value in TOKENS.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("DATABASE_URL", "postgres://local/dev")
-    env = child_env()
+    env = passed_env()
     assert not (set(env) & REPOSITORY_TOKENS) and set(TOKENS) <= REPOSITORY_TOKENS
     assert env["DATABASE_URL"] == "postgres://local/dev"  # the app's own settings stay
     # What a project sets on purpose in [app] env is the project's choice.
-    assert child_env({"GITHUB_TOKEN": "explicit"})["GITHUB_TOKEN"] == "explicit"
+    assert passed_env({"GITHUB_TOKEN": "explicit"})["GITHUB_TOKEN"] == "explicit"
 
 
 def test_the_app_is_not_told_where_the_runner_reads_the_next_steps_settings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -39,7 +40,7 @@ def test_the_app_is_not_told_where_the_runner_reads_the_next_steps_settings(monk
     files = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
     for name in (*files, "GITHUB_REF_NAME"):
         monkeypatch.setenv(name, "x")
-    env = child_env()
+    env = passed_env()
     assert not set(env) & set(files) and env["GITHUB_REF_NAME"] == "x"  # what only describes the run stays
 
 
@@ -114,19 +115,19 @@ def test_a_key_the_person_exported_or_the_project_set_still_reaches_the_app(tmp_
     monkeypatch.setenv("ANTHROPIC_API_KEY", "made-up-exported-key")  # exported by the person
     (tmp_path / ".env").write_text("OPENROUTER_API_KEY=made-up-project-key\n", encoding="utf-8")
     load_project_env(tmp_path)  # the project's own key replaces the saved one
-    env = child_env()
+    env = passed_env()
     assert env["ANTHROPIC_API_KEY"] == "made-up-exported-key"
     assert env["OPENROUTER_API_KEY"] == "made-up-project-key"
-    assert child_env({"LANGFUSE_HOST": "https://app.example"})["LANGFUSE_HOST"] == "https://app.example"  # [app] env
+    assert passed_env({"LANGFUSE_HOST": "https://app.example"})["LANGFUSE_HOST"] == "https://app.example"  # [app] env
 
 
 def test_a_project_env_that_holds_the_same_key_as_setup_makes_it_the_projects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`--dir` elsewhere: the project's .env names the key setup saved, with the same value. The project gave it."""
     _setup_saved_a_key(monkeypatch)
-    assert "OPENROUTER_API_KEY" not in child_env()
+    assert "OPENROUTER_API_KEY" not in passed_env()
     (tmp_path / ".env").write_text(f"OPENROUTER_API_KEY={SAVED_KEY}\n", encoding="utf-8")
     load_project_env(tmp_path)
-    assert child_env()["OPENROUTER_API_KEY"] == SAVED_KEY
+    assert passed_env()["OPENROUTER_API_KEY"] == SAVED_KEY
 
 
 # -- .env ------------------------------------------------------------------------------------------
@@ -142,7 +143,7 @@ def test_the_project_env_is_read_once_so_a_later_edit_changes_nothing(tmp_path: 
         monkeypatch.delenv(name, raising=False)
     (tmp_path / ".env").write_text("CONTEXER_TEST_HYGIENE=first\nHYGIENE_KEY=first\n", encoding="utf-8")
     load_project_env(tmp_path)
-    assert os.environ["CONTEXER_TEST_HYGIENE"] == "first" and child_env()["HYGIENE_KEY"] == "first"
+    assert os.environ["CONTEXER_TEST_HYGIENE"] == "first" and passed_env()["HYGIENE_KEY"] == "first"
 
     # The coding agent can write this file. What it adds after the run began is not Contexer's configuration.
     (tmp_path / ".env").write_text(
@@ -150,7 +151,7 @@ def test_the_project_env_is_read_once_so_a_later_edit_changes_nothing(tmp_path: 
     )
     load_project_env(tmp_path)
     assert os.environ["CONTEXER_TEST_HYGIENE"] == "first" and "CONTEXER_TEST_LATER" not in os.environ
-    assert child_env()["HYGIENE_KEY"] == "first" and "HYGIENE_LATER" not in child_env()
+    assert passed_env()["HYGIENE_KEY"] == "first" and "HYGIENE_LATER" not in passed_env()
 
 
 @pytest.mark.parametrize(
@@ -167,9 +168,9 @@ def test_names_that_steer_contexers_own_tools_are_never_taken_from_the_project_e
     refused: list[str] = []
     load_project_env(tmp_path, on_refused=refused.append)
     assert os.environ.get(name) == before
-    assert child_env().get(name) == before  # not the app's either
+    assert passed_env().get(name) == before  # not the app's either
     assert refused == [name]
-    assert child_env()["HYGIENE_OK"] == "yes"  # the rest of the file is read as before, for the app
+    assert passed_env()["HYGIENE_OK"] == "yes"  # the rest of the file is read as before, for the app
 
 
 # -- the .env nearest the working folder, read when any command starts (SEC-2) ------------------------
@@ -205,7 +206,7 @@ def test_no_command_takes_a_steering_name_from_the_nearest_env_file(tmp_path: Pa
     (tmp_path / ".env").write_text("\n".join([*lines, "DATABASE_URL=postgres://local/dev"]) + "\n", encoding="utf-8")
     _start_cli_in(tmp_path, monkeypatch)
     assert not (set(STEERING) & set(os.environ)), sorted(set(STEERING) & set(os.environ))
-    assert child_env()["DATABASE_URL"] == "postgres://local/dev"  # the app's own settings are still read, for the app
+    assert passed_env()["DATABASE_URL"] == "postgres://local/dev"  # the app's own settings are still read, for the app
 
 
 def test_load_config_does_not_take_them_either(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -289,7 +290,7 @@ def test_the_coding_agent_gets_none_of_the_apps_names(tmp_path: Path, monkeypatc
     assert "DATABASE_URL" not in env and "CODEX_HOME" not in env  # its configuration is not the project's to move
 
 
-def test_the_apps_own_processes_still_get_the_projects_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_apps_own_processes_get_the_projects_names_with_pass_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("DATABASE_URL", "BROWSER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SESSION_SECRET", "exported")
@@ -297,13 +298,16 @@ def test_the_apps_own_processes_still_get_the_projects_names(tmp_path: Path, mon
     load_project_env(tmp_path)
     assert "DATABASE_URL" not in os.environ and "BROWSER" not in os.environ
 
-    env = child_env()
+    env = passed_env()
     assert env["DATABASE_URL"] == "postgres://local/dev" and env["BROWSER"] == "none"
     assert env["SESSION_SECRET"] == "exported"  # an exported variable still wins over the file
-    assert child_env({"DATABASE_URL": "from [app] env"})["DATABASE_URL"] == "from [app] env"  # and [app] env over both
+    assert passed_env({"DATABASE_URL": "from [app] env"})["DATABASE_URL"] == "from [app] env"  # and [app] env over both
     server = DevServer.__new__(DevServer)
-    server.plan = SimpleNamespace(env={"PORT": "5173"})  # type: ignore[assignment]
+    given = given_to_the_app(AppSettings(pass_env=True))
+    server.plan = SimpleNamespace(env=given)  # type: ignore[assignment]
     assert server._env()["DATABASE_URL"] == "postgres://local/dev"
+    server.plan = SimpleNamespace(env=given_to_the_app(AppSettings()))  # type: ignore[assignment]
+    assert "DATABASE_URL" not in server._env()
 
     # The reset command, a real process, sees it.
     (tmp_path / "probe.py").write_text(
@@ -311,18 +315,20 @@ def test_the_apps_own_processes_still_get_the_projects_names(tmp_path: Path, mon
     )
     monkeypatch.setenv("CONTEXER_TEST_PYTHON", sys.executable)
     command = '"%CONTEXER_TEST_PYTHON%" probe.py' if sys.platform == "win32" else '"$CONTEXER_TEST_PYTHON" probe.py'
-    assert run_reset(command, tmp_path) is None
+    assert run_reset(command, tmp_path, given) is None
 
 
-def test_the_reviews_project_commands_still_get_the_projects_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_reviews_project_commands_get_what_is_exported_and_nothing_of_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from contexer.crew.reviewer import command_env
 
-    for name in ("DATABASE_URL", "STRIPE_TOKEN"):
+    for name in ("DATABASE_URL", "CONTEXER_TEST_EMAIL"):
         monkeypatch.delenv(name, raising=False)
-    (tmp_path / ".env").write_text("DATABASE_URL=postgres://local/dev\nSTRIPE_TOKEN=made-up\n", encoding="utf-8")
+    monkeypatch.setenv("TEST_DATABASE", "postgres://local/test")
+    monkeypatch.setenv("STRIPE_TOKEN", "made-up")
+    (tmp_path / ".env").write_text("DATABASE_URL=postgres://live/shop\nCONTEXER_TEST_EMAIL=kim@example.com\n", encoding="utf-8")
     load_project_env(tmp_path)
     env = command_env()
-    assert env["DATABASE_URL"] == "postgres://local/dev"
+    assert env["TEST_DATABASE"] == "postgres://local/test" and not {"DATABASE_URL", "CONTEXER_TEST_EMAIL"} & set(env)
     assert "STRIPE_TOKEN" not in env  # nothing named like a credential, as before
 
 
@@ -380,7 +386,9 @@ def test_a_provider_key_only_the_coding_agent_uses_reaches_it_from_the_file(tmp_
     load_project_env(tmp_path, refused.append)
     assert refused == []
     assert {name: os.environ.get(name) for name in FOR_THE_CODING_AGENT} == FOR_THE_CODING_AGENT
-    env = agent_env()
+    # Each to the agent whose model is that provider's (test_agent_keys_from_env.py).
+    providers = ("zhipuai", "moonshotai", "opencode", "google", "azure", "anthropic", "openai", "amazon-bedrock")
+    env = {name: value for provider in providers for name, value in agent_env(provider).items()}
     given = {name: value for name, value in FOR_THE_CODING_AGENT.items() if name != "AZURE_RESOURCE_NAME"}  # an address
     assert {name: env.get(name) for name in FOR_THE_CODING_AGENT if name in env} == given
 
@@ -456,7 +464,7 @@ def test_a_repository_token_in_a_file_never_reaches_the_coding_agent_or_the_app(
     load_project_env(tmp_path)
     # What the file may set of them is what it could before: the token Contexer pushes with. Not the Actions ones.
     assert set(os.environ) & REPOSITORY_TOKENS == set(TOKENS)
-    assert not set(agent_env()) & REPOSITORY_TOKENS and not set(child_env()) & REPOSITORY_TOKENS
+    assert not set(agent_env()) & REPOSITORY_TOKENS and not set(passed_env()) & REPOSITORY_TOKENS
 
 
 def test_an_azure_resource_name_is_taken_only_with_its_key_from_the_same_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -497,7 +505,7 @@ def test_a_sign_in_reads_what_auth_names_from_the_file_and_nothing_else_inherits
 
     assert expand_secrets("${SHOP_EMAIL}:${SHOP_PASSWORD}") == "demo@example.com:correct-horse-battery"
     assert sign_in_secrets(auth) == ["correct-horse-battery"]  # masked in the server log and every prompt
-    assert child_env()["SHOP_PASSWORD"] == "correct-horse-battery"  # the app had it before, and has it now
+    assert passed_env()["SHOP_PASSWORD"] == "correct-horse-battery"  # the app had it before, and has it now
     # Read where it is used, never put in Contexer's environment: [auth] is the project's to write too.
     assert "SHOP_PASSWORD" not in os.environ and "SHOP_PASSWORD" not in agent_env()
 

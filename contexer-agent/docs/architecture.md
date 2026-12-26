@@ -347,8 +347,8 @@ one that was gone until its time was over, and a correct page failed.
   A page that hides the covered row and shows another in its place, or uses
   its element for another item, is still read wrongly in that wait.
 - An expectation looks its element up at every read (every 0.1 s). The value
-  `changed` compares with is read once, before the steps; when the element is
-  replaced during that read, it is read again.
+  `changed` compares with is looked up in the same way before the first step
+  that acts, until it is there (section 6).
 
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
@@ -482,8 +482,8 @@ be set. A redirect is reported as the status it is, and not followed.
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
 `matches` only). Comparators, ANDed: `equals` (exact after whitespace
 normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
-(differs from the value read before the steps ran). `attribute "checked"` is
-rewritten to `checked`/`unchecked`.
+(differs from the value read before the first step that acts, section 6).
+`attribute "checked"` is rewritten to `checked`/`unchecked`.
 
 A field that a kind does not read, such as `contains` on `visible` or on
 `count`, is refused by name in a check nobody has approved (#427): the check
@@ -771,11 +771,67 @@ into.
   (not the settle time).
 - `before_each` (the `[app] reset`) runs before every check; a failure blocks
   that check as unverified, never refuted.
-- Execution (`_exercise`): `goto` with `wait_until="load"`, read baselines for
-  `changed` comparators, run the steps, settle, then evaluate expectations.
-  A missing or hidden target makes the check `blocked` with an ARIA snapshot
-  of what the page offered; a target that was there but did not respond is
-  a refutation.
+- Execution (`_exercise`): `goto` with `wait_until="load"`, run the steps,
+  settle, then evaluate expectations. A missing or hidden target makes the
+  check `blocked` with an ARIA snapshot of what the page offered; a target
+  that was there but did not respond is a refutation.
+- What `changed` compares with (`_first_texts`, #420) is read right before the
+  first step that is no `goto`, `wait` or answer to a dialog; when a check has
+  no such step, after its last `goto`. Only a check with a `changed` waits for
+  it: until the page has made no request for half a second, and then for an
+  element that is not there, both within one expectation timeout. A button
+  that did nothing passed when the text was read as soon as the first page had
+  loaded: the list was not drawn yet, or the check was not on its page yet. A
+  replay whose page is never quiet waits for quiet once, and not again on the
+  pages after it: what a click shows for a second or two would be gone. Its
+  element is then looked for during half a second more.
+  - An element that was not there and is there after the steps has changed,
+    also on a page the app went to (a link, a form, a new address): that is its
+    answer. A text that was there is compared on such a page too.
+  - When a check leaves its first page with a `goto`, that page is read first,
+    once and without waiting. An element that was not there before the steps has
+    not changed when the app is back at that address and it says what it said
+    there: a Save that stores nothing leads back to the list too. When only the
+    query or the `#` of the address differs (`/?saved=1`, or a search at
+    `/?q=Milk`), or the page with the button had an element of that name too (a
+    breadcrumb), code cannot tell, and the check is in doubt.
+  - One that is gone has changed when six looks in a row do not find it, and
+    none does within the expectation timeout: after a reload, or in a list that
+    is fetched again and again, it is only not drawn again yet.
+  - While the element is not there it gets one more look before each later
+    step that acts, once that step's target is there, and `changed` compares
+    with what it says then. The look waits for the target as long as the step
+    would, and the step does not wait for it again. A text that is still the
+    same at the end came up by an earlier step, and the last ones did nothing to
+    it: "add, then close the drawer" is right, "open the tab, then press a
+    button that does nothing" is not, and code cannot tell them apart. One that
+    is gone again is as before the steps, so nothing changed.
+  - After a `goto` to another address that comes later than that, a text that
+    differs says nothing of the steps. Nor does one that could not be read
+    before them: its `within` matched several elements, or it was no field yet.
+    A `goto` back keeps the comparison.
+  - What code cannot tell fails in doubt (`not_told`, section 9), also when its
+    `equals`, `contains` or `matches` holds. The evidence ends with `nothing to
+    compare with was read on this page before the steps`, with `an earlier step
+    brought it up, and the steps after that changed nothing in it`, or with `the
+    page the check came from said the same before the steps`. The failure is an
+    ordinary one when `equals`, `contains` or `matches` does not hold, when the
+    text should stay the same and the later page does not have it, and when
+    another expectation of the check plainly fails.
+  - A right app ends in doubt too when the text comes or changes before the last
+    step of the check, or a step that acts comes before its last `goto`: "add,
+    then the Cart link", an error shown on leaving a field and then "Create",
+    "accept the cookies, `goto` the product, add". So does an item `under` a
+    heading that was not there before the steps, and a sign-in that leads back
+    to the first page, checked on the heading. Naming the text (`contains`,
+    without `changed`) settles it.
+  - A button that does nothing still passes beside a text that changes by
+    itself: a clock, a list drawn later than the time above, a value that
+    comes over an open connection, by a timer after half a second, or after a
+    `goto` that changes only what is behind the `#`. It also does when an
+    earlier step has the element fetched and the button is there before it. And
+    it does when it leads back to the first page and that one draws its list
+    late.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
@@ -1196,8 +1252,17 @@ always stopped on exit.
   without repository tokens, without the Actions runner's files
   (`RUNNER_FILES`), without `LANGFUSE_*`, and without the keys and
   choices `contexer setup` saved (those are Contexer's). A variable that is
-  exported, or set in the project's `.env`, still reaches them, model keys
-  and `[auth]` credentials included. `[app] env` is applied last.
+  exported still reaches them, model keys and `[auth]` credentials included.
+  Nothing a `.env` gave Contexer does: the app reads its files itself, and a
+  variable that is set would win over `.env.local` and `.env.test` (#442).
+  `[app] env` is applied last, and with `[app] pass_env` the values of `.env`
+  under it (`config/project.py: given_to_the_app`). When such a process fails, or a
+  check does, and what was printed names a variable of `.env`, the person is told
+  (`pass_env_hint`, `RunningApp.lacks_of_env`). A coding agent is not
+  (`for_an_agent`): contexer.toml is closed to it. Where `.env` holds a name the
+  app is not given, a run starts the app before the first turn is paid for and
+  stops when that is why it does not start (`graph/nodes.py: _env_problem`).
+  The review's project commands and the hooks of a hand-over's commit never get them.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
@@ -1980,7 +2045,9 @@ before the change is doubted for `not_told` only. Such a failure is set
 aside: the repair prompt names it and does not show it, the Diagnoser is told
 of it and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
-The other failures get their repair turns as before. When every failure
+The other failures get their repair turns as before. A `changed` that cannot
+be told (#420, section 6) is set aside only when nothing else of its check
+plainly failed. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
 "the check may be one no correct page can pass" (with "or the app did not do
 it" for a fact the replay saw), the fact, and what to do
@@ -4275,10 +4342,9 @@ flowchart LR
   with everything stopped; one that ran out of time is not, since the second wait would be
   as long. That failure is the attempt's result, as for any app that does not start (a port
   that is taken ends the run: "Dev server" above; a service that outlived its command does
-  not: "Services"), and the mark stays, so a service that came back does not hide that the app did not. The app
-  gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
-  restart brings it a new name and not the new value of an old one, unless it reads the
-  file itself. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
+  not: "Services"), and the mark stays, so a service that came back does not hide that the app did not. An app
+  that reads `.env` itself finds a new value there at a restart (#361); with `[app] pass_env` it
+  keeps what Contexer read when it started. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
   pass after a turn that changed `.env` or a package is a fix and not flaky
   (`_flaky_on_the_same_files`). A local database alone (`outside.py: is_database`) does not
   count as one, since the running app writes it by itself: the check is flaky, and the reason
@@ -5242,6 +5308,7 @@ provider's bare error.
 | `[app] ready_timeout` | 120 | Seconds to wait for readiness |
 | `[app] install` | `true` | Install dependencies from the lockfile when missing or changed |
 | `[app] env` | `{}` | Extra environment for the app |
+| `[app] pass_env` | `false` | Give the app, its services, the install and the reset the values of `.env` as variables, for an app that reads no such file. The project's own test commands never get them |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
 | `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
 | `[[app.services]] name`, `start` | — | Another process the app needs, started before the app and stopped after it. `name`: lower case letters, digits, `-`, `_` (its log is `service-<name>.log`). `start`: the command; `{port}` is its `port` |
@@ -5306,21 +5373,24 @@ provider's bare error.
 A `.env` file sets in Contexer's environment only the provider keys and their endpoints, `CONTEXER_*`
 (`CONTEXER_TEST_*` too), `OPENROUTER_*`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `CODEX_API_KEY`,
 `OPENCODE_MODEL_PROVIDER`, `OPENCODE_MODEL_ID`, `GITHUB_TOKEN` and `GH_TOKEN`, and
-what the coding agent reads for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
-(`config/project.py: file_may_set`). A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
+what a coding agent may read for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
+(`config/project.py: file_may_set`). Of the names a file set, the agent is passed the key of its model's provider, found by name (`NOVITA_API_KEY` for
+`novita-ai`, `_a_key_of`), the `AWS_` names for Bedrock, what OpenCode's configuration refers to
+(`names_in_the_config`) and Contexer's own settings (`for_a_coding_agent`). `CONTEXER_NAMES_FROM_A_FILE` in its
+environment lists them with a mark of each value, so a Contexer it starts does not take them for exported. A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
 `LANGSMITH_` or `LANGCHAIN_` is not taken by its ending, and no endpoint of a provider outside the catalog
 is taken (`ZHIPU_BASE_URL`, `AWS_ENDPOINT_URL`): export those. It never sets `CONTEXER_HOME`, `OPENCODE_SERVER_URL`, `LANGFUSE_*`,
-`OTEL_*` or the Actions variables: export those. Every other name in the file reaches the app's own
-processes and nothing else, and a name `[auth]` uses is read from there by the sign-in.
+`OTEL_*` or the Actions variables: export those. Every other name in the file is only kept, for a sign-in whose
+`[auth]` names it and for `[app] pass_env`. No process is given anything of the file otherwise ("Dev server", §6).
 
 A `${NAME}` or `${NAME:-default}` in a value is filled in by `config/envfile.py: file_values`, and python-dotenv only
 splits the file into names and values. It looks in the lines above, then in the environment, then takes the default or
-nothing. A name is left out (`FileValues.left_out`) when its value refers to a variable `procutil.child_env` withholds,
+nothing. A name is left out (`FileValues.left_out`) when its value refers to a variable `procutil.child_env(files=True)` withholds,
 to one `contexer setup` saved, to a credential Contexer or the coding agent reads, or to a name that was left out. A name
 Contexer reads for itself (`file_may_set`, but not `CONTEXER_TEST_*`) is also left out when its value took anything from
 the environment, directly or through another name of the file. So a key filled in from outside is not one the file
 brought, and an address, a model or an organisation's id that is sent to an endpoint holds nothing the file did not say.
-A name is left out and not set empty: a variable that is set wins over the file in the app's own reader, and an empty
+A name is left out and not set empty: with `[app] pass_env` a variable that is set wins over the file in the app's own reader, and an empty
 one would switch a feature off without a word. The command line says each such name once, on stderr
 (`config/project.py: tell_left_out`).
 
@@ -5344,8 +5414,8 @@ and asks before it sends a key there or saves it; with `--yes`, or with no termi
 A project's `.env`, and the one nearest the working folder, are each read once per process, before a coding agent
 runs. What is written there later does not change Contexer's environment.
 
-`AWS_REGION` is a part of a host's name, so only a region's name is taken (`eu-west-1`, `eusc-de-east-1`); another value is the app's
-alone. What is not taken for these reasons is said on stderr too, with the name of the credential and no value.
+`AWS_REGION` is a part of a host's name, so only a region's name is taken (`eu-west-1`, `eusc-de-east-1`); another value is
+not taken. What is not taken for these reasons is said on stderr too, with the name of the credential and no value.
 
 ## 17. Security model
 
@@ -5361,7 +5431,7 @@ alone. What is not taken for these reasons is said on stderr too, with the name 
 | The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads the whole index and every commit the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
-| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name goes to the app's own processes alone (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
+| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name stays in the file, which the app reads itself (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more, and a change it finds ends the run `tampered`; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A stopped run's folder is rewritten before `--resume` | The run folder is in the project, so the contract, its approval, the checkpoint and `run.json` can all be rewritten while a run is stopped. Each run keeps the hashes a person approved and the digest of the files that define done in `~/.contexer/runs/<project hash>/<run id>.json` (`contract/runrecord.py`); a resume whose project copies disagree with it is refused, naming the contract, and so is one with no record (a run started by an earlier version). `--resume --pr` shows the checks and asks for them to be approved again. A finished run is never resumed, so a `run.json` is never handed off as written. Defence in depth: the agent's code runs as the same user and could write that folder too |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |

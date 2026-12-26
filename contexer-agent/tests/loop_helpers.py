@@ -136,3 +136,11 @@ class RecordingAgent(ScriptedAgent):
     async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
         self.found.append((Path(workdir) / "app.js").read_text(encoding="utf-8"))
         return await super().run_turn(workdir, prompt, **kwargs)
+
+
+def passed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """What an app gets whose project says ``[app] pass_env = true``. Without it, nothing of a ``.env`` (#442)."""
+    from contexer.config.project import AppSettings, given_to_the_app
+    from contexer.procutil import child_env
+
+    return child_env({**given_to_the_app(AppSettings(pass_env=True)), **(extra or {})})

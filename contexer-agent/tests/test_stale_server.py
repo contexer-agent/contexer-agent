@@ -317,16 +317,21 @@ async def test_a_name_added_to_env_reaches_the_app(tmp_path: Path) -> None:
     assert ran.starts == 2
 
 
-async def test_a_changed_value_in_env_does_not_reach_an_app_that_lets_the_environment_win(tmp_path: Path) -> None:
-    """A limit, written down in docs/usage.md: the app is given the values Contexer read when it started."""
+@pytest.mark.parametrize("given", [False, True])
+async def test_a_changed_value_in_env_reaches_the_restarted_app_that_reads_the_file(tmp_path: Path, given: bool) -> None:
+    """#361. With `pass_env` it does not, a limit written down in docs/usage.md: the app then has the values of the start."""
     project, *contracts = _project(tmp_path)
+    config = project / "contexer.toml"
+    if given:
+        config.write_text(config.read_text(encoding="utf-8").replace("[app]\n", "[app]\npass_env = true\n"), encoding="utf-8")
+        assert "pass_env" in config.read_text(encoding="utf-8")
     (project / "server.py").write_text(READS_ENV, encoding="utf-8")
     (project / ".env").write_text("STALE_GREETS=before\n", encoding="utf-8")
     (project / ".gitignore").write_text(".env\n", encoding="utf-8")
     ran = await _run(project, tuple(contracts), [{".env": "STALE_GREETS=new\n"}], rounds=0)
 
-    assert ran.starts == 2  # it was restarted, and it still has the value from before
-    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == "before"
+    assert ran.starts == 2
+    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == ("before" if given else "new")
 
 
 async def test_a_fix_made_only_outside_the_snapshots_is_not_called_flaky(tmp_path: Path) -> None:
