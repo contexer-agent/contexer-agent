@@ -194,6 +194,7 @@ class RunView:
             self.goal = " ".join(str(data.get("goal") or "").split())
         elif kind == "attempt-start":
             self.attempt = int(data.get("n") or 0)
+            self.max_attempts = data.get("most") or self.max_attempts  # one more for each turn that hung (#434)
             self.doing = str(data.get("doing") or "")
             self.step = "build"
             agent = str(data.get("agent") or self.agent or "the agent")

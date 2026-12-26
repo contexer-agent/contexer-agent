@@ -46,6 +46,10 @@
 
 ### Fixed
 
+- **A command that hangs no longer uses up a repair round (#434).** Seen live: two of the coding agent's searches never
+  ended, each cost one of three attempts before a file was changed, and nothing was left to repair the one mistake in the
+  work. The agent still goes on in the same session, now without using a round, at most three times in a run. The summary
+  and the pull request say how many turns were stopped so.
 - **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
   worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with

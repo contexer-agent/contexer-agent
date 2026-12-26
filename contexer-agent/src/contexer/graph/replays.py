@@ -39,6 +39,7 @@ from contexer.graph.facts import (
     _stale,
     _unjudged,
     as_found_why,
+    checked,
     no_baseline_why,
     retry_after,
 )
@@ -512,8 +513,10 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
     it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
     since a migration can be a real fix.
     """
-    attempts = _attempts(state)
-    outside = attempts[-1].outside_changes if attempts else []
+    every = _attempts(state)
+    attempts = checked(every)
+    since_then = [attempt for attempt in every if len(attempts) > 1 and attempt.n > attempts[-2].n]
+    outside = sorted({name for attempt in since_then for name in attempt.outside_changes})
     if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
         return
     names = ", ".join(outside)

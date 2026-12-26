@@ -86,7 +86,7 @@ def after_guard_snapshot(state: LoopState) -> str:
     if _ended(state):
         return "finalize"
     # A turn stopped in a command that did not end, with nothing changed: the files were not touched, so there is
-    # nothing to replay, and the agent goes on in a repair round (#324).
+    # nothing to replay, and the agent goes on (#324).
     return "coder_turn" if state.get("go_on_after", 0) == state.get("n", 0) > 0 else "ensure_app"
 
 

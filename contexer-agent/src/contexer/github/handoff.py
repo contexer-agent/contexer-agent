@@ -1305,15 +1305,7 @@ def pull_request_body(
     lines += _attempt_lines(outcome)
     lines += _review_lines(outcome)
 
-    attempts = len(outcome.attempts)
-    repairs = max(attempts - 1, 0)
-    cost = f" · ${outcome.cost_usd:.2f}" if outcome.cost_usd else ""
-    lines += [
-        "### How it got here",
-        "",
-        f"- **Agent:** {_md(outcome.agent)} ·{attempts} attempt(s), {repairs} repair round(s){cost} · "
-        f"{_duration(outcome.duration_seconds)}",
-    ]
+    lines += ["### How it got here", "", agent_line(outcome)]
     if contract.approval is not None:
         lines.append(
             f"- **Contract:** `{CONTEXER_DIR}/{CONTRACTS_DIR}/{contract.id}.json`, approved by "
@@ -1546,6 +1538,17 @@ def _screenshot_lines(screens: Screenshots) -> list[str]:
     return lines
 
 
+def agent_line(outcome: RunOutcome) -> str:
+    """The coding agent, its attempts and what they cost. A turn that hung before it changed a file is no repair (#434)."""
+    attempts, hung = len(outcome.attempts), sum(1 for a in outcome.attempts if a.hung)
+    stopped = f", {hung} turn(s) stopped in a command before a file changed" if hung else ""
+    cost = f" · ${outcome.cost_usd:.2f}" if outcome.cost_usd else ""
+    return (
+        f"- **Agent:** {_md(outcome.agent)} · {attempts} attempt(s), {max(attempts - hung - 1, 0)} repair round(s){stopped}{cost} · "
+        f"{_duration(outcome.duration_seconds)}"
+    )
+
+
 def _attempt_lines(outcome: RunOutcome) -> list[str]:
     """Each attempt and what was decided after it. Only when there was more than one, or a decision to show."""
     if len(outcome.attempts) < 2 and not outcome.triage:
@@ -1558,6 +1561,8 @@ def _attempt_lines(outcome: RunOutcome) -> list[str]:
         lines[2:] = ["| # | Model | Result | What was decided next |", "|---|---|---|---|"]
     for attempt in outcome.attempts:
         result = f"{attempt.outcome}: {attempt.verified} proven, {attempt.refuted} failed, {attempt.unverified} not run"
+        if attempt.hung:
+            result = "stopped in a command before a file changed"
         decision = decided.get(attempt.n)
         if decision is not None:
             who = "a model" if decision.source == "model" else "the rules"

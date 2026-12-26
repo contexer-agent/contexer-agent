@@ -123,6 +123,7 @@ from contexer.graph.doubt import agent_doubt_lines, only_doubted, rule_doubt_lin
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
     BASELINE_DIR,
+    MAX_HUNG_TURNS,
     _attempts,
     _caveats,
     _check_rows,
@@ -143,9 +144,12 @@ from contexer.graph.facts import (
     baseline_causes,
     baseline_checks,
     check_labels,
+    checked,
+    checked_before,
     could_not_sign_in,
     doubted_check,
     escalation_due,
+    hung_turns,
     kept_services_line,
     kept_words,
     left_unjudged,
@@ -162,6 +166,7 @@ from contexer.graph.facts import (
     same_failure_line,
     session_cost,
     sign_in_files,
+    sign_in_repairs,
     take_up,
     with_phase,
     with_wait,
@@ -689,10 +694,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
 
         n = state.get("n", 0) + 1
         fresh = state.get("fresh", True)
-        doing = "implementing" if n == 1 else "repairing"
+        hung = hung_turns(_attempts(state))  # turns that built nothing: they are no repair, and make room for one more (#434)
+        doing = "implementing" if n - hung == 1 else "repairing"
         coder = ctx.coder(state, n)  # the second model's agent, from the attempt the run switched at
         _announce_checks(ctx)
-        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe(), model=coder.model, actor="coder")
+        most = ctx.settings.max_repair_rounds + 1 + hung
+        ctx.detail(
+            "attempt-start", n=n, most=most, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe(), model=coder.model, actor="coder"
+        )
         ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
@@ -800,9 +809,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The pass a review set aside to ask for this turn, when the turn did not end as a turn should (#281).
         accepted = state.get("review_passed")
         unfinished_repair = accepted is not None and (not turn.ok or bool(turn.stopped_early))
+        hung = hung_turns(_attempts(state))
         attempt = Attempt(
             n=n,
-            kind="implement" if n == 1 else "repair",
+            kind="implement" if n - hung == 1 else "repair",
             fresh_session=state.get("fresh", True),
             model=ctx.coder(state, n).model,
             idle_seconds=state.get("turn_idle"),
@@ -907,22 +917,27 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 terminal="succeeded",
                 reason=f"Every check proven in the browser (attempt {accepted}).",
             )
-        elif not turn.ok and not changed and turn.stopped_command and n <= ctx.settings.max_repair_rounds:
+        elif not turn.ok and not changed and turn.stopped_command and hung < MAX_HUNG_TURNS:
             # Stopped in a command that did not end, not for a model that is gone: the agent can do the work without
-            # that command. One repair round is used, as any repair uses one, and the rounds still end the run.
+            # that command. No repair round is used, as nothing was built that one could repair (#434). The count of
+            # its own ends a run whose agent always hangs; the run's time and budget are asked before every turn.
+            attempt.hung = True
             attempt.note = turn.error or turn.status
             session = turn.session_id or state.get("session_id")
             ctx.event(
                 "strategy",
-                f"Attempt {n} was stopped in a command before it changed a file. A repair round is used to go on"
-                f"{' in the same session' if session else ''}, without that command.",
+                f"Attempt {n} was stopped in a command before it changed a file. The agent goes on"
+                f"{' in the same session' if session else ''}, without that command. It uses no repair round, and a run "
+                f"goes on like this at most {MAX_HUNG_TURNS} times ({hung + 1} so far).",
             )
             updates.update(go_on_after=n, fresh=not session, prompt=go_on_prompt(state["prompt"]))
         elif not turn.ok and not changed:
             attempt.note = turn.error or turn.status
+            attempt.hung = bool(turn.stopped_command)
+            again = f" The run had gone on {MAX_HUNG_TURNS} times after a turn like that." if attempt.hung else ""
             updates.update(
                 terminal="budget_exhausted" if turn.status == "budget_exceeded" else "agent_error",
-                reason=f"The coding agent did not complete: {attempt.note}",
+                reason=f"The coding agent did not complete: {attempt.note}{again}",
             )
         updates["attempts"] = [*state.get("attempts", []), attempt.model_dump(mode="json")]
         return updates
@@ -1107,7 +1122,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         reverted_from: int | None = None
         usable = result.decision.outcome != "error"  # an app that does not start is never kept
         # Repairs in a row that did not raise the best score: what the switch to a second model is decided on.
-        stalled = before["stalled"] + 1 if n > 1 else 0
+        earlier = checked_before(attempts)
+        stalled = before["stalled"] + 1 if earlier else 0
         # Which attempt is kept is decided in one place (`controller/shared.py: kept_over`): less held against
         # it, then the higher score, then more expectations met; on a tie the later one is kept unless a pass
         # would be lost or it failed in exactly the same way (#309). An attempt carried over a change of the
@@ -1160,7 +1176,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
             ctx.event("strategy", f"No further coding turn: {doubt}")
             updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {doubt}")
-        elif n > ctx.settings.max_repair_rounds:
+        elif n - hung_turns(attempts) > ctx.settings.max_repair_rounds:
             # The files that are left are the kept attempt's, so what is said of the failure is what its replay
             # saw, and which attempt that is (#309: attempt 3's evidence was quoted for attempt 1's code).
             left = (ctx.result(best) if best is not None and best != n else None) or result
@@ -1174,17 +1190,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 + "; ".join(left.decision.reasons[:3])
                 + (f" {again}" if again else ""),
             )
-        elif n > 1 and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
+        elif earlier and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
             # The element is on the page and the turn changed files: no third turn is spent on it (#284).
             updates.update(
                 terminal="needs_human",
-                reason=f"Stopped after attempt {n}, with no further coding turn: {unseen}. That is the same as in attempt {n - 1}, though "
+                reason=f"Stopped after attempt {n}, with no further coding turn: {unseen}. That is the same as in attempt {earlier}, though "
                 "the code changed in between and the element is on the page, so the check may be what is wrong, not the code. "
                 "Correct the check and approve it again.",
             )
         elif (ctx.escalation is None or state.get("escalated_at") is not None) and (
             repeating := same_failure_line(
-                [a for a in attempts if a.n >= (state.get("escalated_at") or 0)], result, doubted=bool(doubted_check(state, n - 1))
+                [a for a in attempts if a.n >= (state.get("escalated_at") or 0)], result, doubted=bool(doubted_check(state, earlier))
             )
         ):
             # The same checks, expectations and values again: no further turn is spent on it (#309, #250). A second
@@ -1293,14 +1309,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if found.status != "ok":
                 ctx.event("strategy", f"The Reviewer did not finish ({found.error or found.status}); the notes are what a program found.")
         # What a repair turn changed that was sent because Contexer could not sign in: for a person to read (#286).
-        attempts_so_far = _attempts(state)
-        sign_in_repairs = {
-            after.n: after.changed_files
-            for before, after in zip(attempts_so_far, attempts_so_far[1:], strict=False)
-            if before.could_not_sign_in and after.reverted_to is None
-        }
-        if sign_in_repairs:
-            found.notes = [*found.notes, *sign_in_repair_notes(sign_in_repairs, ctx.shadow.changed_paths(snapshots["0"], passed))]
+        if repairs := sign_in_repairs(_attempts(state)):
+            found.notes = [*found.notes, *sign_in_repair_notes(repairs, ctx.shadow.changed_paths(snapshots["0"], passed))]
         found.notes = [*found.notes, *looks]
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
         # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
@@ -1336,7 +1346,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if (
             to_fix
             and state.get("review_repairs", 0) < MAX_REVIEW_REPAIRS
-            and n <= ctx.settings.max_repair_rounds
+            and n - hung_turns(_attempts(state)) <= ctx.settings.max_repair_rounds
             and budget_left
             and ctx.elapsed() < ctx.settings.wall_clock
         ):
@@ -2431,7 +2441,7 @@ def _situation(ctx: RunContext, state: LoopState) -> Situation:
             repeated=repeats.get(str(a.n), []),
             reverted_to=a.reverted_to,
         )
-        for a in _attempts(state)
+        for a in checked(_attempts(state))
     ]
     budget = ctx.settings.budget_usd
     result = ctx.result(n)
@@ -2445,7 +2455,7 @@ def _situation(ctx: RunContext, state: LoopState) -> Situation:
         not_judged=list(result.decision.not_judged) if result is not None else [],
         changed_files=ctx.shadow.changed_paths(before, now) if before and now else [],
         attempts=views,
-        rounds_left=ctx.settings.max_repair_rounds - (n - 1),
+        rounds_left=ctx.settings.max_repair_rounds - (n - hung_turns(_attempts(state)) - 1),
         budget_left_usd=_budget_left(ctx, budget, state.get("cost_usd", 0.0)),
         best_attempt=state.get("best"),
         has_session=bool(state.get("session_id")),

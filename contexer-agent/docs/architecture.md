@@ -2225,7 +2225,7 @@ After that `plan` leads to `coder_turn`. Checks approved again after work began 
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when a failing check
 passed, or failed for another reason, on the replay it makes for a cause that is not in the code (`score_again`
 in the state). `guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
-changed nothing (`go_on_after`), while a repair round is left.
+changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HUNG_TURNS`).
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -3626,11 +3626,18 @@ missing (slim containers), a detached command is not ended. A server the
 person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
 message says that the command may still be running.
 
-Files the turn had changed are kept and checked. A turn that had changed
-none uses a repair round: `guard_snapshot` leads back to `coder_turn`
-(`go_on_after`), which sends the job again in the same session; with no
-round left the run ends `agent_error`. Every later prompt names the last
-three such commands once and says not to run them again in the same way
+Files the turn had changed are kept and checked. After a turn that had
+changed none, `guard_snapshot` leads back to `coder_turn`
+(`go_on_after`), which sends the job again in the same session. No repair
+round is used for it (`Attempt.hung`): nothing was built that one could
+repair. Seen live (#434): two searches that hung used two of three
+attempts, and none was left for the one mistake in the work. A run goes
+on like that at most three times (`facts.py: MAX_HUNG_TURNS`) and then
+ends `agent_error`; its time and its budget are asked before every turn,
+as for any other. Such a turn is no attempt for the rules that compare
+attempts: the same failure again, Triage, the switch to a second model.
+Every later prompt names the last three such commands once and says not to
+run them again in the same way, and to search with the agent's own tool
 (`stopped_commands`, `prompts.py: stopped_commands_note`), quoted as
 untrusted text.
 
