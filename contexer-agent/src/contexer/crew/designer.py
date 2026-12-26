@@ -1,0 +1,353 @@
+"""The Designer: three looks for an app, from what the app is about.
+
+``contexer deslop`` takes out what looks generated. What comes instead is a person's choice between three looks, and
+this agent proposes them: it is given the app's words, what goes, the fonts and devices there are, and a person's own
+wish, and hands in values. It has no tools and reads no file.
+
+What it hands in is an opinion about taste, and taste cannot be checked. What can be is (``look/directions.py:
+problems_of``): that every text can be read, that a font is there without a download, that a look is not one of today's
+defaults, that the three differ. The model is told once what was wrong. What still does not pass is replaced from the list
+made by hand (``suited``), so a person always has three to choose from, whatever became of the model.
+
+Its words end here. A name and an idea are shown to the person; everything else is a colour, a number or a name from a
+list, or it is refused. So a page that steers this model gets no sentence into the coding agent's prompt.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from pydantic import BaseModel, Field, ValidationError
+
+from contexer.contract.restyle import Direction, Item, Palette
+from contexer.crew.base import AgentSpec, AgentStatus, run_agent
+from contexer.crew.budget import Budget
+from contexer.crew.untrusted import untrusted
+from contexer.look import directions as look
+from contexer.look.colour import parse_hex, to_hex
+from contexer.look.values import ANOTHER_FONT, font_name
+from contexer.oneline import one_line
+from contexer.verification.checks import knows_secrets, masked_first
+
+LOOKS = 3
+# One answer, one that mends it, and what a reply in the wrong shape takes (``crew/base.py: MAX_CORRECTIONS``).
+DEFAULT_MAX_STEPS = 5
+_TIMEOUT = 240.0
+# Three looks are about 1,500 tokens. A model that thinks first counts that in, and a cut answer is no answer.
+_MAX_OUTPUT_TOKENS = 12_000
+_PROMPT = Path(__file__).resolve().parent / "prompts" / "designer.md"
+
+# What of the app goes into the task: enough to know what it is about.
+_MAX_WORDS = 24  # texts of one kind
+_MAX_WORD_CHARS = 80
+_MAX_GONE = 20
+_MAX_WISH_CHARS = 1_000
+
+
+class DraftPalette(BaseModel):
+    """Seven colours as the model wrote them. Text until ``_colour`` has read them."""
+
+    paper: str = Field(description="The page.")
+    surface: str = Field(description="What stands on the page: a panel, a field.")
+    ink: str = Field(description="Text.")
+    muted: str = Field(description="Text of less weight. It is still read: 4.5:1 on paper and on surface.")
+    line: str = Field(description="Rules between things.")
+    accent: str = Field(description="The one colour for what can be used. 4.5:1 on paper and on surface.")
+    on_accent: str = Field(description="Text on the accent: 4.5:1.")
+
+
+class Draft(BaseModel):
+    """A look as the model wrote it. The types are wide on purpose: a bad value costs one look, not the whole answer."""
+
+    name: str = Field(description=f"One to three words, at most {look.MAX_NAME} characters. For the person only.")
+    idea: str = Field(description=f"One sentence of at most {look.MAX_IDEA} characters. For the person only.")
+    light: DraftPalette
+    dark: DraftPalette | None = Field(default=None, description="Only when the app has a dark mode.")
+    heading_font: str = Field(description="A name from the list of fonts.")
+    body_font: str = Field(description="A name from the list of fonts.")
+    sizes: list[float] = Field(description=f"{look.SIZES[0]} to {look.SIZES[1]} sizes in px, small to large.")
+    weights: list[float] = Field(default_factory=lambda: [400.0, 700.0], description="One to three of 300, 400 ... 900, with 400 or 500 among them.")
+    radius: float = Field(default=0, description=f"px, 0 to {look.MAX_RADIUS}.")
+    border: float = Field(default=1, description=f"px, 0 to {look.MAX_BORDER}.")
+    shadow: str = Field(default="", description="Empty, or one grey shadow such as '0 4px 16px rgba(0, 0, 0, 0.18)'.")
+    density: str = Field(default="regular", description="compact, regular or roomy.")
+    device: str = Field(description="A name from the list of devices.")
+
+
+class Drafts(BaseModel):
+    directions: list[Draft] = Field(description=f"Exactly {LOOKS} looks; more are cut.")
+
+
+@dataclass
+class DesignResult:
+    """The looks to choose from, and how the agent fared. There are three, or as many as are left that were not shown before."""
+
+    directions: list[Direction]
+    status: AgentStatus | Literal["no_model"]
+    said: list[str] = field(default_factory=list)  # what a person should know of it, in our own words
+    by_wish: bool = True  # False: the person asked for a look in their own words, and none of these was made from them
+    steps: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    tokens_cached: int = 0
+    cost_usd: float | None = None
+    model: str | None = None
+    error: str = ""
+
+
+def designer_prompt() -> str:
+    return _PROMPT.read_text(encoding="utf-8")
+
+
+@knows_secrets
+async def design(
+    model: BaseChatModel | None,
+    *,
+    app_name: str,
+    kind: str,
+    words: look.AppWords,
+    now: Direction | None = None,
+    remove: Sequence[Item] = (),
+    wish: str = "",
+    allow_fonts: Sequence[str] = (),
+    dark: bool = False,
+    taken: Sequence[Direction] = (),
+    run_dir: Path | None = None,
+    max_steps: int = DEFAULT_MAX_STEPS,
+    secrets: Sequence[str] = (),
+    budget: Budget | None = None,
+) -> DesignResult:
+    """Three looks for the app, from ``model`` as far as code lets them through and from the list made by hand for the rest.
+
+    ``kind`` is what ``app_kind`` said, ``now`` the app's own style (``own_direction``), ``allow_fonts`` the fonts it loads,
+    ``dark`` whether it has a dark mode, and ``taken`` the looks the person has seen already. Without a model the list alone
+    answers. Nothing here raises for a model: a person still gets a choice, and ``said`` says where it is from.
+    """
+    seen = list(taken)
+
+    def finished(stand: Sequence[Direction], status: AgentStatus | Literal["no_model"]) -> DesignResult:
+        filled = [*stand, *look.suited(kind, [*seen, *stand], seed=app_name)][:LOOKS]
+        shown = [direction if dark else direction.model_copy(update={"dark": None}) for direction in filled]
+        unread = bool(wish.strip()) and not stand
+        return DesignResult(shown, status, _whence(len(stand), len(filled), status, unread=unread), by_wish=not unread)
+
+    if model is None:
+        return finished((), "no_model")
+    first: list[Direction] | None = None  # what stood in the answer that was sent back
+
+    def check(answer: BaseModel) -> str:
+        """What code would refuse, said once: a second answer is taken as it is, and the list fills up."""
+        nonlocal first
+        stand, wrong = _standing(answer, allow_fonts, seen, dark=dark)
+        if first is not None or not wrong:
+            return ""
+        first = stand
+        return f"{'; '.join(wrong)}. Hand in all {LOOKS} looks again, with these mended and the others as they are"
+
+    spec = AgentSpec(
+        name="designer",
+        system_prompt=designer_prompt(),
+        output_schema=Drafts,
+        max_steps=max_steps,
+        timeout=_TIMEOUT,
+        max_output_tokens=_MAX_OUTPUT_TOKENS,
+        check=check,
+    )
+    task = _task(app_name, kind, words, now, remove, wish, allow_fonts, seen, dark=dark)
+    ran = await run_agent(spec, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
+    last = _standing(ran.output, allow_fonts, seen, dark=dark)[0]
+    stand = max(last, first or [], key=len)  # asked to mend one, a model may spoil the others or give no answer at all
+    result = finished(stand, ran.status)
+    result.steps, result.tokens_in, result.tokens_out, result.tokens_cached = ran.steps, ran.tokens_in, ran.tokens_out, ran.tokens_cached
+    result.cost_usd, result.model, result.error = ran.cost_usd, ran.model, ran.error
+    return result
+
+
+# Why the list had to answer, by how the agent ended. The provider's own message is in `error`, not in a sentence of ours.
+_ENDED: dict[str, str] = {
+    "timeout": "took too long",
+    "model_error": "could not be reached",
+    "budget_exhausted": "had no budget left",
+    "invalid_output": "gave no answer that could be read",
+    "step_limit": "gave no answer that could be read",
+}
+_COUNTED = ("None", "One", "Two")
+
+
+def _whence(stand: int, shown: int, status: str, *, unread: bool = False) -> list[str]:
+    """Where the looks are from, when they are not what was asked for. ``unread``: the person asked in words, and no look is from them."""
+    if not shown:
+        return []
+    words = [f"So your words did not choose {'it' if shown == 1 else 'them'}: Contexer's list is a fixed one."] if unread else []
+    if status == "no_model":
+        return ["No model is set up, so these looks are from Contexer's own list.", *words] if unread else []
+    if stand >= shown:
+        return []
+    if status in _ENDED and not stand:
+        return [f"The designer agent {_ENDED[status]}: these looks are from Contexer's own list.", *words]
+    if not stand:
+        return ["No look of the designer agent passed Contexer's rules: these are from Contexer's own list.", *words]
+    listed = shown - stand
+    return [
+        f"{_COUNTED[listed]} of the {'three' if shown == LOOKS else shown} {'is' if listed == 1 else 'are'} from Contexer's own list: "
+        "what the designer agent gave there did not pass the rules."
+    ]
+
+
+# -- what it hands in --------------------------------------------------------------------------------------------------
+
+
+def _standing(answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool) -> tuple[list[Direction], list[str]]:
+    """The looks that may be shown, and for each other one every reason, in our own words."""
+    drafts = answer.directions[:LOOKS] if isinstance(answer, Drafts) else []
+    stand: list[tuple[int, Direction]] = []
+    wrong: list[str] = []
+    for number, draft in enumerate(drafts, 1):
+        direction, found = _read(draft, dark=dark)
+        if direction is not None:
+            found += look.problems_of(direction, allow_fonts)
+            # Two that differ in colour only are one look, and so is one the person has seen.
+            twin = next((earlier for earlier, other in stand if not look.unlike(direction, other)), 0)
+            if twin:
+                found.append(f"it is too much like look {twin}: take another device, other letters and another page")
+            elif any(not look.unlike(direction, other) and direction.device == other.device for other in seen):
+                found.append("the person has seen one with this device already")
+        if direction is not None and not found:
+            stand.append((number, direction))
+        elif found:
+            wrong.append(f"look {number}: {', '.join(found)}")
+    if len(drafts) < LOOKS:
+        wrong.append(f"there are {len(drafts)} looks, and {LOOKS} are asked for")
+    return [direction for _, direction in stand], wrong
+
+
+def _read(draft: Draft, *, dark: bool) -> tuple[Direction | None, list[str]]:
+    """The draft as values, or why it cannot be read as values. What it wrote is never quoted."""
+    wrong: list[str] = []
+    light = _palette(draft.light, "light", wrong)
+    night = _palette(draft.dark, "dark", wrong) if dark and draft.dark else None
+    if dark and draft.dark is None:
+        wrong.append("it has no dark palette, and the app has a dark mode")
+    density = draft.density.strip().lower()
+    if density not in look.SPACE:
+        wrong.append("density is compact, regular or roomy")
+    if light is None or wrong:
+        return None, wrong
+    try:
+        return (
+            Direction(
+                name=one_line(masked_first(draft.name), look.MAX_NAME),
+                source="model",
+                idea=one_line(masked_first(draft.idea), look.MAX_IDEA),
+                light=light,
+                dark=night,
+                heading_font=draft.heading_font.strip(),
+                body_font=draft.body_font.strip(),
+                sizes=[round(size) for size in draft.sizes],
+                weights=sorted({round(weight) for weight in draft.weights}),
+                radius=round(draft.radius),
+                border=round(draft.border),
+                shadow="" if draft.shadow.strip().lower() == "none" else draft.shadow.strip(),
+                density=density,  # pyright: ignore[reportArgumentType] - it is a key of SPACE
+                device=draft.device.strip(),
+            ),
+            wrong,
+        )
+    except (ValidationError, ValueError, OverflowError):  # a size that is no number
+        return None, ["one of its numbers is none"]
+
+
+def _palette(draft: DraftPalette, which: str, wrong: list[str]) -> Palette | None:
+    read = {name: parse_hex(value if value.strip().startswith("#") else f"#{value.strip()}") for name, value in draft.model_dump().items()}
+    if bad := [name for name, colour in read.items() if colour is None]:
+        wrong.append(f"{', '.join(bad)} in the {which} palette is not written #rrggbb")
+        return None
+    return Palette(**{name: to_hex(colour) for name, colour in read.items() if colour})
+
+
+# -- what it is told ---------------------------------------------------------------------------------------------------
+
+
+def _task(
+    app_name: str,
+    kind: str,
+    words: look.AppWords,
+    now: Direction | None,
+    remove: Sequence[Item],
+    wish: str,
+    allow_fonts: Sequence[str],
+    seen: Sequence[Direction],
+    *,
+    dark: bool,
+) -> str:
+    loaded = [name for name in dict.fromkeys(map(font_name, allow_fonts)) if name != ANOTHER_FONT and name not in look.FONTS]
+    said = [f"Name: {_short(app_name)}", *(f"{title}: {listed}" for title, given in _parts(words) if (listed := _listed(given)))]
+    parts = [
+        "## What the app says",
+        untrusted("page", "\n".join(said)),
+        "",
+        f"A program takes it for: {kind if kind in look.KINDS and kind != look.GENERAL else 'nothing in particular. Judge by its words'}.",
+        "It has a dark mode: hand in both palettes." if dark else "It has no dark mode: leave `dark` out.",
+        "",
+        "## The style it has, without what goes",
+        _style(now) if now else "Nothing worth keeping: greys and a plain font.",
+        "",
+    ]
+    if remove:
+        gone = dict.fromkeys(one_line(f"{item.rule}: {item.said}" if item.said else item.rule) for item in remove)
+        parts += ["## What will be removed", *[f"- {line}" for line in list(gone)[:_MAX_GONE]], ""]
+    if wish.strip():
+        parts += ["## What the person asked for", masked_first(wish.strip())[:_MAX_WISH_CHARS], ""]
+    if seen:
+        # By the values, not the names: a name may be a model's.
+        parts += ["## What the person was shown already, and did not take", *[f"- {_style(direction)}" for direction in seen[-9:]], ""]
+    parts += [
+        "## Fonts",
+        *[f"- {name}: {stack}" for name, stack in look.FONTS.items()],
+        *[f"- {name}: the app loads it already" for name in loaded],
+        "",
+        "## Devices",
+        *[f"- {name}: {says}" for name, says in look.DEVICES.items()],
+        "",
+        "## Limits",
+        f"- Contrast: ink, muted and accent on paper and on surface, and on_accent on accent, at least {look.TEXT_CONTRAST:g}:1.",
+        f"- Sizes: {look.SIZES[0]} to {look.SIZES[1]}, from {look.SMALLEST} to {look.LARGEST} px, each at least a tenth larger than the one before. The first "
+        f"or the second is the running text, {look.RUNNING_TEXT[0]} to {look.RUNNING_TEXT[1]} px, and the largest is at least {look.MIN_TITLE:g} times that.",
+        f"- radius at most {look.MAX_RADIUS} px, border at most {look.MAX_BORDER} px.",
+        "",
+        f"Hand in {LOOKS} looks.",
+    ]
+    return "\n".join(parts)
+
+
+def _parts(words: look.AppWords) -> list[tuple[str, list[str]]]:
+    return [
+        ("Headings", words.headings),
+        ("Buttons", words.buttons),
+        ("Fields", words.fields),
+        ("Links", words.links),
+        ("In its lists", words.items),
+    ]
+
+
+def _short(text: str) -> str:
+    return one_line(masked_first(text), _MAX_WORD_CHARS)
+
+
+def _listed(texts: Sequence[str]) -> str:
+    return " | ".join(short for text in list(dict.fromkeys(texts))[:_MAX_WORDS] if (short := _short(text)))
+
+
+def _style(direction: Direction) -> str:
+    """A look in one line of values code checked: no name and no idea."""
+    light = direction.light
+    fonts = dict.fromkeys(name if name in look.FONTS else font_name(name) for name in (direction.heading_font, direction.body_font))
+    device = f", device: {direction.device}" if direction.device in look.DEVICES else ""
+    return (
+        f"page {light.paper}, surface {light.surface}, text {light.ink}, accent {light.accent}; fonts: {', '.join(fonts)}; "
+        f"corners {direction.radius}px{device}"
+    )
