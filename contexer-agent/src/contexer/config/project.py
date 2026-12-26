@@ -730,6 +730,8 @@ _APP_VALUES: dict[str, str] = {}
 _BY_FILE: dict[str, dict[str, str]] = {}
 # Of the files beside `.env`: the value the app would take, and no name whose value may not be filled in.
 _BESIDE_ENV: dict[str, str] = {}
+# Whether the app is given `.env` as variables, which win over every file it reads itself.
+_env_is_given = False
 # The ``CONTEXER_LLM_BASE_URL`` a file gave, and the provider whose key it goes with. A later file does not change that provider.
 _paired: tuple[str, str] | None = None
 # What a file gave Contexer's environment, with its value and the file (``from_a_file``, ``address_from_file``).
@@ -946,7 +948,7 @@ def tell_not_given(reads: str) -> None:
         if _on_left_out is not None and name.startswith(reads) and name not in contexers:
             _on_left_out(
                 name,
-                "is not given to the coding agent, which could send a login of its own there. If the agent needs it, export it.",
+                "in .env is not given to the coding agent, which could send a login of its own there. If the agent needs it, export it.",
             )
 
 
@@ -964,13 +966,24 @@ def for_a_sign_in() -> dict[str, str]:
     """Where a name that ``[auth]`` or a check uses is looked up: what is exported, ``.env``, and then the files beside it.
 
     ``.env`` before ``.env.local``, although an app in development goes by the second: one that was built, or that is started
-    with ``node --env-file=.env``, does not read it, and a file that a coding agent adds must not change whose account is used.
-    Where they disagree a sign-in that fails says so (:func:`where_values_differ`).
+    with ``node --env-file=.env``, does not read it, and a file that a coding agent adds must not change an account that is
+    exported or in ``.env``. Where they disagree a sign-in that fails says so (:func:`where_values_differ`). A name that
+    ``.env`` leaves empty is not set there.
 
     It is read here, where it is used, and is never put in Contexer's environment, which the coding agent and Playwright's
     driver inherit. Who asks takes the names it is allowed (``verification/checks.py: secret_allowed``) and no other.
     """
-    return {**_BESIDE_ENV, **with_app_values()}
+    known = with_app_values()
+    for name, value in _BESIDE_ENV.items():
+        if _is_exported(name):
+            known[name] = os.environ[name]  # Windows knows it in any case, and a dict does not
+        elif not known.get(name):
+            known[name] = value
+    return known
+
+
+def _is_exported(name: str) -> bool:
+    return name in os.environ and not from_a_file(name)
 
 
 def every_reading_of_a_sign_in() -> list[dict[str, str]]:
@@ -981,15 +994,19 @@ def every_reading_of_a_sign_in() -> list[dict[str, str]]:
 
 
 def where_values_differ(names: Iterable[str]) -> str:
-    """Which of ``names`` have another value in another place than the one that was used. Names and files, never a value."""
+    """Which of ``names`` have another value in another file than the one that was used. Names and files, never a value.
+
+    Nothing of a name that is exported, and nothing when the app is given ``.env``: a variable wins over the app's files too.
+    """
     known, found = for_a_sign_in(), []
     files = sorted(reversed(_BY_FILE), key=lambda file: file != ".env")
     for name in names:
-        places = {} if name not in os.environ or from_a_file(name) else {"the environment": os.environ[name]}
-        places |= {file: _BY_FILE[file][name] for file in files if name in _BY_FILE[file]}
+        if _env_is_given or _is_exported(name):
+            continue
+        places = {file: value for file in files if (value := _BY_FILE[file].get(name))}
         others = [place for place, value in places.items() if value != known.get(name)]
         if others:
-            used = next((place for place, value in places.items() if value == known[name]), "a .env above the project")
+            used = next((place for place, value in places.items() if value == known.get(name)), "a .env outside the project")
             which = "that one" if len(others) == 1 else "one of those"
             found.append(f"{name} was taken from {used} and has another value in {' and '.join(others)}. If the app goes by {which}, export it")
     return ". ".join(found)
@@ -1118,7 +1135,7 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
         if _on_left_out is not None and not steers:
             _on_left_out(
                 name,
-                f"was not taken: its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
+                f"in .env was not taken: its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
                 f"settings only as the file holds them. If {name} is needed, write its value in .env or export it.",
             )
     refused, provider = _not_taken(values)
@@ -1129,7 +1146,7 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
             if on_refused is not None:
                 on_refused(name)
             if why and _on_left_out is not None and takes[name] and (value or "").strip():
-                _on_left_out(name, f"was not taken: {why}")
+                _on_left_out(name, f"in .env was not taken: {why}")
             if name.upper() != "AWS_REGION":
                 continue
         if why or not file_may_set(name):
@@ -1185,13 +1202,16 @@ def _read_for_a_sign_in(project: Path) -> None:
     """Note what ``project``'s environment files hold, for :func:`for_a_sign_in` and what goes with it. Nothing else reads it."""
     from contexer.config.envfile import before_env, file_values  # it imports this module
 
+    global _env_is_given
     _BY_FILE.clear()  # another project's
     _BESIDE_ENV.clear()
     try:
-        auth = load_project_config(project).auth
+        settings = load_project_config(project)
     except ProjectConfigError:
-        auth = None  # whoever uses the file says what is wrong with it
-    signs_in_with = auth.as_check().secrets() if auth is not None else []
+        settings = ProjectConfig()  # whoever uses the file says what is wrong with it
+    _env_is_given = settings.app.pass_env
+    signs_in_with = settings.auth.as_check().secrets() if settings.auth is not None else []
+    refused: dict[str, tuple[str, str]] = {}
     known = with_app_values()  # what a file here may refer to
     for file in (".env", *before_env(project)):
         path = project / file
@@ -1205,15 +1225,19 @@ def _read_for_a_sign_in(project: Path) -> None:
         _BY_FILE[file] = {name: value for name, value in values.items() if value is not None}
         if file == ".env":
             continue
-        _BESIDE_ENV.update(_BY_FILE[file])
+        for name, value in _BY_FILE[file].items():
+            _BESIDE_ENV[name] = value
+            refused.pop(name, None)
         for name, reference in left_out.items():
             _BESIDE_ENV.pop(name, None)  # the app goes by this file, so a weaker one does not have its value
-            if _on_left_out is not None and name in signs_in_with and name not in known:
-                _on_left_out(
-                    name,
-                    f"was not taken from {file}: its value refers to {reference}, and Contexer does not pass a key on under "
-                    "another name. Write its value there or export it.",
-                )
+            refused[name] = file, reference
+    for name, (file, reference) in refused.items():
+        if _on_left_out is not None and name in signs_in_with and not known.get(name):
+            _on_left_out(
+                name,
+                f"in {file} was not taken: its value refers to {reference}, and Contexer does not pass a key on under "
+                "another name. Write its value there or export it.",
+            )
 
 
 def load_project_config(project_dir: str | Path) -> ProjectConfig:

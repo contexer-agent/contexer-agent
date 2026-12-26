@@ -623,15 +623,22 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
 def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     """The passwords and codes the ``[auth]`` sign-in types, for masking: in the server log and in every agent's prompt.
 
-    Read from the environment as it is, and from the project's environment files: each value a name has in any of them, the
-    one that is typed first (``config/project.py: every_reading_of_a_sign_in``).
+    Read from the environment as it is, and from the project's environment files: the one that is typed, and what the others
+    hold for the name (``config/project.py: every_reading_of_a_sign_in``) unless that is a plain word. A committed
+    ``.env.development`` often says "test" or "password", and an agent has to read these words in a goal and on a page.
     Nothing is typed with these values, so the rule about which names a check may read does not apply, and a
     name that is not set is skipped.
     """
     if auth is None:
         return []
     flow = auth.as_check()
-    return list(dict.fromkeys(value for reading in every_reading_of_a_sign_in() for value in credential_secrets(flow, reading)))
+    typed, *others = (credential_secrets(flow, reading) for reading in every_reading_of_a_sign_in())
+    return list(dict.fromkeys([*typed, *(value for other in others for value in other if not _is_plain(value))]))
+
+
+def _is_plain(value: str) -> bool:
+    """Whether ``value`` can stand in any text without being a password: it is short, or one word as people write it."""
+    return len(value) < 6 or (value.isalpha() and value[1:].islower() and len(value) < 16)
 
 
 def project_secrets(project: Path) -> list[str]:

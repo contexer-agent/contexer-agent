@@ -78,6 +78,14 @@ def test_an_app_with_vite_goes_by_the_file_of_the_mode(tmp_path: Path) -> None:
     assert expand_secrets("${MEMBERS_PASSWORD}") == "of.env.development"
 
 
+def test_next_js_with_a_config_of_vite_goes_by_the_persons_file(tmp_path: Path) -> None:
+    """Many have one for their tests alone."""
+    for name in ("next.config.mjs", "vite.config.ts"):
+        (tmp_path / name).write_text("", encoding="utf-8")
+    _project(tmp_path, **{name: f"MEMBERS_PASSWORD=of{name}\n" for name in BESIDE[:2]})
+    assert expand_secrets("${MEMBERS_PASSWORD}") == "of.env.local"
+
+
 @pytest.mark.parametrize("pass_env", ["", "[app]\npass_env = true\n"], ids=["the app reads it", "pass_env"])
 def test_what_env_says_is_typed_as_before(tmp_path: Path, pass_env: str) -> None:
     """`next start` and `node --env-file=.env` go by `.env`. And a file that is added must not change whose account is used."""
@@ -96,14 +104,53 @@ def test_every_value_a_file_has_for_the_password_is_masked(tmp_path: Path, monke
     assert sorted(sign_in_secrets(load_project_config(folder).auth)) == sorted(["exported-word", "word-of-env", *(f"word-of{name}" for name in BESIDE)])
 
 
-def test_a_failed_sign_in_says_which_files_disagree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_plain_word_nobody_types_is_not_masked(tmp_path: Path) -> None:
+    """A committed `.env.development` often has a word there. Masked, "the latest test items" would lose two words."""
+    others = {".env.development": "test", ".env.local": "Password", ".env.development.local": "ab-1"}
+    folder = _project(tmp_path, **{".env": "MEMBERS_PASSWORD=demo\n", **{name: f"MEMBERS_PASSWORD={word}\n" for name, word in others.items()}})
+    assert sign_in_secrets(load_project_config(folder).auth) == ["demo"]  # what is typed is masked whatever it is
+
+
+def test_an_empty_line_in_env_is_no_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {".env": "MEMBERS_PASSWORD=\nCONTEXER_TEST_PASSWORD=\n", ".env.local": "MEMBERS_PASSWORD=word-of-local\nCONTEXER_TEST_PASSWORD=x\n"}
+    _project(tmp_path, **files)
+    assert expand_secrets("${MEMBERS_PASSWORD} ${CONTEXER_TEST_PASSWORD}") == "word-of-local x"
+    assert where_values_differ(NAMES) == ""
+    monkeypatch.setenv("MEMBERS_PASSWORD", "")  # exported and empty is what the person says
+    assert expand_secrets("${MEMBERS_PASSWORD}") == ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only there a variable's name has no case")
+def test_an_exported_name_in_another_case_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEMBERS_PASSWORD", "exported")
+    _project(tmp_path, **{".env.local": "members_password=of-local\n"})
+    allow_secret_names(["members_password"])
+    assert expand_secrets("${members_password}") == "exported"
+
+
+def test_nothing_is_said_where_no_file_can_be_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that Contexer starts gets what is exported, and with `pass_env` what `.env` holds: these win over its files."""
+    files = {".env": "MEMBERS_PASSWORD=word-of-env\n", ".env.local": "MEMBERS_PASSWORD=word-of-local\n"}
+    given, exported = tmp_path / "given", tmp_path / "exported"
+    given.mkdir()
+    exported.mkdir()
+    (given / "contexer.toml").write_text("[app]\npass_env = true\n" + AUTH_WITH_SECRETS, encoding="utf-8")
+    for name, text in files.items():
+        (given / name).write_text(text, encoding="utf-8")
+    load_project_env(given)
+    assert where_values_differ(NAMES) == ""
+    _project(exported, **files)
+    assert where_values_differ(NAMES)
+    monkeypatch.setenv("MEMBERS_PASSWORD", "word-of-local")
+    assert where_values_differ(NAMES) == ""
+
+
+def test_a_failed_sign_in_says_which_files_disagree(tmp_path: Path) -> None:
     files = {".env": "MEMBERS_EMAIL=demo@example.com\nMEMBERS_PASSWORD=word-of-env\n", ".env.local": "MEMBERS_EMAIL=demo@example.com\nMEMBERS_PASSWORD=word-of-local\n"}
     auth = load_project_config(_project(tmp_path, **files)).auth
     assert auth is not None
     said = where_values_differ(auth.as_check().secrets())
     assert said == "MEMBERS_PASSWORD was taken from .env and has another value in .env.local. If the app goes by that one, export it"
-    monkeypatch.setenv("MEMBERS_PASSWORD", "word-of-local")
-    assert where_values_differ(auth.as_check().secrets()) == "MEMBERS_PASSWORD was taken from the environment and has another value in .env. If the app goes by that one, export it"
     assert where_values_differ(["MEMBERS_EMAIL"]) == where_values_differ(["NOT_SET"]) == ""
     assert _sign_in_finding(tmp_path, auth).status == "warn"
 
@@ -123,7 +170,15 @@ def test_a_reference_that_may_not_be_filled_in_is_said(tmp_path: Path, monkeypat
     monkeypatch.setenv("OPENAI_API_KEY", "made-up")
     _project(tmp_path, **{".env.local": "MEMBERS_PASSWORD=${OPENAI_API_KEY}\nDATABASE_URL=${OPENAI_API_KEY}\n"})
     [line] = said  # nothing of a name that no sign-in uses
-    assert line.startswith("MEMBERS_PASSWORD") and "OPENAI_API_KEY" in line and ".env.local" in line and "made-up" not in line
+    assert line.startswith("MEMBERS_PASSWORD in .env.local was not taken: its value refers to OPENAI_API_KEY") and "made-up" not in line
+
+
+def test_nothing_is_said_of_a_reference_that_a_stronger_file_replaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(project_config, "_on_left_out", lambda name, why: said.append(name))
+    monkeypatch.setenv("OPENAI_API_KEY", "made-up")
+    _project(tmp_path, **{".env.development": "MEMBERS_PASSWORD=${OPENAI_API_KEY}\n", ".env.local": "MEMBERS_PASSWORD=correct-horse\n"})
+    assert not said and expand_secrets("${MEMBERS_PASSWORD}") == "correct-horse"
 
 
 def test_an_exported_one_still_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -111,10 +111,12 @@ def env_files(folder: Path, before_env: Sequence[str] = BEFORE_ENV) -> Iterator[
 def before_env(folder: Path, mode: str = "development") -> tuple[str, ...]:
     """The files that count more than ``.env`` for the tool of the app in ``folder``, the strongest last.
 
-    In Next.js the person's own file counts more than the one of the mode; in Vite it is the other way round.
+    In Next.js the person's own file counts more than the one of the mode; in Vite it is the other way round. A Next.js
+    project often has a config of Vite for its tests.
     """
     of_mode, own = f".env.{mode}", ".env.local"
-    return (*((own, of_mode) if any(folder.glob("vite.config.*")) else (of_mode, own)), f"{of_mode}.local")
+    is_vite = any(folder.glob("vite.config.*")) and not any(folder.glob("next.config.*"))
+    return (*((own, of_mode) if is_vite else (of_mode, own)), f"{of_mode}.local")
 
 
 def names_before_env(folder: Path) -> dict[str, str]:

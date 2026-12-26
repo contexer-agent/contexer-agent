@@ -37,7 +37,7 @@ from contexer.addresses import credential_values, without_credentials, without_c
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, freeze, replay_findings, write_unconfirmed
-from contexer.browser.tools import BrowserSession, credential_secrets
+from contexer.browser.tools import BrowserSession, sign_in_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
@@ -449,7 +449,7 @@ class _Job:
         self.console, self.result = console, result
         self.scale = DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
         self.reset = session.reset_before_each(app)
-        self.credentials = credential_secrets(session.auth.as_check()) if session.auth is not None else []
+        self.credentials = sign_in_secrets(session.auth)
         self.credentials += credential_values(app.url)
         self.intents = IntentStore(project)
         self.contracts = ContractStore(project)

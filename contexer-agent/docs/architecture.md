@@ -5359,8 +5359,9 @@ A project's `.env`, and the one nearest the working folder, are each read once p
 runs. What is written there later does not change Contexer's environment. The files beside it (`.env.local`,
 `.env.development`, `.env.development.local`) are read then too, for the names that `[auth]` and checks use and for
 nothing else (`config/project.py: for_a_sign_in`, #449). `.env` still counts before them: an app that was built does not
-read them, and a file the coding agent adds must not change whose account is used. Every value that any of the files has
-for a password is masked, and a sign-in that fails says which files disagree.
+read them, and a file the coding agent adds must not change an account that is exported or in `.env`. What the other files
+hold for a password is masked too, unless it is a plain word like "test", and a sign-in that fails says which files
+disagree.
 
 `AWS_REGION` is a part of a host's name, so only a region's name is taken (`eu-west-1`, `eusc-de-east-1`); another value is
 not taken. What is not taken for these reasons is said on stderr too, with the name of the credential and no value.

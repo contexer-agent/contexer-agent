@@ -29,7 +29,7 @@
   the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
   `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
   from there. When the files hold different values, a failed sign-in and `contexer doctor` say which files disagree, and
-  all of the values are masked.
+  the passwords that are not typed are masked too.
 - **You are told before your app uses its live server (#406).** Many front ends fall back to the hosted server when a
   variable is not set (`process.env.API_URL || "https://..."`), and a run then changed data there without a word.
   `init` and `doctor` name the variable, the host and the file. `run`, `verify`, `replay`, `test` and `contract draft`
