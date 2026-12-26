@@ -152,6 +152,8 @@ def test_a_page_that_is_only_linked_to_is_opened_when_a_person_asks_for_it(optio
     assert result.exit_code == 0, result.output
     assert ("Because of a link /about.html" in said) is opened, said
     assert ("1 more page is linked to and was not opened: --linked opens such pages too" in said) is (not opened and not options), said
+    # The one style sheet of a small app is that of every page: what is replaced here is replaced there, unseen.
+    assert ("A page that shares a style sheet with these changes with them, and is not measured after it" in said) is (not opened and not options), said
 
 
 def test_a_page_at_two_addresses_is_listed_once(project: Path) -> None:

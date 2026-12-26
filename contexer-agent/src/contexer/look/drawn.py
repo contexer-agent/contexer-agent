@@ -36,6 +36,7 @@ from contexer.look.compare import (
     _places,
     _Seen,
     _slop_said,
+    says_which_one,
     seen_whole,
 )
 from contexer.look.models import BROKEN, DRIFT, Finding, Look, Looks
@@ -142,7 +143,11 @@ class _At:
             untouched = self._untouched(item.path, width, when)
             if untouched is None:
                 self._ask(item.path, [width])
-                maybe += [s for s in things if s.key not in kept[s.rule]]
+                for s in things:
+                    if s.key in kept[s.rule]:
+                        continue
+                    # The approved element under the very name it had is no riddle, whoever can be asked.
+                    (its if says_which_one(s.key) and self.had.is_to_go(item.rule, item.path, s.key) else maybe).append(s)
                 continue
             then = [s for s in self.there_then if s.place.look is untouched and s.rule in rules and s.when == when]
             brought, the_apps = self._told_apart(item, rules, things, then)

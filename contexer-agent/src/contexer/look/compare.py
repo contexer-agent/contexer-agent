@@ -176,6 +176,11 @@ class _Key(NamedTuple):
         return [("hash", self.tag, self.role)] if self.written and not self.classes else []
 
 
+def says_which_one(key: _Key) -> bool:
+    """Whether there is anything to know the element by, but what kind it is."""
+    return bool(key.name or key.id or key.written)
+
+
 @lru_cache(maxsize=50_000)
 def _key(tag: str, role: str, name: str, id: str, classes: _Mark) -> _Key:
     return _Key(tag, role, _plain(name), id, tuple(sorted({c for c in map(plain_class, classes) if c})), tuple(sorted(set(classes))))

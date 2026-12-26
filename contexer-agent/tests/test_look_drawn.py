@@ -205,11 +205,21 @@ def test_elements_that_nothing_tells_apart_are_counted() -> None:
 
 
 def test_with_the_app_not_asked_nobody_can_say_whose_it_is() -> None:
-    for thing in (*AS_LISTED, _gradient(ASIDE), _gradient(BANNER, BLUE)):
-        assert _told(_at(1577, thing, then=None)) == ([], [[1577]], [])
+    assert _told(_at(1577, _gradient(ASIDE), then=None)) == ([], [[1577]], [])
     # Its page was opened and not seen whole: what it had there may be on the part nobody saw.
     now, half = _drawn(_page(1577, _gradient(ASIDE))), _drawn(_page(1577, truncated=True))
     assert _told(compared(THE_LIST[1], now, half, before=THE_LIST[0])) == ([], [[1577]], [])
+
+
+def test_the_approved_element_under_its_own_name_is_still_there_whoever_can_be_asked() -> None:
+    """With `--url` nobody can be asked. The one a person approved to go is no riddle for that, in its colours or in others."""
+    for thing in (*AS_LISTED, _gradient(BANNER, BLUE)):
+        assert _told(_at(1577, thing, then=None)) == ([[1577]], [], [])
+    found = _at(1577, *AS_LISTED, _gradient(ASIDE), then=None)
+    assert _told(found) == ([[1577]], [], []) and found.there[0][1].count == 1
+    # One that has nothing to know it by is like every other of its tag.
+    bare = _listed(_gradient(_of()))
+    assert _told(_at(1577, _gradient(_of()), then=None, listed=bare)) == ([], [[1577]], [])
 
 
 def test_the_app_is_asked_about_the_pages_and_widths_with_something_there_and_no_others() -> None:

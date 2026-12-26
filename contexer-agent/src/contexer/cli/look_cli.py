@@ -295,6 +295,8 @@ def _left_out(after: Looks, command: str = "look") -> list[str]:
     if after.not_opened:
         one = after.not_opened == 1
         lines.append(f"{after.not_opened} more page{' is' if one else 's are'} linked to and {'was' if one else 'were'} not opened{why}")
+        if command == "deslop":
+            lines.append("A page that shares a style sheet with these changes with them, and is not measured after it: open it yourself, or name it too.")
     return lines
 
 

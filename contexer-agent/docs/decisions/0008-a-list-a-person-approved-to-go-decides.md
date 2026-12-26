@@ -78,7 +78,8 @@ nothing said so.
   - **When the app as it was found cannot be asked it is for a person: `needs_human`.**
     It runs at `--url`, it does not start, or a page was not measured there. The sentence
     says which. What is there may be the approved one, moved or renamed, or the app's
-    own, so no coding turn is started for it.
+    own, so no coding turn is started for it. An approved element that has the very name,
+    id or classes it had is still there all the same.
   - After a resume the same rules hold. It starts the app for this, as for a replay. A
     kill while the app as it was found is asked leaves what 0005 describes, and a resume
     puts the files of the attempt back first.
