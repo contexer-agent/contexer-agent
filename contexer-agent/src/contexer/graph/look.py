@@ -195,10 +195,7 @@ async def before_first_turn(
 
 
 async def _key_of_an_earlier_look(ctx: RunContext, state: LoopState) -> str | None:
-    """The key an earlier run would have kept the look of these files under (graph/look_reuse.py); None when there is nothing to find.
-
-    Not for a run that replaces the look: it needs what the pages say too, which no other run reads.
-    """
+    """The key an earlier run would have kept the look of these files under (graph/look_reuse.py); None when there is nothing to find."""
     try:
         return None if not any_note(ctx.project) else await asyncio.to_thread(key_of, ctx, state["snapshots"]["0"])
     except Exception:  # noqa: BLE001 - the pages are measured then, as without it

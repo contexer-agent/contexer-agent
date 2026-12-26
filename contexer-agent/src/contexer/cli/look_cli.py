@@ -44,7 +44,6 @@ NARROWEST, WIDEST = 240, 3840
 MAX_PAGES = 12
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _SHOWN = 20
-# What else a command does while the app is open and its pages were measured.
 _STYLE = (("colour", "Colours", 8), ("font", "Fonts", 3), ("size", "Text sizes", 8), ("radius", "Corners", 5), ("shadow", "Shadows", 3))
 
 
