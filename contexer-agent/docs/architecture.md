@@ -2922,7 +2922,12 @@ changed nothing (`go_on_after`), while a repair round is left.
   runner uses the element called exactly that first; on a page that has
   none, the longer one stands for it. Names the runner tells apart are
   no pair ("Save A" and "Unsave A": a name is never matched inside a
-  word), and neither is the target of a `count` or an `order`. And one flag is for
+  word), and neither is the target of a `count` or an `order`. Nor is a
+  name looked for within an item ("Delete" in the card of a note) where
+  no check looks for the longer one within an item ("Delete note" in a
+  dialog). The flag stands once for the contract, under the first check
+  that uses the shorter name, and lists up to three of the longer ones
+  (#478). It is the same wherever flags are shown (`contract_flags`). And one flag is for
   an expectation that held before the steps ran (#299): a `visible`
   text that is in the name of what a step of the same check acts on
   (`text "Frontend Developer 2" is visible` after `click button "Save

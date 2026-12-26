@@ -40,10 +40,11 @@ another placeholder, in four of five checks. Both are read from the check and th
 Two more are read from the names alone. A role's name that is whole words of another name the contract uses
 (``button "Save"`` beside ``button "Save draft"``): the runner takes the element called exactly that first,
 and where there is none the longer one stands for it (#298). Names the runner tells apart ("Save A" and
-"Unsave A": it never matches inside a word) are no pair. And a ``visible`` text that is in the name of what
-a step of the same check acts on, or of what the check also expects (#299): seen live, ``text "Frontend
-Developer 2" is visible`` in three checks that press ``button "Save Frontend Developer 2"``. It held before
-the steps ran, so it is said in words that claim that much and no more.
+"Unsave A": it never matches inside a word) are no pair. Nor is "Delete" in the card of a note, beside a "Delete
+note" that no check looks for in an item. It is said once for a contract, by the first check that has it (#478).
+And a ``visible`` text that is in the name of what a step of the same check acts on, or of what the check also
+expects (#299): seen live, ``text "Frontend Developer 2" is visible`` in three checks that press ``button "Save
+Frontend Developer 2"``. It held before the steps ran, so it is said in words that claim that much and no more.
 
 A mark on one item is the same mistake from further away (#299): ``text "Hidden" is visible`` for a badge on a
 card, on a page with a "Show hidden" button and a heading "Hidden and niche matches". The badge was taken off
@@ -86,6 +87,7 @@ from contexer.contract.owndata import held_by_own_name, order_already_flags, ord
 from contexer.contract.untouched import OtherValue, value_nobody_changes
 from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
+from contexer.verification.under import ITEM_ROLES
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
 UNDONE = "its steps put the control back as it began and it reads only that control, so nothing the steps did in between is looked at"
@@ -144,7 +146,7 @@ def check_flags(
     """
     reads = [e for e in check.expect if e.kind != "no_errors"]
     # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py).
-    absent = _steps_not_seen(check.steps, seen, goal) + _names_in_another(check, others) + hidden_item_flags(check, goal)
+    absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)] + order_already_flags(check, goal)  # owndata.py
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
@@ -266,28 +268,33 @@ def _targets(check: Check) -> list[Locator]:
     return [t for t in found if t is not None]
 
 
-def _names_in_another(check: Check, others: Sequence[Locator]) -> list[str]:
-    """A flag for each role and name of ``check`` that is whole words of a longer name of the same role (#298).
+def _names_in_another(check: Check, others: Sequence[Locator]) -> dict[tuple[str, str], str]:
+    """A flag for each role and name of ``check`` that is whole words of longer names of the same role (#298), by that role and name.
 
-    The longer name is one of this check's own or of ``others``. A name is compared as the runner matches it
+    The longer names are of this check's own or of ``others``. A name is compared as the runner matches it
     (``whole_words``), so "Save A" beside "Unsave A" is no pair: the runner does not take one for the other.
-    Each pair once. A ``count`` or an ``order`` is over every element that holds the name, on purpose: its
-    target is never the shorter name of a pair.
+    A ``count`` or an ``order`` is over every element that holds the name, on purpose: its target is never the
+    shorter name of a pair. Nor is a name looked for in an item, where no check looks for the longer one in an item (#478).
     """
     own = [t for t in _targets(check) if t.role and t.name]
     one = [s.target for s in check.steps] + [e.target for e in check.expect if e.kind not in ("count", "order")]
-    flags: list[str] = []
+    found: dict[tuple[str, str], str] = {}
     for short in (t for t in one if t is not None and t.role and t.name):
-        wanted = whole_words(short.name or "")
-        for long in [*own, *others]:
-            name = " ".join((long.name or "").split())
-            if long.role != short.role or name.casefold() == " ".join((short.name or "").split()).casefold():
-                continue
-            if wanted.search(name):
-                flags.append(f"{short.describe()} is whole words of {long.describe()}, {NAME_IN_ANOTHER}")
-    return list(dict.fromkeys(flags))
+        name, wanted = " ".join((short.name or "").split()).casefold(), whole_words(short.name or "")
+        longer = [t for t in [*own, *others] if t.role == short.role and " ".join((t.name or "").split()).casefold() != name and wanted.search(t.name or "")]
+        said = list(dict.fromkeys(t.describe() for t in longer if _in_an_item(t) or not _in_an_item(short)))
+        if said:
+            found.setdefault((short.role or "", name), f"{short.describe()} is whole words of {' and '.join(said[:_MAX_LONGER])}, {NAME_IN_ANOTHER}")
+    return found
 
 
+def _in_an_item(target: Locator) -> bool:
+    """Whether ``target`` is looked for within one item of a list. A dialog or a region is none."""
+    return target.within is not None and (not target.within.role or target.within.role in ITEM_ROLES)
+
+
+# How many of the longer names one flag lists.
+_MAX_LONGER = 3
 # A text shorter than this is in too many names to say anything of.
 _MIN_HELD_TEXT = 3
 
@@ -523,17 +530,24 @@ def _name(step: Step) -> str:
 
 
 def contract_flags(contract: Contract, seen: str | None = None) -> dict[str, list[str]]:
-    """The flagged checks of ``contract``: criterion id -> its flags. A check with none is not in it.
+    """The flagged checks of ``contract``: criterion id -> its flags, as they are shown. A check with none is not in it.
 
+    A name that is whole words of another is said under the first check that has it, and not again (#478).
     ``seen``: the text of the pages the contract was just drafted from, when it was (see ``check_flags``).
     """
     names = named_targets(contract)
-    found = {
-        c.id: check_flags(c.check, c.description, seen=seen, goal=contract.goal, others=names)
-        for c in contract.criteria
-        if c.check is not None
-    }
-    return {criterion: flags for criterion, flags in found.items() if flags}
+    found: dict[str, list[str]] = {}
+    told: set[tuple[str, str]] = set()
+    for c in contract.criteria:
+        if c.check is None:
+            continue
+        pairs = _names_in_another(c.check, names)
+        again = {flag for name, flag in pairs.items() if name in told}
+        told |= pairs.keys()
+        flags = [flag for flag in check_flags(c.check, c.description, seen=seen, goal=contract.goal, others=names) if flag not in again]
+        if flags:
+            found[c.id] = flags
+    return found
 
 
 def contract_gaps(contract: Contract, seen: str | None = None) -> list[str]:
@@ -544,12 +558,12 @@ def contract_gaps(contract: Contract, seen: str | None = None) -> list[str]:
 def flagged_lines(contract: Contract, seen: str | None = None) -> list[str]:
     """``Contract.describe_lines`` with each flag on a ``flag:`` line under the check it is about."""
     lines: list[str] = []
-    names = named_targets(contract)
+    flags = contract_flags(contract, seen)
     for criterion in contract.criteria:
         lines.append(f"[{criterion.id}] {criterion.description} ({'check' if criterion.check else 'judged'})")
         if criterion.check is not None:
             lines.extend(f"    {line}" for line in criterion.check.describe_lines())
-            lines.extend(f"    {FLAG_LABEL}{flag}" for flag in check_flags(criterion.check, criterion.description, seen=seen, goal=contract.goal, others=names))
+            lines.extend(f"    {FLAG_LABEL}{flag}" for flag in flags.get(criterion.id, []))
     # After the last check, and each begins "across these checks": it is about none of them alone.
     lines.extend(f"    {FLAG_LABEL}{flag}" for flag in contract_gaps(contract, seen))
     return lines

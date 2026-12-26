@@ -41,6 +41,7 @@ from contexer.contract.lint import (
     STEP_NOT_ON_PAGE,
     UNDONE,
     WRITES_IT,
+    approval_flags,
     check_flags,
     contract_flags,
     flagged_lines,
@@ -706,6 +707,41 @@ def test_the_pair_is_named_within_one_check_and_once() -> None:
     check = Check.model_validate({"steps": [_press("Upload"), _press("Cancel upload"), _press("Upload")], "expect": [_shows("Upload")]})
     [flag] = check_flags(check)
     assert 'button "Upload" is whole words of button "Cancel upload"' in flag
+
+
+def _in(item: str, name: str, role: str = "article") -> dict[str, Any]:
+    return {"action": "click", "target": {"role": "button", "name": name, "within": {"role": role, "name": item}}}
+
+
+def _pairs(*checks: dict[str, Any]) -> dict[str, int]:
+    found = contract_flags(_contract(*checks))
+    return {name: count for name, flags in found.items() if (count := sum(NAME_IN_ANOTHER in flag for flag in flags))}
+
+
+def test_a_name_that_is_looked_for_in_an_item_is_no_part_of_one_that_no_check_has_in_an_item() -> None:
+    """Seen live: twelve such flags under seven checks, for "Delete" in the card of a note and "Delete note" in the dialog it opens (#478)."""
+    asks = {"steps": [_in("q1 alpha", "Delete")], "expect": [_shows("Delete note"), _shows("Cancel")]}
+    deletes = {"steps": [_in("q2 beta", "Delete"), _press("Delete note")], "expect": [{"kind": "visible", "target": {"role": "article", "name": "q2 alpha"}}]}
+    by_name = {"steps": [_press("Delete q7 beta kept"), _press("Cancel")], "expect": [_shows("Notes", "heading")]}
+    in_dialog = {"steps": [_in("q3 alpha", "Delete"), _in("Delete this note?", "Delete note", "dialog")], "expect": [_shows("Notes", "heading")]}
+    assert _pairs(asks, deletes, by_name, in_dialog) == {}
+    # A longer name in an item may be in this one, and a dialog is no item.
+    in_card = {"steps": [_in("q4 alpha", "Delete for good")], "expect": [_shows("Notes", "heading")]}
+    assert _pairs(asks, deletes, in_card) == {"c1": 1}
+    assert _pairs({"steps": [_in("Edit", "Save", "dialog")], "expect": [_shows("Save draft")]}) == {"c1": 1}
+
+
+def test_a_shorter_name_is_said_once_for_the_contract_wherever_the_flags_are_read() -> None:
+    presses = [{"steps": [_press("Delete")], "expect": [_shows(name)]} for name in ("Delete all", "Undo", "Delete old ones", "Redo")]
+    contract = _contract(*presses, {"steps": [_press("Save")], "expect": [_shows("Save draft")]})
+    flags = contract_flags(contract)
+    assert list(flags) == ["c1", "c5"] and all(len(of_check) == 1 for of_check in flags.values())  # "Save" is another name
+    assert flags["c1"][0].startswith('button "Delete" is whole words of button "Delete all" and button "Delete old ones", which')
+
+    out = io.StringIO()
+    print_checklist(Console(file=out, width=400, color_system=None), contract)
+    for read in (out.getvalue(), "\n".join(flagged_lines(contract)), "\n".join(approval_flags(contract))):
+        assert read.count(NAME_IN_ANOTHER) == 2 and read.count('button "Delete" is whole words') == 1
 
 
 def test_names_the_runner_tells_apart_are_not_a_pair() -> None:

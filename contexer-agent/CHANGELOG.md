@@ -63,6 +63,10 @@
   this note?" was asked for a check that types a text and cancels it, where nothing can be typed, and the drafting model then
   wrote a check that holds on every app. And a check that saves two notes one after the other was not seen as "save" done to
   two items.
+- **The warning about a name that is part of a longer one is said once (#478).** It stood under every check that pressed
+  "Delete", once for each longer name: twelve times under seven checks in a live draft. It now stands under the first such
+  check only. It is not said at all where the shorter name is looked for in an item and no check looks for the longer one in
+  an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
