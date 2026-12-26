@@ -202,6 +202,19 @@ def test_an_answer_that_adds_what_stays_is_taken_though_it_was_there_before() ->
     assert _settled(_check(GONE), _check(GONE, HEADING, NO_ERRORS))
 
 
+def test_what_only_holds_others_is_no_answer_though_the_page_has_it() -> None:
+    """Seen live: `list "Tasks" is visible` was taken where the list ends empty. It takes no space then, and a right app fails that."""
+    old = _check(GONE, NO_ERRORS)
+    for role in ("list", "listbox", "table", "grid", "treegrid", "tree", "rowgroup", "group", "region", "menu", "tablist", "feed", "log", "status", "navigation", "form", "option"):
+        for page in (f'{SEEN}\n  - {role} "All of them"', f'{SEEN}\n  - {role} "All of them":\n    - listitem: Buy tea'):
+            for answer in (_shown(role=role, name="All of them"), _count(1, role=role, name="All of them")):
+                assert not _settled(old, _check(GONE, NO_ERRORS, answer), seen=page), (answer, page)
+        assert not _settled(old, _check(GONE, NO_ERRORS, _shown(role=role, name="All of them")), GOAL + ' from "All of them"', None), role
+    for role in ("heading", "button", "link", "textbox", "searchbox", "combobox", "checkbox", "switch", "radio", "tab", "columnheader"):
+        assert _settled(old, _check(GONE, NO_ERRORS, _shown(role=role, name="All of them")), seen=f'{SEEN}\n  - {role} "All of them"'), role
+    assert "not the list itself" in SAY_WHAT_STAYS
+
+
 def test_where_the_page_does_not_say_it_only_the_whole_name_in_quotes_in_the_goal_does() -> None:
     old, mine, tasks = _check(GONE, NO_ERRORS), _check(GONE, NO_ERRORS, _shown(role="heading", name="My list")), _check(GONE, NO_ERRORS, HEADING)
     cut = SEEN + "\n- ... (truncated)"
@@ -321,6 +334,9 @@ def test_a_list_that_ends_empty_is_asked_for_its_heading_or_for_the_message_that
     assert _settled(old, _check(GONE, NO_ERRORS, none), seen=says)
     assert _settled(old, _check(GONE, NO_ERRORS, none), asked)
     assert _settled(old, _check(GONE, NO_ERRORS, HEADING), asked, says)
+    # By a role only where the page has it by that role, and never by one that only holds others.
+    for role, page in (("heading", says), ("heading", SEEN), ("status", SEEN + '\n  - status "No tasks yet"')):
+        assert not _settled(old, _check(GONE, NO_ERRORS, _shown(role=role, name="No tasks yet")), asked, page), role
     # Nobody says it; it is one of two; the list may have had items before; nobody read the page.
     assert not _settled(old, _check(GONE, NO_ERRORS, none)) and not _settled(old, _check(GONE, NO_ERRORS, none), GOAL + ". Then it says No tasks yet")
     assert not _settled(old, _check(GONE, NO_ERRORS, none), asked + ', and a search with no match "No task found"')

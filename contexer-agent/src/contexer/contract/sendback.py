@@ -117,7 +117,7 @@ SAY_EXACTLY = (
 SAY_WHAT_STAYS = (
     "Add one expectation for something that has to be there still after these steps, by its role and the whole name it has on the page: "
     'the heading of the list, or another row that stays, as in {"kind": "visible", "target": {"role": "heading", "name": "<its name on '
-    'the page>"}}. Where the list ends empty, the message that the page or the goal has for that will do too: {"kind": "visible", '
+    'the page>"}}, and not the list itself, which is not visible when it is empty. Where the list ends empty, the message that the page or the goal has for that will do too: {"kind": "visible", '
     '"target": {"text": "<the message>"}}. That it was there before the steps is right here: what counts is that it is still there'
 )
 SAY_WHAT_THE_APP_DID = "this reads back what the check itself typed or selected. Expect what the app did with the value: a text, a count, a list that changed"

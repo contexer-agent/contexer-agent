@@ -70,6 +70,12 @@ _SAYS_THE_ITEM = ("text", "paragraph", "heading", "link", "cell", "strong")
 _QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,80})["'`”’]""")
 _SAYS_EMPTY = re.compile(r"\b(?:no|nothing|none|empty)\b", re.IGNORECASE)
 _TICKED = ("checkbox", "switch", "radio")
+# What is seen wherever it is, whatever else is on the page. A list, a table or a region only holds others: empty it takes no
+# space, and what takes no space is not visible. An option is not visible while its list is closed.
+_SHOWS_ITSELF = (
+    *("heading", "button", "link", "tab", "cell", "columnheader", "rowheader"),
+    *("textbox", "searchbox", "combobox", "spinbutton", "slider", "checkbox", "radio", "switch"),
+)
 # How each page that a draft read is introduced (gate/grounding.py, gate/session.py): its address, and the one that led to it.
 _PAGE_AT = re.compile(
     r"^(?:Page address: (\S+) \(where the app (?:sent the browser when it opened (\S+);)?.*"
@@ -222,8 +228,8 @@ def still_there(check: Check, expectation: Expectation, goal: str, seen: str | N
 
     ``seen`` is the page on which they end, as the draft read it (``page_at_the_end``). No, wherever code cannot tell. It says
     that one element is there, by its role and its whole name, and nothing more of it. The page has that very element, or the
-    goal quotes the name where the page is not known. It does not go with what goes, and an item has to be left when another
-    one is taken away (``_is_left``).
+    goal quotes the name where the page is not known. It is no list or region, which only holds others. It does not go with
+    what goes, and an item has to be left when another one is taken away (``_is_left``).
 
     Two are found by their text: another item that the check typed, and the message of a list that ends empty.
     """
@@ -232,10 +238,10 @@ def still_there(check: Check, expectation: Expectation, goal: str, seen: str | N
     if target is None or not one or target.within is not None or expectation.within is not None or check.login is False:
         return False
     name = " ".join(((target.name if target.role else target.text) or "").split())
-    if not name:
+    if not name or (target.role and target.role not in (*_SHOWS_ITSELF, *ITEM_ROLES)):
         return False
     if _SAYS_EMPTY.search(name):
-        return _ends_empty(check, name, goal, seen)
+        return _ends_empty(check, target.role or "", name, goal, seen)
     if _folded(name) in {_folded(said) for said in _typed_beside(check)}:
         return (not target.role or target.role in _roles_of_what_was_typed(check)) and _is_left(check, name, goal, seen, typed=True)
     if not target.role:
@@ -274,11 +280,11 @@ def _is_left(check: Check, name: str, goal: str, seen: str | None, *, typed: boo
     return is_plain and "press" not in mine and not mine & its
 
 
-def _ends_empty(check: Check, message: str, goal: str, seen: str | None) -> bool:
+def _ends_empty(check: Check, role: str, message: str, goal: str, seen: str | None) -> bool:
     """Whether ``message`` is what the page or the goal says of an empty list, and the list is empty after the steps of ``check``.
 
     The check made the one item there is and took it away again. The page had the message when it was read, or it had no item
-    then and the goal quotes this message and no other one.
+    then and the goal quotes this message and no other one. With a ``role`` only where the page has it by that role.
     """
     gone = [e for e in check.expect if is_gone(e) and e.target is not None]
     names = _names_gone(check)
@@ -286,8 +292,8 @@ def _ends_empty(check: Check, message: str, goal: str, seen: str | None) -> bool
         return False
     if not _done_to(check, names) or not any(_typed_as(names, step) for step in check.steps) or not _is_left(check, message, goal, seen, typed=True):
         return False
-    if _has(seen, "", message):
-        return True
+    if role or _has(seen, "", message):
+        return _has(seen, role, message)
     quoted = {_folded(said) for said in _QUOTED.findall(goal) if _SAYS_EMPTY.search(said)}
     lines = [found for line in (seen or "").split("\n") if (found := _LINE.match(line))]
     return quoted == {_folded(message)} and not rows_in(seen or "") and not any(line["role"] in ITEM_ROLES for line in lines)

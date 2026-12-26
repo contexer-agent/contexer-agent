@@ -2581,7 +2581,10 @@ changed nothing (`go_on_after`), while a repair round is left.
   shows it (`still_there`), because an expectation that a right app may fail is
   worse than a weak check whose flag a person reads. It has to be `visible`, or
   a `count` with `min: 1` and no `max`, of a role and a name, and the page on
-  which the steps end has a line of that very role and that whole name. Where
+  which the steps end has a line of that very role and that whole name. The role
+  is one that shows itself (a heading, a button, a link, a field) or an item. A
+  list, a table or a region only holds others: empty it takes no space, and the
+  replay calls that not visible, also in a right app. Where
   that page was not read or was cut, the goal has to quote the name. After a
   link code does not know which page that is. A thing named after what is gone
   goes with it ("Delete Milk"), unless what is gone was not on the page as read:
