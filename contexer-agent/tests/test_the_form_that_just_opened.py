@@ -10,14 +10,17 @@ last is taken. When none came later than the others, the first is used, as befor
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from playwright.async_api import async_playwright
 
 from contexer.controller.prompts import repair_prompt
 from contexer.crew.diagnoser import Failure, _seen, fix_prompt
 from contexer.verification.checks import Check, CheckResult
+from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
 from tests.test_gone_beside_a_longer_name import run_result, todo
@@ -211,6 +214,25 @@ async def test_a_button_belongs_to_the_form_that_was_typed_in(runner: CheckRunne
 async def test_a_form_that_came_a_moment_after_the_press(runner: CheckRunner, app_url: str) -> None:
     result = await ran(runner, app_url, "slow", [EDIT, {"action": "wait", "value": "500"}, types("0"), SAVE], MESSAGE, shows("Balance $8,000"))
     assert result.passed, result.summary()
+
+
+@pytest.mark.anyio
+async def test_a_busy_page_is_waited_for_and_a_field_that_left_is_not(app_url: str) -> None:
+    """Seen at full load (#469): the answer took 1.35 s, that counted as "not known", and the 0 went into the other form."""
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        page = await browser.new_page()
+        await page.add_init_script(NOTES_WHAT_COMES)
+        await page.goto(f"{app_url}loans.html")
+        await page.get_by_role("button", name="Edit Car loan").click()
+        fields = [page.get_by_role("spinbutton", name="Loan amount").nth(i) for i in range(2)]
+        await page.evaluate("setTimeout(() => { const until = performance.now() + 1500; while (performance.now() < until); }, 0)")
+        assert await came_last(page, fields) is fields[1]
+        await page.get_by_role("button", name="Cancel").click()
+        began = time.monotonic()
+        assert await came_last(page, fields) is None
+        assert time.monotonic() - began < 10
+        await browser.close()
 
 
 @pytest.mark.anyio
