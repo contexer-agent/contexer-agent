@@ -389,6 +389,7 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
         lines.append(f"  where they are: {check.several}")
     if check.other_line():  # its two replays failed for different reasons (#353)
         lines.append(f"  {check.other_line()}")
+    lines += [f"  {said}" for said in check.which_was_used()]
     errors = [f"  uncaught exception: {_cut(err)}" for err in check.page_errors[:3]]
     errors += [f"  request: {_cut(err)}" for err in check.request_lines()[:3]]
     errors += [f"  console: {_cut(err)}" for err in check.console_errors[:3]]
