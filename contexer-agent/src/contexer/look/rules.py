@@ -56,8 +56,9 @@ FILLED_ALPHA = 0.5
 PURPLE_SHARE = 0.5
 # Impeccable, HERO_PILL_MIN_HEADING_PX: a heading under it is the title of a page of an app, and a pill there says its state.
 MIN_HEADLINE_PX = 32.0
-# Ours. Two words over a headline are as likely a state ("In progress") as a slogan.
-MIN_SLOGAN_WORDS = 3
+# Ours. Two words over a headline are as likely a state ("In progress") as a slogan, and three the kind of thing it is over
+# an article ("Food and drink"), unless they say since when.
+MIN_SLOGAN_WORDS = 4
 # Tailwind's smallest step up (-translate-y-0.5). A px is how a button is pressed.
 MIN_LIFT_PX = 2.0
 # slop-detect: a card is at least 150 x 80 px. What is smaller is a chip or a button.
@@ -192,7 +193,9 @@ def _is_a_slogan(decor: Decor) -> bool:
     many = sum(any(c.isalpha() for c in word) for word in words.split())
     if _ANNOUNCES.search(words):
         return known or many > 1  # "New" over a heading of unknown size may be the state of a ticket
-    return known and not decor.aside and many >= MIN_SLOGAN_WORDS and not any(c.isdigit() for c in _ITS_AGE.sub("", words))
+    without_its_age = _ITS_AGE.sub("", words)
+    slogan = many >= (MIN_SLOGAN_WORDS if without_its_age == words else 3)
+    return known and not decor.aside and slogan and not any(c.isdigit() for c in without_its_age)
 
 
 def _alike(kinds: _Kinds) -> Iterator[Signal]:

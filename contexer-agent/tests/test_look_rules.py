@@ -373,6 +373,9 @@ def test_a_pill_over_the_headline_is_said(name: str) -> None:
         _eyebrow("New", heading=20.0),
         _eyebrow("New", heading=0.0),  # nobody knows how large the heading is, and one word may be a state
         _eyebrow("Waiting for your approval", heading=0.0),
+        _eyebrow("Food and drink"),  # the kind of thing it is, over an article
+        _eyebrow("Arts & culture"),
+        _eyebrow("Life in Lisbon"),
     ],
 )
 def test_a_state_a_date_a_path_and_a_link_over_a_heading_are_no_eyebrow(decor: Decor) -> None:

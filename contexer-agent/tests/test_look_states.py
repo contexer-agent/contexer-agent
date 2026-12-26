@@ -715,6 +715,8 @@ WHERE_IT_STANDS = {  # name: (html, whether it stands at the side)
     "over a short title": ("<span class=p>Vegetarian and gluten free</span><h1>Soup</h1>", True),
     "over a title as wide as it is": ("<span class=p style='width:300px'>Built for modern teams</span><h1 style='width:324px'>Notes for you and for everyone</h1>", True),
     "centred with the text": ("<div style='text-align:center'><span class=p>Built for modern teams</span><h1>Notes for everyone</h1></div>", False),
+    "in a link, as a kind of thing is": ("<div style='text-align:center'><a href=/new><span class=p>Announcing version two</span></a><h1>Notes for everyone</h1></div>", True),
+    "a link of its own": ("<div style='text-align:center'><span class=p><a href=/new>Announcing version two</a></span><h1>Notes for everyone</h1></div>", True),
     "centred over two lines": ("<div style='text-align:center;width:600px'><span class=p>Built for modern teams</span><h1>Notes for you and for everyone else</h1></div>", False),
     "centred by a flex box": ("<div style='display:flex;flex-direction:column;align-items:center'><span class=p>Built for modern teams</span><h1>Team notes</h1></div>", False),
 }
@@ -736,8 +738,6 @@ NO_EYEBROW = {
     "a button": "<button class=p>Add a note</button><h1>Notes</h1>",
     "the kind of an article": "<article style='text-align:center'><span class=p>Food and drink</span><h1>How we bake bread</h1><p>By Ann</p></article>",
     "the kind over an article": "<div style='text-align:center'><span class=p>Food and drink</span><article><h1>How we bake bread</h1></article></div>",
-    "a kind with a link to more of it": "<div style='text-align:center'><span class=p><a href=/food>Food and drink</a></span><h1>How we bake bread</h1></div>",
-    "a kind in a link to more of it": "<div style='text-align:center'><a href=/food><span class=p>Food and drink</span></a><h1>How we bake bread</h1></div>",
     "a line of text": "<p>New in version 2</p><h1>Notes</h1>",
     "a pill far above it": "<span class=p>Free delivery today</span><div style='height:200px'></div><h1>Notes</h1>",
     "a pill under it": "<h1>Notes</h1><span class=p>New in version 2</span>",

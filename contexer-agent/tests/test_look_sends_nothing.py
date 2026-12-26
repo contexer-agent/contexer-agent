@@ -33,7 +33,8 @@ SENDS = {
     "shared": "<script>new SharedWorker('/shared.js')</script>",
     "service": "<script>navigator.serviceWorker.register('/service.js')</script>",
     "socket": "<script>new WebSocket(location.origin.replace('http', 'ws') + '/sent/socket')</script>",
-    "late": f"<script>setTimeout(() => {POST % 'late'}, 700)</script>",
+    # Once it has loaded and is being looked at: what the look itself does brings it about, so no clock has a say in it.
+    "late": f"<script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {POST % 'late'})</script>",
     # It is no longer looked at then, and what is sent while a page closes needs no page to go out.
     "leaving": "<script>for (const on of ['pagehide', 'visibilitychange', 'beforeunload', 'unload']) addEventListener(on, () => navigator.sendBeacon('/sent/leaving', 'x'))</script>",
     "kept": "<script>addEventListener('pagehide', () => fetch('/sent/kept', {method: 'POST', body: 'x', keepalive: true}))</script>",

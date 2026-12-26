@@ -58,7 +58,7 @@ def look(
     linked: bool | None = typer.Option(
         None,
         "--linked/--no-linked",
-        help=f"Go on to pages that these link to, up to {MAX_PAGES} pages in all. Default: as many as [look] linked_pages says when no page is named.",
+        help=f"Go on to pages that these link to, up to {MAX_PAGES} pages in all. Default: as many as \\[look] linked_pages says when no page is named.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Print what was found as JSON to stdout."),
 ) -> None:
