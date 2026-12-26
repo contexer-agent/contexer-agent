@@ -38,6 +38,12 @@
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
 
+- **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
+  Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
+  and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
+  drafting model is asked once for each missing check, and what is still missing is said beside the checks. A check that
+  presses "Save" with nothing typed and expects what was there before is flagged.
+
 ### Fixed
 
 - **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
@@ -64,6 +70,11 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
+  another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
+  coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
+  now used, and the evidence says so. When a check fails after using one of several, the coding agent is told that the app may
+  be right.
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
@@ -109,6 +120,10 @@
   app could pass them, and the last repair was spent on it. The person who approves the check is now told, with what can be
   expected instead. The expectation itself stays: elsewhere it can be all that catches a wrong app. An approved check of this
   kind is now in doubt too when it opens the same page again: it was not, and got repair turns.
+- **A check can say that it means the control called exactly that (#346).** With `"exactly": true` on a `hidden` expectation,
+  "Save" is gone when its form is, also beside a "Save profile and spending" that was there all the time. Every other failure
+  stays one. The drafting model is asked once whether it means that, and only where no wrong app can pass for it. When the
+  check opens the page again after "Cancel", where every form is closed, one that looks right after the press is added.
 - **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
   does not have, and that used up the one redraft of a draft.
 - **A coding turn whose answer was cut off at the model's output limit no longer counts as a finished turn (#425).**

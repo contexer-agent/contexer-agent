@@ -309,7 +309,8 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
         return CheckFact(
             "held_before",
             f"it expects {failed[0].description}, and all that holds that name is an element with a longer one, which was there "
-            "before the check's steps, and no step of the check acted on it. What the check is about may be gone.",
+            "before the check's steps, and no step of the check acted on it. What the check is about may be gone. When it means only "
+            'the one called exactly that, `"exactly": true` on that expectation says so.',
             expectation=failed[0].description,
         )
     if failed and not result.failed_step and result.page_said_as_found:

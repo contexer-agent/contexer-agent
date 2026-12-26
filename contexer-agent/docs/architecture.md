@@ -256,6 +256,15 @@ the check is one in doubt (section 9). Without the first condition a search
 that hides nothing would be doubted: an item's text is always longer than the
 part of it a check names.
 
+A check can say which one it means: `{"kind": "hidden", "target": {"role":
+"button", "name": "Save"}, "exactly": true}`. It then passes where the failure
+would have been marked, and in no other case: a "Save" that is still there, one
+that was renamed, one that was never there and one that is back after the page
+is opened again fail as before. The evidence says that nothing is called
+exactly that any more, and what still holds the name. It belongs to `hidden`
+with a role and a name on the whole page, and to nothing else. It is part of
+what a person approves; a contract without it keeps its hash.
+
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
 another target, one level deep (a `within` in a `within` fails validation),
@@ -466,7 +475,7 @@ with `"login": false`. The value takes a path and nothing else: no host, so
 it cannot leave the app under test, and no `${NAME}`. No body or header can
 be set. A redirect is reported as the status it is, and not followed.
 
-**Expectations**: `visible`, `hidden`, `checked`, `unchecked`, `count`
+**Expectations**: `visible`, `hidden` (with `exactly`, above), `checked`, `unchecked`, `count`
 (`min`/`max`, and `within`), `order` (`by`, `direction`), `text`, `value`,
 `attribute`, `css` (`property`), `url`,
 `title`, `no_errors`, and for the answer to the last `request` step
@@ -580,6 +589,22 @@ leave one (`near.py: LEAVE_THEM`). Of an item named `under` a heading nothing is
 said there: `near` has why it is not one item, and the others of its name are
 not meant. A page that may be right (`CheckResult.in_doubt`) is not shown in
 `verdict`; of such a check a repair prompt has only the name (`graph/doubt.py`).
+
+**The form a check has just opened** (#445, `verification/opened.py`). Of several
+elements with the name a step uses, the first was always taken. On a page with
+"Quick Add Loan" and an edit form, both with a field "Loan amount", a check that
+pressed "Edit" typed into the first, and a right app was repaired. A script in
+every page now notes, before each press of a pointer or a key, which controls
+can be seen that could not be before. The one that came last, alone, is taken by
+a step, and by a `value` expectation, when a field to type into came with it. So
+"Save" and "Cancel" of that form count too, and a "Delete" in a new row does
+not. When all came at once (a list drawn anew), or in a shadow tree, the first is
+taken as before. So it is while the check is at work in the older form: it typed
+into the older field right before the press that brought the new one (that press
+added a row with a field of the same name), or typed there since the last press. The evidence says which one was used, and so do the repair
+prompt and the Diagnoser's when the check fails: the app may be right.
+Limits: a form that comes later than the next step looks is not waited for, and
+nothing is told inside a `within`, which names its item.
 
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
@@ -2464,9 +2489,17 @@ changed nothing (`go_on_after`), while a repair round is left.
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
   nothing is called exactly "Save". Code does not take the expectation out and
-  no model is asked for another: with "Archive" and "Archive all" the page looks
+  puts no other in its place: with "Archive" and "Archive all" the page looks
   the same, and there it is all that catches an app that archives nothing. In a
-  run the check is doubted (section 5). Not when a step acts on the longer name
+  run the check is doubted (section 5). The model is asked once whether it means
+  the one called exactly that, and nothing but `"exactly": true` is taken from
+  its answer. It is asked only where that lets no wrong app pass: the last step
+  closes the form ("Cancel", "Close", Escape), or the check sees a text or a
+  value the page did not have before. "Upgrade" closes its dialog also when
+  nobody was upgraded, so there the flag stays. When the check opens the page
+  again after "Cancel", every form is closed whatever "Cancel" did: a check that
+  looks right after the press is added beside it (`-closed`). Nothing is said
+  when a step acts on the longer name
   or the goal says it: a "Delete Milk" that is still there is what the check is
   about. Nor for a count of none, which means the rows' buttons too.
 - **A field no check changes is named** (#409, `contract/unused.py`). The fields
@@ -2559,6 +2592,20 @@ changed nothing (`go_on_after`), while a repair round is left.
   were. And a gap can close because a check made its rule unsure: a
   check that presses "Edit applied" beside "Mark applied" and "Undo
   applied" ends the pair, as it did before.
+- **A change that is to survive a reload, and every value that is refused**
+  (#443, #444, `contract/gaps.py`). Seen in one live draft. The goal said "still
+  there after reloading the page"; one check typed 9500, saved and saw "$9,500",
+  and none opened the page again. *Kept*: the goal says it (`after a reload`,
+  `survives a refresh`, `persist`, `remember`; not `without reloading`, not a
+  "Refresh" button), a check saves a value and sees it, and none has a `goto` or
+  a `request` between the save and an expectation that names the value it saved.
+  A refusal is no save, nor is a search. *Refused*: a sentence that refuses
+  names two or more of `empty`/`blank`/`missing`, `zero` and `negative` next to
+  each other; each that no check types and saves is a gap of its own. Numbers
+  ("longer than 80") are not read. Both go back to the model once, like the
+  others. And a check that opens an edit, puts nothing into it, presses "Save"
+  and expects only what the page said before is flagged (`saves_nothing`): it
+  passes also when "Save" does nothing.
 - **A claim of the goal no check can show is named**
   (#327, `contract/claims.py: unshown_claims`). A live run's "private
   note" was kept under one `localStorage` key for every user of the
