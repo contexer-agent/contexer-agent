@@ -86,6 +86,7 @@ logger = logging.getLogger(__name__)
 
 _MISSING = "<no matching element>"
 _BUSY_LOOK_SECONDS = 0.5  # for a text on a page that was waited for in vain to go quiet: it may be drawn again all the time
+_ITEM_ROLES = ("listitem", "article", "row", "treeitem", "cell", "gridcell")  # what a step may read in pieces (`_as_a_step_reads`)
 _GONE_LOOKS = 6  # in a row, before what `changed` is about counts as gone: a list may be fetched again all the time
 # After it, when an element of the role holds the name only inside a word of its own name (#298).
 _ONLY_INSIDE = ": only "
@@ -2157,6 +2158,15 @@ async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False
     return loc
 
 
+async def _as_a_step_reads(page: Page | PWLocator, loc: Locator) -> Locator:
+    """``_as_read`` for a step, which may read only an item that way.
+
+    A step acts on what it finds at once, and what a control is called in pieces is often another control: "Save" is in "Save",
+    "3", and "Delete" in "Delete", "all". So a control has to have the name as it is, and is waited for until it does.
+    """
+    return await _as_read(page, loc) if loc.role in _ITEM_ROLES else loc
+
+
 # What an element says, on one line: how a row that is drawn anew is told from one that stood beside it.
 _SAYS = """const one = (text) => (text || "").replace(/\\s+/g, " ").trim();
   const says = (el) => one(["aria-label", "aria-labelledby", "title"].map((key) => el.getAttribute(key)).join(" ") + " " + el.textContent);"""
@@ -2391,7 +2401,7 @@ async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: 
 async def _found(page: Page, loc: Locator) -> PWLocator:
     """Every element ``loc`` names, inside what it is ``within``; none when that is not one element."""
     scope, _problem, _missing_scope = await _within(page, loc)
-    return _locate(scope, await _as_read(scope, loc)) if scope is not None else page.locator(_NOWHERE)
+    return _locate(scope, await _as_a_step_reads(scope, loc)) if scope is not None else page.locator(_NOWHERE)
 
 
 async def _target_shows(page: Page, loc: Locator) -> bool:
@@ -2685,9 +2695,10 @@ async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = 
         return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)
     candidates = await _visible(found)
-    if not candidates and not exactly and (spelled := await _as_read(page, loc)) is not loc:  # read as an expectation reads it (#313)
+    if not candidates and not exactly and (spelled := await _as_a_step_reads(page, loc)) is not loc:
         found = _locate(page, spelled)
-        candidates = await _visible(found)
+        # Each by its own words: "Milk", "5" gives the spelling, and "Milky way" has those letters too.
+        candidates = [one for one in await _visible(found) if any(_spelling(loc.name or "", read) for read in await says.pieces(one, loc.role or ""))]
     if not candidates:
         return found.first, [], False  # nothing to see yet: Playwright's own wait applies
     return candidates[0], candidates, False

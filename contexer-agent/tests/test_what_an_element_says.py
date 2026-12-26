@@ -83,7 +83,31 @@ REVIEWED = {
     "folded text": "<ul><li>Shop<details><summary>Lunch</summary>Rent</details></li></ul>",
     "folded until found": '<ul><li>Shop<div hidden="until-found">Rent</div></li></ul>',
 }
-PAGES |= REVIEWED
+# What a second review found: words in sight that were not read, a card left out, and buttons called by what stands beside them.
+SAY = "document.getElementById('out').textContent=this.dataset.is"
+OUT = '<p id="out">nothing</p>'
+LATER = "<script>setTimeout(() => {{ document.getElementById('late').innerHTML = `{html}`; }}, 600);</script>"
+AGAIN = {
+    "floating words": "<ul>\n<li>\n<h3>Dairy</h3>\n<ul style=\"list-style: none\">\n<li><span style=\"float: left\">Milk</span></li>\n</ul>\n</li>\n</ul>",
+    "until found, in a line": '<ul><li>Lunch <span hidden="until-found">Milk</span></li></ul>',
+    "a fold that shows": "<style>details::details-content{content-visibility:visible;display:block}</style>\n<ul><li>Shop <details><summary>More</summary><p>Milk</p></details></li></ul>",
+    "the other sign for micro": "<ul><li>Vitamin D 5 \u03bcg <button>Delete</button></li></ul>",
+    "a grid in a cell": '<table>\n<tr>\n<td>\n<table role="grid">\n<tr>\n<td>Milk</td>\n</tr>\n</table>\n</td>\n<td>$9</td>\n</tr>\n</table>',
+    "a card of fields alone": "<ul>\n<li>\n<ul>\n<li>Name: Laptop</li>\n<li>Price: $999</li>\n</ul>\n</li>\n</ul>",
+    "a name in a field": f"""<ul><li><input value="Milk"> 2 l <button data-is="milk" onclick="{SAY}">Delete</button>
+<ul><li>Skim milk <button data-is="skim" onclick="{SAY}">Delete</button></li></ul></li></ul>{OUT}""",
+    "a group named by its button": '<ul>\n<li>\n<h3><button aria-expanded="true">Dairy</button></h3>\n<ul>\n<li>Milk</li>\n</ul>\n<button>Add</button>\n</li>\n</ul>',
+    "a bell": f"""<style>.tip{{visibility:hidden}}</style><button data-is="opened" onclick="{SAY}"><svg width="9" height="9"></svg> <span class="tip">Notifications</span> <b>3</b></button>{OUT}""",
+    "an icon font": f"""<style>.tip{{visibility:hidden}}</style><button data-is="removed" onclick="{SAY}"><i>delete_outline</i> <span class="tip">Remove</span></button>{OUT}""",
+    "a button for all": """<ul><li>Milk</li></ul><button onclick="document.querySelector('ul').textContent=''"><span>Delete</span><span>all</span></button>""",
+    "a longer word first": f"""<button data-is="the list" onclick="{SAY}">Saved</button> <button data-is="save" onclick="{SAY}"><span>Save</span><span>3</span></button>{OUT}""",
+    "a longer item first": f"""<ul><li data-is="way" onclick="{SAY}">Milky way</li><li data-is="milk" onclick="{SAY}"><b>Milk</b><i>5</i></li></ul>{OUT}""",
+    "a button to come": f"""<button data-is="draft" onclick="{SAY}"><span>Save</span><span>draft</span></button><div id="late"></div>{OUT}"""
+    + LATER.format(html=f"""<button data-is='saved' onclick="{SAY}">Save</button>"""),
+    "a dropdown to come": f"""<select data-is="sorted" onchange="{SAY}"><option>Date</option><option>Category</option><option>Food</option></select><div id="late"></div>{OUT}"""
+    + LATER.format(html=f"""<label>Category <select data-is='chosen' onchange="{SAY}"><option>Rent</option><option>Food</option></select></label>"""),
+}
+PAGES |= REVIEWED | AGAIN
 FILES = {name: f"{number}.html" for number, name in enumerate(PAGES)}
 
 
@@ -341,6 +365,73 @@ async def test_the_words_of_a_group_are_its_own_without_spaces_between_them(app_
 async def test_the_buttons_of_a_row_with_a_table_for_layout_are_its_own(app_url: str) -> None:
     [inside] = await _asked(app_url, "a table for layout", _shown({**DELETE, "within": _item("Laptop", "row")}))
     assert inside[0], inside
+
+
+@pytest.mark.parametrize(
+    ("page", "name", "role"),
+    [
+        ("floating words", "Milk", "listitem"),
+        ("until found, in a line", "Milk", "listitem"),
+        ("a fold that shows", "Milk", "listitem"),
+        ("the other sign for micro", "Vitamin D 5 \u00b5g", "listitem"),
+        ("a grid in a cell", "Milk", "cell"),
+        ("a card of fields alone", "Laptop", "listitem"),
+    ],
+)
+async def test_words_in_sight_are_read_wherever_they_stand(app_url: str, page: str, name: str, role: str) -> None:
+    seen, gone, none = await _asked(app_url, page, _shown(_item(name, role)), _shown(_item(name, role), "hidden"), {"kind": "count", "target": _item(name, role), "max": 0})
+    assert (seen[0], gone[0], none[0]) == (True, False, False), (seen, gone, none)
+
+
+async def test_a_card_whose_fields_are_items_is_the_item(app_url: str) -> None:
+    assert await _asked(app_url, "a card of fields alone", {"kind": "text", "target": _item("Laptop"), "contains": "$999"}) == [(True, '"Name: Laptop Price: $999"')]
+
+
+async def test_a_button_in_the_heading_names_the_group(app_url: str) -> None:
+    one, dairy = await _asked(app_url, "a group named by its button", _count(_item("Milk"), 1), _count(_item("Dairy"), 1))
+    assert one[0] and dairy[0], (one, dairy)
+
+
+def _says(text: str) -> dict[str, Any]:
+    return {"kind": "text", "target": {"css": "#out"}, "equals": text}
+
+
+async def test_a_name_that_stands_in_a_field_is_not_the_item_inside(app_url: str) -> None:
+    pressed = {"action": "click", "target": {**DELETE, "within": _item("Milk")}}
+    [(passed, said)] = await _asked(app_url, "a name in a field", _says("skim"), steps=[pressed])
+    assert not passed and "2 elements" in said, said
+
+
+@pytest.mark.parametrize(("page", "name", "says"), [("a bell", "Notifications", "opened"), ("an icon font", "Remove", "removed")])
+async def test_a_button_is_pressed_by_its_tooltip(app_url: str, page: str, name: str, says: str) -> None:
+    assert (await _asked(app_url, page, _says(says), steps=[{"action": "click", "target": {"role": "button", "name": name}}]))[0][0]
+
+
+async def test_a_step_presses_no_button_that_says_more(app_url: str) -> None:
+    """"Delete" is not the "Delete", "all" that empties the list, and "Save" is not "Saved" because a "Save", "3" is there."""
+    [(gone, said)] = await _asked(app_url, "a button for all", _shown(_item("Milk"), "hidden"), steps=[{"action": "click", "target": DELETE}])
+    [(saved, why)] = await _asked(app_url, "a longer word first", _says("the list"), steps=[{"action": "click", "target": {"role": "button", "name": "Save"}}])
+    assert not gone and "Could not perform step 2" in said, said
+    assert not saved and "Could not perform step 2" in why, why
+
+
+async def test_a_step_takes_the_item_that_says_the_name(app_url: str) -> None:
+    assert (await _asked(app_url, "a longer item first", _says("milk"), steps=[{"action": "click", "target": _item("Milk")}]))[0][0]
+
+
+@pytest.mark.parametrize(
+    ("page", "step", "says"),
+    [
+        ("a button to come", {"action": "click", "target": {"role": "button", "name": "Save"}}, "saved"),
+        ("a dropdown to come", {"action": "select", "target": {"role": "combobox", "name": "Category"}, "value": "Food"}, "chosen"),
+    ],
+)
+async def test_a_step_waits_for_the_control_of_that_name(tmp_path: Path, page: str, step: dict[str, Any], says: str) -> None:
+    (tmp_path / "index.html").write_text(f"<title>x</title>{AGAIN[page]}", encoding="utf-8")
+    runner = CheckRunner(action_timeout=8.0, expect_timeout=0.5, replay_failed=False, settle_ms=0)
+    with StaticAppServer(tmp_path) as server:
+        [result] = await runner.run(server.url, [("one", Check.model_validate({"steps": [step], "expect": [_says(says)]}))])
+    assert result.passed, result.summary()
 
 
 TAKEN = "<script>class Node {}; class Map {}; function Element() {}; Array.from = () => ['mine'];</script>"

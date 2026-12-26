@@ -51,8 +51,13 @@ _READ_JS = """
   const isClosed = (el) => el.nodeName === "SELECT" && !el.multiple && el.size <= 1;
   const isDrawn = (el) => getComputedStyle(el).display === "contents" || el.checkVisibility();
   const isSeen = (el) => getComputedStyle(el).visibility === "visible";
-  // Its box is drawn and what is in it is not: of a closed `<details>` only the summary is.
-  const isFolded = (el) => (el.nodeName === "DETAILS" && !el.open) || getComputedStyle(el).contentVisibility === "hidden";
+  // Its box is drawn and what is in it is not: of a closed `<details>` only the summary is, unless the page's style shows the
+  // rest. In a run of text, a table's row or what has no box of its own `content-visibility` does nothing.
+  const isFolded = (el) => {
+    if (el.nodeName === "DETAILS" && !el.open && getComputedStyle(el, "::details-content").contentVisibility !== "visible") return true;
+    const { contentVisibility, display } = getComputedStyle(el);
+    return contentVisibility === "hidden" && !/^(inline|contents|table-(row|column|header-group|footer-group).*)$/.test(display);
+  };
   const inSight = (el) => !isFolded(el) ? [...el.childNodes] : el.nodeName === "DETAILS" ? [...el.children].filter((one) => one.nodeName === "SUMMARY").slice(0, 1) : [];
   function textOf(root, reads, without) {
     const pieces = [];
@@ -67,14 +72,14 @@ _READ_JS = """
       if (["SCRIPT", "NOSCRIPT", "STYLE"].includes(node.nodeName) || without.includes(node)) return;
       const isElement = node.nodeType === ELEMENT, isWhole = reads === "all" || !isElement;
       if (!isWhole && node !== root && !isDrawn(node)) {
-        if (reads === "seen" || !node.closest("option, optgroup, datalist")) return;
+        if (reads !== "offered" || !node.closest("option, optgroup, datalist")) return;
       }
       if (isLabelled(node)) return put(node.value);
       if (node !== root && reads === "seen" && isClosed(node)) {
         if (isSeen(node)) for (const option of [...node.selectedOptions]) put(option.label || option.textContent);
         return;
       }
-      const says = isWhole || isSeen(node);
+      const says = isWhole || reads === "laid out" || isSeen(node);
       let text = "";
       for (const child of isWhole ? [...node.childNodes] : inSight(node)) {
         if (child.nodeType === TEXT && says) text += child.nodeValue;
@@ -99,7 +104,7 @@ _READ_JS = """
   function piecesOf(root, role, reads, without = []) {
     if (root.matches("select, optgroup, datalist")) return textOf(root, "all", without);  // called by what it offers
     const pieces = textOf(root, reads, without);
-    return PRESSED.includes(role) && !hasWord(pieces.join("")) ? textOf(root, "all", without) : pieces;  // an icon
+    return PRESSED.includes(role) && !/\\p{L}/u.test(pieces.join("")) ? textOf(root, "all", without) : pieces;  // an icon, with a number or not
   }
   // The elements of the same kind in it, those a person can see: of a row of a table, the rows of a table in one of its cells.
   // One in a table or a list that is there for the layout only is none, and what stands in a card that is pressed is another button.
@@ -107,10 +112,13 @@ _READ_JS = """
     if (PRESSED.includes(role) && !role.startsWith("menuitem")) return [];
     const isLayout = (one) => {
       const of = one.hasAttribute("role") ? "" : { LI: "ul, ol", TR: "table", TD: "table" }[one.nodeName];
-      return !!of && !!one.closest(of)?.matches("[role=none], [role=presentation]");
+      const named = "[role=none], [role=presentation]" + (one.nodeName === "TD" ? ", [role=grid], [role=treegrid]" : "");  // there it is a `gridcell`
+      return !!of && !!one.closest(of)?.matches(named);
     };
+    // One whose content floats out of it has no height, and the driver takes it for hidden: what it says is the group's then.
+    const hasBox = (one) => getComputedStyle(one).display === "contents" || (one.offsetWidth ?? 1) * (one.offsetHeight ?? 1) > 0;
     const inner = [...el.querySelectorAll(`[role="${role}"]${TAGS[role] ? `, :is(${TAGS[role]}):not([role])` : ""}`)].filter((one) => !isLayout(one));
-    return reads === "all" ? inner : inner.filter((one) => isDrawn(one) && isSeen(one) && !one.closest("[aria-hidden=true]"));
+    return reads === "all" ? inner : inner.filter((one) => isDrawn(one) && isSeen(one) && hasBox(one) && !one.closest("[aria-hidden=true]"));
   }
 """
 
@@ -121,7 +129,8 @@ _ENGINE_JS = f"""(() => {{
   // leave out what `piecesOf` cannot find: each run of letters is looked for by itself, whatever stands between them.
   const allOf = (node) => [...node.childNodes].map((child) => child.nodeType === TEXT ? child.nodeValue : child.nodeType === ELEMENT ? allOf(child) : "").join("")
     + (isLabelled(node) ? node.value : node.nodeName === "OPTION" ? node.label : "") + (node.shadowRoot ? allOf(node.shadowRoot) : "");
-  const bare = (text) => text.toLowerCase().replace(/\\u03c2/g, "\\u03c3");  // how a sigma is written depends on what comes after it
+  // As the `i` of a pattern has it, by the capitals: the two signs for "micro" have one. How a sigma is written depends on what follows.
+  const bare = (text) => text.toUpperCase().toLowerCase().replace(/\\u03c2/g, "\\u03c3");
   const runs = (words) => bare(words).match(/[\\p{{L}}\\p{{N}}]+/gu) || [];
   function mayHold(el, words) {{
     const all = runs(allOf(el)).join("");
@@ -137,18 +146,22 @@ _ENGINE_JS = f"""(() => {{
       const {{ role, words, pattern, flags, reads, named }} = JSON.parse(body);
       if (!named && !mayHold(root, words)) return [];
       const test = pattern === undefined ? (text) => flat(text).includes(flat(words)) : (text) => new RegExp(pattern, flags).test(text);
-      const says = (el) => test(piecesOf(el, role, reads).join(""));
+      // What is pressed is called by its tooltip too, which is there unseen until the mouse is over it.
+      const says = (el) => test(piecesOf(el, role, reads).join("")) || (PRESSED.includes(role) && test(textOf(el, "laid out", []).join("")));
       if (!named && !says(root)) return [];
       const inner = innerOf(root, role, reads);
       if (!inner.length || (named && test(labelOf(root)))) return [root];
       // A group. Its own words are read with a space between them too: "Ann" and "Nice post" are two paragraphs.
       const isOwn = (el) => !inner.some((one) => one.contains(el));
       const labels = [...root.querySelectorAll("[alt], [aria-label], [title]")].filter(isOwn).flatMap((el) => ["alt", "aria-label", "title"].map((name) => el.getAttribute(name)));
-      const own = [...piecesOf(root, role, reads, inner), ...labels].filter(Boolean);
-      if (test(own.join("")) || test(own.join(" "))) return [root];
-      // With controls of its own and no other words it is as well a card whose fields are such elements: found as before.
-      const controls = [...root.querySelectorAll("button, a[href], input, select, textarea, [role=button], [role=link], [role=checkbox], [role=switch]")].filter(isOwn);
-      if (controls.length && !hasWord(piecesOf(root, role, reads, [...inner, ...controls]).join(""))) return [root];
+      const values = [...root.querySelectorAll("input:not([type=password]), textarea")].filter(isOwn).map((el) => el.value);
+      const own = piecesOf(root, role, reads, inner);
+      if (test(own.join("")) || test([...own, ...labels, ...values].filter(Boolean).join(" "))) return [root];
+      // With no words of its own but those of its controls it is as well a card whose fields are such elements: found as before.
+      // A button or a link in a heading is the group's name.
+      const controls = [...root.querySelectorAll("button, a[href], input, select, textarea, [role=button], [role=link], [role=checkbox], [role=switch]")]
+        .filter((el) => isOwn(el) && !el.closest("h1, h2, h3, h4, h5, h6, [role=heading]"));
+      if (!hasWord(piecesOf(root, role, reads, [...inner, ...controls]).join(""))) return [root];
       return inner.some((el) => says(el) || test(labelOf(el))) ? [] : [root];
     }},
     query(root, body) {{
