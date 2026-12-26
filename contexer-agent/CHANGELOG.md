@@ -40,6 +40,16 @@
 
 ### Fixed
 
+- **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
+  the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
+  row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
+  sees of it: the chosen option, and no part that is not drawn. When only such a part has the name, the evidence says so.
+  **What changes for you:** a check that passed this way fails now, and it was no proof before.
+- **A group is not counted as one of its own items (#414).** In a list "Dairy" with one "Milk" in it, `listitem "Milk"` was two, so a
+  check that adds a second one passed on an app that dropped it, and a click in the row "Milk" was refused. A group
+  counts when its own words say the name.
+- **A row whose words run together is found inside a `within` too (#415).** React writes "RentDelete" for a name and a
+  button. On the whole page that row was found, and in `region "Expenses"` it was not, so an app that was right failed.
 - **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
   worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with

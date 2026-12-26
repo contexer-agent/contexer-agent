@@ -231,10 +231,24 @@ read together over such an end, and two cells or blocks never at all: "Item
 and "5". A name found in pieces that ends in a number is the whole number:
 "$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
 and "2 left"). A piece ends where an element begins or ends; text nodes side
-by side are one, as a person sees them. The pieces are
-what the driver's own text search puts together, with the label of an
-`<input type=submit>` and an open shadow root and without scripts and styles,
-so an item that is there is not missed by `hidden`.
+by side are one, as a person sees them. The pieces hold the label of an
+`<input type=submit>` and an open shadow root, and no scripts or styles, so
+an item that is there is not missed by `hidden`. Inside a `within` an
+expectation reads names the same way (#415).
+
+What an element says is what a person sees of it (`says.py`, #413): not what
+a closed dropdown in it offers, but the option that is chosen, and not a part
+that is not drawn (`display: none`, a closed `<details>`). A text that is only
+for a screen reader counts. So a row "Lunch" whose dropdown offers "Rent" is
+not the row "Rent", and the evidence says "only an option of a closed dropdown
+in listitem "Lunch" says that". The driver's own text search reads all of it,
+which is why this is a selector engine of its own, like `rows.js`. `text`
+reads an element the same way (#455): the browser's `innerText` gives every
+option. A dropdown itself is still called by all it offers, because many have
+no other name. An element that holds others of its own role (a list item with
+a list in it, an `article` in an `article`, a tree item) is their group (#414):
+it says a name when its own words or its label do, not when only one of the
+others does. So a "Milk" under "Dairy" is one `listitem "Milk"`.
 
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
