@@ -17,7 +17,7 @@ import pytest
 import contexer.look.drawn as drawn
 from contexer.contract.restyle import Item
 from contexer.look.compare import absolute, items_of
-from contexer.look.drawn import DEVICES, RANGES, Compared, compared, draw
+from contexer.look.drawn import DEVICES, RANGES, Compared, compared, draw, shows, to_show
 from contexer.look.models import Decor, Element, Look, Looks, PageFacts, Problem, Used
 
 USUAL = [375, 768, 1280]
@@ -204,6 +204,51 @@ def test_elements_that_nothing_tells_apart_are_counted() -> None:
     assert _told(_at(390, bare, then=[bare], listed=listed)) == ([[390]], [], [])
 
 
+@pytest.mark.parametrize("there", [1, 2])
+def test_fewer_of_those_than_the_app_had_may_be_the_approved_one_or_its_own(there: int) -> None:
+    """Two cards of one class from 1400 px, one of them on the list. With one gone nobody can say which."""
+    card = _gradient(_of("card", "div"))
+    found = _at(1577, *[card] * there, then=[card, card], listed=_listed(card))
+    assert _told(found) == (([], [[1577]], []) if there == 1 else ([[1577]], [], [[1577]]))
+
+
+@pytest.mark.parametrize(
+    ("was", "there", "now"),
+    [
+        (_of("hero"), _of("hero hero-xl"), _of("hero hero-xl")),  # a script adds a class from 1536 px
+        (_of("_hero_1a2b3_1"), _of("_hero_1a2b3_1 _wide_1a2b3_9"), _of("_hero_9x8y7_1 _wide_9x8y7_9")),
+        (_of("p-4", id="hero"), _of("p-8", id="hero"), _of("p-8", id="hero")),
+        (_of("p-4", "button", name="Start"), _of("p-8", "button", name="Start"), _of("p-8", "button", name="Start")),
+        (_of("cta", "button", name="Start"), _of("cta", "button", name="Start planning now"), _of("cta", "button", name="Start planning now")),
+    ],
+)
+def test_the_approved_one_may_have_another_name_at_that_width_in_the_untouched_app_too(was: Element, there: Element, now: Element) -> None:
+    listed = _listed(_gradient(was))
+    assert _told(_at(1920, _gradient(now), then=[_gradient(there)], listed=listed)) == ([[1920]], [], [])
+    # And the aside beside it is the app's own all the same.
+    then = [_gradient(there), _gradient(ASIDE)]
+    assert _told(_at(1920, _gradient(ASIDE), then=then, listed=listed)) == ([], [], [[1920]])
+
+
+@pytest.mark.parametrize(
+    ("was", "there", "now"),
+    [
+        ("css-1x2y3z", "css-7k7k7k", "css-9q8w7e"),  # the style depends on the width, so the hash does
+        ("MuiBox-root css-1x2y3z", "MuiBox-root css-7k7k7k", "MuiBox-root css-9q8w7e"),
+        ("jss12", "jss14", "jss14"),
+        (TAILWIND, LEFT_BEHIND, LEFT_BEHIND),
+    ],
+)
+def test_where_nothing_tells_that_it_is_the_approved_one_a_person_looks(was: str, there: str, now: str) -> None:
+    listed = _listed(_gradient(_of(was)))
+    assert _told(_at(1920, _gradient(_of(now)), then=[_gradient(_of(there))], listed=listed)) == ([], [[1920]], [])
+
+
+def test_an_aside_is_the_apps_own_where_the_approved_one_is_not_shown_at_all() -> None:
+    """The banner is for phones and the aside for large screens, and nothing they are known by is the same."""
+    assert _told(_at(1577, _gradient(ASIDE), then=[_gradient(ASIDE)])) == ([], [], [[1577]])
+
+
 def test_with_the_app_not_asked_nobody_can_say_whose_it_is() -> None:
     assert _told(_at(1577, _gradient(ASIDE), then=None)) == ([], [[1577]], [])
     # Its page was opened and not seen whole: what it had there may be on the part nobody saw.
@@ -217,9 +262,12 @@ def test_the_approved_element_under_its_own_name_is_still_there_whoever_can_be_a
         assert _told(_at(1577, thing, then=None)) == ([[1577]], [], [])
     found = _at(1577, *AS_LISTED, _gradient(ASIDE), then=None)
     assert _told(found) == ([[1577]], [], []) and found.there[0][1].count == 1
-    # One that has nothing to know it by is like every other of its tag.
-    bare = _listed(_gradient(_of()))
-    assert _told(_at(1577, _gradient(_of()), then=None, listed=bare)) == ([], [[1577]], [])
+    # One that has nothing to know it by is like every other of its tag, and a class that half of all elements have is nothing.
+    for classes in ("", TAILWIND, "card", "MuiBox-root"):
+        alike = _gradient(_of(classes))
+        assert _told(_at(1577, alike, then=None, listed=_listed(alike))) == ([], [[1577]], []), classes
+    named = _gradient(_of("card", name="Plans"))
+    assert _told(_at(1577, named, then=None, listed=_listed(named))) == ([[1577]], [], [])
 
 
 def test_the_app_is_asked_about_the_pages_and_widths_with_something_there_and_no_others() -> None:
@@ -249,6 +297,11 @@ def test_what_a_person_kept_needs_no_answer() -> None:
     # The logo is flat, and the banner is blue under another name.
     intro = _gradient(_of("intro"), BLUE)
     assert _told(_at(1577, intro, then=[*AS_LISTED, logo], listed=listed)) == ([[1577]], [], [])
+    # What was kept is not the approved one under another name, though that one has its class and is not shown there.
+    menu = _gradient(_of("logo wide", "a", name="Menu"))
+    on_a_phone = _looks([_page(375, menu, logo), _page(768, logo), _page(1280, logo)])
+    phones = on_a_phone, [item for item in items_of(absolute(on_a_phone)) if item.rule == "purple-gradient"]
+    assert _told(_at(1577, logo, _gradient(ASIDE), then=[logo, _gradient(ASIDE)], listed=phones)) == ([], [], [[1577]])
     # And one more of the same is one more than was kept.
     assert _told(_at(1577, logo, logo, then=[*AS_LISTED, logo], listed=listed)) == ([[1577]], [], [])
 
@@ -275,6 +328,57 @@ def test_one_tile_of_a_kind_that_is_a_pattern_only_by_the_dozen_is_not_worth_a_w
     then = [*tiles(6, "card"), *tiles(1, "note")]
     assert _told(_at(1577, *tiles(1, "note"), then=then, listed=listed)) == ([], [], [])
     assert _told(_at(1577, *tiles(1, "card"), then=then, listed=listed)) == ([[1577]], [], [])
+
+
+# -- is it the app the list was made from ----------------------------------------------------------------------------
+
+
+def _as_it_opened(*looks: Look) -> Looks:
+    return Looks(looks=list(looks), widths=list(USUAL))
+
+
+def test_an_app_is_known_by_what_was_approved_under_its_exact_name() -> None:
+    before, approved = THE_LIST
+    asked = to_show(approved, "/", before)
+    [width] = asked  # one opening is enough
+    assert width in USUAL
+    assert shows(_drawn(_page(width, _gradient(ASIDE), *AS_LISTED)), "/", asked)
+    for other in ((), (_gradient(ASIDE),), (_gradient(BANNER, BLUE),), (_gradient(_of("_banner_9x8y7_1")),)):
+        assert not shows(_drawn(_page(width, *other)), "/", asked), other
+    assert not shows(_drawn(_page(1577, *AS_LISTED)), "/", asked) and not shows(_drawn(_page(width, *AS_LISTED), path="/about"), "/", asked)
+
+
+def test_all_of_it_has_to_be_there_and_a_width_more_is_opened_only_for_what_no_other_shows() -> None:
+    """The banner may come from a style file and the block from a database, and only one of them went back."""
+    block, pale = _gradient(_of("intro")), Problem(rule="low-contrast", element=MAIN, found="1.6:1")
+    before = _looks([_page(375, *AS_LISTED, _wide(BAR, 40)), _page(768, *AS_LISTED), _page(1280, *AS_LISTED, block, pale)])
+    asked = to_show(items_of(absolute(before)), "/", before)
+    assert sorted(asked) == [375, 1280]
+    there = {375: [*AS_LISTED, _wide(BAR, 40)], 1280: [*AS_LISTED, block, pale]}
+    assert shows(_drawn(*(_page(width, *things) for width, things in there.items())), "/", asked)
+    for width, things in there.items():
+        for one in things:
+            less = {**there, width: [thing for thing in things if thing is not one]}
+            assert not shows(_drawn(*(_page(width, *left) for width, left in less.items())), "/", asked), one
+
+
+def test_a_value_that_strays_is_what_a_page_is_known_by_too() -> None:
+    before, approved = A_STRAY
+    asked = to_show(approved, "/", before)
+    [width] = asked
+    assert shows(_drawn(_page(width, _text(GREY, 30), _text(NEARLY, 2))), "/", asked)
+    assert not shows(_drawn(_page(width, _text(GREY, 41))), "/", asked)
+
+
+def test_an_app_is_known_only_by_what_was_seen_as_its_page_opened() -> None:
+    """Behind a click there is nothing that opening the page again would show."""
+    before, approved = THE_LIST
+    [look] = before.looks
+    assert to_show(approved, "/", _as_it_opened(look.model_copy(update={"as_opened": False, "after": "goal/menu"}))) == {}
+    assert to_show(approved, "/about", before) == {} == to_show(approved, "/", Looks())
+    # What was there at one opening and not at the other is asked for: a page that shows it now and then says nothing for sure.
+    now_and_then = _as_it_opened(look, Look(path="/", pages=[_page(width) for width in USUAL]))
+    assert to_show(approved, "/", now_and_then) == to_show(approved, "/", before)
 
 
 # -- what is broken -------------------------------------------------------------------------------------------------

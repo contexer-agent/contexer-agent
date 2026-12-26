@@ -65,21 +65,34 @@ nothing said so.
     the approved gradient was called something else and the run succeeded with it on
     every large screen; and an added `<div>` in a template was taken for a rule about
     every `div`.
+  - **Its answer counts only when it is the app the list was made from.** What no
+    snapshot holds stays as the change left it: `dist/`, `.next`, a block in an ignored
+    `site.db`. Two runs compared the attempt with itself and succeeded with the approved
+    gradient on every large screen. So each page is also opened at a usual width where
+    something approved was seen on it before the change, and has to show it there under
+    its exact name: all of it, at a second width where one does not show it all. A page
+    that does not was not asked, and that is for a person. So is a page that shows it only
+    now and then, and an attempt that changed no file a snapshot holds.
   - **What the untouched app did not have there is *still there***: the change brought
     it, or it is the approved one under another name. So is what it had there and is on
     the list. Both start the repair turn. The untouched app is the build the list was
     made from, so its elements are known by their exact names, and those of now are
-    paired with them as in any look, which leaves out the hashes of a build.
+    paired with them as in any look, which leaves out the hashes of a build. One that has
+    another name at that width in the untouched app too, because a script adds a class, is
+    known by its id, its words or a class of its own. With only a hash or a class such as
+    `card` to go by nobody can say: `needs_human`.
   - **What the app had there and nobody was asked about is one line for the person and
     no more.** An aside that begins at 1400 px is on no list, and a run once told the
     coding agent that a person had approved its gradient to go. What a person kept at the
     usual widths is not said again. Elements that nothing tells apart are counted: as many
-    as the app had there beyond those of the list are its own.
+    as the app had there beyond those of the list are its own. With fewer of them left than
+    it had, nobody can say which one went: `needs_human`.
   - **When the app as it was found cannot be asked it is for a person: `needs_human`.**
-    It runs at `--url`, it does not start, or a page was not measured there. The sentence
-    says which. What is there may be the approved one, moved or renamed, or the app's
-    own, so no coding turn is started for it. An approved element that has the very name,
-    id or classes it had is still there all the same.
+    It runs at `--url`, it does not start, it is not the app of the list, or a page was not
+    measured there. The sentence says which. What is there may be the approved one, moved
+    or renamed, or the app's own, so no coding turn is started for it. An approved element
+    that is just as it was, and has a name, an id or a class of its own, is still there all
+    the same.
   - After a resume the same rules hold. It starts the app for this, as for a replay. A
     kill while the app as it was found is asked leaves what 0005 describes, and a resume
     puts the files of the attempt back first.
@@ -147,6 +160,14 @@ nothing said so.
   had changed the app's data, with no `[app] reset` to put it back, a text can be gone
   for that: it is said, and starts no repair. Nor does a pale text there that the page
   did not say before.
+- **A text that is new is said, and only a person can judge it.** A coding agent that
+  had everything of the list gone wrote sentences of its own, and nothing said so. No
+  program can tell whether "Trusted by 10,000 nurses" is true, so it is one low note for
+  each page. It starts no repair and changes no ending. New is a text whose words the page
+  did not say before and that every opening shows; the page is opened once more for that.
+  One that moved, was split or only counts is not, so a claim that got another number is
+  not found. On a page that was opened only after the checks had changed the app's data
+  nothing is called new.
 - **A page that cannot be read again is said to be one.** What it lost is not
   known. Silence would reward a page that breaks the reading.
 - **Nothing is spent when nothing can be shown.** With no page to measure, or
@@ -160,14 +181,6 @@ nothing said so.
   told from each other.
 - **What is said to the coding agent.** Contexer's sentences, values that code
   checked, and the person's own words. The names of elements go only inside the
-- **A text that is new is said, and only a person can judge it.** A coding agent that
-  had everything of the list gone wrote sentences of its own, and nothing said so. No
-  program can tell whether "Trusted by 10,000 nurses" is true, so it is one low note for
-  each page. It starts no repair and changes no ending. New is a text whose words the page
-  did not say before and that every opening shows; the page is opened once more for that.
-  One that moved, was split or only counts is not, so a claim that got another number is
-  not found. On a page that was opened only after the checks had changed the app's data
-  nothing is called new.
   untrusted block. A model's name for a look, and its idea, are never sent on.
   For the app's own style the values are told by what has them, as a place to
   take a replacement from. As a table to follow, the coding agent pressed the
@@ -212,15 +225,22 @@ nothing said so.
     after it counts as left.
   - At a width that was drawn, an offer that is another one at every opening can count as
     brought by the change. The untouched app was opened there once, and showed another.
+  - An element of the app that the change gave another name counts as brought by it there.
+    A new one with nothing to know it by counts as the app's own when one of the app's of
+    the same kind went from that width.
   - An honest repair of something that is broken for want of room can pass or fail by the
     width that was drawn.
   - Every width that is drawn, but 375 and 768 px, is opened 800 px high. What begins at
     another height is not seen.
+  - Pages are opened with one device pixel for each CSS pixel and without touch. What
+    stands under `(min-resolution: 2dppx)` or `(pointer: coarse)` is not seen.
 - It costs nothing before the first turn. An attempt that passed costs about 3 to 4 s
   for a page and a width, so 11 to 17 s for each approved page: measured on two small
   apps with a busy machine. One opening that is resized takes 1 to 1.5 s for the same.
-  Where something of the kind is there, one more start of the app and those openings once
-  more. Where nothing is, nothing.
+  Where something of the kind is there: those openings once more, one at a usual width for
+  each of these pages, and two more starts of the app. The second is on the files of the
+  attempt, because the first may have put the old look into a build folder. Where nothing
+  is, nothing.
 - What stays open:
   - A page that can never be measured whole at one of these widths, because it shows
     nothing on a phone or has over 6,000 elements on a wide screen, always ends for a

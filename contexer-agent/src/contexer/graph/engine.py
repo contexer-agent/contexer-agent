@@ -319,7 +319,7 @@ class GraphController:
             but = f", except {', '.join(left)}, which a program has open: it is as that replay left it" if left else ""
             ctx.event(
                 "revert",
-                f"This run was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt {asking} are back{but}.",
+                f"This run was ended while the project held the code as it was found, to compare the attempt with it. The files of attempt {asking} are back{but}.",
             )
         said = ""
         if put_back:

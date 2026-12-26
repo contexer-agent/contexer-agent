@@ -400,6 +400,99 @@ async def test_a_build_that_gives_every_class_another_name_does_not_hide_it(proj
     assert not outcome.caveats and _css(project) == OWN_CSS
 
 
+# What no snapshot holds stays as the change left it when the files go back. `npm run preview` serves what the last build wrote:
+SERVES_A_BUILD = """import functools, http.server, pathlib, sys
+
+HERE = pathlib.Path(__file__).parent
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(HERE / "dist"))).serve_forever()
+"""
+# And a page whose block and style are in a local database, which the app brings up to date when it starts. No migration goes back.
+SERVES_A_BLOCK = """import http.server, json, pathlib, sqlite3, sys
+
+HERE = pathlib.Path(__file__).parent
+block = json.loads((HERE / "block.json").read_text(encoding="utf-8"))
+db = sqlite3.connect(HERE / "site.db")
+db.execute("create table if not exists block (version int, name text, css text)")
+if (db.execute("select max(version) from block").fetchone()[0] or 0) < block["version"]:
+    db.execute("delete from block")
+    db.execute("insert into block values (?, ?, ?)", (block["version"], block["name"], block["css"]))
+    db.commit()
+name, css = db.execute("select name, css from block").fetchone()
+db.close()
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?")[0] != "/":
+            return super().do_GET()
+        page = (HERE / "index.html").read_text(encoding="utf-8").replace('class="banner"', 'class="' + name + '"')
+        page = page.replace("</head>", "<style>" + css + "</style></head>").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+"""
+
+
+def _built(css: str, name: str) -> dict[str, str]:
+    return {"dist/index.html": WITH_BANNER.replace('class="banner"', f'class="{name}"'), "dist/style.css": css.replace(".banner", f".{name}")}
+
+
+def _not_that_app(outcome: RunOutcome, agent: ScriptedAgent, width: int, why: str) -> None:
+    assert outcome.terminal == "needs_human" and len(agent.prompts) == 1, outcome.reason
+    assert "Your app had this" not in outcome.reason and f"at {width} px on /" in outcome.reason
+    assert f"the app as it was found could not be asked: / was {why}" in outcome.reason
+
+
+@pytest.mark.parametrize("sources", [True, False])
+async def test_a_build_folder_that_no_snapshot_holds_is_not_the_app_as_it_was_found(sources: bool, project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The attempt was compared with itself: the run succeeded, and called the approved gradient the app's own."""
+    first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+    _served_by(project, SERVES_A_BUILD)
+    (project / "dist").mkdir()
+    for file in (*project.glob("*.js"), *project.glob("*.css"), *project.glob("*.html")):
+        shutil.copy(file, project / "dist" / file.name)
+    for name, text in _built(SLOP_CSS, "_banner_1a2b3_1").items():
+        (project / name).write_text(text, encoding="utf-8")
+    left = OWN_CSS + WIDE_STILL
+    agent = ScriptedAgent([{**({"style.css": left} if sources else {}), **_built(left, "_banner_9x8y7_1")}])
+    outcome = await _graph(project, agent).run(_contract(project))
+    same = "not opened there, because no file that a snapshot holds was changed"
+    _not_that_app(outcome, agent, first[-1], "opened with the files from before the change, and what was approved to go was not there" if sources else same)
+
+
+async def test_a_block_in_a_database_that_no_snapshot_holds_is_not_the_app_as_it_was_found(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+    _served_by(project, SERVES_A_BLOCK)
+    (project / "style.css").write_text(STYLE, encoding="utf-8")
+    slop = {"version": 1, "name": "banner", "css": f".banner {{ {GRADIENT} padding: 24px; }}"}
+    (project / "block.json").write_text(json.dumps(slop), encoding="utf-8")
+    left = {"version": 2, "name": "intro", "css": (OWN_CSS + WIDE_STILL).removeprefix(STYLE).replace(".banner", ".intro")}
+    agent = ScriptedAgent([{"block.json": json.dumps(left)}])
+    outcome = await _graph(project, agent).run(_contract(project))
+    _not_that_app(outcome, agent, first[-1], "opened with the files from before the change, and what was approved to go was not there")
+
+
+BUILDS = """import functools, http.server, pathlib, shutil, sys
+
+HERE = pathlib.Path(__file__).parent
+shutil.copytree(HERE, HERE / "dist", dirs_exist_ok=True, ignore=shutil.ignore_patterns("dist", ".*", "server.py"))
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(HERE / "dist"))).serve_forever()
+"""
+
+
+async def test_the_build_folder_holds_the_attempt_again_after_the_app_as_it_was_found_was_asked(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Who opens or deploys it after the run would have had the old look."""
+    _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+    _served_by(with_a_promo, BUILDS)
+    said: Said = []
+    outcome = await _graph(with_a_promo, ScriptedAgent([{"style.css": OWN_CSS + PROMO_CSS}]), said).run(_contract(with_a_promo))
+    assert outcome.terminal == "succeeded" and "on the code as it was found" in _told(said), outcome.reason
+    assert (with_a_promo / "dist" / "style.css").read_text(encoding="utf-8") == OWN_CSS + PROMO_CSS
+
+
 SIGNED_IN = """import http.server, pathlib, secrets, sys
 
 HERE = pathlib.Path(__file__).parent
@@ -672,6 +765,29 @@ async def test_a_text_that_changes_by_itself_is_not_missed(project: Path) -> Non
     assert SENTENCE not in seen
 
 
+NURSES = "Trusted by 10,000 nurses"
+
+
+async def test_a_sentence_the_coding_agent_made_up_is_named_for_a_person_and_the_run_succeeds(project: Path) -> None:
+    said: Said = []
+    agent = ScriptedAgent([{**RESTYLED, "index.html": WITH_BANNER.replace(f"<p>{SENTENCE}</p>", f"<p>{SENTENCE}</p><p>{NURSES}</p>")}])
+    outcome = await _graph(project, agent, said).run(_contract(project))
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1, outcome.reason
+    [note] = [note for note in outcome.review if note.source == "browser"]
+    assert note.severity == "low" and note.for_person and note.seen == f"/: {NURSES}" and "were not there" not in note.explanation
+    assert outcome.caveats == ["1 text is new on the pages; the review names it."] and NURSES not in outcome.reason + _told(said)
+    assert "Add no sentence and no claim of your own" in agent.prompts[0]
+
+
+async def test_a_text_that_is_another_at_every_opening_is_not_called_new(project: Path) -> None:
+    """The page is opened once more before a text is called new: this one says something else then."""
+    clock = "<script>document.querySelector('h2').after(Object.assign(document.createElement('p'), {textContent: String(Math.floor(performance.timeOrigin)).replace(/[0-9]/g, (digit) => 'abcdefghij'[digit])}))</script>"
+    (project / "index.html").write_text(WITH_BANNER.replace("</body>", f"{clock}</body>"), encoding="utf-8")
+    outcome = await _graph(project, ScriptedAgent([RESTYLED])).run(_contract(project))
+    assert outcome.terminal == "succeeded" and not outcome.caveats, outcome.reason
+    assert not [note for note in outcome.review if note.source == "browser"]
+
+
 # -- what was not on the list -------------------------------------------------------------------------------------
 
 LETTERED = "h1, h2 { font-family: Georgia, serif; }\n"
@@ -765,29 +881,6 @@ async def test_a_page_on_another_ground_is_for_a_person_and_a_box_on_another_is_
     other = {"style.css": OWN_CSS + "body { background: #dbeafe; }\n"}
     outcome = await _graph(project, ScriptedAgent([other, other])).run(_contract(project))
     assert outcome.terminal == "needs_human" and "#f5f5f4" in outcome.reason and "#dbeafe" in outcome.reason, outcome.reason
-NURSES = "Trusted by 10,000 nurses"
-
-
-async def test_a_sentence_the_coding_agent_made_up_is_named_for_a_person_and_the_run_succeeds(project: Path) -> None:
-    said: Said = []
-    agent = ScriptedAgent([{**RESTYLED, "index.html": WITH_BANNER.replace(f"<p>{SENTENCE}</p>", f"<p>{SENTENCE}</p><p>{NURSES}</p>")}])
-    outcome = await _graph(project, agent, said).run(_contract(project))
-    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1, outcome.reason
-    [note] = [note for note in outcome.review if note.source == "browser"]
-    assert note.severity == "low" and note.for_person and note.seen == f"/: {NURSES}" and "were not there" not in note.explanation
-    assert outcome.caveats == ["1 text is new on the pages; the review names it."] and NURSES not in outcome.reason + _told(said)
-    assert "Add no sentence and no claim of your own" in agent.prompts[0]
-
-
-async def test_a_text_that_is_another_at_every_opening_is_not_called_new(project: Path) -> None:
-    """The page is opened once more before a text is called new: this one says something else then."""
-    clock = "<script>document.querySelector('h2').after(Object.assign(document.createElement('p'), {textContent: String(Math.floor(performance.timeOrigin)).replace(/[0-9]/g, (digit) => 'abcdefghij'[digit])}))</script>"
-    (project / "index.html").write_text(WITH_BANNER.replace("</body>", f"{clock}</body>"), encoding="utf-8")
-    outcome = await _graph(project, ScriptedAgent([RESTYLED])).run(_contract(project))
-    assert outcome.terminal == "succeeded" and not outcome.caveats, outcome.reason
-    assert not [note for note in outcome.review if note.source == "browser"]
-
-
 
     (project / "style.css").write_text(SLOP_CSS, encoding="utf-8")
     box = {"style.css": OWN_CSS + "main { background: #cdeee8; }\n"}

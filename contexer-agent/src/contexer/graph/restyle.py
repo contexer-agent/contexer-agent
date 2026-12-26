@@ -22,7 +22,8 @@ decides. This module holds what is different (docs/decisions/0008):
   an attempt that passed are opened once more at widths that are drawn then (``look/drawn.py``), each in a window that has
   the width from the start. Before that nothing is opened at another width: an app can log it. Where something of the kind is
   there, the app as it was found is opened at that width too (``found_code.py``): what it did not have is still there, and what
-  it had and nobody was asked about is one line. Where it could not be asked, or a page not be measured, a person decides.
+  it had and nobody was asked about is one line. Where it could not be asked, or a page not be measured, a person decides. So
+  they do where it does not show again what was approved to go: a build folder that no snapshot holds has the change in it still.
 * A page that was read only after the checks had changed the app's data (``Look.after_checks``) may miss a text for that, and
   show another. Neither starts a turn.
 
@@ -67,7 +68,7 @@ from contexer.look.compare import not_measured_again, seen_whole, still_there
 from contexer.look.directions import as_a_look, font_stack
 from contexer.look.keep import newly_said, no_longer_said, worded
 from contexer.look.measure import PAGE_SECONDS, VIEWPORT, LookMeter, measure_pages
-from contexer.look.models import Finding, Looks, Parts
+from contexer.look.models import Finding, Look, Looks, Parts
 from contexer.look.parts import Change, changed
 from contexer.look.paths import page_of
 from contexer.look.said import SaidMeter
@@ -164,16 +165,16 @@ class _Compared:
     of: int = 0
     there: list[tuple[Item, Finding]] = field(default_factory=list)
     unknown: list[Item] = field(default_factory=list)  # their page was not measured again
-    # Gone at the usual widths. At one that was drawn there is something of the kind, and nobody could ask the app as it was found.
+    # Gone at the usual widths. At one that was drawn there is something of the kind, and the app as it was found did not settle whose.
     unsure: list[tuple[Item, Finding]] = field(default_factory=list)
-    why_unasked: str = ""  # as the end of a sentence, like the next one
+    why_unsure: str = ""  # as a part of a sentence, like the next one
     ask: dict[int, list[str]] = field(default_factory=dict)  # by width: the pages to ask it about
     unseen: list[tuple[Item, list[int]]] = field(default_factory=list)  # and these on a page that was not measured there, or not in full: where
     why_unseen: str = ""  # what was tried, as the end of a sentence
     own: list[Finding] = field(default_factory=list)  # others of the kind there, which the app had before
     lost: dict[str, list[str]] = field(default_factory=dict)  # by page: the texts nobody can read there any more
-    other_data: set[str] = field(default_factory=set)  # pages that were read only after the checks had changed the app's data
     added: dict[str, list[str]] = field(default_factory=dict)  # by page: the texts it did not say before
+    other_data: set[str] = field(default_factory=set)  # pages that were read only after the checks had changed the app's data
     changes: list[Change] = field(default_factory=list)  # what was to stay and is not as it was
     unread: list[str] = field(default_factory=list)  # pages nobody could read again, so what they lost is not known
     look: Direction | None = None  # the look that was chosen; None where the app's own was to stay
@@ -236,13 +237,13 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
     left = [item for item in restyle.remove if between and item not in known and item.rule != "new-size"]  # a size is not asked after there
     missed = [(item, _missed(there_too, item.path, item.when, dark=item.path in dark)) for item in left]
     unseen = [(item, widths) for item, widths in missed if widths or not there_too.widths]
-    return _Compared(
     other_data = set(_read(after)) - {look.path for look in after.looks if look.as_opened and look.texts and not look.after_checks}
+    return _Compared(
         of=len(restyle.remove),
         there=there,
         unknown=unknown,
         unsure=unsure,
-        why_unasked=_why_unseen(untouched, [finding.path for _, finding in unsure]),
+        why_unsure=_why_unsure(untouched, unsure),
         ask=other.ask if there_too.as_found is None else {},
         unseen=unseen,
         why_unseen=_why_unseen(there_too, [item.path for item, _ in unseen]),
@@ -275,6 +276,18 @@ def _missed(there: Looks, path: str, when: str = "", *, dark: bool = False) -> l
     return [width for width in there.widths if not any(seen_whole(look, [width], when, dark=dark) for look in looks)]
 
 
+# Of a page of the app as it was found that does not show again what was approved to go.
+ANOTHER_APP = "it did not show what was approved to go"
+
+
+def _why_unsure(untouched: Looks, unsure: Sequence[tuple[Item, Finding]]) -> str:
+    """Why the app as it was found did not say whose these are."""
+    unseen = [f.path for item, f in unsure if _missed(untouched.model_copy(update={"widths": f.widths}), f.path, item.when)]
+    said = [f"the app as it was found could not be asked: {_why_unseen(untouched, unseen)}"] if unseen else []
+    # An element that has only the hash of a build for a name, or one of several that nothing tells apart.
+    return "; ".join([*said, *(["the app as it was found had something there that may be either"] if len(unseen) < len(unsure) else [])])
+
+
 def _why_unseen(looks: Looks, paths: Sequence[str]) -> str:
     """What was tried, and only that: ``/ was not opened there, because the app did not start``."""
     whys: dict[str, list[str]] = {}
@@ -283,6 +296,11 @@ def _why_unseen(looks: Looks, paths: Sequence[str]) -> str:
         problem = next((look.problem for look in reversed(tried) if look.problem), "")
         if not tried:
             why = f"not opened there{f', because {looks.why}' if looks.why else ''}"
+        elif problem == ANOTHER_APP:
+            why = (
+                "opened with the files from before the change, and what was approved to go was not there, so that was not the app the list was made from "
+                "(a build folder or a database that no snapshot holds may have the change in it still)"
+            )
         elif any(look.pages for look in tried):
             why = f"not measured there in full{f' ({problem})' if problem else ''}"
         else:
@@ -346,6 +364,20 @@ def _lost(before: Looks, after: Looks) -> dict[str, list[str]]:
     return lost
 
 
+def _added(before: Looks, after: Looks, *, but: Collection[str]) -> dict[str, list[str]]:
+    """The texts that every opening of a page shows now and none did before. Not of the pages in ``but``: a check may have added the row."""
+    added: dict[str, list[str]] = {}
+    for path in _read(before):
+        was = [text for look in before.looks if look.path == path and look.as_opened for text in look.texts]
+        readings = [newly_said(was, again.texts) for again in after.looks if again.path == path and again.as_opened and again.texts]
+        if path in but or not readings:
+            continue
+        in_all = set.intersection(*(set(map(worded, reading)) for reading in readings))
+        if new := [text for text in readings[0] if worded(text) in in_all]:
+            added[path] = new
+    return added
+
+
 async def still_open(ctx: RunContext, state: LoopState, run_it: RunIt) -> list[ReviewNote]:
     """What the passing attempt left undone, as notes that may start its one repair; said in one line. [] in any other run.
 
@@ -364,20 +396,6 @@ async def still_open(ctx: RunContext, state: LoopState, run_it: RunIt) -> list[R
     again = [*found.lost, *found.added, *(path for one in found.changes for path in one.paths), *found.not_seen]
     if again:
         await _open_again(ctx, n, list(dict.fromkeys(again)))
-def _added(before: Looks, after: Looks, *, but: Collection[str]) -> dict[str, list[str]]:
-    """The texts that every opening of a page shows now and none did before. Not of the pages in ``but``: a check may have added the row."""
-    added: dict[str, list[str]] = {}
-    for path in _read(before):
-        was = [text for look in before.looks if look.path == path and look.as_opened for text in look.texts]
-        readings = [newly_said(was, again.texts) for again in after.looks if again.path == path and again.as_opened and again.texts]
-        if path in but or not readings:
-            continue
-        in_all = set.intersection(*(set(map(worded, reading)) for reading in readings))
-        if new := [text for text in readings[0] if worded(text) in in_all]:
-            added[path] = new
-    return added
-
-
     await _open_at_other_widths(ctx, n, restyle, why)
     await _ask_the_untouched(ctx, state, restyle, run_it, why)
     found = _compared(ctx, restyle, n)
@@ -398,7 +416,7 @@ def _notes(found: _Compared) -> list[ReviewNote]:
     notes += [
         note(
             f"This may be what was approved to go, moved or renamed, or something the app has of its own at {widths_said(finding.widths)}. The list was "
-            f"made at {widths_said(found.widths)}, and the app as it was found could not be asked, so nobody can say. {explain(finding)}",
+            f"made at {widths_said(found.widths)}, and the app as it was found did not settle it, so nobody can say. {explain(finding)}",
             seen(finding),
             for_person=True,
         )
@@ -443,7 +461,16 @@ def _notes(found: _Compared) -> list[ReviewNote]:
         notes.append(note(said, one.path, for_person=one.why != "ground"))
     if found.arrived is not None and not found.arrived.read:
         notes.append(note("Nobody can say whether the look that was chosen has come, because no page could be read after the change.", "", for_person=True))
+    for path, texts in found.added.items():
+        one = len(texts) == 1
+        new = f"{len(texts)} text{' on this page was' if one else 's on this page were'} not there before the change."
+        read = f"Read {'it' if one else 'them'}: only a person can say whether {'it is' if one else 'they are'} true."
+        notes.append(note(f"{new} {read}", _quoted(path, texts), severity="low", for_person=True))
     return notes
+
+
+def _quoted(path: str, texts: Sequence[str]) -> str:
+    return f"{path}: {' | '.join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])}"
 
 
 def without_what_is_open(notes: Sequence[ReviewNote], left: Sequence[ReviewNote]) -> list[ReviewNote]:
@@ -461,18 +488,9 @@ async def _open_again(ctx: RunContext, n: int, paths: Sequence[str]) -> None:
     config = ctx.config()
     acted = not (config is not None and config.app.reset) and _checks_act(ctx)
     seen_again = [look.model_copy(update={"after_checks": acted}) for look in meter.looks if look.pages]
-    for path, texts in found.added.items():
-        one = len(texts) == 1
-        new = f"{len(texts)} text{' on this page was' if one else 's on this page were'} not there before the change."
-        read = f"Read {'it' if one else 'them'}: only a person can say whether {'it is' if one else 'they are'} true."
-        notes.append(note(f"{new} {read}", _quoted(path, texts), severity="low", for_person=True))
     if seen_again:
         after.looks += _with_pictures_of(ctx, ctx.attempt_dir(n).path / AGAIN_DIR, seen_again)
         _keep(ctx, n, after)
-def _quoted(path: str, texts: Sequence[str]) -> str:
-    return f"{path}: {' | '.join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])}"
-
-
 
 
 def _looked_at_the_drawn(ctx: RunContext, n: int) -> bool:
@@ -502,27 +520,52 @@ async def _ask_the_untouched(ctx: RunContext, state: LoopState, restyle: Restyle
     if after is None or after.between is None or not ask:
         return
     folder = ctx.attempt_dir(n).path / BETWEEN_DIR
-    wanted = {width: [address for address in _addresses(restyle) if _path_of(address, before) in paths] for width, paths in ask.items()}
+    known_by = {path: drawn.to_show(restyle.remove, path, before) for paths in ask.values() for path in paths}
+    wanted: dict[int, list[str]] = {}
+    for path, shown in known_by.items():
+        for width in sorted({*(width for width, paths in ask.items() if path in paths), *shown}) if shown else ():
+            wanted.setdefault(width, []).extend(address for address in _addresses(restyle) if _path_of(address, before) == path)
 
     async def look() -> Looks:
         try:
             missing = await run_it(ctx)  # it was started for this, so nobody is signed in to it
-            return Looks(widths=list(wanted), why=missing) if missing else await _opened_at(ctx, folder, wanted)
+            return Looks(why=missing) if missing else await _opened_at(ctx, folder, wanted)
         finally:
-            ctx.signed_in_state = None  # this app is stopped after it, and the next start signs in by itself
+            ctx.signed_in_state = None  # this app is stopped after it, and the next replay signs in by itself
 
-    paths = [path for paths in ask.values() for path in paths]
-    seen_then, problem, _ = await on_the_found_code(
-        ctx,
-        state,
-        lambda: why or "nothing runs it",
-        look,
-        same=after.between.model_copy(),
-        said=f"{_pages(paths, 'have', 'has')} something at {widths_said(sorted(ask))} that was approved to go or that the app had there before: opened once",
-        doing=f"Opening {'a page' if len(set(paths)) == 1 else f'{len(set(paths))} pages'} at {widths_said(sorted(ask))}",
-    )
-    after.between.as_found = seen_then or Looks(widths=list(wanted), why=problem)
+    seen_then, problem = Looks(), ""
+    if wanted:
+        seen_then, problem, _ = await on_the_found_code(
+            ctx,
+            state,
+            lambda: why or "nothing runs it",
+            look,
+            same=None,  # the build of the attempt may be in no snapshot
+            said=f"{_pages(known_by, 'have', 'has')} something at {widths_said(sorted(ask))} that was approved to go or that the app had there before: opened once",
+            doing=f"Opening {'a page' if len(known_by) == 1 else f'{len(known_by)} pages'} at {widths_said(sorted(ask))}",
+            start_again=True,
+        )
+    after.between.as_found = _of_the_list(seen_then or Looks(why=problem), known_by, sorted(ask))
     _keep(ctx, n, after)
+
+
+def _of_the_list(seen: Looks, known_by: Mapping[str, Mapping[int, Any]], widths: list[int]) -> Looks:
+    """What was seen of the app as it was found at ``widths``, of the pages that are known to be the ones the list was made from.
+
+    ``known_by``: what each has to show again, by usual width (``drawn.py: to_show``). A page that does not counts as not
+    seen, with why. It may be another app, or show its things now and then: neither says whose a thing is.
+    """
+    found = Looks(widths=widths, why=seen.why)
+    for path, shown in known_by.items():
+        its = [look for look in seen.looks if look.path == path]
+        if not shown:
+            its = [Look(path=path, problem="nobody had seen on it what was approved to go")]
+        elif its and not drawn.shows(seen, path, shown):
+            usual = [look for look in its if not look.pages or any(page.width in shown for page in look.pages)]
+            whole = {page.width for look in usual if not look.problem for page in look.pages}
+            its = [Look(path=path, problem=ANOTHER_APP if whole >= shown.keys() else next((look.problem for look in reversed(usual) if look.problem), ""))]
+        found.looks += [look for look in its if not look.pages or any(page.width in widths for page in look.pages)]
+    return found
 
 
 def _addresses(restyle: Restyle) -> list[str]:
@@ -708,6 +751,8 @@ def _caveat(found: _Compared) -> str:
             f"{many} text{'' if many == 1 else 's'} that could be read before the change cannot be read on the same page any more; the review names "
             f"{'it' if many == 1 else 'them'}."
         )
+    if new := {worded(text) for texts in found.added.values() for text in texts}:  # one of a shared header is one
+        said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; the review names {'it' if len(new) == 1 else 'them'}.")
     if others := [one for one in found.changes if not one.decides]:
         said.append(f"{len(others)} change{' was' if len(others) == 1 else 's were'} not on the list: {_named(others)}.")
     if unread := [path for path in found.unread if not any(one.path == path for one in found.uncompared)]:
@@ -751,8 +796,6 @@ def _line(found: _Compared) -> str:
     if not found.open:
         return " ".join([f"{_things(found.of, found.of)} approved to go {'is' if found.of == 1 else 'are'} gone.", *kept])
     said = []
-    if new := {worded(text) for texts in found.added.values() for text in texts}:  # one of a shared header is one
-        said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; the review names {'it' if len(new) == 1 else 'them'}.")
     if items:
         named = [_where_seen(item, found) for item in items[:MAX_NAMED]]
         more = [f"{len(items) - MAX_NAMED} more"] if len(items) > MAX_NAMED else []
@@ -763,7 +806,7 @@ def _line(found: _Compared) -> str:
         seen_there = _at_their_widths([finding for _, finding in found.unsure])
         said.append(
             f"{_gone_there(found, [item for item, _ in found.unsure])} at every width. What is there may be it, moved or renamed, or the app's own, and "
-            f"the app as it was found could not be asked: {found.why_unasked}. There is {seen_there}."
+            f"{found.why_unsure}. There is {seen_there}."
         )
     if found.unseen:
         said.append(f"{_gone_there(found, [item for item, _ in found.unseen])} at other widths: {found.why_unseen}.")

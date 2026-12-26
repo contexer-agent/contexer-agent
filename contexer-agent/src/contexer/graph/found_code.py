@@ -146,24 +146,27 @@ def _why_not(ctx: RunContext, state: LoopState) -> str:
 
 
 async def on_the_found_code(
-    ctx: RunContext, state: LoopState, start: Callable[[], str | None], ask: Callable[[], Awaitable[T | None]], *, same: T, said: str, doing: str
-) -> tuple[T | None, str, list[str]]:
+    ctx: RunContext, state: LoopState, start: Callable[[], str | None], ask: Callable[[], Awaitable[T | None]], *, same: T | None, said: str, doing: str,
+    start_again: bool = False,
+) -> tuple[T | None, str, list[str]]:  # fmt: skip
     """What ``ask`` gets from the app on the code as it was found, with the files that are there now put back after it. The
     answer, why there is none, and the files that were written since the coding turn and went back with the code.
 
-    ``same`` is the answer when no file changed: the attempt is that code. ``start`` starts the app where none runs, and says
-    why it did not. ``said`` and ``doing`` tell what is asked, for the person who watches.
+    ``same`` is the answer when no file changed: the attempt is that code. None where that is no answer, because what no
+    snapshot holds may have changed. ``start`` starts the app where none runs, and says why it did not. ``said`` and ``doing``
+    tell what is asked, for the person who watches.
 
     The app is stopped for each change of the files and not started again after the last: whatever needs it next starts it
     on the files there are then (``RunningApp.files_changed``). Packages are different: nothing would install those of the
-    attempt again when the run ends here, so that is done at once.
+    attempt again when the run ends here, so that is done at once. ``start_again`` is for a build folder in the same way: the
+    start on the found code may have built it, and a person opens what is in it.
     """
     if why := _why_not(ctx, state):
         return None, why, []
     n, found, turned = state["n"], state["snapshots"]["0"], state["snapshots"].get(str(state["n"]))
     changed = ctx.shadow.changed_paths(found, ctx.shadow.snapshot())
     if not changed:
-        return same, "", []
+        return same, "" if same is not None else "no file that a snapshot holds was changed", []
     if ctx.app is None and (why := start()) is not None:
         return None, f"the app did not start: {why.splitlines()[0]}", []
     app = ctx.app
@@ -207,7 +210,7 @@ async def on_the_found_code(
             app.install_problem = installed  # how the install of that code's packages went is not about the attempt's
         ctx.app_is_new = False
         _put_back(ctx, app, n, held)
-    if due:
+    if due or (start_again and app.restartable):
         try:
             _restart(ctx, app, f"on the files of attempt {n}")
             ctx.app_is_new = True

@@ -149,8 +149,7 @@ def by_what_was(now: Looks, before: Looks, then: Looks, *, named: Look | None = 
 
     ``then`` is the page as ``now`` shows it, before the change; ``before`` is what a person was asked about (``drawn.py``).
     """
-    asked = {(*_which(copy.prop, copy.use), path) for copy in near_copies(before) for path in copy.use.where}
-    used = {(*_which(prop, use), path) for prop in RULE_OF for use in _uses(then, prop, widest=True) for path in use.where}
+    asked, used = strayed(before), values_of(then)
     left: list[NearCopy] = []
     had: list[NearCopy] = []
     new: list[NearCopy] = []
@@ -159,6 +158,16 @@ def by_what_was(now: Looks, before: Looks, then: Looks, *, named: Look | None = 
             at = (*_which(copy.prop, copy.use), path)
             (left if at in asked else had if at in used else new).append(replace(copy, use=replace(copy.use, where={path: place})))
     return [*_findings(left), *left_over(before, now, named=named)], _findings(had), _findings(new)
+
+
+def strayed(looks: Looks) -> dict[tuple[str, str, str], int]:
+    """The strays as (property, value, page), each with the width it was read at."""
+    return {(*_which(copy.prop, copy.use), path): width for copy in near_copies(looks) for path, (_, _, width) in copy.use.where.items()}
+
+
+def values_of(looks: Looks) -> set[tuple[str, str, str]]:
+    """Every value the pages use, in the same way."""
+    return {(*_which(prop, use), path) for prop in RULE_OF for use in _uses(looks, prop, widest=True) for path in use.where}
 
 
 def _which(prop: str, use: _Use) -> tuple[str, str]:

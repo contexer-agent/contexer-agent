@@ -1645,7 +1645,8 @@ the attempt (`ask_the_found_code`):
   A database that a program opened in the meantime is named with that command,
   and the run goes on.
 - **Who else asks**: a run that replaces how the pages look opens a few of them on
-  that code, by the same function (`on_the_found_code`; decision 0008).
+  that code, by the same function (`on_the_found_code`; decision 0008). It starts
+  the app again on the attempt's files at once, for the build that start makes.
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
   changed and removed when they are back. `runs show` reads it and names the

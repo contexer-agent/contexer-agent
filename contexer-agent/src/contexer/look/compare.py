@@ -177,8 +177,14 @@ class _Key(NamedTuple):
 
 
 def says_which_one(key: _Key) -> bool:
-    """Whether there is anything to know the element by, but what kind it is."""
-    return bool(key.name or key.id or key.written)
+    """Whether there is anything to know the element by. ``card`` and ``py-24`` are on any number of them."""
+    return bool(key.name or key.id or any(map(says_which, key.classes)))
+
+
+def the_same_one(one: _Key, other: _Key) -> bool:
+    """Whether two that differ have something in common that says which one it is: ``hero`` is on ``hero hero-xl``."""
+    named = one.name and (one.role, one.name) == (other.role, other.name)
+    return bool(named or (one.id and one.id == other.id) or any(says_which(name) for name in {*one.classes} & {*other.classes}))
 
 
 @lru_cache(maxsize=50_000)
