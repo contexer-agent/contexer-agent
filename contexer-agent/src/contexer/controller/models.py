@@ -170,6 +170,8 @@ class RunOutcome(BaseModel):
     narrowed: list[Narrowed] = Field(default_factory=list)
     approved_readings: list[Narrowed] = Field(default_factory=list)
     assumed: list[str] = Field(default_factory=list)
+    # The fields of a form on the page that no check changes, one sentence for a form (contract/unused.py, #409). A note.
+    unused_fields: list[str] = Field(default_factory=list)
     # What a person has to read before merging a run that succeeded, one short line each, facts first
     # (crew/to_read.py: to_read). It is in `passed_line` too, and changes no verdict and no exit code.
     read_first: list[str] = Field(default_factory=list)

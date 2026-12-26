@@ -405,6 +405,7 @@ def _agent_run_section(result: RunResult) -> str:
     records = f"<p class='warn'>{_e(read)}</p>" if read else ""
     readings = "".join(f"<p class='warn'>{_e(reading.line())} {reading.nobody()}</p>" for reading in run.narrowed)
     readings += "".join(f"<p class='muted'>Covers: {_e(reading.without())}</p>" for reading in run.approved_readings)
+    readings += "".join(f"<p class='muted'>{_e(line)}</p>" for line in run.unused_fields)
     if run.disputed and run.read_first:  # the first line is the dispute's
         readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (

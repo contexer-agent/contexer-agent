@@ -281,6 +281,8 @@ def draft_comment(
     closed = [reading.closed_line() for reading in contract.narrowed if reading.settled]
     if closed:
         lines += ["", CLOSED_HEADING, "", *[f"- {_md(line)}" for line in closed]]
+    for line in contract.unused_lines():  # the page's words: GitHub shows them and does nothing with them
+        lines += ["", f"ℹ️ {_inert_line(line)}"]
     left_out = contract.unchecked_lines()
     if left_out:  # what approving these checks leaves out of the goal
         lines += ["", UNCHECKED_HEADING, "", *[f"- {_md(line)}" for line in left_out]]
@@ -310,10 +312,11 @@ def draft_comment(
 
 
 def _as_data(contract: Contract) -> dict[str, Any]:
-    """The contract for the comment. ``narrowed`` only when there is a reading in it: an older Contexer refuses a key it does not know."""
+    """The contract for the comment. ``narrowed`` and ``unused_fields`` only with something in them: an older Contexer refuses a key it does not know."""
     data = contract.model_dump(mode="json", exclude={"approval"})
-    if not data["narrowed"]:
-        del data["narrowed"]
+    for key in ("narrowed", "unused_fields"):
+        if not data[key]:
+            del data[key]
     return data
 
 
@@ -376,6 +379,13 @@ def _preview_marks(preview: RunResult | None) -> dict[str, str]:
                 "unverified": "❔ cannot run yet",
             }[r.verdict]
     return marks
+
+
+def _inert_line(text: str) -> str:
+    # Imported here: see status_comment.
+    from contexer.github.handoff import _md as inert
+
+    return inert(text)
 
 
 def _md(text: str) -> str:

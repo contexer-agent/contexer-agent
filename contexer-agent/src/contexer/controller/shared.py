@@ -59,6 +59,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         narrowed=list(outcome.narrowed),
         approved_readings=list(outcome.approved_readings),
         assumed=list(outcome.assumed),
+        unused_fields=list(outcome.unused_fields),
         read_first=list(outcome.read_first),
         records_read=outcome.records_read,
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,

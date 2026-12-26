@@ -419,6 +419,13 @@ the same; the exit code stays 0. A contract with such a reading has the key
 `narrowed`: a merge gate pinned to a version before it refuses that contract, so
 move the pin first.
 
+Under the checks you may also read "On the page, and in no check", for example
+`The form "Quick add loan" on the page also has a date field without a name. No
+check uses it.` The checks use most fields of that form and not this one. If the
+goal means it, add a check or say so in the goal. If not, approve: it is a note,
+it changes no result, and the pull request says it too. The contract then has the
+key `unused_fields`, and the line above about a pinned merge gate holds for it.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:
@@ -806,6 +813,11 @@ state. A name the file does not define stops the replay with an error that
 lists the names it does define. `{url}` and `{port}` are filled in, as for
 `reset`. The command replaces the reset for that check, so it must also remove
 what other checks stored.
+
+`contexer contract draft` and `contexer verify "GOAL"` run `[app] reset` once
+more before they read the page, so the checks expect the data every check
+starts from and not what an earlier run left. When that fails, the draft says
+so beside "Drafted from".
 
 If a reset or a data command fails, its check is not run: it is unverified
 (exit code 2), never refuted, and the result says why. `contexer run` runs

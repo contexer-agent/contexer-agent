@@ -26,6 +26,7 @@ from contexer.cli import gate_cli, run_cli
 from contexer.contract import Contract, ContractStore
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.gate.redraft import MAX_REDRAFTS, MissedStep, missed_steps, redraft_once, renames_only
+from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import Check, CheckResult
 from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
 from contexer.workflow.criteria import GoalAnalyzer
@@ -137,6 +138,22 @@ def test_a_step_on_what_the_goal_names_is_the_goals_to_add() -> None:
 
 
 # -- what may come back: the same check with other targets ----------------------------------------------
+
+
+def test_a_control_the_goal_puts_on_every_row_is_named_with_the_row() -> None:
+    """Seen live: "Edit Car loan" was sent back as a name the page does not have, and the one redraft was spent on it (#404)."""
+    contract = _contract(edit={"steps": [{"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}], "expect": [{"kind": "no_errors"}]})
+    contract = contract.model_copy(update={"goal": 'Each saved loan has an "Edit" button.'})
+    step = CheckResult(criterion_id="edit", passed=False, failed_step="step 1 'click button \"Edit Car loan\"' (not found)", missing_target='button "Edit Car loan"')
+    seen = "\n".join(fact_lines([PageRow(heading="Saved loans", name="Car loan", texts=["Car loan"])], [], ""))
+    preview = _tried(contract, {"edit": step})
+    assert missed_steps(contract, preview, seen) == []
+    assert len(missed_steps(contract, preview)) == 1  # no row of that name was read
+    assert len(missed_steps(contract.model_copy(update={"goal": "Let me correct a loan."}), preview, seen)) == 1
+    has_one = PageRow(heading="Saved loans", name="Car loan", texts=["Car loan"], controls=["Edit"])
+    part_of_it = PageRow(heading="Saved loans", name="loan", texts=["loan"])
+    for other in (has_one, part_of_it):  # the page's own name for it is the right one; and "loan" is not the row "Car loan"
+        assert len(missed_steps(contract, preview, "\n".join(fact_lines([other], [], "")))) == 1, other
 
 
 def test_a_correction_may_only_rename_targets() -> None:

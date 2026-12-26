@@ -191,6 +191,7 @@ from contexer.graph.replays import (
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
+from contexer.graph.untouched_rows import doubt_what_it_always_said, read_before_the_change
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
@@ -227,6 +228,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if intent_model is None:
             return {"terminal": "needs_human", "reason": "No model is configured to draft checks from the goal."}
 
+        data_is_back = not ctx.reset_checked  # it is put back in the next line, once in a run
         cannot_sign_in = await _before_spending_problem(ctx)
         if cannot_sign_in:
             return {"terminal": "needs_human", "reason": cannot_sign_in}
@@ -244,7 +246,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         held = _held_readings(existing)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
-        grounding = await _grounding(ctx, goal)
+        grounding = await _grounding(ctx, goal, data_is_back=data_is_back)
         result = await run_intent(
             goal,
             intent_model,
@@ -311,10 +313,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 unchecked=result.unchecked,
                 unobservable=unobservable,
                 narrowed=result.narrowed,
+                unused_fields=result.unused_fields,
             )
         else:
             contract = existing.model_copy(
-                update={"criteria": criteria, "unchecked": result.unchecked, "unobservable": unobservable, "narrowed": result.narrowed}
+                update={
+                    "criteria": criteria,
+                    "unchecked": result.unchecked,
+                    "unobservable": unobservable,
+                    "narrowed": result.narrowed,
+                    "unused_fields": result.unused_fields,
+                }
             )
             # Compared with every reading as the contract holds it: an approved one is told as chosen, and one that a
             # draft closed before a person approved is told no more. Neither is a change.
@@ -400,6 +409,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "flagged": len(contract_flags(contract, state.get("drafted_seen"))),
                 # Beside the checks, apart from the other assumptions: approving them approves this reading of the goal.
                 "narrowed": [r.model_dump() for r in contract.narrowed],
+                # The fields of a form on the page that no check changes, one sentence for a form (#409).
+                "unused_fields": contract.unused_lines(),
                 "assumptions": smaller_choices(spec.assumptions, contract.narrowed) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.
                 "unchecked": contract.unchecked_lines(),
@@ -514,6 +525,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                     f"{', '.join(labels)} {'is' if len(labels) == 1 else 'are'} not judged since run {run}: {'it' if len(labels) == 1 else 'they'} passed "
                     "before that run and failed after it, and nobody could tell whether its change is why. Look at what that run changed.",
                 )
+        if not updates.get("terminal"):
+            # What the page says of rows a check does not touch, while no turn has changed it or its data (#404).
+            updates.update(await read_before_the_change(ctx, state, lambda: _start_app(ctx, [])))
         if not updates.get("terminal") and state.get("baseline_commands") is None:
             # The project's own commands, on the same files: what fails here is not the change's to fix (#281).
             updates.update(baseline_commands=_commands_before(ctx, state), elapsed=ctx.elapsed())
@@ -973,6 +987,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Whether an earlier check that failed does so on the code as it was found too, with the same data: asked before
         # anything is held against the attempt, once for a check in a run (#370).
         asked = await ask_the_found_code(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
+        # And whether a value the goal's own checks expect in a row they do not touch was ever on the page (#404).
+        doubt_what_it_always_said(ctx, state, result)
         attempt.outcome = result.decision.outcome
         attempt.verified, attempt.refuted, attempt.unverified = (
             result.decision.verified,
@@ -1161,7 +1177,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             checks=[c.description for c in contract.criteria],
             uncovered=[*contract.unchecked_lines(), *contract.unobservable_lines()],
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
-            assumed=[*(reading.line() for reading in contract.narrowed), *ctx.assumed(state)],
+            assumed=[*(reading.line() for reading in contract.narrowed), *contract.unused_lines(), *ctx.assumed(state)],
             # A text of the app that a repair took out after a failure that named it: by code, for a person (#355).
             known=taken_out(
                 _repair_turns(ctx, state),
@@ -1647,6 +1663,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.narrowed = open_readings(ctx.contract) if ctx.contract is not None else []
         outcome.approved_readings = settled_readings(ctx.contract) if ctx.contract is not None else []
         outcome.assumed = ctx.assumed(state)
+        outcome.unused_fields = ctx.contract.unused_lines() if ctx.contract is not None else []
         outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
@@ -1957,8 +1974,7 @@ async def _reset_problem(ctx: RunContext) -> str | None:
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if not session.reset or _start_app(ctx, []) is not None or ctx.app is None:
         return None
-    reset = session.reset_before_each(ctx.app)
-    problem = await reset() if reset is not None else None
+    problem = await session.put_data_back(ctx.app)
     if problem is None:
         return None
     return (
@@ -2017,7 +2033,7 @@ def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: A
         )
 
 
-async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
+async def _grounding(ctx: RunContext, goal: str = "", *, data_is_back: bool = False) -> Grounding:
     """What the app shows now (its roles, labels, placeholders and test ids) and the pages that was read on.
 
     Checks drafted without it invent names, and a coding agent told to make them pass renames the app to
@@ -2033,7 +2049,7 @@ async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
     try:
         # The sign-in worked a moment ago (`_sign_in_problem`); one that fails now is said, and nothing is read signed out.
         session.sign_in_tries = SIGN_IN_TRIES if ctx.signed_in_before else 1
-        await session.observe_to_draft(ctx.app)
+        await session.observe_to_draft(ctx.app, data_is_back=data_is_back)
     except Exception as exc:  # a page that will not load must not stop the drafting
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()

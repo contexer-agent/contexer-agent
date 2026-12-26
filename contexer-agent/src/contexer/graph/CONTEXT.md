@@ -12,11 +12,12 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `nodes.py` | `make_nodes()`: each node does one thing and returns what it changed |
 | `replays.py` | What is replayed after an attempt's own replay |
 | `found_code.py` | An earlier check that fails: asks the code as it was found, once |
+| `untouched_rows.py` | The page before turn one: a value it never said is doubted |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Every question about the state and results |
 | `endings.py` | A run cut short: `stopped_outcome`, `crashed_outcome` |
 | `state.py` | `LoopState`: plain data in the checkpoint |
-| `context.py` | `RunContext`: the live objects (dev server, agent, models) a checkpoint cannot hold |
+| `context.py` | `RunContext`: the live objects a checkpoint cannot hold |
 | `turn_events.py` | A coding turn as events |
 | `cut_off.py` | A cut-off coding turn: `turn.json`, and continuing it |
 | `kept_secrets.py` | When secret files are copied and put back |
@@ -52,9 +53,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 ## Tests
 
 `tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
-`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
-`tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
+`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_graph_review.py`,
+`tests/test_run_stop.py`, `tests/test_repair_session.py`, `tests/test_untouched_row_in_a_run.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
 `tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`,
-`tests/test_stale_server.py`, `tests/test_server_trouble.py`, `tests/test_outlived_service.py`,
+`tests/test_stale_server.py`, `tests/test_server_trouble.py`,
 `tests/test_false_regression.py`, `tests/test_left_to_a_person.py`. Reference: `docs/architecture.md`.
