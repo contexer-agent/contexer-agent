@@ -2118,7 +2118,8 @@ never changes what a run ends as.
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round; or every
 approved check passed and a browser check drafted from the review's note was
-refuted, `crew/review_check.py`),
+refuted, `crew/review_check.py`, or a field of the form loses what is typed into
+it, `graph/other_fields.py`),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,
 `cancelled`, `internal_error` (a fault in Contexer: the files are put back as
 for a stopped run, and the traceback is kept in the run folder as `crash.txt`).
@@ -3069,7 +3070,45 @@ changed nothing (`go_on_after`), while a repair round is left.
     nobody approved it, and shows its steps and what the browser
     saw. `[review] prove_notes = false` turns the Checker off too.
 
-  A note from the first two is `backed`: code saw it. A note from the
+  - **the fields no check changes** (`graph/other_fields.py`, #446).
+    Seen live: a form had five fields, the server dropped two of them
+    and answered 200, every check typed into the amount only, and the
+    run ended "Succeeded". So code changes the others itself, with no
+    model. An approved check shows the way (`contract/otherfields.py:
+    way_in`): it opens the page, presses an edit, types a value, saves
+    and sees the value. The check made from it does the same and also
+    changes every field no check saves a value in, by a small step
+    from what is there (`new_value`); then it opens the page and the
+    form again, and `verification/formfields.py` reads what the fields
+    hold. The approved check's own value is the witness: it came back,
+    so the app has stored this save, and a field beside it with its
+    old value was lost. The form is the `<form>` or dialog of the save
+    button; without one, the smallest part of the page that has the
+    button and the witness, and of a form a press opened only what came
+    with that press, as a field beside the form was never saved. Without the witness (the app refused the save)
+    nothing is said, and up to six fields are tried alone. A third
+    value is the app's own doing (a rounded amount) and is not called
+    lost. Two more replays doubt a loss: one types and does not save
+    (`typed_only`), as a value the page refused while it was typed,
+    or that went into another form's field, was never lost; and one
+    is the whole way again. A form
+    with a password or a card is left alone; an email, a phone number
+    and a file are not tried. Lost, it is a `backed` note: `high`, and
+    asked for in the one repair, when the goal says that changes are
+    kept (`gaps.py: says_kept`); else `medium` and for a person, as
+    the field may be older than the work. Still lost after the repair,
+    or no longer to be found (`unsettled_note`: a repair that takes
+    the field out of the form settles nothing), the run ends
+    `needs_human`. The fields that kept their value, and
+    those code could not try, are said beside the result
+    (`tried_fields`). It takes two replays, or four with a loss, their pictures
+    are in `other-fields/` of the run folder, and it adds nothing to
+    the contract. Known limits: a form that only adds things is not
+    tried, as it is empty after a reload, and neither is one that a
+    check opens in more steps than a page and an edit.
+
+  A note from the first two is `backed`: code saw it. So is one about a
+  lost field. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn
