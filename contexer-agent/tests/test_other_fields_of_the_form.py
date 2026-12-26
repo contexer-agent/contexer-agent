@@ -269,7 +269,7 @@ class Browser:
 
     async def __call__(self, made: Check, way: Way) -> list[FormField] | None:
         self.replayed.append(made)
-        runner, read = CheckRunner(action_timeout=5.0, expect_timeout=2.0, replay_failed=False), list[list[FormField]]()
+        runner, read = CheckRunner(), list[list[FormField]]()  # with the time limits of a run, and its second replay
 
         async def look(_id: str, _check: Check, page: Any, _folder: Any) -> None:
             read.append(await fields_of_the_form(page, way))
@@ -531,7 +531,7 @@ async def test_a_run_repairs_it_once_and_does_not_end_as_succeeded_with_it(tmp_p
     contract = Contract(id="loans", goal=GOAL, criteria=[saves])
     store.save(contract)
     store.approve(contract.id)
-    runner = CheckRunner(action_timeout=5.0, expect_timeout=2.0)
+    runner = CheckRunner()
     outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=2), runner=runner).run(store.load(contract.id))
     prompt = agent.prompts[1]
     assert "Monthly payment" in prompt and "151" in prompt and "Every check passed in the browser" in prompt
