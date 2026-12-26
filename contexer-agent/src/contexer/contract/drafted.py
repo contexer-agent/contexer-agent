@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from contexer.contract.gone import closed_before_a_reload
 from contexer.contract.models import Contract
 from contexer.contract.openform import apart_from_the_form
 from contexer.contract.sendback import Drafted
@@ -13,11 +14,13 @@ from contexer.verification.models import AcceptanceCriterion
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[Drafted]]:
     """What each of ``drafts`` becomes, so that a right app can pass it: a row is not asked for beside its open form
-    (``openform.py``, #405).
+    (``openform.py``, #405). And that a form is closed is looked at before the page is opened again too (``gone.py``, #346).
 
     ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
-    return apart_from_the_form(goal, drafts, seen)
+    apart = apart_from_the_form(goal, drafts, seen)
+    beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts]))
+    return [[made for _draft in parts for made in next(beside)] for parts in apart]
 
 
 def as_drafted(contract: Contract, seen: str | None) -> Contract:

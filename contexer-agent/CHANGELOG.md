@@ -71,6 +71,10 @@
   app could pass them, and the last repair was spent on it. The person who approves the check is now told, with what can be
   expected instead. The expectation itself stays: elsewhere it can be all that catches a wrong app. An approved check of this
   kind is now in doubt too when it opens the same page again: it was not, and got repair turns.
+- **A check can say that it means the control called exactly that (#346).** With `"exactly": true` on a `hidden` expectation,
+  "Save" is gone when its form is, also beside a "Save profile and spending" that was there all the time. Every other failure
+  stays one. The drafting model is asked once whether it means that, and only where no wrong app can pass for it. When the
+  check opens the page again after "Cancel", where every form is closed, one that looks right after the press is added.
 - **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
   does not have, and that used up the one redraft of a draft.
 - **A coding turn whose answer was cut off at the model's output limit no longer counts as a finished turn (#425).**

@@ -311,6 +311,9 @@ class Expectation(BaseModel):
     # in), and a `within` written here is moved there. A count's is kept here and nowhere else: one written in
     # its target is moved here (#308).
     within: Locator | None = None
+    # `hidden` of a role and a name only: the one called exactly that is meant, and an older element whose longer name
+    # holds it is not in the way (runner.py: _held_before, #346). Never False: a contract without it keeps its hash.
+    exactly: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -370,6 +373,9 @@ class Expectation(BaseModel):
             self.direction = self.direction or "ascending"
         elif self.by is not None or self.direction is not None:
             raise ValueError(f"'by' and 'direction' belong to 'order': a '{self.kind}' expectation has no use for them")
+        self.exactly = self.exactly or None
+        if self.exactly and not (self.kind == "hidden" and self.target is not None and self.target.role and self.target.name and self.target.within is None):
+            raise ValueError("'exactly' belongs to a 'hidden' expectation of a role and a name on the whole page")
         if self.matches is not None:
             try:
                 re.compile(self.matches)
@@ -419,7 +425,7 @@ class Expectation(BaseModel):
         if self.kind == "visible":
             return f"{target} is visible"
         if self.kind == "hidden":
-            return f"{target} is hidden or absent"
+            return f"{target} is hidden or absent{' (the one called exactly that)' if self.exactly else ''}"
         if self.kind == "checked":
             return f"{target} is checked"
         if self.kind == "unchecked":

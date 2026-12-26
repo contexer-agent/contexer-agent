@@ -1396,8 +1396,8 @@ class CheckRunner:
         check may be about that one. What holds the name now, in a longer one, was in sight before the first step,
         called the same; the page may have drawn it anew. And no step acted on any of it: after a click on "Delete
         Milk", a "Delete Milk" that is still there is what the check is about. Nor, for a count of none, on the one
-        called exactly that: after "Clear list" and "Delete", a "Delete Milk" is a row that was not deleted. This never
-        passes anything.
+        called exactly that: after "Clear list" and "Delete", a "Delete Milk" is a row that was not deleted. By itself
+        this passes nothing. It does for a check that says it means the one called exactly that (``Expectation.exactly``).
         """
         named = next((n for n in self._names.get(page, []) if n.target is exp.target), None)
         if named is None or not named.before or not named.seen:
@@ -1434,6 +1434,8 @@ class CheckRunner:
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
+            if exp.exactly and not passed and (held := await self._held_before(page, exp)):
+                passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
             if passed or (time.monotonic() >= deadline and not coming()):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
