@@ -925,6 +925,11 @@ others (normal for a long poll)`) and does not count as the server failing.
 `--json` has them for every check, in `server_trouble`, `writes` and
 `unanswered`, at most five each. None of them fails a check by itself.
 
+A check that opens a page again, or asks the server itself, first waits until the
+app has the answer to what the steps before it saved, at most 10 seconds. If a
+request still has none then, the evidence names it, also for a check that passed
+(`left_unanswered` in `--json`): what your app made of it is not known.
+
 Where a flaky check is marked:
 
 - **`result.json`, which `verify --json` and `replay --json` print:** the
