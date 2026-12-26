@@ -77,6 +77,10 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **An app in an endless loop no longer holds a run up for ever (#471).** A page whose script never gives the browser back
+  answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
+  report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
+  and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
