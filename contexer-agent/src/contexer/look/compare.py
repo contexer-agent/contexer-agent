@@ -30,6 +30,7 @@ from contexer.look.goal import asks_for
 from contexer.look.models import (
     BROKEN,
     DRIFT,
+    MOST_PER_RULE,
     SLOP,
     Element,
     Finding,
@@ -54,9 +55,6 @@ MIN_WORSE_PX = 4.0
 # The app's own decoration may be this much larger than it was. A logo's gradient is no style for a whole screen of it.
 MUCH_LARGER = 10.0
 LARGE_AREA = 40_000.0  # px², and what is smaller than 200 x 200 is never much
-
-# `facts.js` names this many problems of one rule and stops. With so many before, one more proves nothing.
-MOST_PER_RULE = 100
 
 _ORDER = {rule: place for place, rule in enumerate((*BROKEN, *SLOP, *DRIFT))}
 # Broken in the component itself, at every width. The others depend on the room it has.

@@ -12,7 +12,20 @@ from typing import Any, get_args
 import pytest
 
 from contexer.look.goal import asks_for
-from contexer.look.models import BROKEN, DRIFT, SLOP, Element, Finding, Look, Looks, PageFacts, Rule, Used, family_of
+from contexer.look.models import (
+    BROKEN,
+    DRIFT,
+    MOST_PER_RULE,
+    SLOP,
+    Element,
+    Finding,
+    Look,
+    Looks,
+    PageFacts,
+    Rule,
+    Used,
+    family_of,
+)
 from contexer.look.words import (
     decoration_said,
     explain,
@@ -90,6 +103,9 @@ def test_the_needed_number_is_in_the_sentence() -> None:
         ("covered-control", 2, "64% of it is under something else", "other elements cover 2 controls, up to 64% of one"),
         ("low-contrast", 1, "4.47:1", "a text has a contrast of 4.4:1"),  # 4.5 would read as enough
         ("low-contrast", 4, "2.84:1", "4 texts have a contrast as low as 2.8:1"),
+        ("low-contrast", MOST_PER_RULE - 1, "", "99 texts have too little contrast"),
+        ("low-contrast", MOST_PER_RULE, "2.84:1", "100 or more texts have a contrast as low as 2.8:1"),  # the script stops there
+        ("small-target", MOST_PER_RULE, "16 x 14.5 px", "100 or more click targets are too small, one of them 16 x 14.5 px"),
         ("small-target", 1, "16 x 14.5 px", "a click target is 16 x 14.5 px"),
         ("small-target", 2, "16 x 14.5 px", "2 click targets are too small, one of them 16 x 14.5 px"),
         ("broken-image", 2, "", "2 images did not load"),

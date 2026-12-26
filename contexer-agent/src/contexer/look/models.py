@@ -19,6 +19,8 @@ from pydantic import BaseModel, Field
 
 # The widths a page is measured at, with the height of a usual screen of that width: a phone, a tablet, a laptop.
 DEFAULT_WIDTHS: tuple[int, ...] = (375, 768, 1280)
+# `facts.js` names this many problems of one rule and stops: there may be more. With so many before, one more proves nothing.
+MOST_PER_RULE = 100
 
 # What is broken for whoever uses the page. A rule of WCAG or plain geometry; nobody's taste.
 BrokenRule = Literal[

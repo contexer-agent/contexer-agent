@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 from functools import lru_cache
 
 from contexer.look.goal import asks_for
-from contexer.look.models import DEFAULT_WIDTHS, Finding, Looks, family_of
+from contexer.look.models import DEFAULT_WIDTHS, MOST_PER_RULE, Finding, Looks, family_of
 from contexer.look.values import ANOTHER_FONT, font_key, number_said, readable
 
 # What the brief may cost: it is part of every first prompt, and of each one that carries it on.
@@ -192,29 +192,29 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     """``count`` elements broken in one way, and the worst number among them. Only its numbers are taken from ``worst``."""
     numbers = _numbers(worst)
     amount = number_said(numbers[0]) if numbers else ""
-    many = count > 1
+    many, n = count > 1, f"{count} or more" if count >= MOST_PER_RULE else count
     if rule == "hidden-focus":
-        return f"nothing shows on {f'{count} controls' if many else 'a control'} when the keyboard is on {'them' if many else 'it'}"
+        return f"nothing shows on {f'{n} controls' if many else 'a control'} when the keyboard is on {'them' if many else 'it'}"
     if rule == "sideways-scroll":
         return f"the page is {amount} px wider than the screen" if amount else "the page is wider than the screen"
     if rule == "cut-off-control":
-        what = f"{count} controls are cut off" if many else "a control is cut off"
+        what = f"{n} controls are cut off" if many else "a control is cut off"
         return f"{what}, {'up to ' if many else ''}{amount} px past the edge" if amount else what
     if rule == "covered-control":
         if many:
-            return f"other elements cover {count} controls" + (f", up to {amount}% of one" if amount else "")
+            return f"other elements cover {n} controls" + (f", up to {amount}% of one" if amount else "")
         return f"another element covers {f'{amount}% of ' if amount else ''}a control"
     if rule == "clipped-text":
-        what = f"{count} texts are cut off by their boxes" if many else "a text is cut off by its box"
+        what = f"{n} texts are cut off by their boxes" if many else "a text is cut off by its box"
         return f"{what}, {'up to ' if many else ''}{number_said(_cut_px(numbers))} px of a line" if numbers else what
     if rule == "broken-image":
-        return f"{count} images did not load" if many else "an image did not load"
+        return f"{n} images did not load" if many else "an image did not load"
     if rule == "low-contrast":
-        what = f"{count} texts have" if many else "a text has"
+        what = f"{n} texts have" if many else "a text has"
         # Cut and not rounded: 4.47:1 is too little, and "4.5:1" would read as enough.
         return f"{what} a contrast {'as low as' if many else 'of'} {int(numbers[0] * 10) / 10:g}:1" if numbers else f"{what} too little contrast"
     size = f"{amount} x {number_said(numbers[1])} px" if len(numbers) > 1 else "too small"
-    return f"{count} click targets are too small, one of them {size}" if many else f"a click target is {size}"
+    return f"{n} click targets are too small, one of them {size}" if many else f"a click target is {size}"
 
 
 def decoration_said(rule: str, count: int, detail: str = "") -> str:
