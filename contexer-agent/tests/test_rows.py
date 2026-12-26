@@ -19,7 +19,9 @@ import pytest
 
 from contexer.browser.launch import chromium
 from contexer.verification import rows
+from contexer.verification.checks import Check
 from contexer.verification.rows import RowName, holds, inventory, resolve
+from contexer.verification.runner import CheckRunner
 from tests.row_attacks import ATTACKS, KNOWN
 from tests.row_attacks import CAR as CAR_ROW
 from tests.row_pages import ASK_ALL, CHANGE, CHANGES, GIVES, INSTEAD, OUTLINES, PUT, SHAPES, RandomPage, Shape, gives
@@ -423,6 +425,23 @@ async def test_every_browser_that_starts_knows_the_rule_and_each_knows_it_once()
             for _ in range(2):
                 page = await (await browser.new_context()).new_page()
                 assert (await resolve(page, RowName("x"))).state == "untold"
+
+
+@pytest.mark.parametrize("name", ["Node", "Element", "Document"])
+async def test_an_app_with_a_class_of_that_name_is_read_as_any_other(tmp_path: Path, name: str) -> None:
+    """The driver loads every engine into the page's own world too, for whatever reads a list of elements there (#462)."""
+    body = "<ol><li><strong>A</strong><span>First message</span><button onclick=\"this.textContent='Pinned'\">Pin</button></li></ol>"
+    (tmp_path / "index.html").write_text(f"<title>x</title>{body}<script>class {name} {{ constructor(v) {{ this.v = v }} }}</script>", encoding="utf-8")
+    item, start = {"role": "listitem", "name": "A First message"}, {"action": "goto", "value": (tmp_path / "index.html").as_uri()}
+    press = {"action": "click", "target": {"role": "button", "name": "Pin", "within": item}}
+    checks = {
+        "there": {"steps": [start], "expect": [{"kind": "visible", "target": item}]},
+        "gone": {"steps": [start], "expect": [{"kind": "hidden", "target": item}]},
+        "pinned": {"steps": [start, press], "expect": [{"kind": "visible", "target": {"role": "button", "name": "Pinned"}}]},
+    }
+    runner = CheckRunner(action_timeout=2.0, expect_timeout=0.5, replay_failed=False)
+    results = await runner.run(start["value"], [(name, Check.model_validate(check)) for name, check in checks.items()])
+    assert [result.passed for result in results] == [True, False, True], [result.summary() for result in results]
 
 
 def test_the_script_ships_inside_the_package() -> None:

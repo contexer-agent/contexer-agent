@@ -2055,8 +2055,8 @@ _PIECES_JS = """(found) => found.map((el) => {
     if (node.nodeName === "INPUT" && ["submit", "button", "reset"].includes(node.type)) return put(node.value);
     let text = "";
     for (const child of node.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) text += child.nodeValue;
-      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.nodeType === 3) text += child.nodeValue;  // a text; by number, because `Node` may be a class of the app (#462)
+      if (child.nodeType !== 1) continue;
       put(text);
       text = "";
       const breaks = child.nodeName === "BR" || !["inline", "contents"].includes(getComputedStyle(child).display);
