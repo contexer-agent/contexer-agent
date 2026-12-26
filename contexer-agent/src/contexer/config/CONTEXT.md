@@ -34,7 +34,7 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 - A `${NAME}` in a `.env` is filled in from the same file and from `child_env(files=True)` (`file_values`). A name that
   refers to anything else is left out, not empty, and the command says which (`tell_left_out`). Contexer's own settings
   take nothing from the environment that way. Never read such a file with `dotenv_values` alone.
-- `load_env_file` is the only `.env` loader. A file sets in Contexer's environment only the names Contexer
+- `load_env_file` is the only `.env` loader; `for_a_sign_in` also knows the files beside it, for `[auth]` alone. A file sets in Contexer's environment only the names Contexer
   reads (`file_may_set`), and names that only carry a credential (`_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_`
   names). The app gets none (`[app] pass_env`), the agent its own provider's (`for_a_coding_agent`). Names that steer
   git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
@@ -48,4 +48,4 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 
 `tests/test_config.py`, `tests/test_project_config.py`, `tests/test_env_hygiene.py`, `tests/test_env_references.py`,
 `tests/test_env_endpoints.py`, `tests/test_env_address_use.py`, `tests/test_byok.py`,
-`tests/test_capabilities.py`. Reference: `docs/architecture.md` (configuration reference, user settings).
+`tests/test_capabilities.py`, `tests/test_sign_in_from_env_local.py`. Reference: `docs/architecture.md` (configuration reference, user settings).

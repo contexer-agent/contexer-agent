@@ -260,6 +260,7 @@ ready_timeout = 120
 install = true                           # npm ci (lockfile) / npm install when node_modules is missing,
                                          # and again when an agent changes dependencies
 pass_env = false                         # true: give the app the values of .env, for an app that reads no such file
+allow_hosts = ["staging.acme.dev"]       # servers elsewhere the app may use while checks run; others are asked about
 reset = "npm run db:reset"               # before every check (see below); {url} and {port} are filled in
 
 [app.data]                               # other starting data, by name, for a check that says "data": "no-reports"
@@ -337,7 +338,7 @@ every check from that signed-in browser state (cookies and local storage, kept
 in memory only). Use a dedicated test account:
 
 - `${NAME}` values are read from the environment (CI secrets) or the project's
-  `.env` at run time. They are never written to contracts. Typed `${NAME}`
+  `.env` or `.env.local` at run time. They are never written to contracts. Typed `${NAME}`
   values and password fields are masked in `result.json`, `report.html` and
   repair prompts.
 - A Playwright trace keeps what each step typed, every input's value

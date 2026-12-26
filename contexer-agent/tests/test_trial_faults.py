@@ -227,3 +227,48 @@ async def test_a_sign_in_that_never_arrives_still_fails_with_where_the_browser_w
             await CheckRunner(action_timeout=2.0).sign_in(server.url, "/login.html", Check.model_validate(SIGN_IN))
 
     assert "/login.html" in str(failed.value)
+
+
+# -- a name with a slash (#475) --------------------------------------------------------------------------
+# Playwright writes an expression into a selector between two slashes and escapes none inside it.
+
+DATES = """
+<ul>
+  <li>Dentist 12/25/2026 <button onclick="this.closest('li').remove(); document.getElementById('done').textContent = 'removed'">Delete</button></li>
+  <li><b>Rent</b><i>01/05/2027</i> <button onclick="document.getElementById('done').textContent = 'the wrong row'">Delete</button></li>
+</ul>
+<button>Export CSV/PDF now</button> <button aria-label="Close">A/B</button> <p id="done"></p>
+"""
+DENTIST = {"role": "listitem", "name": "Dentist 12/25/2026"}
+
+
+@pytest.mark.parametrize(
+    ("expectation", "holds"),
+    [
+        ({"kind": "visible", "target": DENTIST}, True),
+        ({"kind": "count", "target": DENTIST, "min": 1, "max": 1}, True),
+        ({"kind": "visible", "target": {"role": "listitem", "name": "Rent 01/05/2027"}}, True),
+        ({"kind": "visible", "target": _button("Export CSV/PDF")}, True),
+        ({"kind": "visible", "target": _button("A/B")}, True),
+        ({"kind": "hidden", "target": {"role": "listitem", "name": "Dentist 03/03/2027"}}, True),
+        ({"kind": "hidden", "target": {"role": "listitem", "name": "Dentist 12/25/202"}}, True),
+        ({"kind": "hidden", "target": DENTIST}, False),
+        ({"kind": "count", "target": {"role": "listitem", "name": "Rent 01/05/2027"}, "min": 0, "max": 0}, False),
+    ],
+    ids=["a row", "one row", "in neighbouring elements", "a part of a button's name", "what a button shows", "another date", "a part of the date", "still there", "still there, in neighbours"],
+)
+async def test_a_name_with_a_slash_is_looked_for_as_any_other(tmp_path: Path, expectation: dict[str, object], holds: bool) -> None:
+    result = await _expect(tmp_path, expectation, DATES)
+
+    assert result.passed is holds and "error" not in result.summary(), result.summary()
+
+
+async def test_a_step_works_in_the_row_whose_name_has_a_slash(tmp_path: Path) -> None:
+    check = Check.model_validate({
+        "steps": [{"action": "click", "target": {"role": "button", "name": "Delete", "within": DENTIST}}],
+        "expect": [{"kind": "hidden", "target": DENTIST}, {"kind": "text", "target": {"css": "#done"}, "equals": "removed"}],
+    })  # fmt: skip
+    with StaticAppServer(_app(tmp_path, DATES)) as server:
+        [result] = await CheckRunner(action_timeout=2.0, expect_timeout=1.0).run(server.url, [("dentist", check)])
+
+    assert result.passed, result.summary()

@@ -611,6 +611,15 @@ def word_edges(name: str) -> tuple[str, str]:
     return before, f"(?![{WORD_CHAR}])" if re.search(f"[{WORD_CHAR}]$", said) else ""
 
 
+def for_the_browser(text: str) -> str:
+    """``text`` as it is, in a pattern that Playwright may write into a selector.
+
+    It stands there between two slashes and none inside it is escaped, so a name with a date ("Dentist 12/25/2026")
+    ended the pattern early, and the check failed whatever the app did (#475). Python reads the escaped one the same.
+    """
+    return re.escape(text).replace("/", r"\/")
+
+
 def whole_words(name: str) -> re.Pattern[str]:
     """``name`` as a part of a longer name that neither starts nor ends inside a word, whatever the case and spacing.
 
@@ -621,7 +630,7 @@ def whole_words(name: str) -> re.Pattern[str]:
     is, and so is a script whose words are not letters and digits of this alphabet.
     """
     before, after = word_edges(name)
-    body = r"\s+".join(re.escape(part) for part in name.split())
+    body = r"\s+".join(for_the_browser(part) for part in name.split())
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
@@ -820,12 +829,12 @@ def expand_secrets(value: str, env: dict[str, str] | None = None) -> str:
     """Replace ``${NAME}`` with the environment variable's value (never stored in contracts).
 
     Against the real environment only the allowed names are read (see ``allow_secret_names``), and a name the
-    project's .env sets is found there too (``config/project.py: with_app_values``). A mapping passed in is the
+    project's .env sets is found there too (``config/project.py: for_a_sign_in``). A mapping passed in is the
     caller's own and is used as it is.
     """
-    from contexer.config.project import with_app_values  # imports this module
+    from contexer.config.project import for_a_sign_in  # imports this module
 
-    source = with_app_values() if env is None else env
+    source = for_a_sign_in() if env is None else env
 
     def lookup(match: re.Match[str]) -> str:
         name = match.group(1)
