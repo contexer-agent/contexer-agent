@@ -2935,7 +2935,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   text away`, or in the longer name of what the check also expects to
   see, said as `this passes whenever that one does`. Not said of a text
   under three characters, nor after a `dismiss_dialog`, where the text
-  staying is the point. A mark on one item is the same from further
+  staying is the point. Nor for the name of a control that takes the item
+  away (`Delete Buy milk`, then the page's own `Cancel`), where it is the
+  point too (#481). A mark on one item is the same from further
   away: `text "Hidden" is visible` for a badge on a card passes on a
   "Show hidden" button or a heading "Hidden and niche matches". A bare
   `visible` text that is whole words of the goal and a part of a longer

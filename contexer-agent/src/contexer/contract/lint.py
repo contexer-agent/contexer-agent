@@ -72,7 +72,7 @@ from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
-from contexer.contract.gaps import gap_flags, opened_after_a_save, saves_nothing
+from contexer.contract.gaps import TAKES_AWAY, gap_flags, opened_after_a_save, saves_nothing
 from contexer.contract.gone import (
     ONLY_GONE,
     ONLY_SAYS_GONE,
@@ -304,14 +304,15 @@ def _held_before(check: Check, expectation: Expectation) -> str:
 
     The text is in the name of what a step of this check acts on: the step needs that element, so its name
     was there first. Or it is in the longer name of what the check also expects to see. Not said after a
-    ``dismiss_dialog``: "cancelling keeps the item" is a check that the text stays.
+    ``dismiss_dialog``: "cancelling keeps the item" is a check that the text stays. Nor for a step that begins to
+    take the item away ("Delete Buy milk", then the page's own "Cancel"): that it is there still says something (#481).
     """
     target = expectation.target
     text = _folded((target.text if target is not None else "") or "")
     if expectation.kind != "visible" or len(text) < _MIN_HELD_TEXT or any(s.action == "dismiss_dialog" for s in check.steps):
         return ""
     for step in check.steps:
-        if step.target is not None and text in _folded(_name(step)) and not step.target.test_id:
+        if step.target is not None and text in _folded(_name(step)) and not step.target.test_id and not _takes_away(step, text):
             return f'"{expectation.describe()}": {step.describe()} {HELD_BEFORE}'
     for other in check.expect:
         held = other.target
@@ -321,6 +322,12 @@ def _held_before(check: Check, expectation: Expectation) -> str:
         if text in name and text != name:
             return f'"{expectation.describe()}": {held.describe()}, {ADDS_NOTHING}'
     return ""
+
+
+def _takes_away(step: Step, item: str) -> bool:
+    """Whether ``step`` presses a control that is named after taking ``item`` away: "Delete Buy milk"."""
+    verb, _, rest = _folded(_name(step)).partition(" ")
+    return step.action == "click" and verb in TAKES_AWAY and item in rest
 
 
 def _order_over_one(expectation: Expectation, seen: str | None) -> str:

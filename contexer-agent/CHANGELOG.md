@@ -79,6 +79,8 @@
   "Delete", once for each longer name: twelve times under seven checks in a live draft. It now stands under the first such
   check only. It is not said at all where the shorter name is looked for in an item and no check looks for the longer one in
   an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
+- **A check that "Cancel" keeps an item is no longer flagged as saying nothing (#481).** After "Delete Buy milk" and "Cancel",
+  that `text "Buy milk" is visible` was said to hold before the steps ran. That it still does is what such a check asks.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.

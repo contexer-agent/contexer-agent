@@ -68,7 +68,7 @@ _PRESSES = ("click", "check", "uncheck")
 # A control the goal names for leaving things as they were. What it cancels did not happen.
 _CANCELS = ("cancel", "close", "dismiss", "discard")
 # What a control is called that takes something away. A cancel right after it answers the question it asks.
-_TAKES_AWAY = ("delete", "remove", "clear", "erase")
+TAKES_AWAY = ("delete", "remove", "clear", "erase")
 _QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,40})["'`”’]""")
 # A control whose own name says it switches something over a list.
 _TOGGLE_WORDS = frozenset({"only", "toggle"})
@@ -403,7 +403,7 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
 def _answers_a_question(check: Check, press: _Press) -> bool:
     """Whether ``press`` comes right after one of a control that takes something away. A wait between them is nothing done."""
     before = next((p for p in reversed(_presses(check)) if p.at < press.at), None)
-    return before is not None and before.verb in _TAKES_AWAY and all(step.action == "wait" for step in check.steps[before.at + 1 : press.at])
+    return before is not None and before.verb in TAKES_AWAY and all(step.action == "wait" for step in check.steps[before.at + 1 : press.at])
 
 
 def _cancels_typed(check: Check, name: str, commas: bool) -> bool:

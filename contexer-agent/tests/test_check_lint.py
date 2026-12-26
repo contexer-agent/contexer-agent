@@ -785,6 +785,21 @@ def test_what_the_steps_could_have_put_on_the_page_is_not_flagged() -> None:
     assert [check_flags(Check.model_validate(c["check"]), c["description"]) for c in contract_checks()] == [[] for _ in contract_checks()]
 
 
+def test_an_item_that_a_step_begins_to_delete_and_that_stays_is_not_flagged() -> None:
+    """Seen live (#481): "Cancel keeps the note", asked by the page's own question and not by one of the browser."""
+
+    def flags(*presses: str) -> list[str]:
+        return check_flags(Check.model_validate({"steps": [_press(name) for name in presses], "expect": [{"kind": "visible", "target": {"text": "q4 alpha"}}]}))
+
+    for name in ("Delete q4 alpha", "Remove q4 alpha", 'Delete "q4 alpha"'):
+        assert flags(name, "Cancel") == [] and flags(name) == [], name  # nor when it only has to ask first
+    for others in (["Save q4 alpha"], ["Open q4 alpha", "Delete q4 alpha", "Cancel"], ["Undelete q4 alpha"]):
+        [flag] = flags(*others)
+        assert HELD_BEFORE in flag and others[0] in flag
+    [verb] = check_flags(Check.model_validate({"steps": [_press("Delete q4 alpha")], "expect": [{"kind": "visible", "target": {"text": "Delete"}}]}))
+    assert HELD_BEFORE in verb  # the word on the button is no item
+
+
 def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_nothing_already_true() -> None:
     """Help for an honest model (#299). What code can read from a check is flagged above, whatever the model does."""
     from contexer.crew.intent import intent_prompt
