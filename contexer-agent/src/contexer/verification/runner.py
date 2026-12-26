@@ -54,6 +54,7 @@ from contexer.verification.checks import (
     allow_secret_names,
     bounded_wait,
     expand_secrets,
+    for_the_browser,
     holds,
     mask_here,
     masked_first,
@@ -2144,7 +2145,7 @@ def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
         if i % 2:
             body += space + ("*" if re.search(f"[{_JOINS}]", part) else "+")
         else:
-            body += unseen.join(re.escape(char) for char in part)
+            body += unseen.join(for_the_browser(char) for char in part)
     if found.end() == len(read) or read[found.end()] in _JOINS:
         last = ""  # a button or a badge may be put after it, or change
     for before in (first, "(?<![0-9])" if begins else "", ""):
@@ -2553,7 +2554,7 @@ def _locate_exact(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
         return None
     if loc.role and loc.name:
         role = cast(Any, loc.role)
-        whole = re.compile(rf"^\s*{re.escape(loc.name)}\s*$")
+        whole = re.compile(rf"^\s*{for_the_browser(loc.name)}\s*$")
         return page.get_by_role(role, name=loc.name, exact=True).or_(page.get_by_role(role).filter(has_text=whole))
     if loc.text:
         return page.get_by_text(loc.text, exact=True)

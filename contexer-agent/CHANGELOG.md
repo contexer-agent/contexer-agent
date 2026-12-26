@@ -50,6 +50,8 @@
   graphs, a row whose words sit in neighbouring elements was not found, so a check that expects it to be gone passed, and
   a click within a row failed. The same for `Document`. When a page cannot be read at all, as with a `class Element` and
   the newest Playwright, no check passes any more because something was not found on it.
+- **A check on a name with a slash works (#475).** A row "Dentist 12/25/2026" or a button "Export CSV/PDF now" ended the
+  expression that the browser is asked with, and the check failed whatever the app did. So since 0.11.0.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
