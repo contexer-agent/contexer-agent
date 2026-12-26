@@ -1096,7 +1096,7 @@ class CheckRunner:
             watch_rate_limits(page, url, limits)
             under_way = _UnderWay(page) if first_load else None
             watch_answers(page, asked)
-            open_requests = Unanswered(page)
+            open_requests = Unanswered(page, clock=lambda: time.monotonic())
             self._asked[page] = asked
 
             async def answer(dialog: Any) -> None:
