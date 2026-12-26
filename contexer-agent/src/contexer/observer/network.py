@@ -248,6 +248,7 @@ MAX_WRITES = 5
 # What a page has to wait for. An event stream, a socket or an image that stays open is not a server that stalls.
 _WAITED_FOR = ("document", "fetch", "xhr", "script", "stylesheet")
 _READS = ("GET", "HEAD", "OPTIONS")
+_BY_SCRIPT = ("fetch", "xhr")
 # How Chromium says the server was not there or went away. Its other failures (a CORS refusal, a blocked request)
 # are the browser's decision, and an app that is started again gets the same.
 _SERVER_GONE = ("net::ERR_CONNECTION_", "net::ERR_EMPTY_RESPONSE", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_TIMED_OUT")
@@ -434,6 +435,45 @@ def stalled(trouble: str) -> bool:
 def without_seconds(trouble: str) -> str:
     """``GET /api/expenses 503`` for ``GET /api/expenses 503 after 20.9 s``: what stays the same when it happens again."""
     return re.sub(r" after [\d.]+ s$", "", trouble)
+
+
+class Unanswered:
+    """The requests a page sent by script or as a form that have no answer yet, whatever server they go to (#460).
+
+    Not only the app's own server: a hosted database is where many apps save. A beacon is left out, as nothing in the
+    page waits for one, and so is a stream of events, which stays open.
+    """
+
+    def __init__(self, page: Page, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._open: dict[Any, float] = {}
+        page.on("request", self._begins)
+        page.on("response", lambda response: self._ends(response.request))
+        page.on("requestfinished", self._ends)
+        page.on("requestfailed", self._ends)
+
+    def _begins(self, request: Any) -> None:
+        if request.resource_type in _BY_SCRIPT or (request.method not in _READS and request.resource_type != "ping"):
+            self._open[request] = self._clock()
+
+    def _ends(self, request: Any) -> None:
+        self._open.pop(request, None)
+
+    def writes(self, since: float, mask: Callable[[str], str] = str) -> list[str]:
+        """Those that write and were sent at ``since`` or later, as ``POST /api/loans had no answer after 10.2 s``.
+
+        One sent before is not what the check did. The time is the request's own: one sent just now has not waited long.
+        """
+        now = self._clock()
+        sent = [(request, now - at) for request, at in self._open.items() if at >= since and request.method not in _READS]
+        return [
+            f"{_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS]} had no answer after {waited:.1f} s"
+            for request, waited in sent[:MAX_WRITES]
+        ]
+
+    def reads(self, since: float, until: float) -> bool:
+        """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""
+        return any(since <= at <= until and request.method in _READS for request, at in self._open.items())
 
 
 def watch_answers(page: Page, log: RequestLog) -> None:

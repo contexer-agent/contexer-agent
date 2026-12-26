@@ -30,6 +30,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -88,20 +89,43 @@ class CLIReply:
 
 Runner = Callable[[str, "str | None", float], CLIReply]
 
-# What the call being awaited has started, so a cancelled call (Ctrl+C, an agent's timeout) stops its own: anything
-# with a ``kill(grace)``.
-LIVE: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar("contexer_login_calls", default=None)
+
+class _Started:
+    """What the call being awaited has started: anything with a ``kill(grace)``. The call's thread adds to it, and may not have
+    come so far when the call is cancelled: what it adds after that is stopped at once (#461)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running: list[Any] = []
+        self._stopped = False
+
+    def append(self, running: Any) -> None:
+        with self._lock:
+            self._running.append(running)
+            is_late = self._stopped
+        if is_late:
+            running.kill(grace=0)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            running = list(self._running)
+        for one in running:
+            one.kill(grace=0)
+
+
+# So that a cancelled call (Ctrl+C, an agent's timeout) stops its own.
+LIVE: contextvars.ContextVar[_Started | None] = contextvars.ContextVar("contexer_login_calls", default=None)
 
 
 async def _in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """``function`` in a worker thread; cancelling the wait kills what it started."""
-    started: list[Any] = []
-    token = LIVE.set(started)  # `to_thread` copies the context, so the thread appends to this list
+    started = _Started()
+    token = LIVE.set(started)  # `to_thread` copies the context, so the thread has the same one
     try:
         return await asyncio.to_thread(function, *args, **kwargs)
     except asyncio.CancelledError:
-        for running in list(started):
-            running.kill(grace=0)
+        started.stop()
         raise
     finally:
         LIVE.reset(token)

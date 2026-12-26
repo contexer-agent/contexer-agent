@@ -574,7 +574,7 @@ def opens_an_edit(step: Step) -> bool:
 
 
 # A field that keeps its text whatever is pressed: it looks for things, or orders them.
-_STAYS_FILLED = re.compile(r"\b(?:search|filter|find|look\s+up|query|sort(?:ed)?\s+by|group\s+by)\b", re.IGNORECASE)
+STAYS_FILLED = re.compile(r"\b(?:search|filter|find|look\s+up|query|sort(?:ed)?\s+by|group\s+by)\b", re.IGNORECASE)
 _EMPTIES = re.compile(r"^\W*(?:delete|remove|clear|reset|discard)\b", re.IGNORECASE)
 _SWITCHES = ("checkbox", "switch", "radio", "tab", "option")
 
@@ -601,7 +601,7 @@ def opened_after_a_save(steps: Sequence[Step], typed_at: int) -> bool:
     price is a hollow check with any other press before the edit ("Add photo"), which is not flagged.
     """
     opened = next((at for at in range(len(steps) - 1, typed_at, -1) if opens_an_edit(steps[at])), None)
-    if opened is None or _STAYS_FILLED.search(_called(steps[typed_at].target)):
+    if opened is None or STAYS_FILLED.search(_called(steps[typed_at].target)):
         return False
     return any(_may_save(step) for step in steps[typed_at + 1 : opened])
 
@@ -619,7 +619,8 @@ _SAYS_KEPT = re.compile(
 _NOT_KEPT_BEFORE = re.compile(r"\b(?:no|not|never|nothing|without|cannot|\w+n['’]t|instead\s+of)\b[^,;]{0,40}$", re.IGNORECASE)
 
 
-def _says_kept(goal: str) -> bool:
+def says_kept(goal: str) -> bool:
+    """Whether ``goal`` says that a change is still there after the page is opened again."""
     return any(_NOT_KEPT_BEFORE.search(_CLAUSE.split(goal[max(0, m.start() - _BEFORE) : m.start()])[-1]) is None for m in _SAYS_KEPT.finditer(goal))
 
 
@@ -630,7 +631,7 @@ def _saved_in(check: Check) -> list[tuple[Step, int]]:
     """
     found: list[tuple[Step, int]] = []
     for at, step in enumerate(check.steps):
-        if step.action not in ("fill", "select") or _STAYS_FILLED.search(_called(step.target)):
+        if step.action not in ("fill", "select") or STAYS_FILLED.search(_called(step.target)):
             continue
         for later in range(at + 1, len(check.steps)):
             after = check.steps[later]
@@ -643,18 +644,25 @@ def _saved_in(check: Check) -> list[tuple[Step, int]]:
     return found
 
 
+def saved_and_seen(goal: str, check: Check) -> list[tuple[Step, int]]:
+    """Those of :func:`_saved_in` whose value ``check`` then expects to be shown: the app has saved it when the check passes."""
+    found: list[tuple[Step, int]] = []
+    for step, at in _saved_in(check):
+        value = _as_typed(step.value or "")
+        # The message of a refusal may hold the value: "greater than 0". The goal quotes it.
+        shown = [e for e in check.expect if not any(said != value and said in _as_typed(goal) for said in _said_by(e))]
+        if value and _shows_value(check.model_copy(update={"expect": shown}), value):
+            found.append((step, at))
+    return found
+
+
 def _change_not_kept(goal: str, checks: Sequence[tuple[str, Check]]) -> Gap | None:
     """A goal that says a change is kept, a check that saves a value and sees it, and none that sees one after the page is opened again (#443)."""
-    if not _says_kept(goal):
+    if not says_kept(goal):
         return None
     first: tuple[str, str] | None = None
     for check_id, check in checks:
-        for step, at in _saved_in(check):
-            value = _as_typed(step.value or "")
-            # The message of a refusal may hold the value: "greater than 0". The goal quotes it.
-            shown = [e for e in check.expect if not any(said != value and said in _as_typed(goal) for said in _said_by(e))]
-            if not value or not _shows_value(check.model_copy(update={"expect": shown}), value):
-                continue
+        for step, at in saved_and_seen(goal, check):
             if any(later.action in ("goto", "request") for later in check.steps[at + 1 :]):
                 return None
             first = first or (check_id, step.value or "")

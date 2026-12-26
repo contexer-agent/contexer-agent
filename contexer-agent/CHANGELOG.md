@@ -43,6 +43,12 @@
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
 
+- **A run finds a field that loses what is typed into it, when no check changes that field (#446).** Seen live: a form to edit
+  a loan had five fields, the server dropped two of them without a word, all ten checks passed, and the run said "Succeeded".
+  When every check has passed, Contexer now changes the other fields of the form itself, saves, opens the page again and reads
+  them. A lost field is sent for one repair with what was typed and what came back, and the run does not end as succeeded
+  while it is still lost. The result also names the fields that were tried and kept their value, and those that could not be
+  tried. It uses no model and adds no check.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
@@ -51,6 +57,9 @@
 
 ### Fixed
 
+- **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
+  was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
+  an answer nobody waited for.
 - **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
   Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
   So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for
@@ -79,6 +88,12 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
+  between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
+  app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
+  failed its first replay. A check now waits for the answer to what its steps made the page send, at most 10 seconds, and
+  does the same before it asks the server itself. A page that polls costs only a short pause. A request that never got its
+  answer is named in the evidence. Approved checks profit without a change.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
@@ -265,6 +280,18 @@
   that one is refused too, and the reason says to write the whole name. An element that is there twice is refused
   with the same words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because a
   dialog or a message that names the row may stand beside it for a moment.
+- **"The text changes" no longer passes on an app that did nothing (#420).** `changed` compares with the text from before
+  the steps, and that was read once, as soon as the first page had loaded. A list that the app still had to fetch was
+  not there yet, and a check that begins with a `goto` was not on its page yet. Any later text then counted as a change,
+  so a button that does nothing passed; "stays the same" failed on a right app for the same reason. The text is now read
+  right before the first step that acts, on that step's page, once the page has fetched its data. An element that is not
+  there gets the time an expectation has, and one that the steps bring up still counts as a change.
+  - **A check that passed before can fail now**, and is left to a person: no coding turn is spent on it. That is so when
+    a later `goto` opens another page where the text differs, and when an earlier step brought the text up and the last
+    ones changed nothing in it. Let such a check say what the page has to show (`equals`, `contains`), without `changed`.
+  - A check with `changed` takes about half a second longer. When the element is not there before the steps, or the page
+    never stops asking for something, that is about 2 s (5 s on a dev server), once, however many steps the check has. An
+    element that is gone after the steps takes as long again. No other check takes longer.
 - **An app that is slow to answer after a restart is not taken for stopped (#432).** An app or a service can outlive its
   start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
   second counted as a free port. The app was then started again beside the old one, and the checks judged the code from

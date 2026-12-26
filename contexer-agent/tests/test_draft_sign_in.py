@@ -343,7 +343,7 @@ class _Clock:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.now = 0.0
         monkeypatch.setattr(runner_module, "time", SimpleNamespace(monotonic=lambda: self.now))
-        monkeypatch.setattr(runner_module, "asyncio", SimpleNamespace(sleep=self.sleep))
+        monkeypatch.setattr(runner_module, "asyncio", SimpleNamespace(sleep=self.sleep, wait_for=lambda asked, _seconds: asked))
 
         self.passes: Any = lambda: None  # what a page does as time goes by
 
@@ -378,7 +378,7 @@ class _Page:
     def _past(self, moment: float) -> bool:
         return self.clock is not None and self.clock.now >= moment
 
-    async def evaluate(self, _script: str) -> bool:
+    async def evaluate(self, _script: str, _given: Any = None) -> bool:
         while self.events and self._past(self.events[0][0]):
             _at, name, request = self.events.pop(0)
             self.tell(name, request)
@@ -566,15 +566,26 @@ async def test_the_next_step_waits_for_the_page_a_cold_click_opens(monkeypatch: 
     clock = _Clock(monkeypatch)
     _result, taken = await _cold_sign_in(monkeypatch, clock, _Site(clock, SENT), [CLICK, then])
     assert [action for action, *_ in taken] == ["click", then["action"]]
-    assert 8 <= taken[1][1] <= 9
+    assert 8 <= taken[1][1] <= 9.5  # with the short pause before a goto (#460)
 
 
-@pytest.mark.parametrize(("opens", "frame"), [([], "main"), (SENT, "an advert"), ([("fetch", 0, 8)], "main")])
+@pytest.mark.parametrize(("opens", "frame"), [([], "main"), (SENT, "an advert")])
 @pytest.mark.anyio
 async def test_a_click_that_opens_no_page_costs_a_moment(monkeypatch: pytest.MonkeyPatch, opens: Any, frame: str) -> None:
     clock = _Clock(monkeypatch)
     _result, taken = await _cold_sign_in(monkeypatch, clock, _Site(clock, opens, frame), [CLICK, {"action": "goto", "value": "/home"}])
     assert 0 < taken[1][1] <= 1
+
+
+@pytest.mark.parametrize(("answered", "at_least", "at_most"), [(8, 8, 9), (NEVER, 10, 11)])
+@pytest.mark.anyio
+async def test_what_the_click_asks_the_server_is_waited_for_before_a_goto(
+    monkeypatch: pytest.MonkeyPatch, answered: float, at_least: float, at_most: float
+) -> None:
+    """It may be what signs in: a `goto` would cancel it (#460)."""
+    clock = _Clock(monkeypatch)
+    _result, taken = await _cold_sign_in(monkeypatch, clock, _Site(clock, [("fetch", 0, answered)]), [CLICK, {"action": "goto", "value": "/home"}])
+    assert at_least <= taken[1][1] <= at_most
 
 
 @pytest.mark.anyio
