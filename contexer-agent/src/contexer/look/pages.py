@@ -194,9 +194,11 @@ class Pages:
                     self._found.setdefault(self._key(link), link)
 
     def _key(self, address: str) -> str:
-        """The kind of page: ``/page-1`` and ``/page-2`` are one, as ``/notes/1`` and ``/notes/2`` are."""
+        """The kind of page: ``/page-1`` and ``/page-2`` are one, as ``/notes/1`` and ``/notes/2`` are, and ``/`` and ``/index.html``."""
         if address not in self._names:
-            self._names[address] = re.sub(r":id|\d+", "#", page_of(address))
+            page, hashed, route = page_of(address).partition("#")
+            page = re.sub(r"/index\.html?$", "", page) or "/"
+            self._names[address] = re.sub(r":id|\d+", "#", page + hashed + route)
         return self._names[address]
 
 
