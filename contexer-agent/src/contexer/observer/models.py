@@ -46,6 +46,8 @@ class BrowserObservation(BaseModel):
     screenshot_base64: str | None = None
     success: bool = True
     error: str | None = None
+    # No browser could be started, and `error` says why: nothing is known of the app (#429).
+    no_browser: bool = False
 
     @model_validator(mode="after")
     def _shown_without_credentials(self) -> BrowserObservation:

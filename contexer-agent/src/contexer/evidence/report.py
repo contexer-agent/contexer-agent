@@ -22,6 +22,8 @@ from contexer.gate.models import (
     AgentRunSummary,
     CommandRow,
     ContractOutcome,
+    LookRow,
+    LookSummary,
     RunResult,
     records_read_line,
 )
@@ -66,6 +68,7 @@ def render_report(result: RunResult) -> str:
         _caveats(result),
         _earlier_section(result),
         _agent_run_section(result),
+        _look_section(result),
         *(_contract_section(o, result.run_dir, set(decision.stale), set(decision.not_judged)) for o in _ordered(result.contracts)),
         _load_section(result),
         _log_section(result),
@@ -527,7 +530,9 @@ def _loop_details(run: AgentRunSummary) -> str:
             "choose how to repair; it cannot make a run pass.</p>"
             f"<table class='diff attempts'><tr><th>After attempt</th><th>Decision</th><th>Decided by</th><th>Reason</th></tr>{rows}</table>"
         )
-    if run.review:
+    # What was measured on the pages has a section of its own, with the pictures (`_look_section`).
+    read = [n for n in run.review if run.look is None or n.source != "browser"]
+    if read:
         rows = "".join(
             f"<tr><td>{_e(n.severity)}</td><td>{_e(n.category)}</td>"
             f"<td><code>{_e(n.file)}{f':{n.line}' if n.line else ''}</code></td>"
@@ -536,7 +541,7 @@ def _loop_details(run: AgentRunSummary) -> str:
             + (f"<div class='muted'>Case: {_e(n.case)}</div>" if n.case else "")
             + (f"<div class='muted'>{'Line the change removed' if n.quote_removed else 'Line'}: <code>{_e(n.quote)}</code></div>" if n.quote else "")
             + "</td></tr>"
-            for n in run.review
+            for n in read
         )
         parts.append(
             "<h3>Review</h3><p class='muted'>What reading the diff found after every check passed. A note does not "
@@ -566,12 +571,107 @@ def _loop_details(run: AgentRunSummary) -> str:
     return "\n".join(parts)
 
 
+_LOOK_KINDS = {"broken": "Broken", "slop": "Looks generated", "drift": "New to this app"}
+# A report is one file that is mailed and uploaded: pictures of this many pages, at the narrowest and the widest width.
+_LOOK_PAGES = 6
+
+
+def _look_section(result: RunResult) -> str:
+    """How the pages look after the run's change, beside how they looked before it. Measured, and never a verdict."""
+    look = result.agent_run.look if result.agent_run is not None else None
+    if look is None:
+        return ""
+    if look.why:
+        return f"<section class='card'><h2>How it looks</h2><p class='muted'>Not measured: {_e(look.why.rstrip('.'))}. This changes no verdict.</p></section>"
+    pages = f"{look.pages} page{'' if look.pages == 1 else 's'}"
+    parts = [
+        f"<p class='muted'>Measured in the browser on {pages}, as the passed checks left {'it' if look.pages == 1 else 'them'}, at {_e(_widths(look.widths))}. It never "
+        "changes the verdict: only an approved check does. What the app had before the change is not listed.</p>"
+    ]
+    if look.found:
+        rows = "".join(
+            f"<tr><td>{_e(_LOOK_KINDS.get(f.family, f.family))}"
+            + ("<div class='muted'>the goal asks for it</div>" if f.asked_for else "")
+            + f"</td><td>{_e(f.said)}</td><td>{_e(f.seen)}</td></tr>"
+            for f in look.found
+        )
+        parts.append(f"<table class='diff attempts'><tr><th>Kind</th><th>Measured</th><th>Where</th></tr>{rows}</table>")
+        if look.more:
+            parts.append(f"<p class='muted'>and {look.more} more</p>")
+    elif look.unclear or look.allowed or look.partly or look.why_before:  # the notes below say what is open
+        parts.append("<p>Nothing that is known to come from this change.</p>")
+    elif look.new_app:
+        parts.append("<p>Nothing broken and nothing that looks generated.</p>")
+    else:
+        parts.append(
+            "<p>This change brought nothing broken, nothing that looks generated, and no colour, font, text size, corner or shadow "
+            "the app did not have.</p>"
+        )
+    notes = _look_notes(look)
+    if notes:
+        parts.append("<ul class='muted'>" + "".join(f"<li>{_e(note)}</li>" for note in notes) + "</ul>")
+    pictures = "".join(_look_pictures(row, result.run_dir) for row in look.rows[:_LOOK_PAGES])
+    if pictures:
+        parts.append(f"<details><summary>Before and after</summary>{pictures}</details>")
+    return f"<section class='card'><h2>How it looks</h2>{''.join(parts)}</section>"
+
+
+def _look_notes(look: LookSummary) -> list[str]:
+    """What the measurement does not know, or was told to leave out: said, so that an empty table is not read as "all is well"."""
+    notes: list[str] = []
+    if look.new_app:
+        notes.append("The project held no page before the run, so everything on these pages came with the change.")
+    elif look.why_before:
+        notes.append(f"How it looked before the change was not measured, or not all of it: {look.why_before.rstrip('.')}.")
+    if look.partly:
+        notes.append(f"Not all of it was measured after the change: {look.partly.rstrip('.')}.")
+    if look.unclear:
+        one = look.unclear == 1
+        notes.append(
+            f"{look.unclear} more {'thing was' if one else 'things were'} seen in a state nobody measured before the change: nothing says "
+            f"whether the change made {'it' if one else 'them'}, so {'it is' if one else 'they are'} counted and not listed."
+        )
+    if look.allowed:
+        notes.append(f"{look.allowed} left out: [look] allow in contexer.toml names {'its rule' if look.allowed == 1 else 'their rules'}.")
+    if look.unknown_contrast:
+        one = look.unknown_contrast == 1
+        notes.append(f"{look.unknown_contrast} text{' lies' if one else 's lie'} over an image, a gradient or a see-through layer: contrast not judged.")
+    return notes
+
+
+def _widths(widths: list[int]) -> str:
+    """``375, 768 and 1280 px``."""
+    names = [str(width) for width in widths]
+    return (" and ".join([", ".join(names[:-1]), names[-1]]) if len(names) > 1 else "".join(names)) + " px"
+
+
+def _look_pictures(row: LookRow, run_dir: str) -> str:
+    """One page before and after, side by side, at the narrowest and the widest width there is a picture of. '' without one."""
+    if not run_dir or not row.after:
+        return ""
+    pairs: list[str] = []
+    for width in sorted({min(row.after), max(row.after)}):
+        cells: list[str] = []
+        for when, shots in (("Before", row.before), ("After", row.after)):
+            uri = _data_uri(str(Path(run_dir) / shots[width]), run_dir) if shots.get(width) else ""
+            if uri:
+                cells.append(f"<figure><figcaption class='muted'>{when}</figcaption><img src=\"{uri}\" alt=\"{when} the change, at {width} px\"></figure>")
+            elif when == "Before":
+                cells.append(f"<figure><figcaption class='muted'>{when}</figcaption><p class='muted'>{_e(row.no_before or 'no picture')}</p></figure>")
+        if len(cells) == 2:
+            pairs.append(f"<p class='muted'>at {width} px</p><div class='pair'>{''.join(cells)}</div>")
+    if not pairs:
+        return ""
+    left = f" <span class='muted'>after, as the check {_e(row.check)} left it</span>" if row.check else ""
+    return f"<h3><code>{_e(row.path)}</code>{left}</h3>{''.join(pairs)}"
+
+
 _OUTCOME_CLASS = {"pass": "ok", "fail": "bad", "needs_action": "warn", "error": "bad"}
 
 
 def _load_section(result: RunResult) -> str:
     load = result.load
-    if load is None:
+    if load is None or load.no_browser:  # no page was opened: the verdict says why
         return ""
     parts: list[str] = []
     title = f"“{_e(load.page_title)}”" if load.page_title else "untitled page"
@@ -719,6 +819,7 @@ h2.inline { display: inline; }
 .diff th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
 figure { margin: 10px 0 0; }
 figure img { max-width: 100%; border: 1px solid var(--border); border-radius: 8px; display: block; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .errors { margin: 4px 0; padding-left: 20px; }
 .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
 .log { max-height: 360px; overflow-y: auto; }

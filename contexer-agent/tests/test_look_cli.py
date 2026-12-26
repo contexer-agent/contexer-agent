@@ -5,15 +5,19 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from contexer.cli import app
+from contexer.cli import app, run_cli
 from contexer.cli.look_cli import _render
+from contexer.controller import RunSettings
 from contexer.look.models import Finding, Look, Looks, Origin, PageFacts
 from contexer.workflow.app_server import StaticAppServer
+from tests.loop_helpers import CONTRACT_ID, GOOD_JS, copy_todo
+from tests.test_issue_flow import _post_draft, github  # noqa: F401  (github is a fixture)
 
 PLAIN = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Notes</title>
 <style>body{font:16px Arial;color:#222;background:#fff;margin:20px} button{font:inherit;padding:8px 14px;min-height:32px;
@@ -196,3 +200,45 @@ def test_what_the_saved_look_does_not_know_is_not_called_new(tmp_path: Path) -> 
     out = io.StringIO()
     _render(Console(file=out, width=200), looks, [_wide("unclear", "/b")], tmp_path / "before.json")
     assert "Nothing that before.json knows to be new." in out.getvalue()
+
+
+# -- the commands that start a coding agent ------------------------------------------------------------------
+
+
+class _Started(Exception):
+    """A run was reached, and was told ``look``."""
+
+    def __init__(self, look: str) -> None:
+        super().__init__(look)
+        self.look = look
+
+
+def _reached(*args: Any, **_kwargs: Any) -> None:
+    [settings] = [given for given in args if isinstance(given, RunSettings)]
+    raise _Started(settings.look)
+
+
+MODES = pytest.mark.parametrize(("toml", "look"), [("", "report"), ('[look]\nmode = "repair"\n', "repair"), ('[look]\nmode = "off"\n', "off")])
+
+
+@MODES
+def test_a_run_looks_at_the_pages_unless_the_project_says_otherwise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml: str, look: str) -> None:
+    monkeypatch.setattr(run_cli, "execute_graph", _reached)
+    project = copy_todo(tmp_path)
+    (project / "contexer.toml").write_text(toml, encoding="utf-8")
+    (tmp_path / "turns.json").write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+    scripted = ["--agent", "scripted", "--model", str(tmp_path / "turns.json")]
+    result = CliRunner().invoke(app, ["run", "--dir", str(project), *scripted, "--contract", CONTRACT_ID, "--plain"])
+    assert isinstance(result.exception, _Started) and result.exception.look == look, result.output
+
+
+@MODES
+def test_so_does_a_build_from_an_issue(github: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml: str, look: str) -> None:  # noqa: F811
+    fake, project = github
+    monkeypatch.setattr("contexer.cli.issue_cli.execute_graph", _reached)
+    _post_draft(fake)
+    (project / "contexer.toml").write_text(toml, encoding="utf-8")
+    (tmp_path / "turns.json").write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+    scripted = ["--agent", "scripted", "--model", str(tmp_path / "turns.json")]
+    result = CliRunner().invoke(app, ["issue", "build", "7", "--by", "alice", "--dir", str(project), *scripted])
+    assert isinstance(result.exception, _Started) and result.exception.look == look, result.output

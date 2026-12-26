@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from contexer.addresses import without_credentials
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
-from contexer.appserver.installs import linked_to
+from contexer.appserver.installs import being_made, linked_to
 from contexer.appserver.services import ServiceError, Services, StartedServices, services_of
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
@@ -333,6 +333,21 @@ def open_app(
         if static:
             app.url = stack.enter_context(StaticAppServer(project)).url
         yield app
+
+
+def installs_first(project_dir: str | Path, settings: AppSettings, repo_context: RepositoryContext | None = None) -> bool:
+    """Whether a start of this project's app would install its dependencies, or wait for an install that runs. Starts nothing."""
+    project = Path(project_dir).resolve()
+    context = repo_context or RepositoryInspector().inspect(project)
+    if context.is_static_site and not settings.start:
+        return False
+    try:
+        plan = plan_start(project, settings)
+    except StartPlanError:
+        return False
+    if plan.install_argv is None or linked_to(plan.cwd) is not None:
+        return False
+    return being_made(plan.cwd) or DevServer(plan).install_due()
 
 
 def _is_web_address(url: str) -> bool:

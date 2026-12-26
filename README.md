@@ -24,8 +24,8 @@ You make two decisions per task: **what "done" means**, and **whether to
 merge**.
 
 ```bash
-pip install contexer-agent     # or: uv tool install contexer-agent, pipx install contexer-agent
-contexer demo                  # no key needed: a todo app with a bug, caught in about ten seconds
+uv tool install contexer-agent   # or: pipx install contexer-agent, or: pip install contexer-agent
+contexer demo                    # no key needed: a todo app with a bug, caught in about ten seconds
 ```
 
 The package is `contexer-agent`; the command is `contexer`. Python 3.11 or
@@ -220,7 +220,7 @@ Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
 
 What is not proven yet:
 
-- **Web apps only**, in Chromium. No visual-design checks.
+- **Web apps only**, in Chromium. How pages look is measured and reported, never judged.
 - **Set up inside an agent was run in Claude Code, and once in OpenCode**
   (1.4.3, one model, one fixture); not in Codex.
 - **The two-job issue workflow has not been run on GitHub.**
