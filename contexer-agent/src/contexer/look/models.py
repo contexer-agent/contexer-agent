@@ -119,6 +119,8 @@ class Problem(BaseModel):
     needed: str = ""  # "4.5:1", "24 x 24 px"; "" where the rule needs no number
     # When it is so: "" as the page stands, "hover" under the pointer, "focus" with the keyboard on it.
     when: Literal["", "hover", "focus"] = ""
+    # low-contrast: the text's and the one behind it, "#2c4a4f", as they are on the screen and not in the style sheet.
+    colours: list[str] = Field(default_factory=list)
 
 
 class Used(BaseModel):

@@ -472,6 +472,12 @@ class _Seen(NamedTuple):
     state: str = ""  # `Problem.when`
     by_day_too: bool = False  # it is seen in dark mode, and the light page has it as well
     signal: Signal | None = None
+    pair: tuple[str, ...] = ()  # `Problem.colours`
+
+    @property
+    def named(self) -> str:
+        """The element for ``Finding.elements``: who has to repair a pale text is told which colours were meant."""
+        return self.element.describe() + (f" ({' on '.join(self.pair)})" if self.pair else "")
 
     @property
     def when(self) -> str:
@@ -481,7 +487,7 @@ class _Seen(NamedTuple):
 def _all_broken(places: Sequence[_Place]) -> Iterator[_Seen]:
     for place, its in _problems(places):
         for problem, key, bad in zip(its.problems, its.keys, its.bad):
-            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state)
+            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state, pair=tuple(problem.colours))
 
 
 def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
@@ -493,7 +499,7 @@ def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
                 # sideways is a fact about the page: it was there to be seen, whichever element is named.
                 seen_before = its.rule == "sideways-scroll" or (n in worse and its.rule == "low-contrast")
                 origin = judge.origin(place, problem.element, its.rule, its.state, was_there=seen_before)
-                yield _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state)
+                yield _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state, pair=tuple(problem.colours))
 
 
 def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], set[int]]:
@@ -591,13 +597,24 @@ def _merged(things: Iterable[_Seen], said: Callable[[str, int, _Seen], str]) -> 
                     "after": _reached([s.place for s in members]),
                     "widths": sorted({s.place.page.width for s in members}),
                     "said": said(rule, count, worst[0]),
-                    "elements": named(s.element.describe() for s in worst),
+                    "elements": named(s.named for s in _each_pair_first(worst)),
                     "count": count,
                     "when": when,
                 }
             )
         )
     return found
+
+
+def _each_pair_first(worst: Sequence[_Seen]) -> list[_Seen]:
+    """The worst first, and of each pair of colours one before a second of any: a finding names only a few."""
+    pairs: set[tuple[str, ...]] = {()}
+    ahead: list[_Seen] = []
+    rest: list[_Seen] = []
+    for s in worst:
+        (rest if s.pair in pairs else ahead).append(s)
+        pairs.add(s.pair)
+    return ahead + rest
 
 
 def _how_many(members: Iterable[_Seen]) -> int:

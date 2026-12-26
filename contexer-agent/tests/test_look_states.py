@@ -125,6 +125,12 @@ async def test_a_text_that_gets_too_pale_under_the_pointer_is_seen(name: str, sh
     assert seen.tried == ALL
 
 
+async def test_the_colours_said_are_those_under_the_pointer(shared: Any) -> None:
+    css = "button{background:#246;color:#fff;border:0;padding:9px}button:hover{color:#357}"
+    seen = await facts(shared, "<button>Save</button>", css)
+    assert [(p.when, p.colours) for p in seen.problems] == [("hover", ["#335577", "#224466"])]
+
+
 STILL_READ: dict[str, tuple[str, str]] = {  # name: (css, html)
     "a darker button": ("button:hover{background:#112233}", "<button>Save</button>"),
     "a light button that turns dark, text and all": ("button{background:#eee;color:#111;transition:all 4s}button:hover{background:#111;color:#fff}", "<button>Save</button>"),
