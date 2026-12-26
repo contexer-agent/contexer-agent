@@ -40,6 +40,20 @@
 
 ### Fixed
 
+- **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
+  the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
+  row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
+  sees of it: the chosen option, and no part that is not drawn. When only such a part has the name, the evidence says so.
+  **What changes for you:** a check that found a row only by such a part fails now.
+- **A group is not counted as one of its own items (#414).** In a list "Dairy" with one "Milk" in it, `listitem "Milk"` was two, so a
+  check that adds a second one passed on an app that dropped it, and a click in the row "Milk" was refused. A group
+  counts when its own words say the name.
+- **A row whose words run together is found inside a `within` too (#415).** React writes "RentDelete" for a name and a
+  button. On the whole page that row was found, and in `region "Expenses"` it was not, so an app that was right failed.
+  A step finds such a row now too.
+- **An app with its own global `class Node` is read as any other (#462).** On such a page, common for lists, trees and
+  graphs, a row whose words sit in neighbouring elements was not found, so a check that expects it to be gone passed, and
+  a click within a row failed. The same for `Element` and `Document`.
 - **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
   Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
   So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for

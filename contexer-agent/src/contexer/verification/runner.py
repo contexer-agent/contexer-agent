@@ -31,6 +31,7 @@ from contexer.observer.network import (
     watch_requests,
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
+from contexer.verification import says
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
@@ -1516,6 +1517,7 @@ class CheckRunner:
                 if inside is None:
                     return False, problem  # several: nothing says which of them the expectation is about
                 scope = inside
+                exp = exp.model_copy(update={"target": await _as_read(scope, exp.target)})  # as it is spelled in there (#415)
             if exp.kind in ("checked", "unchecked"):
                 assert exp.target is not None
                 if await _locate(scope, exp.target).count() == 0:
@@ -1566,7 +1568,8 @@ class CheckRunner:
             el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
         timeout = 500
         if exp.kind == "text":
-            return await el.inner_text(timeout=timeout)
+            read = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
+            return read if read is not None else await el.inner_text(timeout=timeout)
         if exp.kind == "value":
             return await el.input_value(timeout=timeout)
         if exp.kind == "attribute":
@@ -1626,10 +1629,9 @@ class CheckRunner:
                 scope, problem, missing = await _within(page, exp.target)
                 if scope is None and not missing:
                     raise ScopeNotOne(problem, missing=False)
-                named = exp if exp.target.within is not None else exp.model_copy(update={"target": await _as_read(page, exp.target)})
-                assert named.target is not None
-                if scope is not None and await _locate(scope, named.target).count():
-                    return await self._read(page, named, scope)
+                target = await _as_read(scope, exp.target) if scope is not None else exp.target
+                if scope is not None and await _locate(scope, target).count():
+                    return await self._read(page, exp.model_copy(update={"target": target}), scope)
             except Exception:
                 if time.monotonic() >= ends:
                     raise
@@ -1814,6 +1816,8 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     if total > MAX_WITHIN:
         return False, f"{total} items to count in, and at most {MAX_WITHIN} are looked at: name fewer with `within`"
     counts = [await _counted(items.nth(i), exp.target) for i in range(total)]
+    if 0 in counts and await _says_in_pieces(page, exp.target):  # asked once of the page, not of each item
+        counts = [n or await _counted(items.nth(i), await _as_read(items.nth(i), exp.target)) for i, n in enumerate(counts)]
     wrong = [i for i, n in enumerate(counts) if (exp.min is not None and n < exp.min) or (exp.max is not None and n > exp.max)]
     if not wrong:
         low, high = min(counts), max(counts)
@@ -2015,7 +2019,7 @@ async def _told_elsewhere(page: Page, item: Locator) -> bool:
     scope = await _as_read(page, item, hidden=True)
     named = _locate(page, scope, hidden=True)
     spelled = scope._spelled or whole_words(item.name)  # noqa: SLF001 - an item whose name is split another way is not in `named`
-    for pieces in await page.get_by_role(cast(Any, item.role), include_hidden=True).evaluate_all(_PIECES_JS):
+    for pieces in await says.pieces(page.get_by_role(cast(Any, item.role), include_hidden=True), item.role or "", reads="all"):
         if _spelling(item.name, pieces) is not None and not spelled.search("".join(pieces)):
             return False
     items = named.filter(has_not=named)
@@ -2037,43 +2041,6 @@ async def _told_elsewhere(page: Page, item: Locator) -> bool:
     return total <= _VISIBILITY_SCAN_LIMIT
 
 
-# The text of each element in pieces, as the driver puts it together for `has_text`: with the label of an input button and
-# what an open shadow root holds, without scripts and styles. A piece ends where an element begins or ends: text nodes side
-# by side are one (React writes `{start}–{end}` as three). An empty piece says that the next one stands apart: a person
-# sees the two in different cells, blocks or lines, not in one run of text.
-_PIECES_JS = """(found) => found.map((el) => {
-  const pieces = [];
-  let apart = false;
-  const put = (text) => {
-    if (!text) return;
-    if (apart && pieces.length) pieces.push("");
-    apart = false;
-    pieces.push(text);
-  };
-  const read = (node) => {
-    if (["SCRIPT", "NOSCRIPT", "STYLE"].includes(node.nodeName)) return;
-    if (node.nodeName === "INPUT" && ["submit", "button", "reset"].includes(node.type)) return put(node.value);
-    let text = "";
-    for (const child of node.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) text += child.nodeValue;
-      if (child.nodeType !== Node.ELEMENT_NODE) continue;
-      put(text);
-      text = "";
-      const breaks = child.nodeName === "BR" || !["inline", "contents"].includes(getComputedStyle(child).display);
-      apart = apart || breaks;
-      read(child);
-      apart = apart || breaks;
-    }
-    put(text);
-    if (node.shadowRoot) {
-      apart = true;
-      read(node.shadowRoot);
-      apart = true;
-    }
-  };
-  read(el);
-  return pieces;
-})"""
 # Where one piece ends and the next begins: in one run of text, or apart. Taken out of the page's own text, so only code puts them there.
 _RUN, _APART = "\x00", "\x01"
 _JOINS = _RUN + _APART
@@ -2097,7 +2064,7 @@ def _run_together(word: str) -> str:
 
 
 def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
-    """``name`` as a page whose text comes in ``pieces`` (``_PIECES_JS``) spells it, or None when the pieces do not say it.
+    """``name`` as a page whose text comes in ``pieces`` (``says.py``) spells it, or None when the pieces do not say it.
 
     They are read twice. First a word apart (#313): a space of the name is a space of the page or a join, where the
     page's text may have none ("A", "First message"). Then, for a name that says none where a run of text has a
@@ -2155,7 +2122,15 @@ def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
     return None
 
 
-async def _as_read(page: Page, loc: Locator, *, hidden: bool = False) -> Locator:
+async def _says_in_pieces(page: Page, loc: Locator) -> bool:
+    """Whether an element on the page says ``loc``'s name when it is read piece by piece (``_as_read``)."""
+    if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001
+        return False
+    read = await says.pieces(page.get_by_role(cast(Any, loc.role)), loc.role)
+    return any(_spelling(loc.name, pieces) is not None for pieces in read)
+
+
+async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> Locator:
     """``loc``, with how the page spells its name when the words sit in neighbouring elements (#313).
 
     ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
@@ -2163,13 +2138,14 @@ async def _as_read(page: Page, loc: Locator, *, hidden: bool = False) -> Locator
     the name finds nothing as it is: the elements of the role are read piece by piece, and the first that
     says the name gives the spelling ``_locate`` then looks for. The spelling is of the name alone, so the
     item is still the one found after its button or its badge changes. Elements spelled the same stay several.
+    ``page`` may be the element ``loc`` is looked for in (#415).
     """
     if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
         return loc
     try:
         if await _locate(page, loc, hidden=hidden).count() > 0:
             return loc
-        read = await page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None).evaluate_all(_PIECES_JS)
+        read = await says.pieces(page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None), loc.role, reads="all" if hidden else "seen")
     except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
         return loc
     for pieces in read:
@@ -2415,7 +2391,7 @@ async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: 
 async def _found(page: Page, loc: Locator) -> PWLocator:
     """Every element ``loc`` names, inside what it is ``within``; none when that is not one element."""
     scope, _problem, _missing_scope = await _within(page, loc)
-    return _locate(scope, loc) if scope is not None else page.locator(_NOWHERE)
+    return _locate(scope, await _as_read(scope, loc)) if scope is not None else page.locator(_NOWHERE)
 
 
 async def _target_shows(page: Page, loc: Locator) -> bool:
@@ -2517,11 +2493,12 @@ async def _missing(page: Page, loc: Locator) -> tuple[str, str]:
     return loc.describe(), await describe_missing(page, loc, None if scope is page else cast("PWLocator", scope))
 
 
-def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> PWLocator:
+def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads: says.Reads = "seen") -> PWLocator:
     """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here.
 
-    An element looked for by its role is one a person can get at: the driver leaves out what is hidden. ``hidden`` takes
-    that in too, to say why nothing was found; nothing is acted on or read that way.
+    An element looked for by its role is one a person can get at: the driver leaves out what is hidden, and what it says is
+    what a person sees of it (``says.py``). ``hidden`` takes that in too, and ``reads`` says how much of an element's text
+    counts, to say why nothing was found; nothing is acted on or read that way.
     """
     if loc.role:
         role = cast(Any, loc.role)
@@ -2532,10 +2509,11 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> PW
         # on a button showing "×"). A check naming what the user *sees* should
         # still find it, so a role element whose visible text matches counts too.
         # The name is matched as whole words (#298): "Save A" is not in "Unsave A", nor "Save" in "Saved".
+        words, reads = whole_words(loc.name), "all" if hidden else reads
         if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
-            return of_role.filter(has_text=loc._spelled)  # noqa: SLF001
-        words = whole_words(loc.name)
-        return page.get_by_role(role, name=words, include_hidden=hidden or None).or_(of_role.filter(has_text=words))
+            return of_role.locator(says.selector(loc.role, loc.name, loc._spelled, reads=reads))  # noqa: SLF001
+        by_name = page.get_by_role(role, name=words, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, words, reads=reads, named=True))
+        return by_name.or_(of_role.locator(says.selector(loc.role, loc.name, words, reads=reads)))
     if loc.text:
         return page.get_by_text(loc.text)
     if loc.label:
@@ -2555,7 +2533,8 @@ def _locate_exact(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     if loc.role and loc.name:
         role = cast(Any, loc.role)
         whole = re.compile(rf"^\s*{re.escape(loc.name)}\s*$")
-        return page.get_by_role(role, name=loc.name, exact=True).or_(page.get_by_role(role).filter(has_text=whole))
+        by_name = page.get_by_role(role, name=loc.name, exact=True).locator(says.selector(loc.role, loc.name, whole, named=True))
+        return by_name.or_(page.get_by_role(role).locator(says.selector(loc.role, loc.name, whole)))
     if loc.text:
         return page.get_by_text(loc.text, exact=True)
     if loc.label:
@@ -2570,19 +2549,20 @@ def _holds_letters(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     if not (loc.role and loc.name):
         return None
     role = cast(Any, loc.role)
-    return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).filter(has_text=loc.name))
+    return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).locator(says.selector(loc.role, loc.name)))
 
 
 # What an element is called: as near to its accessible name as its own attributes say it, and never what is typed in a field.
-_NAME_SCRIPT = """(el) => {
-  const text = (node) => (node ? node.innerText || node.textContent || "" : "").replace(/\\s+/g, " ").trim();
+_NAME_SCRIPT = f"""(el) => {{
+  const chosen = {says.TEXT_JS};
+  const text = (node) => (node ? chosen(node) || node.innerText || node.textContent || "" : "").replace(/\\s+/g, " ").trim();
   const ids = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean);
   const labels = ids.map((id) => text(document.getElementById(id))).join(" ").trim();
   let own = text(el);
   if (el.nodeName === "INPUT" && ["submit", "button", "reset"].includes(el.type)) own = el.value;
   else if (["INPUT", "SELECT", "TEXTAREA"].includes(el.nodeName)) own = Array.from(el.labels || [], text).join(" ") || el.placeholder || "";
   return labels || el.getAttribute("aria-label") || own || el.getAttribute("alt") || el.getAttribute("title") || "";
-}"""
+}}"""
 # Of each element: what it is called, whether a person sees it, and whether a step acts on it, in it or around it.
 _HOLDERS_JS = f"""(found, target) => found.map((el) => {{
   const called = {_NAME_SCRIPT};
@@ -2634,6 +2614,20 @@ async def _first_seen(loc: PWLocator | None) -> PWLocator | None:
     return None
 
 
+async def _said_unseen(page: Page | PWLocator, loc: Locator) -> str:
+    """What of an element says a name that nothing in sight says, for whoever wonders why it was not found (#413); else ''."""
+    if not (loc.role and loc.name):
+        return ""
+    loc = await _as_read(page, loc, hidden=True)
+    everywhere = _locate(page, loc, reads="all")
+    if not await everywhere.count():
+        return ""
+    offered = _locate(page, loc, reads="offered")
+    if await offered.count():
+        return f"an option of a closed dropdown in {await _called(offered.first, loc)} says that"
+    return f"a part of {await _called(everywhere.first, loc)} that is not in sight says that"
+
+
 async def _shown(page: Page | PWLocator, loc: Locator) -> tuple[bool, str]:
     """Whether a person can see what ``loc`` names, and what is said of it.
 
@@ -2654,6 +2648,8 @@ async def _shown(page: Page | PWLocator, loc: Locator) -> tuple[bool, str]:
         return True, "visible" if same else f"visible: {called} holds that name"
     if await found.count():
         return False, NOT_VISIBLE
+    if unseen := await _said_unseen(page, loc):
+        return False, f"{_MISSING}{_ONLY_INSIDE}{unseen}"
     inside = _holds_letters(page, loc)
     if inside is not None and loc.role and await inside.count():
         article = "an" if loc.role[:1] in "aeiou" else "a"
@@ -2689,6 +2685,9 @@ async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = 
         return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)
     candidates = await _visible(found)
+    if not candidates and not exactly and (spelled := await _as_read(page, loc)) is not loc:  # read as an expectation reads it (#313)
+        found = _locate(page, spelled)
+        candidates = await _visible(found)
     if not candidates:
         return found.first, [], False  # nothing to see yet: Playwright's own wait applies
     return candidates[0], candidates, False

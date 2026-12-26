@@ -140,14 +140,15 @@ async def start_chromium(manager: Any, headless: bool = True) -> tuple[Any, Any]
     Raises :class:`BrowserStartError` when it fails or takes longer than :data:`START_TIMEOUT_SECONDS`. The start
     runs beside the wait for it, because cancelling a Playwright call makes it wait for the driver once more.
     """
-    from contexer.verification import rows  # not above: `verification/` starts its browsers through this module
+    from contexer.verification import rows, says  # not above: `verification/` starts its browsers through this module
 
     started: dict[str, Any] = {}
     _reduce_driver_env()
 
     async def start() -> Any:
         started["playwright"] = await manager.start()
-        await rows.register(started["playwright"])  # before a page is open: each page is given the engines it finds then
+        for engine in (rows, says):  # before a page is open: each page is given the engines it finds then
+            await engine.register(started["playwright"])
         return await started["playwright"].chromium.launch(headless=headless)
 
     starting = asyncio.ensure_future(start())
