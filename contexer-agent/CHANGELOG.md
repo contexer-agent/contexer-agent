@@ -80,6 +80,11 @@
   failed its first replay. A check now waits for the answer to what its steps made the page send, at most 10 seconds, and
   does the same before it asks the server itself. A page that polls costs only a short pause. A request that never got its
   answer is named in the evidence. Approved checks profit without a change.
+- **A page that still loads is no proof that something is gone (#325).** "Is hidden", "at most 2", "is not ticked" and "is
+  empty" are true for a page that has not drawn its data yet, so a check on a slow app passed before the wrong item came
+  up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
+  what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
+  evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
