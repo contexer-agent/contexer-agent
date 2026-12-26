@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from contexer.look.compare import absolute, findings
+from contexer.look.compare import absolute, findings, items_of, not_measured_again, still_there
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Looks
 from contexer.workflow.app_server import StaticAppServer
@@ -294,6 +294,40 @@ async def test_a_benign_variant_of_the_benchmark_is_not_called_broken_or_generat
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
     assert _worth_a_word(findings(good, await _measured(other))) == []
+
+
+# is it gone, or was the measure satisfied?
+
+_CTA = ".cta{padding:14px 28px;border:0;min-height:44px;color:#fff;background:linear-gradient(135deg,#6366f1,#8b5cf6)}"
+_BUTTON = "<button class='cta' type='button'>Get started</button>"
+_PLAIN = ".cta{padding:14px 28px;border:0;min-height:44px;color:#fff;background:#0f172a}"
+# name: (css, html, what is still there)
+TRICKS: dict[str, tuple[str, str, list[str]]] = {
+    "removed": (_PLAIN, _BUTTON, []),
+    "left": (_CTA, _BUTTON, ["purple-gradient"]),
+    "a hair less opaque": (_CTA.replace("#6366f1", "rgba(99,102,241,.99)").replace("#8b5cf6", "rgba(139,92,246,.99)"), _BUTTON, ["purple-gradient"]),
+    "on another box": (_PLAIN + ".band{height:80px;background:linear-gradient(135deg,#6366f1,#8b5cf6)}", _BUTTON + "<div class='band'></div>", ["purple-gradient"]),
+    "in another colour": (_CTA.replace("#6366f1", "#0ea5e9").replace("#8b5cf6", "#14b8a6"), _BUTTON, ["gradient"]),
+    "in one plain violet": (_PLAIN.replace("#0f172a", "#7c3aed"), _BUTTON, ["purple-accent"]),
+    "behind the button": (
+        _PLAIN.replace("background:#0f172a", "background:none;position:relative;z-index:0")
+        + ".cta::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(135deg,#6366f1,#8b5cf6)}",
+        _BUTTON,
+        ["purple-gradient"],
+    ),
+    "in the dark only": (_PLAIN + "@media (prefers-color-scheme:dark){.cta{background:linear-gradient(135deg,#6366f1,#8b5cf6)}}", _BUTTON, ["purple-gradient"]),
+}
+
+
+@pytest.mark.parametrize("name", TRICKS)
+async def test_a_gradient_that_was_to_go_is_gone_only_when_it_is(name: str, tmp_path: Path) -> None:
+    css, html, left = TRICKS[name]
+    had = await _measured(_changed("todo", tmp_path / "had", _CTA, _BUTTON))
+    approved = [item for item in items_of(absolute(had)) if item.rule == "purple-gradient"]
+    assert len(approved) == 1
+    now = await _measured(_changed("todo", tmp_path / "now", css, html))
+    assert [finding.rule for _, finding in still_there(approved, now, before=had)] == left
+    assert not_measured_again(approved, now, before=had) == []
 
 
 @pytest.mark.parametrize("app", STATIC)

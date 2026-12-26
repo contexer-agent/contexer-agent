@@ -1,9 +1,9 @@
 """Measure how a page looks, at each width. The page is of no use to anybody afterwards: whoever opened it closes it.
 
 The page is one a check already has open (:meth:`LookMeter.judged`, the runner's ``on_judged``) or one opened by
-its path (:func:`measure_pages`). Each width is a resize, a wait until the page stands still, and ``facts.js``. At the
-widest one the page is also looked at under the pointer and the keyboard (``states.py``), and in the dark if it has a dark
-mode; the frames of the app that stand in the page are part of it at every width.
+its path (:func:`measure_pages`). Each width is a resize, unless the window has it already, a wait until the page stands
+still, and ``facts.js``. At the widest one the page is also looked at under the pointer and the keyboard (``states.py``),
+and in the dark if it has a dark mode; the frames of the app that stand in the page are part of it at every width.
 
 What keeps it honest and cheap:
 
@@ -46,7 +46,7 @@ from contexer.observer.network import RateLimits, site, watch_rate_limits
 from contexer.verification.checks import Check, mask_here
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page, WebSocketRoute
+    from playwright.async_api import BrowserContext, Page, ViewportSize, WebSocketRoute
     from playwright.async_api import Route as Asked
 
     from contexer.verification.routes import Route
@@ -260,7 +260,9 @@ class LookMeter:
         seen.links = followed(links, page.url)
         widths = sorted(set(self.widths))
         for width in widths:
-            await page.set_viewport_size({"width": width, "height": _height(width)})
+            size: ViewportSize = {"width": width, "height": _height(width)}
+            if page.viewport_size != size:
+                await page.set_viewport_size(size)
             facts, shot = await self._settled(world, _options(width, states=width == widths[-1]), str(width), late=listens["result"].get("value") is not False)
             seen.unfinished |= facts.pop("unfinished", False)
             seen.plan = facts.pop("states", {})
@@ -416,13 +418,15 @@ async def measure_pages(
     navigation_timeout: float = 15.0,
     timeout_scale: float = 1.0,
     pause: float = 0.0,
+    width: int = VIEWPORT[0],
     sends_nothing: Callable[[], bool] = lambda: False,
 ) -> None:
     """Open each path of the app once, the way a check opens it, and measure it. Each path leaves one look in ``meter``.
 
     Each has a context of its own, as each check has, and it is the context that is closed: see :func:`_hold_requests`.
     The next path is asked for when the one before it is measured, so ``paths`` can end early, or follow what a page links to
-    (``pages.py``). ``pause``: seconds between two pages, as between two checks (``[checks] pause``).
+    (``pages.py``). ``pause``: seconds between two pages, as between two checks (``[checks] pause``). ``width``: of the window,
+    from the start. With a ``meter`` for that width alone nothing resizes the page, so nothing tells it that it is measured.
 
     A page that does not open is a look with a ``problem``, and so is one the app answers with an error for: an error page
     is not how the app looks. An address the app says it has no page at is marked ``missing``. A page that took cookies of
@@ -443,7 +447,7 @@ async def measure_pages(
                 await asyncio.sleep(pause)
             quiet = sends_nothing()
             context = await browser.new_context(
-                viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]},
+                viewport={"width": width, "height": _height(width)},
                 ignore_https_errors=True,
                 storage_state=cast(Any, storage_state),
                 service_workers="block" if quiet else "allow",

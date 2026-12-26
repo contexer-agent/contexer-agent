@@ -9,11 +9,13 @@ limit, and the driver's process tree is ended when the limit passes.
 from __future__ import annotations
 
 import asyncio
+import gc
 import subprocess
 import sys
 import textwrap
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -165,6 +167,43 @@ async def test_a_start_that_is_stopped_is_not_made_again(fake: Any) -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert len(fake["given"]) == 1
+
+
+async def test_a_start_that_is_stopped_leaves_no_error_nobody_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+C while the pages were measured printed "Future exception was never retrieved" under the last line.
+
+    The call that waits for the driver is woken with an error and cancelled at once, so nobody takes the error.
+    """
+    heard: list[str] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: heard.append(str(context["message"])))
+    monkeypatch.setattr(launch, "_end_driver", lambda *_owners: None)
+
+    class Connection:
+        def __init__(self) -> None:
+            self._closed_error = None
+            self._callbacks = {1: SimpleNamespace(future=asyncio.get_running_loop().create_future(), no_reply=False)}
+
+        def cleanup(self, cause: str) -> None:
+            for callback in self._callbacks.values():
+                callback.future.set_exception(PlaywrightError(cause))
+            self._callbacks.clear()
+
+    class Manager:
+        def __init__(self) -> None:
+            self._connection = Connection()
+
+        async def start(self) -> Any:
+            await asyncio.wait({self._connection._callbacks[1].future})  # as Playwright waits for an answer
+
+    task = asyncio.ensure_future(launch.start_chromium(Manager()))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.05)
+    del task
+    gc.collect()
+    assert heard == []
 
 
 async def test_checks_say_the_browser_did_not_start(fake: Any, monkeypatch: pytest.MonkeyPatch) -> None:

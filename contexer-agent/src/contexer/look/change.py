@@ -12,12 +12,14 @@ from __future__ import annotations
 import html
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 
 from contexer.look.classes import of_a_framework, says_which
+from contexer.look.colour import RGB
 from contexer.look.models import Element
+from contexer.look.values import colours_in
 
 # Not the app's own source: locked versions, built files, snapshots, tests, documents, what Contexer keeps.
 _NOT_SOURCE = re.compile(
@@ -26,6 +28,7 @@ _NOT_SOURCE = re.compile(
     r"|\.(?:min\.\w+|bundle\.js|lock|map|snap|md|rst|svg)$|[._-](?:test|spec|stories)\.\w+$",
     re.IGNORECASE,
 )
+_SHEET = re.compile(r"\.(?:css|s[ac]ss|less|html?|vue|svelte|astro)$", re.IGNORECASE)
 _LONGEST_LINE = 2_000  # a longer one is built, not written
 # Characters of added lines that are read, and quoted texts in them. Nobody wrote more than this for one goal.
 MOST_ADDED = 3_000_000
@@ -52,6 +55,7 @@ _COMMENT = re.compile(r"\s*(?://|/?\*)")
 _MARKUP = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|ejs|hbs|erb|php|jinja2?|j2|liquid|mdx)$", re.IGNORECASE)
 _CLASS_SELECTOR = re.compile(r"(?:^|[\s,>+~(}])((?:\.[A-Za-z_][\w-]*+)++)(?![\w(-])")
 _ID_SELECTOR = re.compile(r"(?:^|[\s,>+~(}])#(?![0-9a-fA-F]{3,8}\b)([A-Za-z_][\w-]++)(?=[\s.:,>+~{\[]|$)")
+_TAG_SELECTOR = re.compile(r"(?<![\w.#:\-])[a-z][a-z0-9]*(?![\w-])")
 _UNQUOTED_ID = re.compile(r"\b(?:id|data-testid)=([\w-]+)")
 _TOKEN = re.compile(r"[\w-]{3,}")
 
@@ -86,6 +90,20 @@ class Change:
             self._said[element.name] = self._says(element.name)
         return self._said[element.name]
 
+    def may_have_made(self, element: Element, colours: Collection[RGB] = ()) -> bool:
+        """Whether something ``element`` has on the page may be from here. In doubt it may.
+
+        ``names`` asks whether the element itself is new. An added line can give something to an old one as well: by its class, its
+        tag, all of its classes in one text, or with all the ``colours`` of the thing, whichever element that says.
+        """
+        words = self._words
+        if not self.known or words.unread:
+            return True
+        by_class = any(name in words.selectors or (name in words.quoted and says_which(name) and not of_a_framework(name)) for name in element.classes)
+        together = bool(element.classes) and frozenset(element.classes) in words.boxes
+        painted = bool(colours) and words.colours.issuperset(colours)
+        return by_class or element.tag in words.tags or together or painted or self.names(element)
+
     def _says(self, name: str) -> bool:
         texts, plain = self._words, _plain(name)
         if len(plain) < 3:
@@ -117,6 +135,9 @@ class _Words:
     quoted: set[str] = field(default_factory=set)  # single words of quoted text: classes are among them
     boxes: set[frozenset[str]] = field(default_factory=set)  # the words of one quoted text, when they are several
     selectors: set[str] = field(default_factory=set)  # classes a style sheet defines
+    tags: set[str] = field(default_factory=set)  # and the tags it has rules for
+    colours: set[RGB] = field(default_factory=set)
+    unread: bool = False  # what a page may show is in added lines that were not read
     not_new: set[str] = field(default_factory=set)  # words of the lines that were there
     old_boxes: set[frozenset[str]] = field(default_factory=set)
     read: int = 0  # quoted texts
@@ -138,6 +159,12 @@ class _Words:
                 words.not_new.update(_TOKEN.findall(line))
                 words.old_boxes.update(_box(match.group(match.lastindex or 0)) for match in _QUOTED.finditer(line))
             words._read(added, _MARKUP.search(file.path) is not None)
+            words.unread |= file.unread
+            for line in added:
+                words.colours.update(colours_in(line))
+                if _SHEET.search(file.path) and ("{" in line or line.rstrip().endswith(",")):
+                    before, brace, _ = line.rpartition("{")
+                    words.tags.update(_TAG_SELECTOR.findall(before if brace else line))
         return words
 
     @cached_property
@@ -224,6 +251,7 @@ class FileLines:
     added: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     context: list[str] = field(default_factory=list)
+    unread: bool = False  # it is a style sheet, and an added line of it is in none of these
 
 
 def changed_lines(diff: str) -> list[FileLines]:
@@ -240,11 +268,14 @@ def changed_lines(diff: str) -> list[FileLines]:
             old -= sign in ("-", " ", "")
             new -= sign in ("+", " ", "")
             if sign == "\\" or len(text) > _LONGEST_LINE or _NOT_SOURCE.search(file.path):
+                file.unread |= sign == "+" and _SHEET.search(file.path) is not None
                 continue
             if sign == "+":
                 read += len(text)
                 if read <= MOST_ADDED:
                     file.added.append(text)
+                else:
+                    file.unread = True
             else:
                 (file.removed if sign == "-" else file.context).append(text)
         elif line.startswith("+++ "):

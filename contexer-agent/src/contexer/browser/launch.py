@@ -275,6 +275,10 @@ def _wake_waiting_calls(*owners: Any, cause: str) -> None:
     connection = _connection(*owners)
     if connection is None or getattr(connection, "_closed_error", None) is not None:
         return
+    for callback in list(getattr(connection, "_callbacks", {}).values()):
+        # Whoever waits may be cancelled before it takes the error, and Python prints an error nobody took.
+        if (future := getattr(callback, "future", None)) is not None:
+            future.add_done_callback(lambda done: done.cancelled() or done.exception())
     try:
         connection.cleanup(cause)
     except Exception as exc:

@@ -8,6 +8,7 @@ many pages use is named, as the list below writes it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -57,6 +58,7 @@ class Layer:
 _LAYER = re.compile(r"(?:[^,(]|\([^()]*\))+")
 _RGB = re.compile(r"rgba?\(([^()]*)\)", re.IGNORECASE)
 _HEX_PART = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+_A_COLOUR = re.compile(f"{_RGB.pattern}|{_HEX_PART.pattern}", re.IGNORECASE)
 _CHANNEL = re.compile(r"(\d{1,6}(?:\.\d+)?)(%?)")
 _LENGTH = re.compile(r"(-?\d{1,6}(?:\.\d+)?)(?:px)?")
 _PX = re.compile(r"(\d{1,6}(?:\.\d+)?)px")
@@ -85,6 +87,13 @@ def shadow_layers(value: str) -> tuple[Layer, ...]:
         if alpha > 0 and any(lengths):  # Tailwind writes its unused layers as nothing in no colour
             layers.append(Layer(colour, alpha, tuple(lengths), inset))
     return tuple(layers)
+
+
+def colours_in(text: str) -> Iterator[RGB]:
+    """Every colour that is written as ``#rrggbb`` or ``rgb()`` in ``text``, without its alpha."""
+    for match in _A_COLOUR.finditer(text):
+        if read := _colour_of(match.group()):
+            yield read[0]
 
 
 def _colour_of(part: str) -> tuple[RGB, float, str] | None:

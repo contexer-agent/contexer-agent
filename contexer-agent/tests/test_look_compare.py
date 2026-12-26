@@ -16,6 +16,9 @@ from contexer.look.compare import (
     MOST_PER_RULE,
     absolute,
     findings,
+    items_of,
+    not_measured_again,
+    still_there,
 )
 from contexer.look.models import MOST_TEXTS, Decor, Element, Finding, Look, Looks, PageFacts, Problem, Used
 from contexer.look.words import MAX_ELEMENTS, explain, headline, style_brief
@@ -935,7 +938,204 @@ def test_two_of_a_kind_are_no_pattern_and_the_dark_is_said_only_where_it_differs
     assert [(f.rule, f.when) for f in found] == [("low-contrast", ""), ("purple-gradient", ""), ("glow", "in dark mode")]
 
 
+def test_an_item_holds_what_a_person_reads_and_keeps_the_page_apart() -> None:
+    [finding] = absolute(_looks(_wide(decor=LIFTS, path="/home")))
+    [item] = items_of([finding])
+    assert (item.rule, item.path, item.count, item.when) == ("hover-lift", "/home", 3, "under the pointer")
+    assert item.said == finding.said and item.seen == 'div "Run", div "Read", div "Drink"'
+
+
 # is it gone?
+
+
+def _left(before: Looks, after: Looks, *rules: str) -> list[tuple[str, str, int]]:
+    """What is still there of what a person approved: ``rules``, or all."""
+    approved = [item for item in items_of(absolute(before)) if not rules or item.rule in rules]
+    left = still_there(approved, after, before=before)
+    # Without the look from before no more is said than with it, but for what only it can tell apart.
+    return [(finding.rule, finding.path, finding.count) for _, finding in left]
+
+
+def test_what_is_gone_is_gone_and_what_is_left_is_counted() -> None:
+    nine = [_decor("icon-tile", f"Tile {chr(97 + n)}", group=9, size=48, area=2304) for n in range(9)]
+    before = _looks(_wide(decor=nine))
+    assert _left(before, _looks(_wide())) == []
+    assert _left(before, _looks(_wide(decor=[nine[0].model_copy(update={"group": 1})]))) == [("icon-tiles", "/", 1)]
+    [(item, finding)] = still_there(items_of(absolute(before)), _looks(_wide(decor=nine[:2])))
+    assert item.count == 9 and finding.count == 2 and finding.origin == "before"
+
+
+def test_a_gradient_on_another_box_is_still_there() -> None:
+    before = _looks(_wide(decor=[_gradient("Get started")]), _wide(path="/b"))
+    moved = _looks(_wide(decor=[_gradient("Welcome", tag="section", classes="hero")]), _wide(path="/b"))
+    assert _left(before, moved) == [("purple-gradient", "/", 1)]
+    # Nor is it gone when it went to another page, which only the look from before can tell.
+    elsewhere = _looks(_wide(), _wide(decor=[_gradient("Welcome")], path="/b"))
+    assert _left(before, elsewhere) == [("purple-gradient", "/b", 1)]
+    assert still_there(items_of(absolute(before)), elsewhere) == []
+
+
+def test_a_gradient_in_another_colour_is_still_a_gradient() -> None:
+    blue = _gradient(stops=(BLUE, CYAN))
+    before = _looks(_wide(decor=[_gradient()]))
+    assert _left(before, _looks(_wide(decor=[blue]))) == [("gradient", "/", 1)]
+    # The app had one more that a person kept: it is not the purple one in disguise.
+    kept = _gradient("Map", stops=(BLUE, CYAN), tag="div", classes="map")
+    before = _looks(_wide(decor=[_gradient(), kept]))
+    assert _left(before, _looks(_wide(decor=[kept])), "purple-gradient") == []
+    assert _left(before, _looks(_wide(decor=[kept, blue])), "purple-gradient") == [("gradient", "/", 1)]
+
+
+def test_a_purple_gradient_that_became_a_plain_violet_is_still_that_look() -> None:
+    before, plain = _looks(_wide(decor=[_gradient()])), _looks(_wide(decor=[_filled("Get started", VIOLET)]))
+    assert _left(before, plain) == [("purple-accent", "/", 1)]
+    # In an app whose other buttons are violet that is the colour of the app.
+    before = _looks(_wide(decor=[_gradient()]), _wide(decor=[_filled("Buy", VIOLET)], path="/b"))
+    after = _looks(_wide(decor=[_filled("Get started", VIOLET)]), _wide(decor=[_filled("Buy", VIOLET)], path="/b"))
+    assert _left(before, after, "purple-gradient") == []
+
+
+@pytest.mark.parametrize("before", [Looks(), None, _looks(_wide(path="/b"))])
+def test_nobody_says_that_a_gradient_is_another_one_in_disguise_when_the_page_was_not_measured(before: Looks | None) -> None:
+    """The blue one may be as old as the app."""
+    approved = items_of(absolute(_looks(_wide(decor=[_gradient()]))))
+    assert still_there(approved, _looks(_wide(decor=[_gradient(stops=(BLUE, CYAN))])), before=before) == []
+    assert len(still_there(approved, _looks(_wide(decor=[_gradient("Buy")])), before=before)) == 1
+
+
+def test_what_a_person_never_saw_on_the_list_is_not_held_against_the_change() -> None:
+    """One tile alone was no pattern, so nobody was asked about it."""
+    alone = _decor("icon-tile", "Logo", group=1, size=48, area=2304, classes="mark")
+    before = _looks(_wide(decor=[*_alike("icon-tile", 3), alone]))
+    assert _left(before, _looks(_wide(decor=[alone]))) == []
+
+
+def test_what_went_by_day_and_stays_by_night_is_still_there() -> None:
+    before = _looks(_wide(decor=[_gradient()], night={"decor": [_gradient()]}))
+    after = _looks(_wide(night={"decor": [_gradient()]}))
+    [(item, finding)] = still_there(items_of(absolute(before)), after, before=before)
+    assert item.when == "" and finding.when == "in dark mode"
+    # One that only the dark mode had, and that a person kept, is another matter.
+    glow = Decor(kind="shadow", element=_el("Pro", tag="div"), area=9000, colour=(124, 58, 237, 0.5), blur=30)
+    light = Decor(kind="shadow", element=_el("Buy", tag="div"), area=9000, colour=(124, 58, 237, 0.5), blur=30)
+    before = _looks(_wide(decor=[light], night={"decor": [glow]}))
+    approved = [item for item in items_of(absolute(before)) if not item.when]
+    assert still_there(approved, _looks(_wide(night={"decor": [glow]})), before=before) == []
+
+
+def test_a_broken_thing_that_was_to_go_is_there_as_long_as_the_page_has_one() -> None:
+    before = _looks(_wide([_pale("Hint"), _state("hidden-focus", "Save", "focus")]))
+    after = _looks(_wide([_pale("Total"), _state("hidden-focus", "Send", "focus", classes="new")]))
+    assert _left(before, after) == [("low-contrast", "/", 1), ("hidden-focus", "/", 1)]
+    # At rest and under the pointer are two things.
+    assert _left(before, _looks(_wide([_state("low-contrast", "Save", "hover", "2:1")]))) == []
+
+
+def test_a_stray_value_is_there_while_a_few_elements_have_it() -> None:
+    main = _used("size", "16px", 40)
+    before = _looks(_wide(used=[main, _used("size", "17px", 2)]))
+    assert _left(before, _looks(_wide(used=[main]))) == []
+    assert _left(before, _looks(_wide(used=[main, _used("size", "17px", 1)]))) == [("new-size", "/", 1)]
+    # The main size went another way, so there is nothing beside it to be near to.
+    assert _left(before, _looks(_wide(used=[_used("size", "13px", 40), _used("size", "17px", 2)]))) == [("new-size", "/", 2)]
+    # The new look made it the size of all text, which is no stray.
+    assert _left(before, _looks(_wide(used=[_used("size", "17px", 42)]))) == []
+
+
+def test_only_what_was_approved_is_asked_after() -> None:
+    before = _looks(_wide([_pale("Hint")], [_gradient(), *LIFTS]))
+    after = before.model_copy(deep=True)
+    assert _left(before, after, "hover-lift") == [("hover-lift", "/", 3)]
+    assert still_there([], after, before=before) == []
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        Looks(),
+        _looks(_wide(path="/b")),
+        _looks(_wide(missing=True)),
+        _looks(_wide(elements=0, problem="nothing was to be seen at 1280 px")),
+        _looks(_wide(unfinished=True)),
+        _looks(Look(path="/", pages=[])),
+        _looks(_wide(after="a/b", as_opened=False)),
+        _looks(Look(path="/", pages=[PageFacts(width=1280, height=800, elements=30, truncated=True, tried=list(TRIED))])),
+        _looks(Look(path="/", pages=[PageFacts(width=375, height=800, elements=30, tried=list(TRIED))])),
+    ],
+)
+def test_a_page_nobody_measured_again_is_not_said_to_be_clean(after: Looks) -> None:
+    before = _looks(_wide(decor=[_gradient()]))
+    before.widths = [1280]
+    after.widths = [1280]
+    approved = items_of(absolute(before))
+    assert still_there(approved, after, before=before) == []
+    assert not_measured_again(approved, after, before=before) == approved == not_measured_again(approved, after)
+
+
+def test_a_state_nobody_tried_again_is_not_said_to_be_clean() -> None:
+    glow = Decor(kind="shadow", element=_el("Pro", tag="div"), area=9000, colour=(124, 58, 237, 0.5), blur=30)
+    before = _looks(_wide([_state("hidden-focus", "Save", "focus")], LIFTS, night={"decor": [glow]}))
+    before.widths = [1280]
+    approved = items_of(absolute(before))
+    assert [item.when for item in approved] == ["with the keyboard on it", "in dark mode", "under the pointer"]
+
+    def untried(*tried: str, night: dict[str, Any] | None = None) -> list[str]:
+        after = _looks(_wide(tried=tried, night=night))
+        after.widths = [1280]
+        return [item.rule for item in not_measured_again(approved, after, before=before)]
+
+    assert untried() == ["hidden-focus", "glow", "hover-lift"]
+    assert untried("hover", "dark") == ["hidden-focus"]
+    assert untried("focus", night={}) == ["hover-lift"]
+    assert untried(*TRIED) == []
+
+
+def test_a_step_that_took_too_long_leaves_only_its_own_things_open() -> None:
+    before = _looks(_wide([_state("hidden-focus", "Save", "focus")], decor=[_gradient()]))
+    before.widths = [1280]
+    approved = items_of(absolute(before))
+    assert [item.when for item in approved] == ["with the keyboard on it", ""]
+
+    def open_after(**more: Any) -> list[str]:
+        after = _looks(_wide(tried=(), **more))
+        after.widths = [1280]
+        return [item.rule for item in not_measured_again(approved, after, before=before)]
+
+    assert open_after(problem="it was not looked at with the keyboard") == ["hidden-focus"]  # the gradient is gone: the page was seen whole
+    assert open_after(problem="a part was not scrolled to", unfinished=True) == [item.rule for item in approved]
+
+
+def test_what_only_a_dialog_had_is_asked_of_the_dialog() -> None:
+    dialog = _wide(decor=[_gradient()], after="a/b", as_opened=False)
+    before = _looks(_wide(), dialog)
+    before.widths = [1280]
+    approved = items_of(absolute(before))
+    page, shut = _looks(_wide()), _looks(_wide(), _wide(after="a/b", as_opened=False))
+    page.widths = shut.widths = [1280]
+    assert not_measured_again(approved, page, before=before) == approved
+    assert not_measured_again(approved, shut, before=before) == []
+
+
+def test_what_is_still_there_was_measured_enough() -> None:
+    before = _looks(_wide(decor=[_gradient()]))
+    after = _looks(_wide(decor=[_gradient()], problem="the page took too long"))
+    approved = items_of(absolute(before))
+    assert len(still_there(approved, after)) == 1 and not_measured_again(approved, after) == []
+
+
+def test_a_restyled_app_with_hundreds_of_things_is_read_in_seconds() -> None:
+    def many(page: int) -> Look:
+        problems = [_pale(f"Row {chr(97 + n % 26)}{chr(97 + n // 26)}", f"c{n}") for n in range(99)]
+        decor = [_gradient(f"Button {chr(97 + n % 26)}{n}", tag="div", classes=f"b{n}") for n in range(100)]
+        used = [*GREY, *(_used("size", f"{9 + n / 10}px", 1 + n % 30) for n in range(200))]
+        return _wide(problems, decor, used, path=f"/{page}", night={"problems": problems, "decor": decor})
+
+    looks = _looks(*map(many, range(40)))
+    begun = time.perf_counter()
+    approved = items_of(absolute(looks))
+    assert len(still_there(approved, looks, before=looks)) >= 80
+    not_measured_again(approved, looks, before=looks)
+    assert time.perf_counter() - begun < SECONDS
 
 
 # the goal and the settings

@@ -14,13 +14,13 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 
 from pydantic import BaseModel, Field
 
 from contexer.look.colour import Shades, delta_e, lab, oklch, parse_hex, to_hex
-from contexer.look.models import DRIFT, Element, Finding, Looks, PageFacts, Used
+from contexer.look.models import DRIFT, Element, Finding, Look, Looks, PageFacts, Used
 from contexer.look.rules import FILLED_ALPHA, PURPLE_TINT_HUES, every_signal, glows, is_purple, same
 from contexer.look.values import ANOTHER_FONT, CONTENT_TAGS, Layer, font_key, px, readable, shadow_layers, written_font
 from contexer.look.words import is_stray, named, stray_said
@@ -124,9 +124,44 @@ class NearCopy:
         return self.use.value
 
 
-def strays(looks: Looks) -> list[Finding]:
+def strays(looks: Looks, *, named: Look | None = None) -> list[Finding]:
     """What strays from the app's own style, one finding for each rule and page. The dark mode is not looked at: it has few pages to go by."""
-    return _findings(near_copies(looks))
+    return _findings(near_copies(looks, named=named))
+
+
+def left_over(before: Looks, after: Looks, *, named: Look | None = None) -> list[Finding]:
+    """The strays of ``before`` whose value a few elements of the same page still have, whatever the app's style is by now.
+
+    A look that made the value its own uses it more than a stray was used, and has no stray there.
+    """
+    now = {prop: {use.value: use for use in _uses(after, prop, widest=True)} for prop in RULE_OF}
+    left = []
+    for copy in near_copies(before, named=named):
+        use = now[copy.prop].get(copy.value)
+        if use and use.few and use.count <= copy.use.count:
+            where = {path: place for path, place in use.where.items() if path in copy.use.where}
+            left += [NearCopy(copy.prop, replace(use, where=where), "")] if where else []
+    return _findings(left)
+
+
+def by_what_was(
+    now: Looks, before: Looks, of_the_change: Callable[[str, Element], bool], *, named: Look | None = None
+) -> tuple[list[Finding], list[Finding], list[Finding]]:
+    """The strays of ``now``: what ``before`` had too, others whose value or element is ``of_the_change``, and the rest (``drawn.py``)."""
+    asked = {(*_which(copy.prop, copy.use), path) for copy in near_copies(before) for path in copy.use.where}
+    changed: list[NearCopy] = []
+    others: list[NearCopy] = []
+    left: list[NearCopy] = []
+    for copy in near_copies(now, named=named):
+        for path, place in copy.use.where.items():
+            to = left if (*_which(copy.prop, copy.use), path) in asked else changed if of_the_change(copy.value, place[1]) else others
+            to.append(replace(copy, use=replace(copy.use, where={path: place})))
+    return [*_findings(left), *left_over(before, now, named=named)], _findings(changed), _findings(others)
+
+
+def _which(prop: str, use: _Use) -> tuple[str, str]:
+    """A value by what tells it from others: ``readable`` gives every font that is on no list the same name."""
+    return prop, font_key(use.raw) if prop == "font" else use.value
 
 
 def _findings(copies: Iterable[NearCopy]) -> list[Finding]:
@@ -158,11 +193,17 @@ def _findings(copies: Iterable[NearCopy]) -> list[Finding]:
     return found
 
 
-def near_copies(looks: Looks) -> list[NearCopy]:
-    """Every value that strays, by property. Read at the widest width: a text that grows with the screen passes many sizes on its way."""
+def near_copies(looks: Looks, *, named: Look | None = None) -> list[NearCopy]:
+    """Every value that strays, by property. Read at the widest width: a text that grows with the screen passes many sizes on its way.
+
+    ``named``: the look the app was given, as a page would have it (``directions.py: as_a_look``). A value of it was chosen, however
+    near it is to another one of it and however few elements have it: the ink by day and the words on the accent by night are two
+    near blacks. A copy of one of them that somebody typed is in no look and strays all the same.
+    """
+    chosen = {_which(use.prop, _Use(readable(use.prop, use.value), use.value)) for page in (named.pages if named else ()) for use in page.used}
     found: list[NearCopy] = []
     for prop, judge in (("colour", _colours), ("size", _sizes), ("radius", _corners), ("shadow", _shadows), ("font", _fonts)):
-        found += (NearCopy(prop, use, beside) for use, beside in judge(_uses(looks, prop, widest=True)))
+        found += (NearCopy(prop, use, beside) for use, beside in judge(_uses(looks, prop, widest=True)) if _which(prop, use) not in chosen)
     return found
 
 
