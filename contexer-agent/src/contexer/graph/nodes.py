@@ -66,7 +66,6 @@ from contexer.controller.prompts import (
     repair_prompt,
     restated_prompt,
     restyle_brief,
-    restyle_repair_prompt,
     stopped_commands_note,
     with_brief,
 )
@@ -107,6 +106,7 @@ from contexer.crew.reviewer import (
     is_test_path,
     name_agents_files,
     proven_notes,
+    restyle_repair_prompt,
     review,
     review_repair_prompt,
     settle_proofs,
