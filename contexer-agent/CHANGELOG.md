@@ -46,6 +46,10 @@
 
 ### Fixed
 
+- **A run whose agent used `git mv`, `git rm` or `git commit` itself is handed over (#357).** The checks passed, and the pull
+  request ended in git's own error: "pathspec did not match any files" for a file the agent had moved or removed with
+  git, and "nothing to commit" when it had committed all of its work. Its commits are now the change; what is read
+  before a push reads them as before.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
