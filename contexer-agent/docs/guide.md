@@ -125,7 +125,7 @@ contexer setup     # choose a provider, paste your key, pick a model; it is test
 anything missing. Run it inside a project (`contexer-demo`, in 3.4): in a
 folder with no app it reports that as a problem.
 
-Sixteen providers are supported (`contexer models --providers`), among them
+Seventeen providers are supported (`contexer models --providers`), among them
 Anthropic, OpenAI, Azure and OpenRouter (which has free models). Keys can
 also come from the environment or the project's `.env`.
 
@@ -134,6 +134,13 @@ the checks, the Tester, the Reviewer), and the coding agent has a model of
 its own. Setup asks for the first and then for the agent. To have one model
 do both:
 
+- **OpenCode signed in, on any model:** `contexer setup --provider
+  opencode`. Contexer drafts, tests and reviews on a model OpenCode already
+  has, and OpenCode codes with the same one unless you name another. Every
+  call goes to an OpenCode server that Contexer starts for itself with all
+  tools off, in an empty folder. Contexer reads no credential. The first
+  call waits for that server to start; the ones after it do not.
+  OpenCode's own free models (`opencode/...-free`) mostly refuse a program.
 - **No API key, Claude Code signed in:** `contexer setup --provider
   claude-code`. Every call Contexer makes is one `claude -p` with its tools
   off, in an empty folder, on the login `claude` already has. Contexer

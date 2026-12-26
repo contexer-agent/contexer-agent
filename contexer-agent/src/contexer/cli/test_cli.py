@@ -104,7 +104,7 @@ class NoModelError(LLMError):
 
 
 # How to get one: the same words wherever a command stops for want of a model (`contexer test`, `contexer run`).
-GET_A_MODEL = "`contexer setup` to bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
+GET_A_MODEL = "`contexer setup` to use your OpenCode or Claude Code login or bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
 
 
 def build_model(project: Path, provider: str | None = None, model: str | None = None, *, effort: str | None = None) -> BaseChatModel:
