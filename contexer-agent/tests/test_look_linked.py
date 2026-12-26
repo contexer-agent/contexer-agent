@@ -1,7 +1,8 @@
 """The pages no check opens, inside a run: which are opened, when, and that they cost the run neither a check nor a sign-in.
 
-A run opens them twice: before the first turn, and once after an attempt whose checks passed. Everything a page links to is
-the page's own choice, so a page that is slow, that limits requests or that ends the session is tried here too.
+A run does it only when ``[look] linked_pages`` says so, and then twice: before the first turn, and once after an attempt whose
+checks passed. Everything a page links to is the page's own choice, so a page that is slow, that limits requests, that ends the
+session or that empties a cart is tried here too.
 """
 
 from __future__ import annotations
@@ -20,10 +21,11 @@ import contexer.graph.nodes as graph_nodes
 from contexer.agents import ScriptedAgent
 from contexer.controller import RunSettings
 from contexer.look.models import Finding, Look, Looks, PageFacts
+from contexer.look.pages import SENDS
 from contexer.look.paths import page_of
 from contexer.verification.runner import LimitMemory
 from tests.loop_helpers import GOOD_JS, RecordingAgent, copy_todo
-from tests.test_graph_look import PAGE, STYLE, _baseline_look, _graph, _made, _members, _shows
+from tests.test_graph_look import PAGE, STYLE, _baseline_look, _graph, _made, _members, _shows, _start
 
 pytestmark = pytest.mark.anyio
 
@@ -214,6 +216,26 @@ async def test_an_app_the_run_had_started_already_is_left_up(tmp_path: Path, mon
 
 # -- after an attempt that passed -------------------------------------------------------------------------------
 
+async def test_which_pages_a_link_led_to_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace) -> None:
+    _site(monkeypatch, {"/": ["/a", "/b", "/c"]}, problems={"/b": SENDS})
+    looks = await _before(_ctx(tmp_path, linked=2))
+    assert looks.linked == ["/a", "/b"] and looks.opened == {"/": "/", "/a": "/a"}
+    assert looks.not_opened == 2 and "1 of them sends something" in looks.why_not_opened
+
+
+async def test_what_a_linked_page_sends_is_held_back_and_of_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace) -> None:
+    told: list[tuple[str, bool]] = []
+
+    async def measure(_url: str, paths: Iterable[str], meter: Any, *, sends_nothing: Any, **_options: Any) -> None:
+        for path in paths:
+            told.append((path, sends_nothing()))
+            meter.looks.append(_look(path, links=["/a"]))
+
+    monkeypatch.setattr(graph_look, "measure_pages", measure)
+    await _before(_ctx(tmp_path))
+    assert told == [("/", False), ("/a", True)]
+
+
 STATE: Any = {"n": 1, "snapshots": {"0": "a", "1": "b"}, "look_before": {"ran": True, "why": "", "new_app": False}}
 
 
@@ -251,7 +273,6 @@ async def test_after_a_pass_the_pages_no_check_ended_on_are_measured_and_the_new
 @pytest.mark.parametrize(
     ("more", "state"),
     [
-        ({"linked": 0}, {}),
         ({"settings": RunSettings(look="off")}, {}),
         ({}, {"look_before": {"ran": False, "why": "the app did not start", "new_app": False}}),
         ({}, {"look_before": None}),
@@ -267,6 +288,23 @@ async def test_nothing_is_opened_where_nothing_could_be_said_of_it(
     assert site.rounds == [] and session.resets == 0 and ctx.looks[1].why_not_opened == ""
 
 
+async def test_with_no_link_to_follow_the_pages_that_were_opened_before_the_change_are_opened_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace
+) -> None:
+    """The start page is one of them, and a change to a shared style breaks it whatever page the check ends on."""
+    site = _site(monkeypatch, {"/a": ["/new"]})
+    ctx = _ran(tmp_path, links=["/a", "/b", "/old", "/new"], linked=0)
+    await graph_look.look_at_the_rest(ctx, STATE)
+    assert site.rounds == [["/a", "/b"]] and session.resets == 1
+    assert ctx.looks[1].opened == {"/a": "/a", "/b": "/b"} and ctx.looks[1].linked == []
+
+    ctx = _ran(tmp_path, linked=0)
+    ctx.looks[0].opened = {"/": "/"}  # and the check ended on that one
+    await graph_look.look_at_the_rest(ctx, STATE)
+    assert len(site.rounds) == 1 and session.resets == 1 and ctx.looks[1].why_not_opened == ""
+
+
+@pytest.mark.parametrize("linked", [0, 4])
 @pytest.mark.parametrize(
     ("more", "why"),
     [
@@ -278,12 +316,15 @@ async def test_nothing_is_opened_where_nothing_could_be_said_of_it(
     ],
 )
 async def test_why_the_pages_were_left_out_is_kept(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace, more: dict[str, Any], why: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace, more: dict[str, Any], why: str, linked: int
 ) -> None:
     site = _site(monkeypatch, {})
-    ctx = _ran(tmp_path, **more)
+    ctx = _ran(tmp_path, linked=linked, **more)
     await graph_look.look_at_the_rest(ctx, STATE)
     assert site.rounds == [] and session.resets == 0 and why in ctx.looks[1].why_not_opened
+    ctx.contract = SimpleNamespace(id="goal", goal="")
+    summary = graph_look.look_summary(ctx, STATE, 1)
+    assert summary is not None and why in summary.why_not_opened and bool(summary.not_opened) == bool(linked)
 
 
 async def test_nobody_signs_in_for_it_and_a_page_that_ends_the_session_is_the_last(
@@ -448,6 +489,14 @@ def test_a_page_with_a_finding_is_shown_and_the_other_ones_are_counted(tmp_path:
     assert summary.rows[1].before == {375: "open/b.jpg"} and summary.rows[1].after == {375: "open/b.jpg"}
 
 
+def test_the_report_is_given_every_page_that_a_link_led_to_once(tmp_path: Path) -> None:
+    before = Looks(looks=[_shot("/"), _shot("/a")], opened={"/": "/", "/a": "/a"}, linked=["/a", "/sends"])
+    after = Looks(looks=[_shot("/", "goal/opens"), _shot("/a"), _shot("/new")], opened={"/a": "/a", "/new": "/new"}, linked=["/new"])
+    ctx = _ctx(tmp_path, looks={0: before, 1: after}, look_findings={1: []}, contract=SimpleNamespace(id="goal", goal=""))
+    summary = graph_look.look_summary(ctx, STATE, 1)
+    assert summary is not None and summary.linked == ["/a", "/sends", "/new"]
+
+
 def test_a_dark_page_is_no_second_page_and_its_picture_is_shown(tmp_path: Path) -> None:
     """The dark one has its texts over pictures too: they are the same texts."""
     pages = [PageFacts(width=375, height=812, unknown_contrast=2, frames_left_out=1), PageFacts(width=1280, height=800, unknown_contrast=3)]
@@ -491,7 +540,13 @@ def project(tmp_path: Path) -> Path:
     project = copy_todo(tmp_path)
     (project / "index.html").write_text(PAGE.replace("</footer>", '<a href="about.html">About</a> <a href="/logout">Log out</a></footer>'), encoding="utf-8")
     (project / "about.html").write_text(ABOUT, encoding="utf-8")
+    _follow_links(project)
     return project
+
+
+def _follow_links(project: Path) -> None:
+    with (project / "contexer.toml").open("a", encoding="utf-8") as file:
+        file.write("[look]\nlinked_pages = 4\n")
 
 
 async def test_a_change_that_breaks_a_page_no_check_opens_is_reported_and_decides_nothing(project: Path) -> None:
@@ -510,7 +565,96 @@ async def test_a_change_that_breaks_a_page_no_check_opens_is_reported_and_decide
     assert pictures and all((Path(outcome.run_dir) / shot).is_file() for shot in pictures)
     assert not set(row.after.values()) & {shot for other in outcome.look.rows if other is not row for shot in other.after.values()}
     report = (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
-    assert "no check" in report[report.index("How it looks") :].split("</section>")[0]
+    section = report[report.index("How it looks") :].split("</section>")[0]
+    assert "no check" in section and "Opened only because a page links to it: /about.html." in section
+
+
+async def test_a_change_that_breaks_the_start_page_is_reported_when_the_check_ends_on_another(project: Path) -> None:
+    (project / "contexer.toml").unlink()  # with nothing set
+    agent = RecordingAgent([{"style.css": STYLE + "footer { width: 1500px; }\n"}])
+    outcome = await _graph(project, agent).run(_made(project, {"open": _shows("/about.html", "Who made this")}))
+    assert outcome.terminal == "succeeded" and _attempt_look(outcome).opened == {"/": "/"}, outcome.reason
+    look = outcome.look
+    assert look is not None and (look.pages, look.rest, look.linked, look.not_opened) == (2, 1, [], 0)
+    assert ["/" in found.seen for found in look.found if found.rule == "sideways-scroll"] == [True]
+
+
+async def test_a_run_follows_no_link_when_nothing_says_that_it_may(project: Path) -> None:
+    (project / "contexer.toml").unlink()
+    outcome = await _graph(project, RecordingAgent([JS_ONLY])).run(_made(project, {"open": _shows("/", "Clear completed")}))
+    assert outcome.terminal == "succeeded" and set(_baseline_look(outcome).opened) == {"/"} and _attempt_look(outcome).opened == {}
+    look = outcome.look
+    assert look is not None and (look.rest, look.not_opened, look.why_not_opened, look.linked) == (0, 0, "", [])
+
+
+# A shop that keeps its cart in a file, as a small app does. Three links lead on from its page: one empties the cart when it is
+# opened, one leads to a page that empties it with a request of its own, and one leads to a page.
+SHOP = '''
+import http.server, pathlib, socketserver, sys
+HERE = pathlib.Path(__file__).parent
+CART = HERE / "cart.db"
+HEAD = "<!doctype html><html lang=en><head><meta charset=utf-8><title>Shop</title><link rel=icon href=data:,></head><body><main>"
+LINKS = "<a href=/cart/empty>Empty cart</a> <a href=/news>News</a> <a href=/help>Help</a>"
+class App(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def send(self, status, body, **headers):
+        data = body.encode()
+        self.send_response(status)
+        for name, value in {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(data)), **headers}.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(data)
+    def asked(self):
+        with open(HERE.parent / "asked.txt", "a") as kept:
+            kept.write(self.command + self.path + "\\n")
+    def do_POST(self):
+        self.asked()
+        CART.write_text("")
+        self.send(200, "")
+    def do_GET(self):
+        self.asked()
+        if self.path == "/cart/empty":
+            CART.write_text("")
+            return self.send(302, "", Location="/")
+        if self.path == "/news":
+            return self.send(200, HEAD + "<h1>News</h1><script>fetch('/seen', {method: 'POST'})</script>")
+        if self.path == "/help":
+            return self.send(200, HEAD + "<h1>Help</h1>")
+        self.send(200, HEAD + "<h1>Your cart</h1><p>" + (CART.read_text() or "It is empty") + "</p>" + (HERE / "part.html").read_text() + LINKS)
+class Quick(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+Quick(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
+'''
+
+
+def _shop(root: Path, look: str = "") -> Path:
+    project = root / "shop"
+    project.mkdir()
+    (project / "app.py").write_text(SHOP, encoding="utf-8")
+    (project / "part.html").write_text("<p>old</p>", encoding="utf-8")
+    (project / "cart.db").write_text("Milk", encoding="utf-8")
+    (project / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    (project / "contexer.toml").write_text(f"[app]\n{_start('app.py')}\n{look}", encoding="utf-8")
+    return project
+
+
+@pytest.mark.parametrize("linked", [None, 4], ids=["with nothing set", "with links followed"])
+async def test_a_run_leaves_the_cart_of_a_shop_as_it_was(linked: int | None, tmp_path: Path) -> None:
+    """Never leave a project worse than it was found: one check needs what is in the cart, and so does whoever put it there."""
+    project = _shop(tmp_path, "" if linked is None else f"[look]\nlinked_pages = {linked}\n")
+    agent = ScriptedAgent([{"part.html": "<p>All new</p>"}] * 3)
+    outcome = await _graph(project, agent).run(_made(project, {"new": _shows("/", "All new"), "kept": _shows("/", "Milk")}))
+
+    asked = set((tmp_path / "asked.txt").read_text(encoding="utf-8").split())
+    assert (project / "cart.db").read_text(encoding="utf-8") == "Milk"
+    assert outcome.terminal == "succeeded" and len(outcome.attempts) == 1, outcome.reason
+    assert asked == ({"GET/"} if linked is None else {"GET/", "GET/news", "GET/help"}) and outcome.look is not None
+    if linked:
+        assert outcome.look.linked == ["/news", "/help"] and "sends something" in outcome.look.why_not_opened
+        assert {look.path for look in _baseline_look(outcome).looks} == {"/", "/help"}
 
 
 async def test_looking_around_signs_nobody_in_and_nobody_out(tmp_path: Path) -> None:
@@ -521,6 +665,7 @@ async def test_looking_around_signs_nobody_in_and_nobody_out(tmp_path: Path) -> 
     log = "        with open(HERE.parent / 'asked.txt', 'a') as kept:\n            kept.write(self.path + '\\n')\n"
     (project / "app.py").write_text(app.replace("    def do_GET(self):\n", f"    def do_GET(self):\n{log}"), encoding="utf-8")
     (project / "part.html").write_text(links % "old", encoding="utf-8")
+    _follow_links(project)
     outcome = await _graph(project, ScriptedAgent([{"part.html": links % "All new"}])).run(_made(project, {"new": _shows("/", "All new")}))
 
     assert outcome.terminal == "succeeded", outcome.reason
@@ -531,32 +676,35 @@ async def test_looking_around_signs_nobody_in_and_nobody_out(tmp_path: Path) -> 
     assert after.opened == {"/more": "/more"} and after.why_not_opened == ""  # behind the sign-in, with the replay's own
 
 
-def _says_goodbye(tmp_path: Path) -> Path:
-    """A members' app with a link that ends the session under a name nobody knows, on the server and in the browser.
+def _says_goodbye(tmp_path: Path, takes_the_cookie: bool) -> Path:
+    """A members' app with a link that ends the session under a name nobody knows: on the server, and in the browser when it ``takes_the_cookie``.
 
     It leads to a page for everybody, as ``/`` is for who is signed out: nothing shows the sign-in page.
     """
     project = _members(tmp_path)
     app = (project / "app.py").read_text(encoding="utf-8")
     was, post = '        signed_in = "s=1" in (self.headers.get("Cookie") or "")\n', "    def do_POST(self):\n"
+    cookie = "Set_Cookie='s=; Path=/; Max-Age=0', " if takes_the_cookie else ""
     ends = (
         "        with open(HERE.parent / 'asked.txt', 'a') as kept:\n            kept.write(self.path + '\\n')\n"
-        "        if self.path == '/bye-now':\n            App.live = False\n            return self.send(302, '', Set_Cookie='s=; Path=/; Max-Age=0', Location='/public')\n"
+        f"        if self.path == '/the-door':\n            App.live = False\n            return self.send(302, '', {cookie}Location='/public')\n"
         "        signed_in = App.live and 's=1' in (self.headers.get('Cookie') or '')\n"
         "        if self.path == '/' and not signed_in:\n            return self.send(200, HEAD + '<h1>Hello, visitor</h1>')\n"
     )
     assert was in app and post in app
     (project / "app.py").write_text(app.replace(was, ends).replace(post, f"    live = False\n{post}        App.live = True\n"), encoding="utf-8")
     (project / "part.html").write_text(GOODBYE % "old", encoding="utf-8")
+    _follow_links(project)
     return project
 
 
-GOODBYE = "<p>%s</p><a href=/bye-now>So long</a><a href=/more>More</a>"
+GOODBYE = "<p>%s</p><a href=/the-door>So long</a><a href=/more>More</a>"
 
 
+@pytest.mark.parametrize("cookie", [True, False], ids=["the cookie goes", "only on the server"])
 @pytest.mark.parametrize("brought", [False, True], ids=["it was there", "the change brings it"])
-async def test_a_link_that_ends_the_session_under_another_name_costs_the_run_nothing(brought: bool, tmp_path: Path) -> None:
-    project = _says_goodbye(tmp_path)
+async def test_a_link_that_ends_the_session_under_another_name_costs_the_run_nothing(brought: bool, cookie: bool, tmp_path: Path) -> None:
+    project = _says_goodbye(tmp_path, cookie)
     if brought:
         (project / "part.html").write_text("<p>old</p>", encoding="utf-8")
     contract = _made(project, {"new": _shows("/", "All new"), "in": _shows("/", "Welcome")})
@@ -564,12 +712,13 @@ async def test_a_link_that_ends_the_session_under_another_name_costs_the_run_not
 
     assert outcome.terminal == "succeeded" and len(outcome.attempts) == 1, outcome.reason
     asked = (tmp_path / "asked.txt").read_text(encoding="utf-8").split()
-    assert asked.count("/bye-now") == 1 and "/more" not in asked  # one time was enough, and no page after it
+    assert asked.count("/the-door") == 1 and "/more" not in asked  # one time was enough, and no page after it
     for looks in (_baseline_look(outcome), _attempt_look(outcome)):
-        assert "/public" not in {look.path for look in looks.looks} and "/bye-now" not in looks.opened
+        assert "/public" not in {look.path for look in looks.looks} and "/the-door" not in looks.opened
     it_ended = _attempt_look(outcome) if brought else _baseline_look(outcome)
-    assert "ended the session" in it_ended.why_not_opened and it_ended.not_opened == 1
-    assert outcome.look is not None and outcome.look.not_opened == 1 and "ended the session" in outcome.look.why_not_opened
+    why = "ended the session" if cookie else "session may have ended"
+    assert why in it_ended.why_not_opened and it_ended.not_opened == 1
+    assert outcome.look is not None and outcome.look.not_opened == 1 and why in outcome.look.why_not_opened and outcome.look.linked == ["/the-door"]
     # The run's own and the replay's. After the replay there may be pages to open once more, so then somebody signs in again.
     assert (tmp_path / "sign-ins.txt").read_text(encoding="utf-8") == ("xxx" if brought else "xx")
 

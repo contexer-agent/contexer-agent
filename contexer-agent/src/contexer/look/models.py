@@ -211,6 +211,8 @@ class Looks(BaseModel):
     why: str = ""
     # The pages that were opened by their address and not left there by a check: the address -> the `path` of its look.
     opened: dict[str, str] = Field(default_factory=dict)
+    # Of these, and of those whose look was thrown away, the addresses that were opened only because a page links to them.
+    linked: list[str] = Field(default_factory=list)
     # How many more pages these link to that were not opened, and why no more were, in Contexer's words (`pages.py`).
     not_opened: int = 0
     why_not_opened: str = ""

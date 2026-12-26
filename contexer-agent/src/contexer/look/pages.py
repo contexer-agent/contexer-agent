@@ -1,13 +1,16 @@
-"""Which pages are opened to be looked at: the ones that are known, and then the ones they link to.
+"""Which pages are opened to be looked at: the ones that are known, and then, where a person wants that, the ones they link to.
 
 A check opens the pages its task is about. A change to a shared style breaks the others too, and nobody opens those. So
-the links of the pages that were measured are followed, breadth first, and each kind of page once.
+the links of the pages that were measured can be followed, breadth first, and each kind of page once.
 
-A link is the page's own text, and the page may be written to keep a browser busy or to end the session. What bounds this
-is code: how many pages there may be, how many links of one page are read, addresses that differ only in a number or an id
-count as one page, and following ends where the app limits requests, takes long to answer, or ended the session. Which
-links are safe to open at all is decided where they are read (``paths.py: followed``). A link may still sign out under a
-name nobody knows: what it left is thrown away, and ``signed_out`` says that somebody has to sign in again.
+To open a page can change something in the app, so nobody's links are followed unasked (``may_follow``), and which ones are
+safe to open at all is decided where they are read (``paths.py: followed``). A linked page may send nothing either: one that
+wants to is not looked at (``SENDS``). A link may still sign out under a name nobody knows: what it left is thrown away, and
+``signed_out`` says that somebody has to sign in again.
+
+A link is the page's own text, and the page may be written to keep a browser busy. What bounds this is code: how many pages
+there may be, how many links of one page are read, addresses that differ only in a number or an id count as one page, and
+following ends where the app limits requests, takes long to answer, or ended the session.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from time import monotonic
+from urllib.parse import urlsplit
 
 from contexer.look.models import Look
 from contexer.look.paths import page_of
@@ -28,6 +32,27 @@ MAX_ADDRESS = 2_000
 SLOW_SECONDS = 10.0
 
 
+# Why a page has no look, in the words of `measure.py`: what this module goes by.
+SENDS = "it sends something as soon as it is opened, which is held back on a page that only a link leads to"
+LEFT_THE_APP = "it led to a page that is not the app's"
+_THIS_MACHINE = ("localhost", "127.0.0.1", "::1")
+
+
+def may_follow(wanted: int, *, url: str | None, limited: bool) -> tuple[int, str]:
+    """How many pages may be opened only because one links to them, of the ``wanted``, and why none when some were wanted.
+
+    ``url`` is where the app runs when Contexer did not start it: elsewhere it may be somebody else's to look around in.
+    ``limited``: it answers so many requests and no more, and what is left of them is for what somebody asked for.
+    """
+    if not wanted:
+        return 0, ""
+    if limited:
+        return 0, "the app limits how many requests it answers"
+    if url and (urlsplit(url.strip()).hostname or "") not in _THIS_MACHINE:
+        return 0, "the app does not run on this machine"
+    return wanted, ""
+
+
 class Pages:
     """The addresses to open, one at a time: whoever opens one puts its look into ``looks`` before asking for the next.
 
@@ -35,7 +60,8 @@ class Pages:
     links to them, and ``most`` how many there may be together. ``linked_first`` is for the look after a change: the pages
     that are new in the links come first, and the known ones with what is left of ``most``. ``not_new`` are pages that no
     link has to lead to: they were seen, or left out, before. ``links_from`` are looks that were there already, whose links
-    count too. ``sign_in`` is the page the app asks for a sign-in on.
+    count too. ``by_link`` are those of ``known`` that were first found through a link: they are held to what a linked page
+    is. ``sign_in`` is the page the app asks for a sign-in on; given, the pages are opened signed in.
     """
 
     def __init__(
@@ -48,6 +74,7 @@ class Pages:
         not_new: Iterable[str] = (),
         links_from: Iterable[Look] = (),
         linked_first: bool = False,
+        by_link: Iterable[str] = (),
         sign_in: str = "",
     ) -> None:
         self._names: dict[str, str] = {}
@@ -64,12 +91,23 @@ class Pages:
         self._gather(links_from)
         self.opened: dict[str, str] = {}  # the address -> the `path` of the look it left
         self.linked: set[str] = set()  # the `path` of each look there is because of a link
+        self.followed: list[str] = []  # each address that was asked for because of a link, those whose look was thrown away too
         self.following = False  # the page asked for last is there because of a link
+        self.unasked = False  # the same, or because of one that was followed earlier: nobody named this page
         self.stopped = ""  # why no more pages are opened, in Contexer's words; "" when none were left, or no more were allowed
+        self._by_link = set(by_link)
+        self._sent = 0  # linked pages that wanted to send something
         # A page ended the session, so the signed-in state the pages were opened with lets nobody in: it is not to be used
         # again. A cookie that the first page takes as well is no sign of it: a message that is shown once is kept in one.
         self.signed_out = False
         self._lost_anyway: set[str] = set()
+
+    @property
+    def why(self) -> str:
+        """Why not every page that the links lead to was looked at; '' when as many were as were allowed."""
+        one = self._sent == 1
+        sent = f"{self._sent} of them send{'s' if one else ''} something as soon as {'it is' if one else 'they are'} opened, which is held back"
+        return "; ".join(why for why in (self.stopped, sent if self._sent else "") if why)
 
     @property
     def any(self) -> bool:
@@ -78,8 +116,8 @@ class Pages:
 
     @property
     def left(self) -> int:
-        """How many pages the links lead to that were not opened."""
-        return len(self._waiting())
+        """How many pages the links lead to that were not opened, or not looked at because they wanted to send something."""
+        return len(self._waiting()) + self._sent
 
     def __iter__(self) -> Iterator[str]:
         if self._linked_first:
@@ -110,6 +148,9 @@ class Pages:
             yield from self._ask(waiting[min(waiting, key=lambda key: self._folders[_folder(key)])])
 
     def _ask(self, path: str) -> Iterator[str]:
+        self.unasked = self.following or path in self._by_link
+        if self.unasked:
+            self.followed.append(path)
         measured, began = len(self._looks), monotonic()
         yield path
         took = monotonic() - began
@@ -120,20 +161,26 @@ class Pages:
             return
         look = self._looks[-1]
         lost = set(look.lost_cookies)
-        if not self.following and not self.opened:
+        if not self.unasked and not self.opened:
             self._lost_anyway = lost
         ended = not lost <= self._lost_anyway
-        asks_to_sign_in = bool(self._sign_in) and look.path == self._sign_in and page_of(path) != self._sign_in
-        if self.following and (ended or asks_to_sign_in):
+        # A session can end on the server alone: the cookie stays, and the app shows who has it a page for everybody.
+        elsewhere = bool(self._sign_in) and (look.path != page_of(path) or look.problem == LEFT_THE_APP)
+        if self.unasked and (ended or elsewhere):
             # Nobody asked for this page, and what it shows is not how the app looks to who is signed in.
             self._looks.pop()
             self.signed_out = True
-            self.stopped = "a linked page ended the session" if ended else "a linked page led to the sign-in page, so the session may have ended"
+            where = "the sign-in page" if look.path == self._sign_in else "another page than the one it names"
+            self.stopped = "a linked page ended the session" if ended else f"a linked page led to {where}, so the session may have ended"
             return
-        self.signed_out = self.signed_out or ended
-        self.opened[path] = look.path
-        if self.following:
-            self.linked.add(look.path)
+        if self.unasked and look.problem == SENDS:
+            self._looks.pop()
+            self._sent += 1
+        else:
+            self.signed_out = self.signed_out or ended
+            self.opened[path] = look.path
+            if self.unasked:
+                self.linked.add(look.path)
         if "(429)" in look.problem:
             self.stopped = "the app limits how many requests it answers (429)"
         elif self.following and took > SLOW_SECONDS:

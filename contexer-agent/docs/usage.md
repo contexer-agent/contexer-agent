@@ -1227,8 +1227,10 @@ to start delays the first turn by that much.) An app that was started only for
 this is stopped again, and what its start wrote is taken back. When its
 dependencies are not installed yet, they are not installed for this: the report
 then says that the look before the change is not known. After each attempt
-the pages the passed checks ended on are measured again. The report's "How it
-looks" section, the terminal and the pull request then name what is new:
+the pages the passed checks ended on are measured again. When all checks passed,
+so are the others that were opened before the change, such as your start page: a
+change to a shared style breaks them too. The report's "How it looks" section,
+the terminal and the pull request then name what is new:
 
 | Kind | What is reported |
 | --- | --- |
@@ -1252,35 +1254,59 @@ mode = "report"            # "off": measure nothing; "repair": the coding agent 
                            # what is broken or looks generated, undone if a check breaks
                            # or more is broken after it than before
 widths = [375, 768, 1280]  # screen widths in px
-linked_pages = 4           # pages no check opens, found through links; 0 turns it off
+linked_pages = 4           # also open pages no check opens, found through links. Default 0: none
 allow = ["gradient"]       # rules this project does not want to hear about
 ```
 
-A change to a shared style also reaches pages no check opens. So up to four pages
-that the measured ones link to are opened too, before the first turn and after an
-attempt that passed. To open a page can change something in an app, so only a plain
-link to an address of one to three plain words is followed: `/settings`, `/help/contact`.
-One with a number, an id or a query in it is not, nor one that says that it does something
-(sign out, delete), that a script or a form handles, or that lies under `/api` or `/auth`.
-When a page ends the session all the same, its look is thrown away, no more links are
-followed, and the checks sign in again. A followed link of your app that redirects to
-another site does reach that site. `linked_pages = 0` follows none.
+Most pages of an app are opened by no check. With `linked_pages = 4` a run also opens
+up to four pages that the measured ones link to, before the first turn and after an
+attempt that passed. It is off by default: to open a page can change
+something in your app, and no rule knows every link that does. When you turn it on:
+
+- Only a plain link to an address of one to three plain words is followed: `/settings`,
+  `/help/contact`. One with a number, an id or a query in it is not, nor one that a
+  script or a form handles, or that lies under `/api` or `/auth`. Nor is one whose
+  address or name has a word that does something ("empty", "place order", "sign out", in
+  some thirty languages), also run together with another (`/clearcart`), or is not in
+  Latin letters.
+- Such a page sends nothing. Every request but `GET`, `HEAD` and `OPTIONS` is held back, a
+  WebSocket is connected to nobody, and service workers, shared workers, WebRTC and
+  WebTransport are off. A page that wanted to send something is then not what a visitor
+  sees: it is not measured, and counts as not opened.
+- When a page may have ended the session, its look is thrown away, no more links are
+  followed, and the checks sign in again. For an app with `[auth]` that is any link that ends
+  on another page than the one it names. So a harmless `/about` that leads to `/en/about`
+  ends the following too.
+- No link is followed when the app runs on another machine (`--url`), or when it limits
+  requests (`[checks] pause`, or a `429`).
+
+The report names each page that was opened because of a link. What this cannot stop is a
+`GET` that changes something under a harmless name, and a WebSocket or a WebTransport that
+a worker of the page opens. A followed link that redirects to another site does reach
+that site.
 
 A run on files that an earlier run measured does not start the app again only to
-look: it takes that look, for three days. Not when your app seems to have its data on a
-server (a database, an API) and `[app] reset` does not put it back.
+look: it takes that look, for three days. It does so only where the files say how the
+app looks: a site of plain files that names no other host, except in links and for fonts
+and stylesheets, or an app whose `[app] reset` puts its data back. The pages of any
+other app are measured in every run, because its data can change where Contexer does
+not see it.
 `CONTEXER_NO_BASELINE_CACHE=1` measures everything again.
 
 You can also look without a run:
 
 ```bash
-contexer look                              # /, the pages the approved checks open, and pages those link to
+contexer look                              # / and the pages the approved checks open
+contexer look --linked                     # and pages that those link to, up to 12 in all
 contexer look settings pricing --width 390
 contexer look --save before.json           # before a change
 contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
 ```
 
 It opens the pages, signed in when `[auth]` says how, and clicks nothing else.
+Without `--linked` it says how many more pages are linked to, and opens them only when
+`linked_pages` is set and you named no page. The rules are those of a run: where it follows
+no link, it says why.
 The pages of a check with `login: false` are left out: name one to measure it.
 It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
 when nothing could be measured. `--json` prints the findings: `origin` is `new`

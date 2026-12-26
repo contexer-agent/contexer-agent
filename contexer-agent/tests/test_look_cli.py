@@ -224,34 +224,81 @@ def linked(project: Path) -> Path:
     return project
 
 
-def test_with_no_page_named_the_pages_that_are_linked_to_are_measured_too(linked: Path) -> None:
-    result = _look("--dir", str(linked), "--width", "375", "--json")
+def test_no_link_is_followed_unless_somebody_asks_for_it(linked: Path) -> None:
+    """To open a page can change something in the app, and nobody said that it may."""
+    result = _look("--dir", str(linked), "--width", "375")
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0 and "2 more pages are linked to and were not opened: --linked opens such pages too" in said, result.output
+    assert "/a.html" not in said and "Because of a link" not in said
+    data = json.loads(_look("--dir", str(linked), "--width", "375", "--json").stdout)
+    assert [page["path"] for page in data["pages"]] == ["/"] and data["not_opened"] == 2 and data["linked"] == []
+    for asked in (["--no-linked"], ["b.html"]):  # what was asked for, and no more: there is nothing to say of the others
+        assert "linked to" not in _look(*asked, "--dir", str(linked), "--width", "375").output
+
+
+def test_the_pages_that_are_linked_to_are_measured_when_they_are_asked_for_and_named(linked: Path) -> None:
+    result = _look("--dir", str(linked), "--width", "375", "--linked", "--json")
     assert _paths(result) == ["/", "/a.html", "/b.html", "/c.html"]
     data = json.loads(result.stdout)
     assert [page["linked"] for page in data["pages"]] == [False, True, True, True] and data["not_opened"] == 0
-
-
-def test_the_pages_that_are_linked_to_can_be_left_out(linked: Path) -> None:
-    assert _paths(_look("--dir", str(linked), "--width", "375", "--no-linked", "--json")) == ["/"]
-    assert _paths(_look("b.html", "--dir", str(linked), "--width", "375", "--json")) == ["/b.html"]  # what was asked for, and no more
+    assert data["linked"] == ["/a.html", "/b.html", "/c.html"]
     assert _paths(_look("a.html", "--dir", str(linked), "--width", "375", "--linked", "--json")) == ["/a.html", "/c.html"]
-    (linked / "contexer.toml").write_text("[look]\nlinked_pages = 0\n", encoding="utf-8")
-    assert _paths(_look("--dir", str(linked), "--width", "375", "--json")) == ["/"]
+    said = " ".join(_look("--dir", str(linked), "--width", "375", "--linked").output.split())
+    assert "Because of a link /a.html, /b.html, /c.html" in said
+
+
+def test_a_project_can_ask_for_them_and_says_how_many(linked: Path) -> None:
+    (linked / "contexer.toml").write_text("[look]\nlinked_pages = 2\n", encoding="utf-8")
+    assert _paths(_look("--dir", str(linked), "--width", "375", "--json")) == ["/", "/a.html", "/b.html"]
+    assert _paths(_look("--dir", str(linked), "--width", "375", "--no-linked", "--json")) == ["/"]
+    assert _paths(_look("b.html", "--dir", str(linked), "--width", "375", "--json")) == ["/b.html"]
+
+
+def test_links_are_not_followed_on_another_machine_whatever_was_asked_for(linked: Path) -> None:
+    """As in a run. The name leads here all the same, but it is none that says so."""
+    with StaticAppServer(linked) as server:
+        elsewhere = server.url.replace("127.0.0.1", "app.localhost").replace("//localhost", "//app.localhost")
+        assert "app.localhost" in elsewhere
+        result = _look("--dir", str(linked), "--url", elsewhere, "--linked", "--width", "375", "--json")
+    data = json.loads(result.stdout)
+    assert _paths(result) == ["/"] and data["not_opened"] == 2 and data["why_not_opened"] == "the app does not run on this machine"
+
+
+def test_an_app_that_limits_its_requests_is_opened_at_its_pace_and_no_link_is_followed(linked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (linked / "contexer.toml").write_text("[checks]\npause = 0.3\n[look]\nlinked_pages = 4\n", encoding="utf-8")
+    real, given = look_cli.measure_pages, {}
+
+    async def measures(*args: Any, **options: Any) -> None:
+        given.update(options)
+        await real(*args, **options)
+
+    monkeypatch.setattr(look_cli, "measure_pages", measures)
+    said = " ".join(_look("--dir", str(linked), "--width", "375").output.split())
+    assert given["pause"] == 0.3 and "2 more pages are linked to and were not opened: the app limits how many requests it answers" in said
+
+
+def test_the_linked_pages_of_a_kept_look_are_opened_again_only_where_links_are_followed(linked: Path) -> None:
+    kept = linked.parent / "before.json"
+    args = ["--dir", str(linked), "--width", "375"]
+    assert _look(*args, "--linked", "--save", str(kept)).exit_code == 0
+    again = json.loads(_look(*args, "--against", str(kept), "--json").stdout)
+    assert [page["path"] for page in again["pages"]] == ["/", "/a.html", "/b.html", "/c.html"] and again["linked"] == ["/a.html", "/b.html", "/c.html"]
+    (linked / "contexer.toml").write_text("[checks]\npause = 0.1\n", encoding="utf-8")
+    result = _look(*args, "--against", str(kept))
+    assert "Because of a link" not in result.output and "3 pages of before.json were not opened again" in " ".join(result.output.split())
 
 
 def test_how_many_pages_were_found_and_not_opened_is_said(linked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(look_cli, "MAX_PAGES", 2)
-    result = _look("--dir", str(linked), "--width", "375")
+    result = _look("--dir", str(linked), "--width", "375", "--linked")
     said = " ".join(result.output.split())
-    assert result.exit_code == 0 and "2 more pages are linked to and were not opened" in said, result.output
-    data = json.loads(_look("--dir", str(linked), "--width", "375", "--json").stdout)
-    assert data["not_opened"] == 2 and len(data["pages"]) == 2
+    assert result.exit_code == 0 and "2 more pages are linked to and were not opened. Name one" in said, result.output
 
 
 def test_the_pages_of_the_saved_look_are_opened_again(linked: Path, tmp_path: Path) -> None:
     """A page that is no longer linked to is one the change may have lost: it is compared, not left out."""
     kept = tmp_path / "before.json"
-    assert _look("--dir", str(linked), "--width", "375", "--save", str(kept)).exit_code == 0
+    assert _look("--dir", str(linked), "--width", "375", "--linked", "--save", str(kept)).exit_code == 0
     _write(linked)
     _write(linked, SLOP, name="b.html")
     result = _look("--dir", str(linked), "--against", str(kept), "--json")

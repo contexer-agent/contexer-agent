@@ -4940,7 +4940,7 @@ provider's bare error.
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `report` | How the pages look, measured in a run: `report` tells a person, `repair` also lets what is broken or looks generated start the one repair turn a review may start, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |
-| `[look] linked_pages` | 4 | Pages no check opens that are measured too, found through the links of those that were opened, 0 to 20. `0` turns it off |
+| `[look] linked_pages` | 0 | Pages no check opens that are measured too, found through the links of those that were opened, 0 to 20. None by default, because to open a page can change data. Such a page may send nothing, and the report names it (`look/pages.py`, `look/measure.py: measure_pages`) |
 | `[look] allow` | `[]` | Rules not reported in this project, by name (`look/models.py`); an unknown name is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |

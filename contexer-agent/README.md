@@ -320,7 +320,7 @@ prove_notes = true                       # a model writes a unit test for a revi
 [look]                                   # how the pages look: measured in the browser, never a pass or a fail
 mode = "report"                          # "off", or "repair": one coding turn may fix what is broken or looks generated
 widths = [375, 768, 1280]                # screen widths in px
-linked_pages = 4                         # pages no check opens, found through links; 0 turns it off
+linked_pages = 4                         # also open pages no check opens, found through links. Default 0: none
 allow = []                               # rules this project does not want to hear about, such as "gradient"
 ```
 

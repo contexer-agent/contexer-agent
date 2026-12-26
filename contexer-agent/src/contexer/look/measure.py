@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
@@ -37,6 +38,7 @@ from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
 from contexer.look.models import DEFAULT_WIDTHS, Decor, Look, Looks, PageFacts, Problem
+from contexer.look.pages import LEFT_THE_APP, SENDS
 from contexer.look.paths import followed, page_of
 from contexer.look.states import STATES_SECONDS, States, answers_dark, look_at_states, release
 from contexer.look.world import World
@@ -44,7 +46,7 @@ from contexer.observer.network import RateLimits, site, watch_rate_limits
 from contexer.verification.checks import Check, mask_here
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page
+    from playwright.async_api import BrowserContext, Page, WebSocketRoute
     from playwright.async_api import Route as Asked
 
     from contexer.verification.routes import Route
@@ -413,6 +415,7 @@ async def measure_pages(
     navigation_timeout: float = 15.0,
     timeout_scale: float = 1.0,
     pause: float = 0.0,
+    sends_nothing: Callable[[], bool] = lambda: False,
 ) -> None:
     """Open each path of the app once, the way a check opens it, and measure it. Each path leaves one look in ``meter``.
 
@@ -423,6 +426,9 @@ async def measure_pages(
     A page that does not open is a look with a ``problem``, and so is one the app answers with an error for: an error page
     is not how the app looks. An address the app says it has no page at is marked ``missing``. A page that took cookies of
     ``storage_state`` away says which: the session may have ended with them. Only a browser that does not start raises.
+
+    ``sends_nothing`` is asked about each path when it is its turn: whether nobody but a link asks for this page. Nothing it
+    sends goes out then (:func:`_let_only_reading_out`), and one that wanted to send something has that as its ``problem``.
     """
     from contexer.verification.routes import install_routes  # it reads config/, which reads checks.py
 
@@ -434,14 +440,19 @@ async def measure_pages(
             asked.add(path)
             if pause > 0 and meter.looks:
                 await asyncio.sleep(pause)
+            quiet = sends_nothing()
             context = await browser.new_context(
-                viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]}, ignore_https_errors=True, storage_state=cast(Any, storage_state)
+                viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]},
+                ignore_https_errors=True,
+                storage_state=cast(Any, storage_state),
+                service_workers="block" if quiet else "allow",
             )
             try:
-                if routes:
+                held = await _let_only_reading_out(context) if quiet else None
+                if routes:  # they are asked first, and what one of them answers goes nowhere
                     await install_routes(context, routes, base_url, [])
                 had = await _cookies(context) if storage_state else set()  # without those of the state that had run out
-                await _open_and_measure(context, base_url, path, meter, navigation_timeout * timeout_scale)
+                await _open_and_measure(context, base_url, path, meter, navigation_timeout * timeout_scale, held)
                 if had:
                     meter.looks[-1].lost_cookies = sorted(had - await _cookies(context, otherwise=had))
             finally:
@@ -457,10 +468,11 @@ async def _cookies(context: BrowserContext, otherwise: set[str] | None = None) -
         return otherwise or set()
 
 
+_TOO_MANY = "the app limits how many requests it answers (429)"
 _NO_PAGE = (404, 410)  # what a server answers where it has no page; any other error is of a page that is there
 
 
-async def _open_and_measure(context: BrowserContext, base_url: str, path: str, meter: LookMeter, seconds: float) -> None:
+async def _open_and_measure(context: BrowserContext, base_url: str, path: str, meter: LookMeter, seconds: float, held: list[str] | None = None) -> None:
     address = urljoin(base_url, path)
     page: Page | None = None
     problem = ""
@@ -479,21 +491,63 @@ async def _open_and_measure(context: BrowserContext, base_url: str, path: str, m
             except Exception:  # noqa: BLE001 - a page that polls never goes idle
                 await page.wait_for_timeout(_SETTLE_MS)
             if site(page.url) != site(base_url):
-                problem = "it led to a page that is not the app's"
+                problem = LEFT_THE_APP
             elif status >= 400 and status not in _NO_PAGE:
                 problem = f"the app answered with an error ({status})"
             elif limits.requests:  # the page is there without its data, or without a style
-                problem = "the app limits how many requests it answers (429)"
+                problem = _TOO_MANY
     except Exception as exc:  # noqa: BLE001 - one page that does not open is no reason to leave the others out
         logger.debug("A page could not be opened: %s", type(exc).__name__)
         problem = f"the page did not open ({type(exc).__name__})"
-    if page is not None and not problem:
+    if page is not None and not problem and not held:
+        if held is not None:  # while it is measured the page itself holds what it sends (`_hold_requests`), and the context hears nothing
+            page.on("request", lambda asked: None if asked.method in _READS else held.append(asked.method))
         await meter.measure(page, missing=status in _NO_PAGE)
-    else:
-        meter.looks.append(Look(path=page_of(address), problem=problem))
+        if not held:
+            return
+        meter._forget_pictures(meter.looks.pop())
+    if held and problem not in (LEFT_THE_APP, _TOO_MANY):  # what it showed is without the answer, so not what a visitor sees
+        problem = SENDS
+    meter.looks.append(Look(path=page_of(address), problem=problem))
 
 
 # -- the page's requests ------------------------------------------------------------------------------------------
+
+_READS = ("GET", "HEAD", "OPTIONS")  # as far as a method says so: a GET that changes something is not told from another
+# What a dev server's own page keeps open to hear of changed files: Vite, Next, webpack, Angular. It is held as any other
+# socket is. But every page of such an app has one, and shows the same without it, so it is no reason to throw a look away.
+_OF_A_DEV_SERVER = re.compile(r"wss?://[^/]+/(?:(?:[\w-]+/)?(?:\?token=[\w-]+)?|_next/.*|__webpack_hmr|ws|ng-cli-ws|sockjs-node.*)")
+
+
+# What sends past the route: it is taken from every page, frame and window before a script of theirs runs. Not every browser
+# has these, so a page that asks first does without, as it does without a service worker.
+_NO_OTHER_WAYS_JS = """for (const way of ["SharedWorker", "fetchLater", "WebTransport", "RTCPeerConnection", "webkitRTCPeerConnection"]) delete window[way]"""
+
+
+async def _let_only_reading_out(context: BrowserContext) -> list[str]:
+    """From now until it closes, ``context`` sends its server nothing but requests that read. Returns a list that what was held back is added to.
+
+    Refused, by whatever a page has to send it: ``fetch``, ``sendBeacon``, a form, a window it opens, a frame, a worker, what it
+    leaves for its end. A socket is opened to nobody, and the context has to be one that blocks service workers. Not held: a
+    socket or a WebTransport that a worker opens, which the browser asks nobody about.
+    """
+    held: list[str] = []
+
+    async def hold(asked: Asked) -> None:
+        if asked.request.method in _READS:
+            await asked.fallback()
+            return
+        held.append(asked.request.method)
+        await asked.abort("aborted")  # as when a person stops it: a form that is refused leaves its page where it was
+
+    def opened(socket: WebSocketRoute) -> None:
+        if not _OF_A_DEV_SERVER.fullmatch(socket.url):
+            held.append("a socket")
+
+    await context.add_init_script(_NO_OTHER_WAYS_JS)
+    await context.route("**/*", hold)
+    await context.route_web_socket(re.compile(""), opened)
+    return held
 
 
 async def _hold_requests(page: Page) -> None:

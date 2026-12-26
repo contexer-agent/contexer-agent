@@ -1,8 +1,8 @@
 """How the pages look, inside a run: measured before the first turn and after each attempt, and what is said of it.
 
 ``look/`` measures a page and compares two measurements. This module says when that happens in a run and what comes
-of it. Before the first turn: ``/``, the pages the goal's checks open, some they link to and the state each earlier
-check ends in, on the untouched project. After an attempt: the page each passing check ends on; and once every check
+of it. Before the first turn: ``/``, the pages the goal's checks open, some they link to where a person wants that, and
+the state each earlier check ends in, on the untouched project. After an attempt: the page each passing check ends on; and once every check
 passed, the pages no check ended on. The difference is notes beside the review's (``crew/reviewer.py: ReviewNote``,
 source ``browser``) and a section of the report.
 
@@ -24,7 +24,6 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
-from urllib.parse import urlsplit
 
 from contexer.appserver import RunningApp
 from contexer.config.project import LookSettings
@@ -53,7 +52,8 @@ from contexer.llm.chat import clean_error
 from contexer.look.compare import findings, seen_whole
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Look, Looks, PageFacts
-from contexer.look.pages import Pages
+from contexer.look.pages import Pages, may_follow
+from contexer.look.paths import page_of
 from contexer.look.words import explain, headline, seen, style_brief
 from contexer.verification.access import pages_of
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, Check, masking
@@ -101,7 +101,6 @@ _CODE_FILES = (
 )  # fmt: skip
 _NOT_THE_PROJECT = frozenset({"node_modules", "vendor", "bower_components", "site-packages", ".venv", "venv", CONTEXER_DIR})
 
-_THIS_MACHINE = ("localhost", "127.0.0.1", "::1")
 _BEGAN_EARLIER = "the run began before Contexer measured this"  # a checkpoint of an older version
 
 T = TypeVar("T")
@@ -118,21 +117,15 @@ def _on(ctx: RunContext) -> bool:
     return ctx.settings.look != "off"
 
 
-def _may_follow(ctx: RunContext) -> tuple[int, str]:
-    """How many pages may be opened only because one links to them, and why none when the settings allow some.
+def _may_follow(ctx: RunContext, wanted: int) -> tuple[int, str]:
+    """How many of the ``wanted`` pages may be opened only because one links to them, and why none of them (``pages.py``).
 
-    A page more is requests more, and the run's own replays come first. An app that limited one of them, or that a person
-    said does, is asked for nothing that no check needs. One that runs elsewhere may be somebody else's to look around in.
+    A page more is requests more, and the run's own replays come first: an app that limited one of them, or that a person
+    said does, is asked for nothing that no check needs.
     """
     config = ctx.config()
-    allowed = _settings(ctx).linked_pages
-    if not allowed:
-        return 0, ""
-    if ctx.runner.limits.pace > 0 or (config is not None and config.checks.pause > 0):
-        return 0, "the app limits how many requests it answers"
-    if ctx.url and (urlsplit(ctx.url).hostname or "") not in _THIS_MACHINE:
-        return 0, "the app does not run on this machine"
-    return allowed, ""
+    limited = ctx.runner.limits.pace > 0 or (config is not None and config.checks.pause > 0)
+    return may_follow(wanted, url=ctx.url, limited=limited)
 
 
 def _settings(ctx: RunContext) -> LookSettings:
@@ -335,7 +328,7 @@ async def _open_pages(ctx: RunContext, app: RunningApp, watch: _Watch, meter: Lo
         if apart.stopped:
             return _LIMITED
     if pages:
-        linked, why_not = _may_follow(ctx)
+        linked, why_not = _may_follow(ctx, _settings(ctx).linked_pages)
         watch.pages = Pages(
             _openable(pages), meter.looks, most=MAX_PAGES_BEFORE, linked=linked, sign_in=session.auth.url if session.auth is not None else ""
         )
@@ -380,6 +373,7 @@ async def _measure(
                     navigation_timeout=ctx.runner.navigation_timeout,
                     timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
                     pause=max(session.verifier.runner.pause, ctx.runner.limits.pace),  # as between two checks
+                    sends_nothing=lambda: pages.unasked,
                 )
     except TimeoutError:
         pages.stopped = f"opening the pages that others link to took longer than {LINKED_SECONDS:g} s"
@@ -443,13 +437,13 @@ def with_style(ctx: RunContext, state: LoopState, prompt: str) -> str:
 
 # -- after an attempt -----------------------------------------------------------------------------------------
 
-    ctx.look_keys[n] = await _key(ctx)
 
 async def measured(ctx: RunContext, n: int, replay: Awaitable[T], session: VerificationSession | None = None) -> T:
     """The replay of attempt ``n`` in ``session``, with the page of each check that passes measured where the check left it."""
     if not _on(ctx):
         return await replay
     watch = _Watch.of(ctx, ctx.attempt_dir(n).path)
+    ctx.look_keys[n] = await _key(ctx)
     result = await _watched(ctx, watch, replay)
     try:
         if session is not None and session.last_sign_in is not None:  # the app was started since, and may have forgotten the first
@@ -468,18 +462,18 @@ async def measured(ctx: RunContext, n: int, replay: Awaitable[T], session: Verif
 async def look_at_the_rest(ctx: RunContext, state: LoopState) -> None:
     """Measure the pages no check ended on, on the attempt whose checks just passed: a change to a shared style breaks them too.
 
-    Those the pages link to now and did not before come first, and then those that were opened before the first turn. Once
-    for an attempt, when it is about to be reviewed or handed over: never between two attempts, where a page more is time
-    and requests the repair needs. As before the first turn, no sign-in is spent on it unless one of the pages ended the
+    Those that were opened before the first turn, the start page among them. Where links are followed (``[look]
+    linked_pages``) those the pages link to now and did not before come first. Once for an attempt, when it is about to be
+    reviewed or handed over: never between two attempts, where a page more is time and requests the repair needs. As before the first turn, no sign-in is spent on it unless one of the pages ended the
     session, the app is not started for it, and ``[app] reset`` runs once: the checks left their data behind.
     """
     n = state["n"]
     after, first = _looks(ctx, n) if _on(ctx) else None, state.get("look_before") or {}
     if after is None or not after.measured:
         return
-    # Not a second time in a run that was stopped here, not when it is turned off, and not with no "before": nothing on
-    # these pages could be put down to the change then.
-    if not after.opened and not after.why_not_opened and _settings(ctx).linked_pages and (first.get("ran") or first.get("new_app")):
+    # Not a second time in a run that was stopped here, and not with no "before": nothing on these pages could be put down
+    # to the change then.
+    if not after.opened and not after.why_not_opened and (first.get("ran") or first.get("new_app")):
         await _add_the_rest(ctx, n, after, bool(first.get("new_app")))
     await _keep_for_later(ctx, n, after)
 
@@ -496,19 +490,22 @@ async def _add_the_rest(ctx: RunContext, n: int, after: Looks, new_app: bool) ->
 
 async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -> str:
     """Add the looks of these pages to ``after``. Why not all of them could be opened, or ''."""
-    linked, why = _may_follow(ctx)
-    if why:
-        return why
     ended_on = {look.path for look in after.looks if look.pages}
     then = {look.path for look in before.looks if look.pages and not look.after}
     known = [address for address, path in before.opened.items() if path in then and path not in ended_on]
+    wanted = _settings(ctx).linked_pages
+    if not wanted and not known:
+        return ""
+    linked, why = _may_follow(ctx, wanted or 1)  # one that is opened again is a page more too
+    if why:
+        return why
     not_new = [*before.opened, *(path for look in before.looks for path in (look.path, *look.links))]
     folder = ctx.attempt_dir(n).path / LINKED_DIR
     meter = LookMeter(folder, _settings(ctx).widths)
     session = _session(ctx, folder)
     pages = Pages(
-        known, meter.looks, most=MAX_PAGES_AFTER, linked=linked, not_new=not_new, links_from=after.looks, linked_first=True,
-        sign_in=session.auth.url if session.auth is not None else "",
+        known, meter.looks, most=MAX_PAGES_AFTER, linked=min(linked, wanted), not_new=not_new, links_from=after.looks, linked_first=True,
+        by_link=before.linked, sign_in=session.auth.url if session.auth is not None else "",
     )  # fmt: skip
     if not pages.any:
         return ""
@@ -527,10 +524,10 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
         pages.stopped = f"opening them took longer than {AFTER_SECONDS:g} s"
     finally:
         after.looks += _with_pictures_of(ctx, folder, meter.looks)
-        after.opened, after.not_opened = dict(pages.opened), pages.left
+        after.opened, after.linked, after.not_opened = dict(pages.opened), list(pages.followed), pages.left
     if pages.signed_out:  # whoever opens a page after this is to be signed in
         ctx.signed_in_state = await session.signed_in_state(app)
-    return pages.stopped
+    return pages.why
 
 
 async def _watched(ctx: RunContext, watch: _Watch, replay: Awaitable[T]) -> T:
@@ -586,7 +583,8 @@ class _Watch:
             return Looks(widths=self.widths, why=self.why or why)
         looks = self.meter.result(self.why or why)
         if self.pages is not None:
-            looks.opened, looks.not_opened, looks.why_not_opened = dict(self.pages.opened), self.pages.left, self.pages.stopped
+            looks.opened, looks.linked = dict(self.pages.opened), list(self.pages.followed)
+            looks.not_opened, looks.why_not_opened = self.pages.left, self.pages.why
         if looks.measured:
             return looks.model_copy(update={"looks": _with_pictures_of(self.ctx, self.folder, looks.looks)})
         problem = next((look.problem for look in looks.looks if look.problem), "")
@@ -876,6 +874,9 @@ def look_summary(ctx: RunContext, state: LoopState, n: int) -> LookSummary | Non
         before_from=str(first.get("from") or ""),
     )
     try:
+        # By this run, on any of its attempts: what an earlier run opened stands in that one's report.
+        looks = [_looks(ctx, k) for k in range(1 if first.get("from") else 0, max(n, state.get("n", n)) + 1)]
+        summary.linked = list(dict.fromkeys(page_of(path) for one in looks if one is not None for path in one.linked))[:MAX_LISTED]
         after = _looks(ctx, n)
         if after is None or not after.measured:
             summary.why = (after.why if after is not None else "") or "the run left no attempt whose checks were replayed"
@@ -889,8 +890,8 @@ def look_summary(ctx: RunContext, state: LoopState, n: int) -> LookSummary | Non
         counted = before if before is not None and before.not_opened and not summary.new_app else Looks()
         summary.not_opened = after.not_opened + counted.not_opened
         summary.why_not_opened = after.why_not_opened or counted.why_not_opened
-        if not _settings(ctx).linked_pages:  # turned off: nobody is waiting for them
-            summary.not_opened, summary.why_not_opened = 0, ""
+        if not _settings(ctx).linked_pages:  # nobody is waiting for those that others link to
+            summary.not_opened, summary.why_not_opened = 0, after.why_not_opened
         found = _findings(ctx, state, n)
         mine = _said_of(ctx, state, n)
         listed = _broke(ctx, n) + [

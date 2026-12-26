@@ -653,6 +653,8 @@ def _look_notes(look: LookSummary) -> list[str]:
     if look.frames_left_out:
         one = look.frames_left_out == 1
         notes.append(f"{look.frames_left_out} frame{' shows' if one else 's show'} a page of another site, and {'was' if one else 'were'} not looked at.")
+    if look.linked:  # to open a page can change something: whoever wonders what did can see which pages Contexer went to
+        notes.append(f"Opened only because a page links to {'it' if len(look.linked) == 1 else 'them'}: {', '.join(look.linked)}.")
     why = look.why_not_opened.rstrip(".")
     if look.not_opened:
         one = look.not_opened == 1

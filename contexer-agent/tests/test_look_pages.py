@@ -11,7 +11,7 @@ import time
 import pytest
 
 from contexer.look.models import Look, PageFacts
-from contexer.look.pages import MAX_LINKS, SLOW_SECONDS, Pages
+from contexer.look.pages import MAX_LINKS, SENDS, SLOW_SECONDS, Pages, may_follow
 from contexer.look.paths import page_of
 
 FACTS = [PageFacts(width=375, height=812, elements=3)]
@@ -155,6 +155,73 @@ def test_a_page_a_check_opens_is_kept_when_it_ends_the_session_and_no_link_is_fo
 
 def test_what_the_cookies_were_called_is_in_no_file() -> None:
     assert "lost_cookies" not in Look(path="/", lost_cookies=["sid"]).model_dump_json()
+
+
+def test_a_link_that_leads_somewhere_else_may_have_ended_the_session_on_the_server() -> None:
+    """The cookie stays, and the app sends whoever it forgot to a page for everybody. "/about" that leads to "/en/about" is lost with it."""
+    looks: list[Look] = []
+    pages = Pages(["/", "/old"], looks, most=10, linked=10, sign_in="/login")
+    asked = _open(pages, looks, {"/": ["/a", "/door", "/b"]}, old=Look(path="/new", pages=FACTS), door=Look(path="/public", pages=FACTS))
+    assert asked == ["/", "/old", "/a", "/door"] and "session may have ended" in pages.stopped and pages.left == 1
+    assert [look.path for look in looks] == ["/", "/new", "/a"] and pages.signed_out  # the known one is the app's own way to a page
+
+
+def test_a_link_that_leads_out_of_the_app_may_have_ended_it_too() -> None:
+    looks: list[Look] = []
+    pages = Pages(["/"], looks, most=10, linked=10, sign_in="/login")
+    asked = _open(pages, looks, {"/": ["/door", "/b"]}, door=Look(path="/door", problem="it led to a page that is not the app's"))
+    assert asked == ["/", "/door"] and pages.signed_out and len(looks) == 1
+
+
+def test_where_nobody_signs_in_a_link_may_lead_elsewhere() -> None:
+    asked, pages = _follow({"/": ["/about", "/b"]}, about=Look(path="/en/about", pages=FACTS))
+    assert asked == ["/", "/about", "/b"] and pages.opened["/about"] == "/en/about" and not pages.stopped
+
+
+def test_a_linked_page_that_was_kept_from_sending_is_not_one_of_the_looks() -> None:
+    """Its own links are not followed either: what it showed is not what a visitor sees."""
+    looks: list[Look] = []
+    pages = Pages(["/"], looks, most=10, linked=2)
+    asked = _open(pages, looks, {"/": ["/a", "/b", "/c"], "/a": ["/d"]}, a=Look(path="/a", problem=SENDS))
+    assert asked == ["/", "/a", "/b"] and [look.path for look in looks] == ["/", "/b"] and list(pages.opened) == ["/", "/b"]
+    assert pages.left == 2 and pages.stopped == "" and "1 of them sends something" in pages.why
+    pages = Pages(["/a"], looks := [], most=10, linked=2)
+    _open(pages, looks, {}, a=Look(path="/a", problem=SENDS))
+    assert len(looks) == 1 and pages.why == ""  # of a page that somebody asked for it is a problem like any other
+
+
+def test_every_page_that_was_opened_for_a_link_is_known_the_ones_thrown_away_too() -> None:
+    """They were asked for all the same, and nobody else would say so."""
+    looks: list[Look] = []
+    pages = Pages(["/"], looks, most=10, linked=10)
+    _open(pages, looks, {"/": ["/a", "/b", "/bye", "/c"]}, a=Look(path="/a", problem=SENDS), bye=Look(path="/", lost_cookies=["sid"], pages=FACTS))
+    assert pages.followed == ["/a", "/b", "/bye"]
+
+
+def test_a_page_that_an_earlier_look_has_from_a_link_is_held_to_what_a_linked_page_is() -> None:
+    looks: list[Look] = []
+    pages = Pages(["/", "/a", "/b"], looks, most=10, linked=0, by_link=["/a"])
+    unasked = []
+    for path in pages:
+        unasked.append(pages.unasked)
+        looks.append(Look(path=path, problem=SENDS if path == "/a" else "", pages=[] if path == "/a" else FACTS))
+    assert unasked == [False, True, False] and pages.followed == ["/a"] and list(pages.opened) == ["/", "/b"]
+    assert "1 of them sends something" in pages.why
+
+
+@pytest.mark.parametrize("url", [None, "http://localhost:3000", "http://127.0.0.1:3000/x", "http://[::1]:3000"])
+def test_links_are_followed_on_this_machine(url: str | None) -> None:
+    assert may_follow(4, url=url, limited=False) == (4, "") and may_follow(0, url=url, limited=False) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("url", "limited", "why"),
+    [("https://staging.example.com/app", False, "does not run on this machine"), ("http://10.0.0.4:3000", False, "does not run on this machine"), (None, True, "limits how many requests")],
+)
+def test_no_link_is_followed_on_another_machine_or_where_requests_are_limited(url: str | None, limited: bool, why: str) -> None:
+    allowed, said = may_follow(4, url=url, limited=limited)
+    assert allowed == 0 and why in said
+    assert may_follow(0, url=url, limited=limited) == (0, "")  # nobody wanted any: there is nothing to say
 
 
 def test_a_slow_page_is_the_last_one(monkeypatch: pytest.MonkeyPatch) -> None:

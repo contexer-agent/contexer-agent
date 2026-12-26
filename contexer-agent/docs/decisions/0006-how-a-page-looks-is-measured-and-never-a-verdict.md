@@ -49,6 +49,13 @@ same app before the change (`look/`).
   a page is measured its own data requests are held and never sent. A page that
   shows something else until such an answer comes is measured in that state, before
   the change and after it alike.
+- **Links are followed only when a person asks for it.** To open a page can change
+  data. With `[look] linked_pages` or `contexer look --linked`, a few pages that the
+  measured ones link to are opened too: plain links to plain words, on this machine. What
+  such a page sends is held back, and one that wanted to send something is not measured.
+- **An earlier look is used only where files say how the app looks.** That is a site of
+  plain files that names no other host, or an app whose `[app] reset` puts its data back.
+  A wrong "before" costs a repair turn, and measuring again costs an app start.
 - **Page text stays data.** Sentences for the coding agent hold Contexer's words
   and numbers. A control's name goes only inside the untrusted block.
 
@@ -62,6 +69,9 @@ same app before the change (`look/`).
 - **Replay every check at every width.** A layout that hides a control on a phone
   would fail a check for a reason nobody approved, and each run would take three
   times as long. Resizing the page that is already open takes under a second.
+- **Follow links in every run.** Built, and taken back before a release: a review showed
+  a run with default settings that opened a shop's "Empty cart" link and left the cart
+  empty. No list of words knows every such link.
 - **Ask a model for taste, as advice.** Possible later, as a note without backing.
   It would be the first time a screenshot is sent to a model by a run.
 
@@ -71,8 +81,9 @@ same app before the change (`look/`).
   context closes (a minute at most in one replay), and the untouched project is
   started and opened once before the first turn.
 - Open menus no check opened, frames of another site, closed shadow roots and what is
-  loaded only on scrolling are not looked at. Hover, keyboard focus, dark mode, the
-  app's own frames and up to four linked pages are. The report says which pages were.
+  loaded only on scrolling are not looked at. Hover, keyboard focus, dark mode and the
+  app's own frames are. Pages no check opens are not, unless links are followed; the
+  report names each page that was opened because of one.
 - The page is the coding agent's, and one that wants to look well while it is
   measured can. The measure catches carelessness; it is no guard against a liar.
 - Moving to `repair` as the default needs a count of false alarms on real

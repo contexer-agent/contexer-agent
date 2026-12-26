@@ -246,6 +246,9 @@ def test_the_report_says_which_pages_no_check_ends_on_and_which_were_left_out(tm
     assert "Not every page that no check ends on was opened: the [app] reset did not work." in _report(
         tmp_path, _summary(why_not_opened="the [app] reset did not work")
     )
+    followed = _report(tmp_path, _summary(linked=["/about", "/<b>team"]))
+    assert "Opened only because a page links to them: /about, /&lt;b&gt;team." in followed
+    assert "Opened only because a page links to it: /about." in _report(tmp_path, _summary(linked=["/about"]))
     # None of this is a gap in what the run set out to measure.
     assert "This change brought nothing broken" in limited
 
@@ -256,7 +259,7 @@ def test_the_report_says_what_else_was_and_was_not_looked_at(tmp_path: Path) -> 
     assert "2 frames show a page of another site, and were not looked at." in page
     assert "How it looked before the change was measured in run 20270101-000000-abcd, on the same files." in page
     plain = _report(tmp_path, _summary())
-    assert not any(word in plain for word in ("dark mode", "another site", "on the same files", "no check ends on", "linked_pages"))
+    assert not any(word in plain for word in ("dark mode", "another site", "on the same files", "no check ends on", "linked_pages", "links to"))
 
 
 def test_the_dark_picture_stands_after_the_others_and_a_page_no_check_ends_on_says_so(tmp_path: Path) -> None:

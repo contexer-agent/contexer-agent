@@ -4,16 +4,19 @@
 
 ### Added
 
-- **Pages no check opens are measured too, through the links of those that are.** To open a page can change something in
-  an app, so a link is followed only when it is a plain one to an address of one to three plain words: with no number, id
-  or query in it, nothing that says it does something, nothing under an API or a sign-in, and no script or form behind
-  it. When a page ends the session all the same, its look is thrown away, no more links are followed, and the checks sign
-  in again. `[look] linked_pages` says how many a run opens before the first turn (4; 0 for none); `contexer look` has
-  `--no-linked`.
+- **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
+  to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
+  `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain
+  words: with no number, id or query in it, no word that does something ("empty", "place order", "abmelden"), nothing
+  under an API or a sign-in, no script or form behind it, and in Latin letters. What such a page sends is held back, and
+  one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
+  more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
+  requests. The report and `contexer look` name every page that was opened because of a link.
 - **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
-  sections that show only when they are scrolled to. A run on files that an earlier run measured takes that look and does
-  not start the app for it, unless something that it cannot see may be different: too many files that git ignores, or
-  data on a server that `[app] reset` does not put back.
+  sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
+  opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too. A
+  run on files that an earlier run measured takes that look and does not start the app for it, where the files say how the
+  app looks: a site of plain files that names no other host, or an app whose data `[app] reset` puts back.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.

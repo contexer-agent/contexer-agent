@@ -347,8 +347,9 @@ class LookSummary(BaseModel):
     rows: list[LookRow] = Field(default_factory=list)
     # Not in a run.json of a version that did not look at them: nothing is said of them then.
     rest: int = 0  # of `pages`, those no check ended on: opened by their address once every check had passed
+    linked: list[str] = Field(default_factory=list)  # pages opened, before or after the change, only because a page links to them
     not_opened: int = 0  # pages that others link to and that were not opened
-    why_not_opened: str = ""  # why no more of them were, in Contexer's words; '' when as many were as the settings allow
+    why_not_opened: str = ""  # why no more of them, or of `rest`, were, in Contexer's words; '' when as many were as the settings allow
     dark: bool = False  # a page has a look of its own for who prefers dark, and it was measured too
     frames_left_out: int = 0  # frames of another site on these pages: not the app's, and not looked at
     before_from: str = ""  # the run whose look at the same files is the one before this change; '' when this run took it

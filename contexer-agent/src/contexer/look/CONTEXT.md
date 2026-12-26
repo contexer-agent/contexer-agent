@@ -38,8 +38,9 @@ Group: Proof (`docs/decisions/0004-where-code-lives.md`).
   `path` and `elements`, never in `said` or `explain`.
 - A measure costs no check and no run: it has a time limit, its errors end in `problem`, and the check's
   verdict, screenshot and trace are made before it.
-- To open a page can change something: only a plain link to plain words is followed (`paths.py: followed`), and none
-  after a page ended the session.
+- To open a page can change something: links are followed only when a person asks for it, and by one rule
+  (`pages.py: may_follow`), to plain words (`paths.py: followed`), and none after a page that may have ended the session.
+  Such a page sends nothing, and one that wanted to has no look (`measure.py: _let_only_reading_out`).
 - A new rule needs a page that has it, pages that look like it and stay silent, and the good and benign variants of
   `bench/fixtures/` silent.
 - Only the scripts, `measure.py`, `world.py`, `states.py` and `pages.py` need a browser. The rest is pure.

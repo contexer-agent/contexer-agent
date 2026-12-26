@@ -1,8 +1,9 @@
 """``contexer look``: how pages look, measured in the browser, and what is new since a look kept earlier.
 
-It opens pages and clicks nothing but the ``[auth]`` sign-in. With no page named it goes on to the pages that the known
-ones link to (``look/pages.py``). It says what it measured and decides nothing: the exit code is 0 whatever it found, and 3
-when nothing could be measured. Only an approved check can fail (decision 0006).
+It opens pages and clicks nothing but the ``[auth]`` sign-in. With ``--linked``, or where ``[look] linked_pages`` says so, it
+goes on to pages that the known ones link to, by the rules a run has (``look/pages.py``). It says what it measured and
+decides nothing: the exit code is 0 whatever it found, and 3 when nothing could be measured. Only an approved check can
+fail (decision 0006).
 """
 
 from __future__ import annotations
@@ -33,14 +34,14 @@ from contexer.gate.session import VerificationSession
 from contexer.look.compare import findings
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Looks
-from contexer.look.pages import Pages, is_path
-from contexer.look.paths import followed
+from contexer.look.pages import Pages, is_path, may_follow
+from contexer.look.paths import followed, page_of
 from contexer.look.words import explain, headline, most_used, seen, widths_said
 from contexer.verification.access import pages_of
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, masking
 
 NARROWEST, WIDEST = 240, 3840
-# With no page named: the first page, the ones the approved checks open and the ones those link to, and no more than this many.
+# With no page named: the first page and the ones the approved checks open. With the linked ones no more than this many.
 MAX_PAGES = 12
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _SHOWN = 20
@@ -48,14 +49,16 @@ _STYLE = (("colour", "Colours", 8), ("font", "Fonts", 3), ("size", "Text sizes",
 
 
 def look(
-    pages: list[str] = typer.Argument(None, help="Pages of the app, such as settings. Default: /, the pages the approved checks open, and pages those link to."),
+    pages: list[str] = typer.Argument(None, help="Pages of the app, such as settings. Default: / and the pages the approved checks open."),
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
     width: list[int] = typer.Option([], "--width", "-w", help="Screen width in px (repeatable). Default: 375, 768 and 1280."),
     save: Path | None = typer.Option(None, "--save", help="Keep what was measured in this file, to compare a later look with.", dir_okay=False),
     against: Path | None = typer.Option(None, "--against", help="Say only what is new since the look kept in this file.", dir_okay=False),
     linked: bool | None = typer.Option(
-        None, "--linked/--no-linked", help=f"Go on to pages that these link to, up to {MAX_PAGES} pages in all. Default: when no page is named."
+        None,
+        "--linked/--no-linked",
+        help=f"Go on to pages that these link to, up to {MAX_PAGES} pages in all. Default: as many as [look] linked_pages says when no page is named.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Print what was found as JSON to stdout."),
 ) -> None:
@@ -67,7 +70,8 @@ def look(
     refuse_two_hosts(console, url)
     project = project_dir.resolve()
     try:
-        settings = load_project_config(project).look
+        config = load_project_config(project)
+        settings = config.look
         before = _read(against) if against else None
         if save and save.exists():
             _read(save)  # a look is written over a look, never over another file of the person's
@@ -77,9 +81,12 @@ def look(
     widths = list(dict.fromkeys(width)) or (before.widths if before else list(settings.widths))
 
     term.header(console, "look", project.name)
-    follow = linked if linked is not None else not asked and settings.linked_pages > 0
+    wanted = MAX_PAGES if linked else settings.linked_pages if linked is None and not asked else 0
     known = asked or list(dict.fromkeys([*_known_pages(project), *(_pages_of(before) if before else ())]))
-    run, after, opened_for_a_link, address = asyncio.run(_measure(project, url, known, MAX_PAGES if follow else 0, widths, console))
+    counts = linked is None and not asked  # whoever named a page, or said no, does not ask how many more there are
+    run, after, opened_for_a_link, address = asyncio.run(
+        _measure(project, url, known, wanted, counts, before.linked if before else (), config.checks.pause, widths, console)
+    )
     if not any(seen_as.pages and not seen_as.missing for seen_as in after.looks):
         gone = "the app answers that it has no such page" if any(seen_as.missing for seen_as in after.looks) else "no page could be opened"
         why = after.why or next((seen_as.problem for seen_as in after.looks if seen_as.problem), "") or gone
@@ -94,10 +101,10 @@ def look(
         # In ASCII: a path is text of the page, and a terminal obeys some of what is beyond it.
         sys.stdout.write(json.dumps(_as_json(run, after, found, opened_for_a_link), indent=2) + "\n")
         return
-    term.fields(
-        console,
-        [("App", escape(address)), ("Pages", escape(", ".join(dict.fromkeys(seen_as.path for seen_as in after.looks)))), ("Widths", widths_said(after.widths))],
-    )
+    shown = [("App", escape(address)), ("Pages", escape(", ".join(dict.fromkeys(seen_as.path for seen_as in after.looks))))]
+    if after.linked:  # to open a page can change something, so all of them are named, those that are not in the look too
+        shown.append(("Because of a link", escape(", ".join(dict.fromkeys(map(page_of, after.linked))))))
+    term.fields(console, [*shown, ("Widths", widths_said(after.widths))])
     _render(console, after, found, against)
     if before is not None and against and not asked:
         lost = len({kept.path for kept in before.looks if kept.as_opened} - {seen_as.path for seen_as in after.looks})
@@ -118,18 +125,32 @@ async def _measure(
     project: Path,
     url: str | None,
     known: Sequence[str],
-    most: int,
+    wanted: int,
+    counts: bool,
+    by_link: Collection[str],
+    pause: float,
     widths: Sequence[int],
     console: Console,
 ) -> tuple[RunDir, Looks, set[str], str]:
-    """Open the app and measure the ``known`` pages, and pages they link to while there are fewer than ``most``.
+    """Open the app and measure the ``known`` pages, ``pause`` seconds apart, and up to ``wanted`` pages that they link to.
 
-    Signed in when the project says how. Returns the run folder, the looks, which pages a link led to, and the address.
+    ``counts``: say how many more there are though none is wanted. ``by_link``: those of ``known`` that nobody named, because
+    an earlier look has them from a link. Signed in when the project says how. Returns the run folder, the looks, which pages
+    a link led to, and the address.
     """
     run = RunDir.create(project)
     session = VerificationSession(project, run)
     meter = LookMeter(run.path, widths)
-    pages = Pages(known, meter.looks, most=most, linked=most, sign_in=session.auth.url if session.auth is not None else "")
+    # Asked where none is wanted too: a kept look can bring some along, and whoever hears of more is told what would open them.
+    allowed, refused = may_follow(wanted or 1, url=url, limited=pause > 0)
+    pages = Pages(
+        [page for page in known if not refused or page not in by_link],
+        meter.looks,
+        most=MAX_PAGES,
+        linked=min(allowed, wanted),
+        by_link=by_link,
+        sign_in=session.auth.url if session.auth is not None else "",
+    )
     address = ""
 
     def status(message: str) -> None:
@@ -137,9 +158,10 @@ async def _measure(
 
     def ended(why: str = "") -> tuple[RunDir, Looks, set[str], str]:
         looks = meter.result(why)
-        looks.opened = dict(pages.opened)
-        if most and not why:  # otherwise nobody asked how many more there are
-            looks.not_opened, looks.why_not_opened = pages.left, pages.stopped
+        looks.opened, looks.linked = dict(pages.opened), list(pages.followed)
+        if (wanted or counts) and not why:
+            looks.not_opened = pages.left
+            looks.why_not_opened = pages.why or (refused or ("" if wanted else "--linked opens such pages too") if pages.left else "")
         write_whole(run.path / "look.json", looks.model_dump_json(indent=1))  # one that failed too: it says why
         return run, looks, pages.linked, address
 
@@ -162,6 +184,8 @@ async def _measure(
                         storage_state=state,
                         routes=session.routes,
                         timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
+                        pause=pause,
+                        sends_nothing=lambda: pages.unasked,
                     )
     except AppStartError as exc:
         return ended(str(exc))
@@ -285,6 +309,7 @@ def _as_json(run: RunDir, after: Looks, found: Sequence[Finding], linked: Collec
             }
             for seen_as in after.looks
         ],
+        "linked": after.linked,  # every address that was opened only because of a link, those that left no look too
         "not_opened": after.not_opened,
         "why_not_opened": after.why_not_opened,
         "findings": [
