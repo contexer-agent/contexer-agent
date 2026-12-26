@@ -23,6 +23,7 @@ from contexer.cli import app as cli
 from contexer.cli import run_cli
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
+from contexer.contract.gone import ONLY_SAYS_GONE
 from contexer.contract.lint import (
     ADDS_NOTHING,
     HELD_BEFORE,
@@ -123,11 +124,6 @@ def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
         {"steps": [{"action": "fill", "target": BOX, "value": "react"}], "expect": [{"kind": "text", "target": {"role": "list"}, "contains": "react"}]},
         # The value read is not the value typed: the app has to have changed it.
         {"steps": [{"action": "fill", "target": BOX, "value": "  react "}], "expect": [{"kind": "value", "target": BOX, "equals": "REACT"}]},
-        # Two presses of "Next" are two pages on, not a press and a release.
-        {
-            "steps": [{"action": "click", "target": {"role": "button", "name": "Next"}}] * 2,
-            "expect": [{"kind": "hidden", "target": {"role": "button", "name": "Next"}}],
-        },
         {"expect": [{"kind": "visible", "target": {"role": "heading", "name": "Opportunities"}}, NO_ERRORS]},
         # The app empties the field, no step does: a todo app that keeps the text after Enter fails this.
         {
@@ -135,10 +131,16 @@ def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
             "expect": [{"kind": "value", "target": BOX, "equals": ""}],
         },
     ],
-    ids=["cards-counted-after-chip", "empty-state-read", "one-press", "read-elsewhere", "changed-by-the-app", "next-twice", "heading", "emptied-by-the-app"],
+    ids=["cards-counted-after-chip", "empty-state-read", "one-press", "read-elsewhere", "changed-by-the-app", "heading", "emptied-by-the-app"],
 )
 def test_a_check_that_reads_anything_else_is_not_flagged(check: dict[str, Any]) -> None:
     assert _flags(check) == []
+
+
+def test_two_presses_of_next_are_two_pages_on_and_not_a_press_and_a_release() -> None:
+    next_page = {"role": "button", "name": "Next"}
+    twice = {"steps": [{"action": "click", "target": next_page}] * 2, "expect": [{"kind": "hidden", "target": next_page}]}
+    assert _flags(twice) == [ONLY_SAYS_GONE]  # an empty page passes it (#381), and that is all there is to say
 
 
 def test_a_page_load_that_says_it_is_one_is_not_flagged() -> None:
@@ -492,7 +494,7 @@ def test_a_goal_that_calls_it_an_option_is_not_enough_on_a_page_with_no_select()
 
 def test_the_other_flags_and_the_other_kinds_are_as_they_were() -> None:
     hidden = {"expect": [{"kind": "hidden", "target": {"text": "Newest"}}]}
-    assert _seen_flags(hidden, SELECT_PAGE) == []
+    assert _seen_flags(hidden, SELECT_PAGE) == [ONLY_SAYS_GONE]
     both = {"expect": [{"kind": "visible", "target": {"text": "Newest"}}, _says("data-sort-order", "company-asc")]}
     flags = _seen_flags(both, SELECT_PAGE)
     assert len(flags) == 2 and NO_PAGE_HAS in flags[0] and OPTION_CANNOT_PASS in flags[1]
@@ -737,11 +739,12 @@ def test_a_text_that_is_in_a_name_the_check_also_expects_is_flagged_as_adding_no
 
 
 def test_what_the_steps_could_have_put_on_the_page_is_not_flagged() -> None:
-    gone = {"kind": "hidden", "target": {"text": "Frontend Developer 2"}}  # it fails when the item stays
+    gone = Check.model_validate({"steps": [_press("Save Frontend Developer 2")], "expect": [{"kind": "hidden", "target": {"text": "Frontend Developer 2"}}]})
+    assert check_flags(gone) == [ONLY_SAYS_GONE]  # it fails when the item stays
     kept = {"steps": [{"action": "dismiss_dialog"}, _press("Delete Buy milk")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
     typed = {"steps": [{"action": "fill", "target": {"label": "New task"}, "value": "Buy milk"}, _press("Add")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
     short = {"steps": [_press("Save A")], "expect": [{"kind": "visible", "target": {"text": "A"}}]}  # too short to say anything of
-    for check in ({"steps": [_press("Save Frontend Developer 2")], "expect": [gone]}, kept, typed, short):
+    for check in (kept, typed, short):
         assert check_flags(Check.model_validate(check)) == [], check
     assert [check_flags(Check.model_validate(c["check"]), c["description"]) for c in contract_checks()] == [[] for _ in contract_checks()]
 
@@ -774,6 +777,6 @@ def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() 
     from contexer.crew.intent import _PROMPT
     from contexer.workflow.criteria import CHECK_DSL_GUIDE
 
-    # And 550 for the heading an item is under and the name of a control in a plain row (#350).
-    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550
-    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550
+    # And 550 for the heading an item is under and the name of a control in a plain row (#350). 180 for what must still be there (#381).
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550 + 180
+    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550 + 180

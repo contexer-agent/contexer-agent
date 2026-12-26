@@ -118,7 +118,8 @@ Rules (a program flags a check that breaks many of these):
   instead: the text of the first and last items, a count, a sentence on the page.
 - Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
 - Never expect what was already true before the steps ran (a text that is in the name of the button the check
-  presses, a heading the page had): expect what the steps changed.
+  presses, a heading the page had): expect what the steps changed. One exception: a check that something is gone also
+  expects what must still be there, another row or the list's heading by its role. Without it an empty page passes.
 - An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
   say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
   To say what choosing it does, select it by its label and expect what the page then shows.

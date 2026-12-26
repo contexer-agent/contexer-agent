@@ -59,6 +59,8 @@ EDIT_NOT_CANCELLED = "nothing checks that a cancelled edit keeps the old value"
 NOT_OWN_VALUE = "nothing checks that two items keep their own values"
 NOT_KEPT = "nothing checks that a saved change is still there after the page is opened again"
 NOT_REFUSED = "nothing checks that"
+# For a check that is asked for because something has to be gone: alone, an empty page passes it (gone.py, #381).
+_AND_WHAT_STAYS = " Expect also something that is still there then, such as the heading of the list."
 
 # A goal that says a state is kept. "still" and "stays" alone are said of too much else to count.
 _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b", re.IGNORECASE)
@@ -293,7 +295,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 Gap(
                     f"{ACROSS}{NEVER_OFF} {toggle.said} off again: no check presses it a second time and then reads the page",
                     f"Add a check that presses {toggle.said}, presses it again, and expects what it had shown to be gone again "
-                    "(a `hidden` expectation on something only the switched-on view shows).",
+                    f"(a `hidden` expectation on something only the switched-on view shows).{_AND_WHAT_STAYS}",
                 )
             )
 
@@ -330,7 +332,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 Gap(
                     f"{ACROSS}{NO_EMPTY_STATE}: every check that presses {toggle.said} also presses {makes[0].said}, so what it shows with nothing that matches is never read",
                     f"Add a check that presses {toggle.said} and nothing else that changes an item "
-                    "and expects exactly what the page shows then: the empty message, or that no item is listed.",
+                    f"and expects exactly what the page shows then: the empty message, or that no item is listed.{_AND_WHAT_STAYS}",
                 )
             )
     return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen) + _not_refused(goal, checks)
@@ -371,7 +373,7 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
                 f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
                 "expects that text to be hidden (a `hidden` expectation on the text"
                 f"{', a number with its commas as the page writes it' if commas else ''}). Where something was there before "
-                "(a saved note being edited), expect it to be visible still.",
+                f"(a saved note being edited), expect it to be visible still.{_AND_WHAT_STAYS}",
             )
         )
     return gaps

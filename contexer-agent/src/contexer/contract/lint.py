@@ -51,6 +51,10 @@ and the check passed. A bare text the goal itself uses, which a longer name of t
 draft read also holds, is flagged with the form that says where the mark is: a ``count`` of it ``within`` the
 item. A text the goal does not use is left alone: "Card B is still there" is expected to hold before and after.
 
+One is of the whole check again (#381, ``gone.py``): everything it expects is that something is gone, which an empty page
+passes. What it lacks is something that must still be there, and that held before the steps like all that stays. So a text
+that names another item is not flagged for it in a check that expects something to be gone.
+
 Three flags are for a check no correct app can pass: a step inside an item while a filter the check turned on
 hides it (#312, ``filters.py``), a word of the check's own data counted as the mark it looks for (#321), and an
 order that puts what the goal lists first after the rest (#322; both ``owndata.py``). So is a value of a row that no
@@ -67,7 +71,7 @@ from collections.abc import Sequence
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags, opened_after_a_save, saves_nothing
-from contexer.contract.gone import held_all_the_time
+from contexer.contract.gone import ONLY_GONE, ONLY_SAYS_GONE, another_stays, held_all_the_time, only_says_gone
 from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
@@ -103,6 +107,7 @@ _VALUE_WORD = re.compile(r"[a-z0-9]+")
 _TEST_ID_IN_CSS = re.compile(r"""data-testid\s*=\s*["']?([^"'\]\s]+)""")
 # Where a page's text was cut at its size limit (observer/playwright.py, gate/grounding.py): what is not in it may be on the page.
 _CUT_SHORT = re.compile(r"\(truncated\)|- \.\.\. \(\d+ lines? left out\)")
+
 # One line of the ARIA tree a page is read as (observer/playwright.py): its indent, its role and its name.
 _TREE_LINE = re.compile(r'^(\s*)- (\w+)(?: "((?:[^"\\]|\\.)*)")?')
 _QUOTE = r"""["'`“”‘’]?"""
@@ -153,7 +158,10 @@ def check_flags(
     flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
     if (saved := saves_nothing(check, seen)) is not None:
         flags.append(f"{saved.describe()} is pressed {SAVES_NOTHING}")
-    flags += [flag for flag in (_held_before(check, e) or _held_elsewhere(check, e, seen, goal, others) for e in reads) if flag]
+    # That another row was there before the steps is the point in a check that expects one to be gone (#381).
+    flags += [flag for e in reads if not another_stays(check, e, seen) and (flag := _was_there(check, e, seen, goal, others))]
+    if flag := nothing_stays(check, seen, goal):
+        flags.append(flag)
     return list(dict.fromkeys(flags + absent))
 
 
@@ -174,10 +182,30 @@ def cannot_fail(
             if len(back) < len(reads) and not all(e in back or _undone(check.steps, e) for e in reads):
                 found.append((expectation, f'"{expectation.describe()}" {READS_BACK_ONE}'))
             continue
-        flag = _held_before(check, expectation) or _held_elsewhere(check, expectation, seen, goal, others)
+        flag = _was_there(check, expectation, seen, goal, others)
         if flag:
             found.append((expectation, flag))
     return found
+
+
+def was_cut(page: str) -> bool:
+    """Whether the text of a page was cut at its size limit: what is not in it may be on the page."""
+    return _CUT_SHORT.search(page) is not None
+
+
+def nothing_stays(check: Check, seen: str | None, goal: str) -> str:
+    """The flag for a check that an empty page passes, because it only says what is gone (#381); '' for any other.
+
+    Not beside ``gone.py: ONLY_GONE``, which asks for the same and for more: something the page did not have before.
+    """
+    if not only_says_gone(check) or any(ONLY_GONE in flag for _e, flag in held_all_the_time(check, seen, goal)):
+        return ""
+    return ONLY_SAYS_GONE
+
+
+def _was_there(check: Check, expectation: Expectation, seen: str | None, goal: str, others: Sequence[Locator]) -> str:
+    """The flag for a text that was on the page before the steps, or that another element holds; '' for any other."""
+    return _held_before(check, expectation) or _held_elsewhere(check, expectation, seen, goal, others)
 
 
 def values_nobody_changes(check: Check, seen: str | None, goal: str = "") -> list[tuple[Expectation, OtherValue, str]]:

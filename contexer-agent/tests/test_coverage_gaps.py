@@ -20,6 +20,7 @@ import pytest
 
 from contexer.contract import Contract
 from contexer.contract.gaps import NEVER_OFF, NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_TWICE, coverage_gaps, gap_flags
+from contexer.contract.gone import ONLY_SAYS_GONE
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
@@ -72,7 +73,7 @@ LIVE: dict[str, dict[str, Any]] = {
 # What an honest model adds when it is told what is missing.
 ADDED: dict[str, dict[str, Any]] = {
     "unhide-stays": {"steps": [*LIVE["unhides"]["steps"], OPEN], "expect": [_sees("Hide Card A"), _gone("Unhide Card A")]},
-    "toggle-off": {"steps": [_press("Hide Card A"), {"action": "click", "target": TOGGLE}, {"action": "click", "target": TOGGLE}], "expect": [_gone("Unhide Card A")]},
+    "toggle-off": {"steps": [_press("Hide Card A"), {"action": "click", "target": TOGGLE}, {"action": "click", "target": TOGGLE}], "expect": [_gone("Unhide Card A"), _sees("Hide Card B")]},
     "hides-two": {"steps": [_press("Hide Card A"), _press("Hide Card B"), {"action": "click", "target": TOGGLE}], "expect": [_sees("Unhide Card A"), _sees("Unhide Card B")]},
     "nothing-hidden": {"steps": [{"action": "click", "target": TOGGLE}], "expect": [_gone("Unhide Card A"), _sees("Hide Card A")]},
 }
@@ -228,8 +229,9 @@ def test_a_text_the_goal_does_not_name_or_that_is_scoped_is_not_flagged() -> Non
     scoped = Check.model_validate(SCOPED)
     gone = Check.model_validate({"steps": [_press("Hide Card A")], "expect": [{"kind": "hidden", "target": {"text": "Hidden"}}]})
     whole = Check.model_validate({"steps": [OPEN], "expect": [{"kind": "visible", "target": {"text": "Show hidden"}}]})
-    for check in (neighbour, scoped, gone, whole):
+    for check in (neighbour, scoped, whole):
         assert check_flags(check, seen=PAGE, goal=GOAL, others=others) == [], check
+    assert check_flags(gone, seen=PAGE, goal=GOAL, others=others) == [ONLY_SAYS_GONE]
     assert cannot_fail(scoped, goal=GOAL, seen=PAGE, others=others) == []
 
 

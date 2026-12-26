@@ -40,6 +40,12 @@
 
 ### Fixed
 
+- **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
+  as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
+  missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked
+  once to add it, and is told the rule before it writes. Its answer is taken only when the check still says all that it said,
+  and what it adds is on the page or named by the goal. Contexer adds no expectation itself, and refuses no approval for it.
+  A text that names another row is no longer flagged as held before in a check that expects something to be gone.
 - **A text on `visible` or `count` is not dropped without a word any more (#427).** `{"kind": "visible", "target": ...,
   "contains": "Bread"}` passed on a page without "Bread": only `text` and a few others compare. Such a field is now
   refused when a check is drafted, edited or approved, with the kind to use. If you have approved one before, it runs

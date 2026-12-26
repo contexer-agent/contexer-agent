@@ -2443,10 +2443,10 @@ changed nothing (`go_on_after`), while a repair round is left.
   names reveal does not count against it, #326; and never more new
   checks than gaps asked about plus gaps those checks reveal, so an
   answer cannot grow the draft without end) and it has no
-  flag of its own; a gap is closed only by a check that reads an
-  element, so one that expects `no_errors` or an address closes
-  nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
-  the round and one that answers it by gutting the checks: both end
+  flag of its own but the one that it only says what is gone (#381);
+  a gap is closed only by a check that reads an element, so one that
+  expects `no_errors` or an address closes nothing.
+  `tests/test_coverage_gaps.py` scripts a model that ignores the round and one that answers it by gutting the checks: both end
   with the first draft and every flag printed. In `contract draft` the
   kept redraft is replayed, and one line says `Redrafted once: 5 flags
   said what the checks cannot see. The redraft is kept: no flag is
@@ -2485,6 +2485,32 @@ changed nothing (`go_on_after`), while a repair round is left.
   check would pass with a button that opens nothing. "8,000" is not taken for
   8000: a field is compared letter by letter. A number is known however a country
   writes it ("8.000 €", "49,90 €"). What is left is flagged.
+- **A check that only says what is gone is flagged** (#381,
+  `contract/gone.py: only_says_gone`). A row that is `hidden`, or a `count` of
+  it with `max: 0`, holds on an empty page too, with or without `no_errors`, so
+  a "Delete" that empties the page passed. The flag names what is missing:
+  something that must still be there. Every expectation of the check has to be
+  one that an empty page passes. That includes `changed` alone, a count with
+  no lower bound, and a `visible` page body. It does not include a count
+  inside an item, which fails where the item is not there, nor what is not
+  known of an empty page: its address, its title, its style. Steps are no
+  proof, because expectations are read after the last one and that may be
+  what emptied the page ("Yes" after "Delete", a search, a switch pressed
+  again). One case is taken: the check presses "Delete" or "Remove" of the
+  thing by name and later uses a control again that it had used before.
+  The check goes back once for one expectation more, unless it has to
+  come back with other steps anyway. The answer is taken when all that was
+  expected is still in it and each thing it adds needs an element, by a name
+  that the page, the goal or a step has, that is not the thing that is
+  gone. An address, the body or a heading without a name is on an error page
+  too, and is not taken. What stays was there before the steps, which the
+  rule on expectations that held before (#299) would flag: a heading found by
+  its role is never read by that rule, and a text that is the name of another
+  row, or of another item the check typed, is not flagged in a check that
+  expects something to be gone. It still closes no gap, and the name of what a
+  step pressed is still flagged. A new check that closes a gap is kept with
+  this flag, because without it nothing would look there. No expectation is
+  added by code.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
@@ -2722,9 +2748,9 @@ changed nothing (`go_on_after`), while a repair round is left.
   an even number of times and asked for `aria-pressed`, `checked` and the
   like, or typed into, then a control named clear, reset or undo is
   pressed and the field is expected to be empty. Or it expects only
-  `no_errors`. A check with any other expectation is not flagged as a
-  whole; neither is a field the app empties on its own, nor a bare page
-  load whose description says only that it loads without errors.
+  `no_errors`. By these three, a check with any other expectation is not
+  flagged as a whole; neither is a field the app empties on its own, nor a
+  bare page load whose description says only that it loads without errors.
   Two flags are about one expectation and name it. A read-back beside
   expectations that read something else: the check can fail, that
   expectation cannot. And an `attribute` expectation on a `data-*`
