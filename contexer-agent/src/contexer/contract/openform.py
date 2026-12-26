@@ -113,7 +113,7 @@ def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None)
         if again := _opens_the_list_again(check, rows_in(seen or "")):
             ends.append(("reopened", f"when the page is opened again, {still}", again))
         for ending, where, steps in ends:
-            name = _free(f"{check_id}-{ending}", taken)
+            name = free_id(f"{check_id}-{ending}", taken)
             taken.add(name)
             found[at].append((name, f"{what}: {where}", check.model_copy(update={"steps": [*check.steps, *steps], "expect": old})))
     return found
@@ -172,6 +172,13 @@ def opens_to_edit(check: Check, step: Step, rows: Sequence[PageRow]) -> list[Pag
         said = whole_words(name).sub(" ", said)
     longer = [row for row in named if not any(row.name != other.name and whole_words(row.name).search(other.name) for other in named)]
     return longer if _EDITS.search(said) else []
+
+
+def shuts_a_form(step: Step) -> bool:
+    """Whether ``step`` closes a form without saving it: "Cancel", "Close", or the Escape key."""
+    if step.action == "press":
+        return (step.value or "").strip().casefold() == "escape"
+    return step.action == "click" and step.target is not None and bool(_SHUTS.fullmatch(step.target.name or step.target.text or ""))
 
 
 def _names(check: Check, step: Step, row: PageRow) -> bool:
@@ -316,7 +323,7 @@ def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> list[Step]:
     return []
 
 
-def _free(name: str, taken: set[str]) -> str:
+def free_id(name: str, taken: set[str]) -> str:
     return next(free for n in range(1, len(taken) + 2) if (free := name if n == 1 else f"{name}-{n}") not in taken)
 
 

@@ -11,6 +11,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
+| `opened.py` | Of several, the one that came last |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
@@ -56,6 +57,6 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_routes.py`, `tests/test_near_target.py`, `tests/test_shown_name.py`,
-`tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`, `tests/test_page_around_the_check.py`,
-`tests/test_rows.py`, `tests/test_untouched_row.py`.
+`tests/test_item_under_a_heading.py`, `tests/test_page_around_the_check.py`,
+`tests/test_the_form_that_just_opened.py`.
 Reference: `docs/architecture.md`.

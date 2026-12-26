@@ -311,6 +311,9 @@ class Expectation(BaseModel):
     # in), and a `within` written here is moved there. A count's is kept here and nowhere else: one written in
     # its target is moved here (#308).
     within: Locator | None = None
+    # `hidden` of a role and a name only: the one called exactly that is meant, and an older element whose longer name
+    # holds it is not in the way (runner.py: _held_before, #346). Never False: a contract without it keeps its hash.
+    exactly: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -370,6 +373,9 @@ class Expectation(BaseModel):
             self.direction = self.direction or "ascending"
         elif self.by is not None or self.direction is not None:
             raise ValueError(f"'by' and 'direction' belong to 'order': a '{self.kind}' expectation has no use for them")
+        self.exactly = self.exactly or None
+        if self.exactly and not (self.kind == "hidden" and self.target is not None and self.target.role and self.target.name and self.target.within is None):
+            raise ValueError("'exactly' belongs to a 'hidden' expectation of a role and a name on the whole page")
         if self.matches is not None:
             try:
                 re.compile(self.matches)
@@ -419,7 +425,7 @@ class Expectation(BaseModel):
         if self.kind == "visible":
             return f"{target} is visible"
         if self.kind == "hidden":
-            return f"{target} is hidden or absent"
+            return f"{target} is hidden or absent{' (the one called exactly that)' if self.exactly else ''}"
         if self.kind == "checked":
             return f"{target} is checked"
         if self.kind == "unchecked":
@@ -1296,6 +1302,11 @@ class CheckResult(BaseModel):
             }
         )
 
+    def which_was_used(self) -> list[str]:
+        """What is said to who repairs a failure of steps that several elements matched: the app may be right (#445)."""
+        said = self.ambiguous[:3]
+        return [*said, "the check may have used the wrong one: leave the app as it is when the other one does what the goal says"] if said else []
+
     def failure_report(self) -> str:
         """Multi-line expected-vs-actual report used in repair prompts."""
         if self.limited:
@@ -1325,7 +1336,7 @@ class CheckResult(BaseModel):
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
             lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
-        for said in self.ambiguous[:3]:
+        for said in self.which_was_used():
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")
         if self.stubbed:

@@ -49,6 +49,7 @@ from dataclasses import dataclass
 
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
 from contexer.contract.gaps import coverage_gaps, open_gaps
+from contexer.contract.gone import held_all_the_time, may_say_exactly
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
@@ -95,6 +96,11 @@ READ_THE_FIELDS = (
     'the form: {"kind": "value", "target": {"label": "Amount"}, "equals": "8000"}, with the name the goal or the page has for the field, '
     "each value in a field of its own"
 )
+SAY_EXACTLY = (
+    'When this is about the one called exactly that, which the steps bring up and take away, add "exactly": true to this expectation and '
+    'change nothing else: {"kind": "hidden", "target": {"role": "button", "name": "Save"}, "exactly": true}. When it is about the longer '
+    "one, return nothing for this line"
+)
 SAY_WHAT_THE_APP_DID = "this reads back what the check itself typed or selected. Expect what the app did with the value: a text, a count, a list that changed"
 
 
@@ -133,6 +139,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         for _expectation, _other, flag in _to_correct(check, description, seen, goal):
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
+        found += [Note(check_id, flag, SAY_EXACTLY, against_the_page=True) for _expectation, flag in _which_one(check, seen, goal)]
         found += [Note(check_id, flag, READ_THE_FIELDS, in_a_field=True) for flag in field_flags(goal, check, seen)]
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
@@ -225,14 +232,25 @@ def _to_correct(check: Check, description: str, seen: str | None, goal: str) -> 
     return [found for found in values_nobody_changes(check, seen, goal) if holds_still(found[1], description, goal)]
 
 
+def _which_one(check: Check, seen: str | None, goal: str) -> list[tuple[Expectation, str]]:
+    """The controls ``check`` expects to be gone while a longer name on the page holds theirs, where it may say which it means (#346)."""
+    if not may_say_exactly(check, seen):
+        return []
+    return [(expectation, flag) for expectation, flag in held_all_the_time(check, seen, goal) if not expectation.exactly]
+
+
 def _with_the_pages_values(check: Check, description: str, seen: str | None, goal: str) -> Check:
-    """``check`` with each such value as the page says it: what a model may make of them, and nothing else (#404)."""
+    """``check`` as a model may correct it, and in no other way: each such value as the page says it (#404), and each control
+    that has to be gone as the one called exactly that (#346)."""
     corrected = {id(expectation): other.shown for expectation, other, _flag in _to_correct(check, description, seen, goal)}
-    expect = [
-        e.model_copy(update={"target": e.target.model_copy(update={"text": corrected[id(e)]})}) if id(e) in corrected and e.target is not None else e
-        for e in check.expect
-    ]
-    return check.model_copy(update={"expect": expect})
+    exactly = {id(expectation) for expectation, _flag in _which_one(check, seen, goal)}
+
+    def right(e: Expectation) -> Expectation:
+        if id(e) in corrected and e.target is not None:
+            return e.model_copy(update={"target": e.target.model_copy(update={"text": corrected[id(e)]})})
+        return e.model_copy(update={"exactly": True}) if id(e) in exactly else e
+
+    return check.model_copy(update={"expect": [right(e) for e in check.expect]})
 
 
 def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], seen: str | None = None) -> list[Drafted]:
