@@ -627,7 +627,10 @@ before and after at 120 characters each.
   - When a check leaves its first page with a `goto`, that page is read first,
     once and without waiting. An element that was not there before the steps has
     not changed when the app is back at that address and it says what it said
-    there: a Save that stores nothing leads back to the list too.
+    there: a Save that stores nothing leads back to the list too. When only the
+    query or the `#` of the address differs (`/?saved=1`, or a search at
+    `/?q=Milk`), or the page with the button had an element of that name too (a
+    breadcrumb), code cannot tell, and the check is in doubt.
   - One that is gone has changed when six looks in a row do not find it, and
     none does within the expectation timeout: after a reload, or in a list that
     is fetched again and again, it is only not drawn again yet.
@@ -645,16 +648,18 @@ before and after at 120 characters each.
     A `goto` back keeps the comparison.
   - What code cannot tell fails in doubt (`not_told`, section 9), also when its
     `equals`, `contains` or `matches` holds. The evidence ends with `nothing to
-    compare with was read on this page before the steps`, or with `an earlier
-    step brought it up, and the steps after that changed nothing in it`. The
-    failure is an ordinary one when one of those three does not hold, when the
+    compare with was read on this page before the steps`, with `an earlier step
+    brought it up, and the steps after that changed nothing in it`, or with `the
+    page the check came from said the same before the steps`. The failure is an
+    ordinary one when `equals`, `contains` or `matches` does not hold, when the
     text should stay the same and the later page does not have it, and when
     another expectation of the check plainly fails.
   - A right app ends in doubt too when the text comes or changes before the last
     step of the check, or a step that acts comes before its last `goto`: "add,
     then the Cart link", an error shown on leaving a field and then "Create",
     "accept the cookies, `goto` the product, add". So does an item `under` a
-    heading that was not there before the steps. Naming the text (`contains`,
+    heading that was not there before the steps, and a sign-in that leads back
+    to the first page, checked on the heading. Naming the text (`contains`,
     without `changed`) settles it.
   - A button that does nothing still passes beside a text that changes by
     itself: a clock, a list drawn later than the time above, a value that
@@ -662,8 +667,7 @@ before and after at 120 characters each.
     `goto` that changes only what is behind the `#`. It also does when an
     earlier step has the element fetched and the button is there before it. And
     it does when it leads back to the first page and that one draws its list
-    late or is now at `/?saved=1`, or when the page with the button has an
-    element of that name too, with another text (a breadcrumb).
+    late.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
