@@ -1,4 +1,4 @@
-# 0006: One rule finds the row a check means, and "the page does not tell" is an answer
+# 0007: One rule finds the row a check means, and "the page does not tell" is an answer
 
 ## Status
 

@@ -595,7 +595,7 @@ before and after at 120 characters each.
 
 "The row named Car loan, under Saved loans" is how a person says which of
 several buttons is meant. One script finds it (#350, #351, decision
-[0006](decisions/0006-one-rule-finds-the-row-a-check-means.md)). The check
+[0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
 language and `CheckRunner` do not ask it yet.
 
 | Python (`rows.py`) | Answer |
@@ -1270,6 +1270,14 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A port is held (`port_taken`, the app's own port too) when a connection is
+  taken, and free when it is refused. Windows refuses only after two seconds,
+  and a program that is busy is late as well (#432). So when 127.0.0.1 and
+  ::1 did not answer within half a second each, the system is asked whether
+  somebody listens at one of them (`listener.py: listens_here`). macOS cannot
+  say: there each gets three seconds more, and one that stays silent is held.
+  An app in a container that was busy at the restart was taken for stopped
+  before, and its old code was judged.
 - A service that exits, or is not ready in time, raises `ServiceStartError`
   (an `AppStartError`) with its name and its last log lines. Nothing is
   started after it and the ones before it are stopped. `contexer run` asks
@@ -1968,7 +1976,7 @@ value in words ("Paused") is not compared.
   was not read is no doubt, and the check is repaired.
 
 **What code reads of a page** (`verification/readfacts.py`). The rows of its
-lists are those of `rows.js` (decision 0006), and its fields are grouped by form
+lists are those of `rows.js` (decision 0007), and its fields are grouped by form
 and by the heading above them, without a sign-in, a search box or a single
 field. They are read for a draft and for a failed check, and are never a reason
 for a check to pass. The script stops after 8 s and gives no rows then: half a
@@ -3223,7 +3231,9 @@ grow until a person prunes.
 - **What goes.** Direct children of `.contexer/runs` that are plain folders
   named like a run id (`YYYYMMDD-HHMMSS-xxxx`), sorted by name, newest first
   as `contexer runs` lists them; the first `--keep N` (default 20, 0 allowed)
-  stay. A symlink or a Windows junction is never entered and is left where it
+  stay. The folders of `contexer look` are counted apart, so that many looks do
+  not push out a run.
+  A symlink or a Windows junction is never entered and is left where it
   is, also when it is named like a run; a `runs` folder or a `.contexer` that
   is itself a link is refused. Other folders and files are left and named.
   Outside `runs/` and `shadow.git`, only the run's record and its copy of
@@ -3655,6 +3665,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `nvidia` | `NVIDIA_API_KEY` | integrate.api.nvidia.com/v1 | — | — |
 | `ollama` | `OLLAMA_API_KEY` | localhost:11434/v1 (local, no key needed) | — | — |
 | `claude-code` | none: the `claude` CLI's own login | none: one `claude -p` per call, tools off (`llm/agent_cli.py`) | `default` (the model Claude Code is set to) | Claude Code |
+| `opencode` | none: OpenCode's own logins and keys | none: one message per call to an `opencode serve` of Contexer's own, tools off (`llm/opencode_cli.py`) | the model OpenCode is set to, else you name one | OpenCode |
 | `custom` | `CONTEXER_CUSTOM_API_KEY` | `--base-url` | — | — |
 
 Providers without a native agent build through OpenCode as
@@ -3662,6 +3673,51 @@ Providers without a native agent build through OpenCode as
 saves that id for OpenCode, and a run with no coding model saved or named
 works it out by the same rule from Contexer's own provider and model
 (`agents/opencode_model.py`), so the two cannot disagree.
+
+### A coding agent's login as the model
+
+With `claude-code` and `opencode` Contexer has no key of its own: the coding
+agent a person already uses answers Contexer's calls too (drafting checks,
+every step of its agents). `agent_cli.login_of` says which one answers.
+
+MCP is not the way to this. Contexer's MCP server lets a coding agent call
+Contexer; the part of MCP that goes the other way (sampling: a server borrows
+the client's model) is not offered by Claude Code. So Contexer starts the
+agent itself, as it does for a coding turn.
+
+- **No tools.** The model answers in text. An agent's tools are described in
+  the message, the model replies with one JSON object naming its calls, and
+  `crew/base.py` runs those as it does for any model. For OpenCode every
+  tool is off and every permission denied for the agent the message is sent
+  to, and again with each message; what the person allowed their own agents
+  does not apply to it. A `tool` part in a reply is ignored.
+- **At most three requests for one answer.** OpenCode refuses a model that
+  calls a tool all the same, and asks it again, with no limit of its own (98
+  requests in 15 seconds were seen). The call is then stopped. The tokens of
+  every request it became are counted.
+- **Nothing of the project.** The server starts in an empty folder with the
+  project's settings off. OpenCode has no switch for the `AGENTS.md` in its
+  own settings folder, so that one still reaches the model, and so do the
+  files their `instructions` name.
+- **No MCP servers of the person's.** They are turned off by name. OpenCode is
+  asked for the names, and started a second time when there are any. Their
+  plugins do run, because a login can come from one: a plugin sees what
+  Contexer asks and can start servers of its own. Their tools stay off.
+- **One server per process,** on this machine only and behind a password made
+  for it, ended with the process. Only the first call waits for a start (13 to 40 seconds on the
+  Windows machine this was tried on); a call then took 1 to 3 seconds. Two Azure
+  deployments that Contexer describes to OpenCode need a server each.
+- **A refusal ends.** OpenCode tries a refused request again without end, and
+  waits for as long as the provider asks. After the third refusal, or when the
+  next try would come after the call's own time limit, the call is stopped and
+  says what the provider said.
+- **A stop ends it at every point.** Ctrl+C or an agent's time limit can come
+  while the server is still starting: nothing is sent to a model after that.
+- **What OpenCode prints is not repeated.** With a mistake in its settings it
+  prints them whole, with the keys filled in. Contexer says to run `opencode
+  serve` to see why it did not start.
+- **Cost.** A login reports no price Contexer can hold a run to: set
+  `input_usd_per_mtok` and `output_usd_per_mtok` under `[agents]`.
 
 ### Clients
 

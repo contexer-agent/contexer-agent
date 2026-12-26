@@ -4,6 +4,19 @@
 
 ### Added
 
+- **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
+  opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
+  then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
+  another. Every call goes to an OpenCode server that Contexer starts for itself: every tool refused, in an empty
+  folder, without your MCP servers, behind a password, and with no conversation kept. Contexer keeps no credential of
+  OpenCode's. A provider that refuses, or a model that keeps calling tools it does not have, ends the call with the reason.
+  Tried live with OpenCode 1.4.3 and DeepSeek V4.1 on Azure. A login for Codex is not built yet.
+- **`contexer look`: how the pages look, measured.** It opens your app's pages at 375, 768 and 1280 px and reports what
+  is broken there (a page that scrolls sideways, a control cut off or covered, text that is clipped or too pale, click
+  targets under 24 px, images that did not load) and looks that generated pages are known for (purple gradients, glows,
+  gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
+  looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
+  ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
 - **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
   a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
   used one, and the form that was built had the amount and nothing else. The drafting model is
@@ -190,6 +203,11 @@
   that one is refused too, and the reason says to write the whole name. An element that is there twice is refused
   with the same words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because a
   dialog or a message that names the row may stand beside it for a moment.
+- **An app that is slow to answer after a restart is not taken for stopped (#432).** An app or a service can outlive its
+  start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
+  second counted as a free port. The app was then started again beside the old one, and the checks judged the code from
+  before the change: a right change failed, and further turns were paid for. The system is now asked who listens there,
+  and on macOS, which cannot say, the port gets longer to answer.
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.

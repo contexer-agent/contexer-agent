@@ -39,6 +39,8 @@ class UserSettings(BaseModel):
     provider: str | None = None
     model: str | None = None
     base_url: str | None = None
+    # Where the Azure resource is, kept when Contexer's own provider is another one (OpenCode can still use it).
+    azure_endpoint: str | None = None
     agent: str | None = None
     agent_model: str | None = None
 
@@ -88,6 +90,7 @@ def load_user_settings() -> UserSettings:
         provider=drafting.get("provider"),
         model=drafting.get("model"),
         base_url=drafting.get("base_url"),
+        azure_endpoint=drafting.get("azure_endpoint"),
         agent=agent.get("name"),
         agent_model=agent.get("model"),
     )
@@ -95,7 +98,9 @@ def load_user_settings() -> UserSettings:
 
 def save_user_settings(settings: UserSettings) -> Path:
     lines = ["# Written by `contexer setup`. Keys are in credentials.toml next to this file.", "", "[model]"]
-    lines += _toml_pairs({"provider": settings.provider, "model": settings.model, "base_url": settings.base_url})
+    lines += _toml_pairs(
+        {"provider": settings.provider, "model": settings.model, "base_url": settings.base_url, "azure_endpoint": settings.azure_endpoint}
+    )
     lines += ["", "[agent]"]
     lines += _toml_pairs({"name": settings.agent, "model": settings.agent_model})
     path = home_dir() / CONFIG_FILE
@@ -151,6 +156,7 @@ def _saved() -> dict[str, str]:
         "CONTEXER_LLM_PROVIDER": settings.provider,
         "CONTEXER_LLM_MODEL": settings.model,
         "CONTEXER_LLM_BASE_URL": settings.base_url,
+        "AZURE_OPENAI_ENDPOINT": settings.azure_endpoint,
         "CONTEXER_AGENT": settings.agent,
         "CONTEXER_AGENT_MODEL": settings.agent_model,
     }

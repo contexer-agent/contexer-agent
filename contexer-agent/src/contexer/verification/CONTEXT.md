@@ -11,7 +11,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
-| `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0006) |
+| `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
 | `near.py` | The closest elements to a target not found; `why_not_visible` |

@@ -284,9 +284,26 @@ model with one real request. A key the provider accepts is saved at once;
 the model and the rest are saved only once the model answers. Supported
 providers: OpenRouter (including free models), Anthropic, OpenAI, Azure AI
 Foundry, Google Gemini, Groq, DeepSeek, Mistral, Together AI, xAI,
-Fireworks, Cerebras, NVIDIA, a local Ollama, your Claude Code login with no
-key (`--provider claude-code`), or any OpenAI-compatible endpoint
-(`--provider custom --base-url ...`).
+Fireworks, Cerebras, NVIDIA, a local Ollama, your OpenCode or Claude Code
+login with no second key (`--provider opencode`, `--provider claude-code`),
+or any OpenAI-compatible endpoint (`--provider custom --base-url ...`).
+
+With `--provider opencode` Contexer runs on any model your OpenCode is signed
+in to, named as OpenCode names it, and OpenCode codes with the same one unless
+you give it another with `--agent-model`:
+
+```bash
+contexer models --provider opencode       # what it is signed in to
+contexer setup --provider opencode --model anthropic/claude-sonnet-5-5
+```
+
+The first call of a command waits for OpenCode to start, which can take half a
+minute. In GitHub Actions use a provider with a key: the Actions do not sign
+OpenCode or Claude Code in for Contexer's own calls.
+
+When you change from `--provider azure` to `--provider opencode`, the address
+of your Azure resource stays saved (`azure_endpoint`), so that OpenCode can
+still be given a deployment there as `azure/<deployment>`.
 
 ```bash
 contexer models --providers               # the providers, and which keys you already have
@@ -1206,6 +1223,42 @@ It needs `[auth]`, uses no model, sends only `GET` requests to the app's own
 address, and is advice: the verdict and the exit code do not change, because
 some data is public on purpose. It does not see one account reading
 another account's data.
+
+## How your pages look
+
+An agent can pass every check and still hand over a page that scrolls
+sideways on a phone, or a purple gradient in an app that has none.
+`contexer look` measures that in the browser and tells you:
+
+```bash
+contexer look                              # / and the pages the approved checks open
+contexer look settings pricing --width 390
+contexer look --save before.json           # before a change
+contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
+```
+
+| Kind | What is reported |
+| --- | --- |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load |
+| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards |
+| New to this app (with `--against`) | A colour, font, text size, corner or shadow the app did not use before |
+
+It opens the pages, signed in when `[auth]` says how, and clicks nothing else.
+The pages of a check with `login: false` are left out: name one to measure it.
+It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
+when nothing could be measured. `--json` prints the findings: `origin` is `new`
+or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
+
+```toml
+[look]
+widths = [375, 768, 1280]  # screen widths in px
+allow = ["gradient"]       # rules this project does not want to hear about
+```
+
+What it does not see: hover, dark mode, frames, and text over an image or a
+gradient (its contrast is counted as not judged). It has no opinion on whether
+a layout is good. While a page is measured, the data it asks your server for is
+held back: measuring does not use up a request limit and changes nothing.
 
 ## Gate merges in CI
 

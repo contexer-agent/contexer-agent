@@ -20,7 +20,7 @@ drafting model, coding agents, OpenRouter's free requests left today and the
 project in `--dir`, and prints the fix for anything missing.
 
 **Models:** `contexer setup` saves a provider, key and models for every
-project in `~/.contexer/` (any of 16 providers: `contexer models --providers`; with Claude Code signed in, `--provider claude-code` needs no key).
+project in `~/.contexer/` (any of 17 providers: `contexer models --providers`; with OpenCode or Claude Code signed in, `--provider opencode` or `--provider claude-code` needs no second key).
 Exported variables, a project's `.env` and its `contexer.toml` take precedence.
 Without setup, set one of `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY` or `OPENROUTER_API_KEY` in the environment or `.env` (see
@@ -74,6 +74,7 @@ The same groups as `contexer --help`:
 | `contexer run ... --pr` / `--issue N` | End in a pull request with the evidence; with `--issue` the goal comes from the issue and the PR closes it. A file you had untracked before the run that the run changed is pushed only after a yes at a terminal (with `--yes` the commit stays on a local branch). So is a run in which none of the goal's own checks passed, unless `--draft-anyway`; the draft of a run that did not succeed says so in its title (`[2 of 3 checks failing] ...`). Add `--screenshots` to also push one screenshot per check to a branch `contexer-evidence/...` and show them in the pull request (off by default: they show your app's data to everyone who can read the repository) |
 | `contexer verify "GOAL"` | Compile a goal into a draft contract grounded in the running UI, then prove it |
 | `contexer verify --contract ID` / `--all` | Prove saved contracts; no LLM calls |
+| `contexer look [PAGES]` | Measure how pages look at phone, tablet and desktop width; `--against` a saved look says what is new. Never a gate; no LLM calls |
 | `contexer contract draft "GOAL"` / `list` / `show ID` | Create and review contracts |
 | `contexer contract approve ID` | Lock a contract at its current content (sha256). Any later edit needs re-approval |
 | `contexer contract remove ID` | Delete a contract of the project. A draft is removed at once; one that was approved is asked about first (`--yes` does not ask) |

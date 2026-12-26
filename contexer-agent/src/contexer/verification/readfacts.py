@@ -1,6 +1,6 @@
 """Reads the rows and the form fields of a page (``contexer/pagefacts.py``), for a draft and for a check that failed.
 
-The rows are those of ``rows.js`` (decision 0006). They are read here to say something about a draft and to doubt a check,
+The rows are those of ``rows.js`` (decision 0007). They are read here to say something about a draft and to doubt a check,
 never to let one pass. So what is not sure is left out: a page that is too large or too slow has no rows, and so has a row
 with a secret in two of its texts. Each half is masked as nothing, and the two stand next to each other.
 """

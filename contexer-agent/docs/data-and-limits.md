@@ -24,6 +24,13 @@ listed under [Not verified](#not-verified) and not claimed.
 | Contexer's agents | Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, and after a review that left notes the Prover, the Referee and the Checker: a tool-calling loop. `crew/base.py: run_agent` | The same provider and key, through LangChain (`llm/chat.py: chat_model`). A project can name another model per agent in `contexer.toml`, for `run`, `test`, `issue build` and `issue draft` (`cli/run_cli.py: crew_models`, called by `cli/test_cli.py` and `cli/issue_cli.py`) |
 | Coding agent | Claude Code, Codex or OpenCode, started as a separate program. `agents/__init__.py: create_agent` | Wherever that program sends it, with its own login. Contexer hands it a prompt on stdin, or over HTTP to the OpenCode server at `OPENCODE_SERVER_URL` (default `127.0.0.1:4096`), and does not see or route its requests. The prompt is masked first (see [What is kept out](#what-is-kept-out-and-where-that-stops)) |
 
+With the provider `claude-code` or `opencode` the first two kinds go through
+your coding agent as well: `claude -p`, or an OpenCode server that Contexer
+starts on this machine (`llm/agent_cli.py`, `llm/opencode_cli.py`). That
+program sends them to its own provider with its own login, and Contexer sees
+neither the address nor the credential. OpenCode's answer to "which models are
+there" holds its keys; Contexer takes the names and keeps nothing else of it.
+
 The providers are the entries of `llm/catalog.py: PROVIDERS`, plus a base URL
 you give. For OpenRouter each request carries the header `X-Title: Contexer`,
 and `HTTP-Referer` only if you set a site URL (`llm/chat.py: chat_model_from`,
