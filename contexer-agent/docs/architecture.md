@@ -2671,7 +2671,10 @@ changed nothing (`go_on_after`), while a repair round is left.
   pressed, and no check presses it an even number of times and then
   reads another element. *Two items*: a verb with its opposite among
   the names is pressed on one item in every check, while the contract
-  or the page the draft read names several items. *The empty state*: a
+  or the page the draft read names several items. One control pressed
+  twice in a check, with another text typed before each press ("Save
+  note" for two notes), was done to two items; not after an "Edit"
+  between the two, which changes one (#477). *The empty state*: a
   toggle that every check presses together with a state-making control,
   with no check that presses it and makes nothing, starts from other
   `data`, or expects a text with `no`, `nothing`, `none` or `empty`.
@@ -2682,7 +2685,9 @@ changed nothing (`go_on_after`), while a repair round is left.
   the typed text" passed green): a name the goal uses that begins
   `Cancel`, `Close`, `Dismiss` or `Discard`, where some check types
   into a field and no check types, presses it and expects the typed
-  text `hidden` (or counted as none).
+  text `hidden` (or counted as none). Not when every check that presses
+  it does so right after a control that takes something away ("Delete"):
+  it answers a question then, and nothing is typed there (#477).
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
   `Rename` (not one a check expects gone) and some check types a value,

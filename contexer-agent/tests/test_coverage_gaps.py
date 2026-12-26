@@ -19,7 +19,15 @@ from typing import Any
 import pytest
 
 from contexer.contract import Contract
-from contexer.contract.gaps import NEVER_OFF, NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_TWICE, coverage_gaps, gap_flags
+from contexer.contract.gaps import (
+    NEVER_OFF,
+    NO_EMPTY_STATE,
+    NOT_AFTER_RELOAD,
+    NOT_CANCELLED,
+    NOT_TWICE,
+    coverage_gaps,
+    gap_flags,
+)
 from contexer.contract.gone import ONLY_SAYS_GONE
 from contexer.contract.lint import (
     HELD_BEFORE,
@@ -287,3 +295,68 @@ async def test_in_a_browser_the_scoped_mark_fails_without_the_badge_and_the_bare
         without = await runner.run(bug.url, [("bare", bare), ("scoped", scoped)])
     assert [r.passed for r in with_badge] == [True, True, True], [r.summary() for r in with_badge]
     assert [r.passed for r in without] == [True, False], [r.summary() for r in without]  # the bare text is the heading's
+
+
+# -- a cancel that answers a question, and one control pressed for two items (#477) ------------------------------
+#
+# Both notes were made for this draft, and both were wrong. The model then typed into the form for a new note, pressed "Delete"
+# and "Cancel", and expected what it had typed to be hidden: that holds on every app.
+
+NOTES_GOAL = (
+    'Each note gets a "Delete" button. It opens a dialog that asks "Delete this note?"; "Delete note" removes the note for good, also '
+    'after the page is loaded again, and "Cancel" closes the dialog and keeps the note.'
+)
+NOTES_PAGE = '- main:\n  - heading "Notes" [level=1]\n  - textbox "Note title"\n  - textbox "Write something…"\n  - button "Save note"\n  - region "Notes"'
+
+
+def _saves(title: str, body: str = "a body") -> list[dict[str, Any]]:
+    fields = (("Note title", title), ("Write something…", body))
+    return [*({"action": "fill", "target": {"placeholder": name}, "value": text} for name, text in fields), _press("Save note")]
+
+
+def _delete(title: str) -> dict[str, Any]:
+    return {"action": "click", "target": {"role": "button", "name": "Delete", "within": {"role": "article", "name": title}}}
+
+
+def _note(title: str) -> dict[str, Any]:
+    return {"kind": "visible", "target": {"role": "article", "name": title}}
+
+
+NOTES: dict[str, dict[str, Any]] = {
+    "asks": {"steps": [*_saves("q1 alpha"), _delete("q1 alpha")], "expect": [_sees("Delete note"), _sees("Cancel")]},
+    "deletes": {"steps": [*_saves("q2 alpha"), *_saves("q2 beta"), _delete("q2 beta"), _press("Delete note")], "expect": [_note("q2 alpha")]},
+    "cancels": {"steps": [*_saves("q4 alpha"), _delete("q4 alpha"), _press("Cancel")], "expect": [_note("q4 alpha")]},
+    "keeps": {"steps": [*_saves("q6 alpha"), _delete("q6 alpha"), {"action": "wait", "value": "200"}, _press("Cancel"), OPEN], "expect": [_note("q6 alpha")]},
+}
+
+
+def _asked(raw: dict[str, dict[str, Any]], goal: str = NOTES_GOAL) -> list[str]:
+    found = gap_flags(goal, _checks(raw), NOTES_PAGE)
+    return [short for marker, short in ((NOT_TWICE, "twice"), (NOT_CANCELLED, "typed")) if any(marker in flag for flag in found)]
+
+
+def test_a_question_that_is_cancelled_and_two_notes_that_are_saved_are_not_asked_for() -> None:
+    assert _asked(NOTES) == []
+
+
+def test_a_cancel_is_asked_for_where_one_check_presses_it_after_anything_else() -> None:
+    """The seeded bug: "Cancel" of an open text box saved what was typed, and a check that pressed it with nothing typed was green."""
+    typed = {"action": "fill", "target": {"label": "Why"}, "value": "too old"}
+    for before in ([_press("Add note")], [_press("Edit q4 alpha")], [_delete("q4 alpha"), typed], [_delete("q4 alpha"), _press("Add a reason")], []):
+        other = {"steps": [*_saves("q4 alpha"), *before, _press("Cancel")], "expect": [_note("q4 alpha")]}
+        assert _asked({**NOTES, "other": other}) == ["typed"], before
+    # No check presses it: what it cancels is not known.
+    assert _asked({name: check for name, check in NOTES.items() if name in ("asks", "deletes")}) == ["typed"]
+
+
+def test_one_control_is_pressed_for_two_items_only_with_another_text_before_each_press() -> None:
+    def saved(*steps: dict[str, Any], expect: list[dict[str, Any]] | None = None) -> list[str]:
+        return _asked({**{name: check for name, check in NOTES.items() if name != "deletes"}, "x": {"steps": list(steps), "expect": expect or [_note("q2 alpha")]}})
+
+    one, two, new = _saves("q2 alpha"), _saves("q2 beta"), _press("New note")
+    assert saved(*one, _delete("q2 alpha"), _press("Delete note")) == ["twice"]  # one note in each check
+    assert saved(*one, *two) == [] and saved(new, *one, new, *two) == []
+    assert saved(*one, *one) == ["twice"] and saved(*one, _press("Save note")) == ["twice"]
+    assert saved(*one, _press("Edit"), *two) == ["twice"] and saved(_press("Edit"), *one, _press("Edit"), *two) == ["twice"]  # one note, changed
+    assert saved(*one, _delete("q2 alpha"), _press("Delete note"), *two) == ["twice"]  # the first is gone by then
+    assert saved(*one, *two, expect=[NO_ERRORS]) == ["twice"]

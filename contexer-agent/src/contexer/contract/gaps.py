@@ -67,6 +67,8 @@ _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b
 _PRESSES = ("click", "check", "uncheck")
 # A control the goal names for leaving things as they were. What it cancels did not happen.
 _CANCELS = ("cancel", "close", "dismiss", "discard")
+# What a control is called that takes something away. A cancel right after it answers the question it asks.
+_TAKES_AWAY = ("delete", "remove", "clear", "erase")
 _QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,40})["'`”’]""")
 # A control whose own name says it switches something over a list.
 _TOGGLE_WORDS = frozenset({"only", "toggle"})
@@ -307,7 +309,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
         several = len(families.get((role, verb), ())) > 1 or any(
             len(items) > 1 and any(used_items & items for _id, used_items in used) for items in families.values()
         )
-        twice = any(len(items) > 1 and _reads(dict(checks)[check_id]) for check_id, items in used)
+        twice = any((len(items) > 1 or _typed_for_two(dict(checks)[check_id], verb)) and _reads(dict(checks)[check_id]) for check_id, items in used)
         if used and several and not twice:
             gaps.append(
                 Gap(
@@ -338,6 +340,23 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
     return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen) + _not_refused(goal, checks)
 
 
+def _typed_for_two(check: Check, verb: str) -> bool:
+    """Whether ``check`` presses one control of ``verb`` twice, with another text typed before each press: "Save note" for two notes (#477).
+
+    Between the two it presses only what it had pressed before the first one ("New note"), and no "Edit": that changes one item.
+    """
+    presses = _presses(check)
+    for first in (p for p in presses if p.verb == verb):
+        second = next((p for p in presses if p.at > first.at and p.target == first.target), None)
+        if second is None:
+            continue
+        before, between = ({_folded(s.value or "") for s in steps if s.action == "fill"} for steps in (check.steps[: first.at], check.steps[first.at : second.at]))
+        led_to, again = {p.name for p in presses if p.at < first.at}, {p.name for p in presses if first.at < p.at < second.at}
+        if before and between - before - {""} and again <= led_to and not any(_EDIT_NAME.search(name) for name in again):
+            return True
+    return False
+
+
 def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bool:
     """Whether ``press`` alone is named like what the filter ``toggle`` keeps."""
     return _made_by_a_press(check.model_copy(update={"steps": [check.steps[press.at]]}), toggle.target, goal)
@@ -348,7 +367,8 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
 
     Seen live: the goal named "Cancel", one check pressed it right after opening the text box, and the seeded
     bug "Cancel saves the typed text" passed green. Said only of a name the goal uses, and only where some
-    check types into a field: a Cancel that answers a question has nothing typed to lose.
+    check types into a field. Not of a Cancel that answers a question, which has nothing typed to lose: every check that
+    presses it does so right after "Delete" or the like (#477).
     """
     if not any(step.action == "fill" and (step.value or "").strip() for _id, check in checks for step in check.steps):
         return []
@@ -365,7 +385,8 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
     gaps: list[Gap] = []
     commas = any(_THOUSANDS.search(text) for row in rows_in(seen or "") for text in row.texts)
     for name, control in said.items():
-        if any(_cancels_typed(check, name, commas) for _id, check in checks):
+        answers = [_answers_a_question(check, press) for _id, check in checks for press in _presses(check) if press.name == name]
+        if (answers and all(answers)) or any(_cancels_typed(check, name, commas) for _id, check in checks):
             continue
         gaps.append(
             Gap(
@@ -377,6 +398,12 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
             )
         )
     return gaps
+
+
+def _answers_a_question(check: Check, press: _Press) -> bool:
+    """Whether ``press`` comes right after one of a control that takes something away. A wait between them is nothing done."""
+    before = next((p for p in reversed(_presses(check)) if p.at < press.at), None)
+    return before is not None and before.verb in _TAKES_AWAY and all(step.action == "wait" for step in check.steps[before.at + 1 : press.at])
 
 
 def _cancels_typed(check: Check, name: str, commas: bool) -> bool:

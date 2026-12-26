@@ -59,6 +59,10 @@
   `list "Tasks" is visible` fails on an app that does just that, because an empty list takes no space on the page, and the
   repairs would go into an app that is right. It is flagged when the page as read shows the list empty and the steps leave
   nothing in it, and the drafting model is asked once for the heading of the list in its place.
+- **Two things that a draft does check are no longer said to be missing (#477).** The "Cancel" of a question such as "Delete
+  this note?" was asked for a check that types a text and cancels it, where nothing can be typed, and the drafting model then
+  wrote a check that holds on every app. And a check that saves two notes one after the other was not seen as "save" done to
+  two items.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
