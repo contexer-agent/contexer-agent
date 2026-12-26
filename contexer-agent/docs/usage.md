@@ -1412,19 +1412,22 @@ contexer deslop --like "a printed timetable"
    are also opened at four other widths, which are drawn by chance only then: a phone, a
    large phone or small tablet, a laptop, and a screen of up to 2560 px. Each page is
    opened anew for each, which takes about 15 seconds a page. What is left of the list
-   gets one repair turn, which is undone if it breaks a check. Something else of the kind
-   at such a width that the change does not name, like a banner your app shows on large
-   screens only, is told to you in one line and stays.
+   gets one repair turn, which is undone if it breaks a check. Where something of the kind
+   is there at such a width, your app as it was found is started once more and opened at
+   that width: the files of the attempt are taken out for that and put back. What your app
+   had there already, like a banner it shows on large screens only, is told to you in one
+   line and stays. What it did not have there is left of the list.
 
 It ends as succeeded when the checks pass and everything you approved to go is gone.
 It ends **Needs human**, with a draft pull request, when something is left, when a page
 could not be measured again (at the usual widths or at the others), when something at one
-of the others may be what was to go, moved or renamed, when `own` was chosen and the app has another heading
+of the others may be what was to go and your app as it was found could not be asked (it
+runs at `--url`, or did not start), when `own` was chosen and the app has another heading
 font or page colour than before (or nobody could compare them), or when a new look was
-chosen and its page colour is on no page or most headings are not in its font. A text or a
-picture that is no longer there is named and holds the pull request as a draft. The report
-and the pull request list what you approved to go, and what became of each thing. After
-Ctrl+C the report lists it too, and says what nobody had measured by then.
+chosen and its page colour is on no page or most headings are not in its font. A text or
+a picture that is no longer there is named and holds the pull request as a draft. The
+report and the pull request list what you approved to go, and what became of each thing.
+After Ctrl+C the report lists it too, and says what nobody had measured by then.
 
 `--yes` takes the whole list, and the app's own style when it has one; the approval is
 recorded as not reviewed by a person. Without a terminal and without `--yes` it does not

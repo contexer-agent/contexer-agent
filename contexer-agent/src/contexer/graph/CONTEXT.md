@@ -11,7 +11,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `build.py` | `build_graph()`: nodes, edges, checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
-| `found_code.py` | Asks the code as found why an earlier check fails |
+| `found_code.py` | Asks the code as found: a check that fails, a page |
 | `look.py`, `look_record.py` | How pages look: no verdict |
 | `restyle.py` | Is what a person approved to go gone? (0008) |
 | `untouched_rows.py` | Before turn one: is a value doubted? |

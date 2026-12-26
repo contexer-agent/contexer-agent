@@ -52,26 +52,36 @@ nothing said so.
     see how wide its window is and write it down. A first design measured the
     untouched pages at these widths too, and an app that asks for a picture in the
     size of the window had them in its log before the coding agent began. So they are
-    drawn when the attempt is looked at, and nobody knows what the app always had
+    drawn when the attempt is looked at, and nobody knows then what the app always had
     there.
   - **Each page is opened anew for each of them**, in a window that has the width from
     the start. A page can listen for a new size, and one that hid its gradient then
     got a pass.
-  - **What was approved is *still there*** when the same element has it, as at the
-    usual widths. It starts the repair turn.
-  - **What the change may have made is for a person: `needs_human`.** That is another
-    thing of the same rule on the same page when the change names its element, has a
-    rule for its class or its tag, writes all of its colours or its classes, or when it
-    has the words of what was approved; and any such thing when no diff is known, or a
-    built style sheet in it was not read. It may be the approved one, moved or
-    renamed, or the app's own. It is said in those words and starts no coding turn.
-  - **Anything else is one line for the person and no more.** An aside that begins at
-    1400 px is on no list, and a run once told the coding agent that a person had
-    approved its gradient to go. An offer that is another one at every opening gets the
-    same line. What a person kept, or was not asked about, at the usual widths is not
-    said again. It is known by its element and not by how many there are: an aside
-    that was made flat once excused the approved gradient under another name.
-  - After a resume the same rules hold. It starts the app for this, as for a replay.
+  - **Where something of the kind is there, the app as it was found is asked.** Its
+    files are put into the project for a moment, only those pages are opened at only
+    those widths, and the attempt's files are put back. That is what is done for an
+    earlier check that fails (0005), by the same code. A first design read the diff
+    instead. A build gives an element another class than the one somebody wrote, so
+    the approved gradient was called something else and the run succeeded with it on
+    every large screen; and an added `<div>` in a template was taken for a rule about
+    every `div`.
+  - **What the untouched app did not have there is *still there***: the change brought
+    it, or it is the approved one under another name. So is what it had there and is on
+    the list. Both start the repair turn. The untouched app is the build the list was
+    made from, so its elements are known by their exact names, and those of now are
+    paired with them as in any look, which leaves out the hashes of a build.
+  - **What the app had there and nobody was asked about is one line for the person and
+    no more.** An aside that begins at 1400 px is on no list, and a run once told the
+    coding agent that a person had approved its gradient to go. What a person kept at the
+    usual widths is not said again. Elements that nothing tells apart are counted: as many
+    as the app had there beyond those of the list are its own.
+  - **When the app as it was found cannot be asked it is for a person: `needs_human`.**
+    It runs at `--url`, it does not start, or a page was not measured there. The sentence
+    says which. What is there may be the approved one, moved or renamed, or the app's
+    own, so no coding turn is started for it.
+  - After a resume the same rules hold. It starts the app for this, as for a replay. A
+    kill while the app as it was found is asked leaves what 0005 describes, and a resume
+    puts the files of the attempt back first.
   - **A page that was not measured there is not known to be done: `needs_human`.** It
     is the rule of the usual widths. Such a page is opened once more first, alone
     and with more time, so that a busy machine is not the reason.
@@ -132,7 +142,10 @@ nothing said so.
 - **Texts are compared, and that is a note.** The words a person could read on a
   page before are looked for after. One that is gone, or hidden, starts the
   repair and holds the pull request as a draft. It decides nothing, because a page may say
-  something else each time it is opened.
+  something else each time it is opened. On a page that was opened only after the checks
+  had changed the app's data, with no `[app] reset` to put it back, a text can be gone
+  for that: it is said, and starts no repair. Nor does a pale text there that the page
+  did not say before.
 - **A page that cannot be read again is said to be one.** What it lost is not
   known. Silence would reward a page that breaks the reading.
 - **Nothing is spent when nothing can be shown.** With no page to measure, or
@@ -188,13 +201,17 @@ nothing said so.
   - A page that shows something else at every opening is judged at the usual widths by
     what it happened to show there: an offer that was not up before the change and is
     after it counts as left.
-  - The approved colours on an element the change does not name, written so that no
-    line of it has them (a name, `hsl()`, a variable the app had, a script in a folder
-    of built files or tests), are the one line for the person, and the run may end as
-    succeeded.
+  - At a width that was drawn, an offer that is another one at every opening can count as
+    brought by the change. The untouched app was opened there once, and showed another.
+  - An honest repair of something that is broken for want of room can pass or fail by the
+    width that was drawn.
+  - Every width that is drawn, but 375 and 768 px, is opened 800 px high. What begins at
+    another height is not seen.
 - It costs nothing before the first turn. An attempt that passed costs about 3 to 4 s
   for a page and a width, so 11 to 17 s for each approved page: measured on two small
   apps with a busy machine. One opening that is resized takes 1 to 1.5 s for the same.
+  Where something of the kind is there, one more start of the app and those openings once
+  more. Where nothing is, nothing.
 - What stays open:
   - A page that can never be measured whole at one of these widths, because it shows
     nothing on a phone or has over 6,000 elements on a wide screen, always ends for a

@@ -1,8 +1,8 @@
 """The pages at widths nobody could know: which widths those are, and what of an approved list is on the pages there.
 
 What went wrong with this in real runs. A gradient was kept for the widths that were never drawn, because the ranges were fixed
-and a phone of 390 px was in none of them. An aside the app always showed from 1400 px up was called "approved to go". And an
-aside that was made flat excused the approved gradient, which had another class by then, because the two were counted.
+and a phone of 390 px was in none of them. An aside the app always showed from 1400 px up was called "approved to go". And the
+approved gradient was called the app's own, because a build had given its element another class and the diff did not name that.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import pytest
 
 import contexer.look.drawn as drawn
 from contexer.contract.restyle import Item
-from contexer.look.change import Change
 from contexer.look.compare import absolute, items_of
 from contexer.look.drawn import DEVICES, RANGES, Compared, compared, draw
 from contexer.look.models import Decor, Element, Look, Looks, PageFacts, Problem, Used
@@ -63,9 +62,12 @@ def test_by_chance_is_nothing_that_can_be_computed() -> None:
 
 # -- what is there --------------------------------------------------------------------------------------------------
 
-BANNER = Element(tag="section", classes=["banner"])
-ASIDE = Element(tag="aside", classes=["promo"])
-MAIN = Element(tag="main", name="Today")
+
+def _of(classes: str = "", tag: str = "section", **more: str) -> Element:
+    return Element(tag=tag, classes=classes.split()[:8], **more)
+
+
+BANNER, ASIDE, MAIN = _of("banner"), _of("promo", "aside"), _of(tag="main", name="Today")
 VIOLET = [(124, 58, 237, 1.0), (219, 39, 119, 1.0)]
 BLUE = [(37, 99, 235, 1.0), (14, 165, 233, 1.0)]
 
@@ -78,7 +80,10 @@ def _wide(element: Element, by: int) -> Problem:
     return Problem(rule="sideways-scroll", element=element, found=f"{by}px")
 
 
-def _page(width: int, *things: Decor | Problem | Used, **more: Any) -> PageFacts:
+Thing = Decor | Problem | Used
+
+
+def _page(width: int, *things: Thing, **more: Any) -> PageFacts:
     return PageFacts(
         **{
             "width": width, "height": 800, "elements": 30, "tried": ["hover", "focus", "dark"],
@@ -99,201 +104,195 @@ def _drawn(*pages: PageFacts, path: str = "/") -> Looks:
     return Looks(looks=[Look(path=path, pages=[page]) for page in pages], widths=[page.width for page in pages])
 
 
-def _wrote(*added: str, removed: Sequence[str] = (), file: str = "style.css") -> Change:
-    lines = [*(f"-{line}" for line in removed), *(f"+{line}" for line in added)]
-    return Change(f"--- a/{file}\n+++ b/{file}\n@@ -1,{len(removed)} +1,{len(added)} @@\n" + "\n".join(lines) + "\n")
+def _listed(*things: Thing, only: str = "purple-gradient") -> tuple[Looks, list[Item]]:
+    """The look a list was made from, with these at the three usual widths, and that list."""
+    before = _looks([_page(width, *things) for width in USUAL])
+    return before, [item for item in items_of(absolute(before)) if item.rule == only]
 
 
-# What a coding agent does that does its job: the banner is flat.
-THE_JOB = _wrote(".banner { background: #fff; }", removed=[".banner { background: linear-gradient(90deg, #7c3aed, #db2777); }"])
-NOT_KNOWN = Change("")
-
-# The list was made from this: the banner has the gradient at the three usual widths, and no other element has one there.
-BEFORE = _looks([_page(width, _gradient(BANNER)) for width in USUAL])
-GRADIENT = items_of(absolute(BEFORE))
+# The banner has the gradient at the three usual widths, and no other element has one there.
+THE_LIST = _listed(_gradient(BANNER))
+AS_LISTED = (_gradient(BANNER),)
+Told = tuple[list[list[int]], list[list[int]], list[list[int]]]
 
 
-def _at(width: int, *things: Decor | Problem | Used, change: Change = THE_JOB, approved: Sequence[Item] = GRADIENT, before: Looks = BEFORE) -> Compared:
-    """One page at one drawn width, after ``change``."""
-    return compared(approved, _drawn(_page(width, *things)), before=before, change=change)
+def _at(width: int, *now: Thing, then: Sequence[Thing] | None = AS_LISTED, listed: tuple[Looks, list[Item]] = THE_LIST) -> Compared:
+    """One page at one drawn width. ``then``: what the app had there before the change, None when it could not be asked."""
+    before, approved = listed
+    return compared(approved, _drawn(_page(width, *now)), _drawn(_page(width, *then)) if then is not None else Looks(), before=before)
 
 
-def _told(found: Compared) -> tuple[list[list[int]], list[list[int]], list[list[int]]]:
-    """At which widths: what is still there, what nobody can say, and what is only said."""
-    return [f.widths for _, f in found.there], [f.widths for _, f in found.unsure], [f.widths for f in found.beside]
+def _told(found: Compared) -> Told:
+    """At which widths: what is still there, what nobody can say, and what the app always had."""
+    return [f.widths for _, f in found.there], [f.widths for _, f in found.unsure], [f.widths for f in found.own]
 
 
 def test_the_list_is_one_gradient() -> None:
-    assert [(item.rule, item.path) for item in GRADIENT] == [("purple-gradient", "/")]
+    assert [(item.rule, item.path) for item in THE_LIST[1]] == [("purple-gradient", "/")]
 
 
 def test_a_page_with_nothing_of_it_has_nothing_of_it() -> None:
     assert _told(_at(1577)) == ([], [], [])
 
 
-@pytest.mark.parametrize("change", [THE_JOB, _wrote("nothing"), NOT_KNOWN])
-def test_the_approved_thing_itself_is_still_there_whatever_the_change_says(change: Change) -> None:
-    found = _at(390, _gradient(BANNER), change=change)
-    assert _told(found) == ([[390]], [], []) and found.there[0][0] == GRADIENT[0]
+def test_the_approved_thing_itself_is_still_there() -> None:
+    found = _at(390, *AS_LISTED)
+    assert _told(found) == ([[390]], [], []) and found.there[0][0] == THE_LIST[1][0]
 
 
-def test_what_the_change_does_not_name_is_said_and_no_more() -> None:
-    """The aside the app shows from 1400 px up, in the very colours of the banner. So is an offer that is another one at every opening."""
-    found = _at(1577, _gradient(ASIDE))
+TAILWIND = "relative py-24 px-6 bg-gradient-to-r from-purple-600 to-pink-600 2xl:from-purple-700 2xl:to-pink-700"
+LEFT_BEHIND = "relative py-24 px-6 bg-white 2xl:bg-gradient-to-r 2xl:from-purple-700 2xl:to-pink-700"
+
+
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        ("_hero_1a2b3_1", "_hero_9x8y7_1"),
+        ("Hero_hero__x1Y2z", "Hero_hero__q9W8e"),
+        ("hero svelte-1abcd2", "hero svelte-9xyzw8"),
+        ("sc-aXZVg hZkPqR", "sc-aXZVg kWq2Lm"),
+        ("css-1x2y3z", "css-9q8w7e"),
+        ("MuiBox-root css-1x2y3z", "MuiBox-root css-9q8w7e"),
+        (TAILWIND, LEFT_BEHIND),
+        ("bg-gradient-to-r from-purple-600 to-pink-600", "bg-white 2xl:bg-gradient-to-r 2xl:from-purple-700"),
+        ("", ""),
+    ],
+)
+@pytest.mark.parametrize("stops", [VIOLET, BLUE])
+def test_it_is_the_approved_one_whatever_class_the_build_or_the_change_gave_it(was: str, now: str, stops: Any) -> None:
+    """Each was handed over as gone, with the gradient on every large screen: the diff names the class that somebody wrote."""
+    then = _gradient(_of(was))
+    assert _told(_at(1920, _gradient(_of(now), stops), then=[then], listed=_listed(then))) == ([[1920]], [], [])
+
+
+def test_what_the_app_always_had_there_is_its_own_and_is_said_and_no_more() -> None:
+    """The aside the app shows from 1400 px up, in the very colours of the banner."""
+    found = _at(1577, _gradient(ASIDE), then=[*AS_LISTED, _gradient(ASIDE)])
     assert _told(found) == ([], [], [[1577]])
-    [beside] = found.beside
-    assert (beside.rule, beside.path, beside.count) == ("purple-gradient", "/", 1) and "#7c3aed" in beside.said
+    [own] = found.own
+    assert (own.rule, own.path, own.count) == ("purple-gradient", "/", 1) and "#7c3aed" in own.said
+    hashed = _at(1577, _gradient(_of("_promo_9x8y7_1", "aside")), then=[*AS_LISTED, _gradient(_of("_promo_1a2b3_1", "aside"))])
+    assert _told(hashed) == ([], [], [[1577]])
 
 
 def test_it_is_said_once_for_all_the_widths_it_was_seen_at() -> None:
-    now = _drawn(_page(390, _gradient(BANNER)), _page(1024, _gradient(ASIDE)), _page(1577, _gradient(BANNER), _gradient(ASIDE)))
-    found = compared(GRADIENT, now, before=BEFORE, change=THE_JOB)
+    both = _gradient(BANNER), _gradient(ASIDE)
+    now, then = _drawn(_page(390, both[0]), _page(1024, both[1]), _page(1577, *both)), _drawn(*(_page(width, *both) for width in (390, 1024, 1577)))
+    found = compared(THE_LIST[1], now, then, before=THE_LIST[0])
     assert _told(found) == ([[390, 1577]], [], [[1024, 1577]])
-    assert found.there[0][1].count == found.beside[0].count == 1
+    assert found.there[0][1].count == found.own[0].count == 1
 
 
-def test_the_approved_one_under_another_name_is_for_a_person_though_there_are_no_more_than_before() -> None:
+def test_what_the_app_did_not_have_there_came_with_the_change() -> None:
     """The aside is flat, and the banner has another class and its gradient from 1400 px up. One before and one after."""
-    intro = Element(tag="section", classes=["intro"])
-    swapped = _wrote(".promo { background: #eee; }", "@media (min-width: 1400px) { .intro { background: linear-gradient(90deg, #7c3aed, #db2777); } }")
-    found = _at(1577, _gradient(intro), change=swapped)
-    assert _told(found) == ([], [[1577]], []) and found.unsure[0][0] == GRADIENT[0]
+    assert _told(_at(1577, _gradient(_of("intro")), then=[*AS_LISTED, _gradient(ASIDE)])) == ([[1577]], [], [])
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "@media (min-width: 1400px) { main { background: linear-gradient(90deg, #7c3aed, #db2777); } }",
-        "@media (min-width: 1400px) { main { background: linear-gradient(90deg, #7C3AEDFF, rgb(219 39 119)); } }",
-    ],
-)
-def test_a_gradient_that_the_change_writes_is_not_the_apps_own_whatever_has_it(line: str) -> None:
-    """Nothing of the aside is in the diff. The colours are."""
-    assert _told(_at(1577, _gradient(ASIDE), change=_wrote(line))) == ([], [[1577]], [])
-    assert _told(_at(1577, _gradient(ASIDE, BLUE), change=_wrote(line))) == ([], [], [])  # another colour, and of another kind
+def test_of_two_that_look_alike_the_approved_one_is_the_one_that_is_left() -> None:
+    """Only utility classes, no name and no id. The app's own comes first on the page and is gone, and the other has new classes."""
+    own, hero = _gradient(_of(TAILWIND.replace("py-24", "py-2"))), _gradient(_of(TAILWIND))
+    assert _told(_at(1577, _gradient(_of(LEFT_BEHIND)), then=[own, hero], listed=_listed(hero))) == ([[1577]], [], [])
 
 
-WITH_VARIABLES = "background: linear-gradient(90deg, var(--violet), var(--pink));"
+def test_elements_that_nothing_tells_apart_are_counted() -> None:
+    """Both are a ``<div>`` with a style of its own, and the second is there on large screens only."""
+    bare, other = _gradient(_of(tag="div")), _gradient(_of(tag="div"), [(79, 70, 229, 1.0), (147, 51, 234, 1.0)])
+    listed = _listed(bare)
+    assert _told(_at(1577, other, then=[bare, other], listed=listed)) == ([], [], [[1577]])
+    both = _at(1577, bare, other, then=[bare, other], listed=listed)
+    assert _told(both) == ([[1577]], [], [[1577]]) and both.there[0][1].count == 1
+    assert _told(_at(390, bare, then=[bare], listed=listed)) == ([[390]], [], [])
 
 
-@pytest.mark.parametrize(
-    ("element", "removed", "added"),
-    [
-        # The project had the class, and the rule has more to it now.
-        (ASIDE, [".promo { padding: 8px; }"], [f".promo {{ padding: 8px; {WITH_VARIABLES} }}"]),
-        (MAIN, [], [f"@media (min-width: 1400px) {{ main {{ {WITH_VARIABLES} }} }}"]),
-        # Only who has it is another one: the colours are in a line that was there.
-        (MAIN, [".banner {", "  background: linear-gradient(90deg, #7c3aed, #db2777);", "}"], ["main,", "nav {", "  background: linear-gradient(90deg, #7c3aed, #db2777);", "}"]),
-    ],
-)
-def test_a_rule_the_change_writes_for_an_element_may_have_made_what_it_has(element: Element, removed: list[str], added: list[str]) -> None:
-    assert _told(_at(1577, _gradient(element), change=_wrote(*added, removed=removed))) == ([], [[1577]], [])
+def test_with_the_app_not_asked_nobody_can_say_whose_it_is() -> None:
+    for thing in (*AS_LISTED, _gradient(ASIDE), _gradient(BANNER, BLUE)):
+        assert _told(_at(1577, thing, then=None)) == ([], [[1577]], [])
+    # Its page was opened and not seen whole: what it had there may be on the part nobody saw.
+    now, half = _drawn(_page(1577, _gradient(ASIDE))), _drawn(_page(1577, truncated=True))
+    assert _told(compared(THE_LIST[1], now, half, before=THE_LIST[0])) == ([], [[1577]], [])
 
 
-def test_a_file_that_was_only_indented_anew_wrote_nothing_that_was_there() -> None:
-    """Every line of it is in the diff twice, those of the aside too."""
-    aside = [".promo { background: linear-gradient(90deg, #7c3aed, #db2777); }", "aside { margin: 0; }"]
-    rewritten = _wrote("  .banner { background: #fff; }", *(f"  {line}" for line in aside), removed=[".banner { background: linear-gradient(90deg, #7c3aed, #db2777); }", *aside])
-    assert _told(_at(1577, _gradient(ASIDE), change=rewritten)) == ([], [], [[1577]])
+def test_the_app_is_asked_about_the_pages_and_widths_with_something_there_and_no_others() -> None:
+    before, approved = THE_LIST
+    now = _drawn(_page(390), _page(700, _gradient(BANNER)), _page(1577, _gradient(ASIDE), _gradient(BANNER)))
+    assert compared(approved, now, Looks(), before=before).ask == {700: ["/"], 1577: ["/"]}
+    # Once it answered there is nothing left to ask, and what is still there at the usual widths needs no answer.
+    assert not compared(approved, now, _drawn(_page(700, *AS_LISTED), _page(1577, *AS_LISTED)), before=before).ask
+    assert not compared(approved, now, Looks(), before=before, known=approved).ask
 
 
-@pytest.mark.parametrize(
-    ("file", "line", "known"),
-    [
-        ("dist/late.css", "main { color: red; }", False),
-        ("app/style.min.css", "main { color: red; }", False),
-        ("style.css", ".x { content: '%s'; }" % ("x" * 3000), False),
-        ("package-lock.json", '"version": "1.2.3"', True),
-        ("tests/page.spec.ts", "await page.goto('/');", True),
-    ],
-)
-def test_a_style_sheet_nobody_reads_leaves_it_open_what_the_change_made(file: str, line: str, known: bool) -> None:
-    found = _at(1577, _gradient(ASIDE), change=_wrote(line, file=file))
-    assert _told(found) == (([], [], [[1577]]) if known else ([], [[1577]], []))
+def test_a_page_that_had_to_be_opened_twice_is_asked_once() -> None:
+    """The first opening was cut short with half of the page, on both sides."""
+    now = _drawn(_page(1577, _gradient(ASIDE), truncated=True), _page(1577, _gradient(ASIDE)))
+    then = _drawn(_page(1577, truncated=True), _page(1577, *AS_LISTED, _gradient(ASIDE)))
+    found = compared(THE_LIST[1], now, then, before=THE_LIST[0])
+    assert _told(found) == ([], [], [[1577]]) and found.own[0].count == 1
 
 
-def test_a_class_list_that_the_change_writes_is_the_same() -> None:
-    """With a utility library no colour is in the diff, and no class is the element's own."""
-    classes = ["min-[1400px]:bg-gradient-to-r", "from-violet-600", "to-pink-600", "p-6"]
-    line = f'<main className="{" ".join(classes)}">'
-    main = Element(tag="main", name="Today", classes=classes)
-    assert _told(_at(1577, _gradient(main), change=_wrote(line, file="app.tsx"))) == ([], [[1577]], [])
-    assert _told(_at(1577, _gradient(main), change=_wrote("<p>", removed=[line], file="app.tsx"))) == ([], [], [[1577]])
-
-
-def test_the_words_of_the_approved_one_on_another_element_are_for_a_person() -> None:
-    link, button = Element(tag="a", classes=["go"], name="Start now"), Element(tag="button", role="button", name="Start now")
-    before = _looks([_page(width, _gradient(link)) for width in USUAL])
-    found = _at(1577, _gradient(button), approved=items_of(absolute(before)), before=before)
-    assert _told(found) == ([], [[1577]], [])
-
-
-def test_with_no_diff_nobody_can_say_what_the_change_made() -> None:
-    assert _told(_at(1577, _gradient(ASIDE), change=NOT_KNOWN)) == ([], [[1577]], [])
-
-
-def test_what_a_person_kept_is_excused_by_what_it_is_and_not_by_how_many_there_are() -> None:
-    logo = Element(tag="a", classes=["logo"], name="Todo")
-    before = _looks([_page(width, _gradient(BANNER), _gradient(logo, BLUE)) for width in USUAL])
-    only_violet = [item for item in items_of(absolute(before)) if item.rule == "purple-gradient"]
-    named = _wrote(".logo { color: #111; }", ".intro { background: linear-gradient(90deg, #2563eb, #0ea5e9); }")
-    for change in (named, NOT_KNOWN):
-        assert _told(_at(1577, _gradient(logo, BLUE), change=change, approved=only_violet, before=before)) == ([], [], [])
+def test_what_a_person_kept_needs_no_answer() -> None:
+    logo = _gradient(_of("logo", "a", name="Todo"), BLUE)
+    listed = _listed(*AS_LISTED, logo)
+    assert _told(_at(1577, logo, then=None, listed=listed)) == ([], [], [])
+    # Another class since the build, and a person had seen it at the usual widths: nothing to tell them.
+    built, rebuilt = (_gradient(_of(name, "a"), BLUE) for name in ("_logo_1a2b3_1", "_logo_9x8y7_1"))
+    assert _told(_at(1577, rebuilt, then=[*AS_LISTED, built], listed=_listed(*AS_LISTED, built))) == ([], [], [])
     # The logo is flat, and the banner is blue under another name.
-    intro = _gradient(Element(tag="section", classes=["intro"]), BLUE)
-    assert _told(_at(1577, intro, change=named, approved=only_violet, before=before)) == ([], [[1577]], [])
+    intro = _gradient(_of("intro"), BLUE)
+    assert _told(_at(1577, intro, then=[*AS_LISTED, logo], listed=listed)) == ([[1577]], [], [])
+    # And one more of the same is one more than was kept.
+    assert _told(_at(1577, logo, logo, then=[*AS_LISTED, logo], listed=listed)) == ([[1577]], [], [])
 
 
-def test_a_gradient_that_was_painted_another_colour_for_one_width_is_found_too() -> None:
-    assert _told(_at(390, _gradient(BANNER, BLUE))) == ([[390]], [], [])
-    assert _told(_at(1577, _gradient(ASIDE, BLUE))) == ([], [], [])  # it is no violet gradient, and nobody asked about blue ones
+def test_the_apps_own_in_another_colour_is_no_violet_gradient() -> None:
+    assert _told(_at(1577, _gradient(ASIDE, BLUE), then=[*AS_LISTED, _gradient(ASIDE)])) == ([], [], [])
 
 
 def test_the_same_kind_of_thing_on_another_page_is_not_asked_after() -> None:
     now = _drawn(_page(390, _gradient(ASIDE)), path="/about")
-    assert _told(compared(GRADIENT, now, before=BEFORE, change=NOT_KNOWN)) == ([], [], [])
+    assert _told(compared(THE_LIST[1], now, Looks(), before=THE_LIST[0])) == ([], [], [])
+
+
+def test_what_is_still_there_at_the_usual_widths_is_not_asked_after_again() -> None:
+    before, approved = THE_LIST
+    assert _told(compared(approved, _drawn(_page(390, *AS_LISTED)), Looks(), before=before, known=approved)) == ([], [], [])
 
 
 def test_one_tile_of_a_kind_that_is_a_pattern_only_by_the_dozen_is_not_worth_a_word() -> None:
-    def tiles(count: int, name: str) -> list[Decor]:
-        return [Decor(kind="nested-card", element=Element(tag="div", classes=[name]), group=2, area=9000) for _ in range(count)]
+    def tiles(count: int, name: str) -> list[Thing]:
+        return [Decor(kind="nested-card", element=_of(name, "div"), group=2, area=9000) for _ in range(count)]
 
-    before = _looks([_page(width, *tiles(6, "card")) for width in USUAL])
-    approved = items_of(absolute(before))
-    assert [item.rule for item in approved] == ["nested-cards"]
-    assert _told(_at(1577, *tiles(1, "note"), approved=approved, before=before)) == ([], [], [])
-    assert _told(_at(1577, *tiles(1, "card"), approved=approved, before=before)) == ([[1577]], [], [])
+    listed = _listed(*tiles(6, "card"), only="nested-cards")
+    then = [*tiles(6, "card"), *tiles(1, "note")]
+    assert _told(_at(1577, *tiles(1, "note"), then=then, listed=listed)) == ([], [], [])
+    assert _told(_at(1577, *tiles(1, "card"), then=then, listed=listed)) == ([[1577]], [], [])
 
 
 # -- what is broken -------------------------------------------------------------------------------------------------
 
-BAR = Element(tag="div", classes=["toolbar"])
-TABLE = Element(tag="table", classes=["prices"])
+BAR, TABLE = _of("toolbar", "div"), _of("prices", "table")
 SCROLLS = _looks([_page(375, _wide(BAR, 40)), _page(768), _page(1280)])
-IT_SCROLLS = items_of(absolute(SCROLLS))
+IT_SCROLLS = SCROLLS, items_of(absolute(SCROLLS))
 
 
 def test_a_page_that_is_mended_for_one_phone_only_is_not_mended() -> None:
     """Right at 375 px, and at 330 px the same bar pushes the page out still."""
-    found = _at(330, _wide(BAR, 22), approved=IT_SCROLLS, before=SCROLLS)
+    found = _at(330, _wide(BAR, 22), then=[_wide(BAR, 85)], listed=IT_SCROLLS)
     [(item, finding)] = found.there
-    assert item == IT_SCROLLS[0] and finding.widths == [330] and "22" in finding.said
+    assert item == IT_SCROLLS[1][0] and finding.widths == [330] and "22" in finding.said
 
 
-def test_a_table_that_is_too_wide_for_that_phone_is_said_unless_the_change_touched_it() -> None:
-    assert _told(_at(330, _wide(TABLE, 60), approved=IT_SCROLLS, before=SCROLLS)) == ([], [], [[330]])
-    touched = _wrote(".prices { min-width: 390px; }")
-    assert _told(_at(330, _wide(TABLE, 60), change=touched, approved=IT_SCROLLS, before=SCROLLS)) == ([], [[330]], [])
+def test_a_table_that_was_always_too_wide_for_that_phone_is_said() -> None:
+    assert _told(_at(330, _wide(TABLE, 60), then=[_wide(BAR, 85), _wide(TABLE, 60)], listed=IT_SCROLLS)) == ([], [], [[330]])
+    assert _told(_at(330, _wide(TABLE, 60), then=[_wide(BAR, 85)], listed=IT_SCROLLS)) == ([[330]], [], [])
 
 
 def test_an_app_that_is_measured_on_a_desk_only_does_not_have_to_fit_a_phone() -> None:
     """``[look] widths = [1280]`` says for which screens it is made. What does not depend on the room is asked after there too."""
     pale = Problem(rule="low-contrast", element=BAR, found="2.1:1")
-    before = _looks([_page(1280, _wide(BAR, 40), pale, _gradient(BANNER))])
-    approved = items_of(absolute(before))
-    things = [_wide(BAR, 400), pale, _gradient(BANNER)]
-    on_a_phone, on_a_laptop = (_at(width, *things, approved=approved, before=before) for width in (390, 1024))
-    assert {item.rule for item, _ in on_a_phone.there} == {"low-contrast", "purple-gradient"} and not on_a_phone.unsure and not on_a_phone.beside
+    before = _looks([_page(1280, _wide(BAR, 40), pale, *AS_LISTED)])
+    things = [_wide(BAR, 400), pale, *AS_LISTED]
+    on_a_phone, on_a_laptop = (_at(width, *things, then=things, listed=(before, items_of(absolute(before)))) for width in (390, 1024))
+    assert {item.rule for item, _ in on_a_phone.there} == {"low-contrast", "purple-gradient"} and not on_a_phone.unsure and not on_a_phone.own
     assert {item.rule for item, _ in on_a_laptop.there} == {"sideways-scroll", "low-contrast", "purple-gradient"}
 
 
@@ -304,27 +303,24 @@ def _text(value: str, count: int, element: Element = MAIN) -> Used:
     return Used(prop="colour", value=value, role="text", count=count, element=element)
 
 
-GREY, NEARLY = "#444444", "#454545"
-STRAYED = _looks([_page(width, _text(GREY, 40), _text(NEARLY, 1, BANNER)) for width in USUAL])
-A_STRAY = items_of(absolute(STRAYED))
+GREY, NEARLY, NEAR_TOO = "#444444", "#454545", "#434343"
+A_STRAY = _listed(_text(GREY, 40), _text(NEARLY, 1, BANNER), only="new-colour")
 
 
 def test_a_value_that_was_to_go_is_still_there_and_another_is_judged_like_the_rest() -> None:
-    assert [item.rule for item in A_STRAY] == ["new-colour"]
+    assert [item.rule for item in A_STRAY[1]] == ["new-colour"]
 
-    def at(stray: Used, change: Change = THE_JOB) -> Any:
-        return _told(_at(1577, _text(GREY, 40), stray, change=change, approved=A_STRAY, before=STRAYED))
+    def at(stray: Used, *then: Used) -> Told:
+        return _told(_at(1577, _text(GREY, 40), stray, then=[_text(GREY, 40), *then] if then else None, listed=A_STRAY))
 
     assert at(_text(NEARLY, 1, ASIDE)) == ([[1577]], [], [])  # the value was to go, whichever element has it
-    assert at(_text("#434343", 1, ASIDE)) == ([], [], [[1577]])
-    assert at(_text("#434343", 1, ASIDE), _wrote(".promo { margin: 0; }")) == ([], [[1577]], [])
-    assert at(_text("#434343", 1, ASIDE), _wrote("small { color: #434343; }")) == ([], [[1577]], [])
-    assert at(_text("#434343", 1, ASIDE), NOT_KNOWN) == ([], [[1577]], [])
+    assert at(_text(NEAR_TOO, 1, ASIDE), _text(NEAR_TOO, 1, ASIDE)) == ([], [], [[1577]])
+    assert at(_text(NEAR_TOO, 1, ASIDE), _text(NEARLY, 1, BANNER)) == ([[1577]], [], [])
+    assert at(_text(NEAR_TOO, 1, ASIDE)) == ([], [[1577]], [])
 
 
 def test_a_size_that_grows_with_the_screen_is_not_asked_after() -> None:
     of = [Used(prop="size", value="16px", count=40), Used(prop="size", value="15px", count=1)]
-    before = _looks([_page(width, *of) for width in USUAL])
-    approved = items_of(absolute(before))
-    assert [item.rule for item in approved] == ["new-size"]
-    assert _told(_at(1577, *of, approved=approved, before=before)) == ([], [], [])
+    listed = _listed(*of, only="new-size")
+    assert [item.rule for item in listed[1]] == ["new-size"]
+    assert _told(_at(1577, *of, then=None, listed=listed)) == ([], [], [])

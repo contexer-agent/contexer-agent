@@ -8,6 +8,8 @@ the checks are real.
 from __future__ import annotations
 
 import asyncio
+import functools
+import http.server
 import json
 import os
 import random
@@ -15,12 +17,14 @@ import re
 import shutil
 import stat
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import contexer.graph.look as graph_look
+import contexer.graph.restyle as restyling
 import contexer.look.drawn as drawn
 from contexer.agents import ScriptedAgent
 from contexer.contract import Contract, ContractStore
@@ -28,6 +32,7 @@ from contexer.contract.restyle import Item, Restyle
 from contexer.controller import RunOutcome, RunSettings
 from contexer.evidence.test_report import AgentUsage
 from contexer.graph import GraphController
+from contexer.graph.context import ASKING_FILE
 from contexer.look.directions import CURATED, colours, font_stack
 from contexer.verification.checks import Check, Expectation, Locator
 from contexer.verification.models import AcceptanceCriterion
@@ -91,7 +96,7 @@ def _contract(project: Path, *, buttons: tuple[str, ...] = ("Take the tour",), *
 
 def _graph(project: Path, agent: Any, said: Said | None = None, rounds: int = 2, model: Any = None, **settings: Any) -> GraphController:
     events = said if said is not None else []
-    controls = {name: settings.pop(name) for name in ("corrections", "ask", "spent") if name in settings}
+    controls = {name: settings.pop(name) for name in ("corrections", "ask", "spent", "url") if name in settings}
     return GraphController(
         project,
         agent,
@@ -306,6 +311,10 @@ def with_a_promo(project: Path) -> Path:
     return project
 
 
+def _own(width: int) -> str:
+    return f"Your app had this at {width} px on / before, and it was not on the list: a purple gradient"
+
+
 async def test_what_the_app_always_had_on_a_large_screen_is_not_what_was_approved_to_go(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
     agent = ScriptedAgent([{"style.css": OWN_CSS + PROMO_CSS}])
@@ -314,8 +323,17 @@ async def test_what_the_app_always_had_on_a_large_screen_is_not_what_was_approve
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 1, outcome.reason
     assert "1 of 1 thing approved to go is gone" in outcome.reason and "still there" not in _told(said)
     [caveat] = outcome.caveats
-    assert caveat.startswith(f"Something else of the kind is there at {first[-1]} px on /, and the change does not name it: ")
+    assert caveat.startswith(_own(first[-1]))
     assert not [note for note in outcome.review if note.source == "browser"]
+    # The code as it was found was in the project for that, and is not any more.
+    assert "on the code as it was found" in _told(said) and _css(with_a_promo) == OWN_CSS + PROMO_CSS
+    assert not (Path(outcome.run_dir) / ASKING_FILE).exists()
+
+
+async def test_with_nothing_there_the_app_is_not_asked(project: Path) -> None:
+    said: Said = []
+    outcome = await _graph(project, ScriptedAgent([RESTYLED]), said).run(_contract(project))
+    assert outcome.terminal == "succeeded" and "as it was found" not in _told(said), outcome.reason
 
 
 async def test_a_resume_judges_it_the_same_way(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -324,20 +342,151 @@ async def test_a_resume_judges_it_the_same_way(with_a_promo: Path, monkeypatch: 
     agent = ScriptedAgent([])
     outcome = await _graph(with_a_promo, agent).resume(run)
     assert outcome.terminal == "succeeded" and agent.prompts == [], outcome.reason
-    assert any(f"at {first[-1]} px on /, and the change does not name it" in caveat for caveat in outcome.caveats)
+    assert any(caveat.startswith(_own(first[-1])) for caveat in outcome.caveats)
 
 
 async def test_what_went_from_beside_it_does_not_excuse_the_approved_one_under_another_name(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The aside is flat, and the banner has another class and its gradient on large screens only: one before, and one after."""
     first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
     page = (with_a_promo / "index.html").read_text(encoding="utf-8").replace('class="banner"', 'class="intro"')
-    intro = f".intro {{ background: #fff; color: #111; padding: 24px; }}\n@media (min-width: 1400px) {{ .intro {{ {GRADIENT} }} }}\n"
-    agent = ScriptedAgent([{"index.html": page, "style.css": STYLE + intro + PROMO_CSS.replace(GRADIENT, "background: #eee;")}])
+    intro, flat = ".intro { background: #fff; color: #111; padding: 24px; }\n", PROMO_CSS.replace(GRADIENT, "background: #eee;")
+    wide = f"@media (min-width: 1400px) {{ .intro {{ {GRADIENT} }} }}\n"
+    agent = ScriptedAgent([{"index.html": page, "style.css": STYLE + intro + wide + flat}, {"style.css": STYLE + intro + flat}])
     outcome = await _graph(with_a_promo, agent).run(_contract(with_a_promo))
-    assert outcome.terminal == "needs_human" and len(agent.prompts) == 1, outcome.reason  # a person can tell, and no turn is paid for it
-    assert "nobody can say" in outcome.reason and f"at {first[-1]} px on /" in outcome.reason and "still there" not in outcome.reason
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 2, outcome.reason
+    assert "is still there" in agent.prompts[1] and f"at {first[-1]} px" in agent.prompts[1]
+
+
+# What a build does that makes the names of the classes: `.banner` is `._banner_1x2y3_1`, and another one after each change.
+HASHES = """import hashlib, http.server, pathlib, sys
+
+HERE = pathlib.Path(__file__).parent
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path not in ("/", "/style.css"):
+            return super().do_GET()
+        style = (HERE / "style.css").read_text(encoding="utf-8")
+        name = "_banner_" + hashlib.sha256(style.encode()).hexdigest()[:5] + "_1"
+        page = (HERE / "index.html").read_text(encoding="utf-8").replace('class="banner"', 'class="' + name + '"')
+        text = page if path == "/" else style.replace(".banner", "." + name)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8" if path == "/" else "text/css")
+        self.send_header("Content-Length", str(len(text.encode())))
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+"""
+WIDE_STILL = f"@media (min-width: 1400px) {{ .banner {{ {GRADIENT} }} }}\n"
+
+
+def _served_by(project: Path, script: str, more: str = "") -> None:
+    (project / "server.py").write_text(script, encoding="utf-8")
+    python = sys.executable.replace("\\", "/")
+    (project / "contexer.toml").write_text(f"[app]\nstart = '\"{python}\" server.py {{port}}'\ninstall = false\n{more}", encoding="utf-8")
+
+
+async def test_a_build_that_gives_every_class_another_name_does_not_hide_it(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run ended well with the gradient on every large screen: the class was not on the list, and the diff did not name it."""
+    first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+    _served_by(project, HASHES)
+    agent = ScriptedAgent([{"style.css": OWN_CSS + WIDE_STILL}, RESTYLED])
+    said: Said = []
+    outcome = await _graph(project, agent, said).run(_contract(project))
+    assert len(agent.prompts) == 2 and outcome.terminal == "succeeded", outcome.reason
+    assert "is still there" in agent.prompts[1] and f"at {first[-1]} px" in agent.prompts[1]
+    assert not outcome.caveats and _css(project) == OWN_CSS
+
+
+SIGNED_IN = """import http.server, pathlib, secrets, sys
+
+HERE = pathlib.Path(__file__).parent
+KNOWN = set()  # who is signed in: nobody after a restart
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        KNOWN.add(secrets.token_hex(8))
+        self.send_response(303)
+        self.send_header("Set-Cookie", "s=" + sorted(KNOWN)[0] + "; Path=/")
+        self.send_header("Location", "/")
+        self.end_headers()
+    def do_GET(self):
+        if self.path == "/login.html" or self.path.endswith((".css", ".js")) or any("s=" + one in (self.headers.get("Cookie") or "") for one in KNOWN):
+            return super().do_GET()
+        self.send_response(302)
+        self.send_header("Location", "/login.html")
+        self.end_headers()
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+"""
+LOGIN = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head><body><form method="post" action="/login"><button>Sign in</button></form></body></html>'
+AUTH = """[auth]
+url = "/login.html"
+steps = [{action = "click", target = {role = "button", name = "Sign in"}}]
+expect = [{kind = "visible", target = {role = "heading", name = "Todo"}}]
+"""
+
+
+async def test_the_app_as_it_was_found_is_signed_in_to_again(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It was started for the question, and an app that keeps its sessions in memory has forgotten everybody."""
+    first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+    _served_by(with_a_promo, SIGNED_IN, AUTH)
+    (with_a_promo / "login.html").write_text(LOGIN, encoding="utf-8")
+    agent = ScriptedAgent([{"style.css": OWN_CSS + PROMO_CSS}])
+    outcome = await _graph(with_a_promo, agent).run(_contract(with_a_promo))
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1, outcome.reason
+    assert any(caveat.startswith(_own(first[-1])) for caveat in outcome.caveats)
+
+
+async def test_an_app_somebody_else_runs_cannot_be_asked_and_that_is_for_a_person(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(with_a_promo)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        agent = ScriptedAgent([{"style.css": OWN_CSS + PROMO_CSS}])
+        outcome = await _graph(with_a_promo, agent, url=f"http://127.0.0.1:{server.server_address[1]}/").run(_contract(with_a_promo))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert outcome.terminal == "needs_human" and len(agent.prompts) == 1, outcome.reason  # no coding turn is spent on a guess
+    assert "nobody can say" in outcome.reason and "still there" not in outcome.reason and f"at {first[-1]} px on /" in outcome.reason
+    assert "could not be asked: / was not opened there, because the app is at --url" in outcome.reason
     [note] = [note for note in outcome.review if note.source == "browser"]
     assert note.for_person and "moved or renamed" in note.explanation
+    assert _css(with_a_promo) == OWN_CSS + PROMO_CSS
+
+
+async def test_a_run_that_is_stopped_while_the_app_as_it_was_found_is_asked_keeps_the_attempt(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _to_be_drawn(monkeypatch, lambda widths: widths[-1] >= 1400)
+    opens, on_disk = restyling._open, []
+
+    async def pressed(*args: Any, **more: Any) -> str:
+        on_disk.append(_css(with_a_promo))
+        if on_disk[-1] == SLOP_CSS + PROMO_CSS:
+            assert (_stopped_run(with_a_promo) / ASKING_FILE).is_file()  # what a kill here would leave behind
+            raise asyncio.CancelledError
+        return await opens(*args, **more)
+
+    with monkeypatch.context() as patched, pytest.raises(asyncio.CancelledError):
+        patched.setattr(restyling, "_open", pressed)
+        await _graph(with_a_promo, ScriptedAgent([{"style.css": OWN_CSS + PROMO_CSS}])).run(_contract(with_a_promo))
+    run = _stopped_run(with_a_promo)
+    assert on_disk == [OWN_CSS + PROMO_CSS, SLOP_CSS + PROMO_CSS]
+    assert _css(with_a_promo) == OWN_CSS + PROMO_CSS and not (run / ASKING_FILE).exists()
+
+    agent = ScriptedAgent([])
+    outcome = await _graph(with_a_promo, agent).resume(run.name)
+    assert outcome.terminal == "succeeded" and agent.prompts == [], outcome.reason
+    assert any(caveat.startswith(_own(first[-1])) for caveat in outcome.caveats)  # at the widths of before: none are drawn again
+    assert _css(with_a_promo) == OWN_CSS + PROMO_CSS
 
 
 def _stopped_run(project: Path) -> Path:

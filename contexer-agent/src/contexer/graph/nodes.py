@@ -1966,10 +1966,12 @@ def _start_to_look(ctx: RunContext, changed: list[str]) -> str | None:
 
 
 async def _run_as_for_a_replay(ctx: RunContext) -> str:
-    """Start the app and sign in to it, for a resumed run that has pages to open and no replay before them. Why that did not work, or ''."""
+    """Start the app where it does not run on the files as they are, and sign in to it, for pages that are opened with no replay
+    before them. Why that did not work, or ''."""
     problem = _start_app(ctx, [])
     if problem is not None:
         return f"the app did not start ({problem.strip().splitlines()[0].rstrip('.')})" if problem.strip() else "the app did not start"
+    ctx.signed_in_checked = False  # an app that was started since may have forgotten who was signed in
     return "the [auth] sign-in did not work" if await _sign_in_problem(ctx) is not None else ""
 
 

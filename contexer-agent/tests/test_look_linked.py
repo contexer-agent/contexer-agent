@@ -359,6 +359,22 @@ async def test_nobody_signs_in_for_it_and_a_page_that_ends_the_session_is_the_la
     assert session.sign_ins == 0 and ctx.signed_in_state is None
 
 
+async def test_a_run_that_replaces_the_look_signs_in_again_after_a_page_that_ended_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace
+) -> None:
+    """It opens pages again right after this one, and no replay comes in between that would sign in."""
+    session.auth = SimpleNamespace(url="/login")
+
+    async def ends(_url: str, paths: Iterable[str], meter: Any, **_options: Any) -> None:
+        for path in paths:
+            meter.looks.append(_look(path, lost_cookies=["sid"] if path == "/b" else []))
+
+    monkeypatch.setattr(graph_look, "measure_pages", ends)
+    ctx = _ran(tmp_path, signed_in_state={"cookies": []}, contract=SimpleNamespace(restyle=Restyle(pages=["/"], remove=[Item(rule="glow")]), criteria=[]))
+    await graph_look.look_at_the_rest(ctx, STATE)
+    assert session.sign_ins == 1 and ctx.signed_in_state == {"cookies": [{"name": "sid", "value": "new"}]}
+
+
 async def test_a_session_that_ended_before_the_first_turn_is_not_used_again_and_costs_no_sign_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace
 ) -> None:

@@ -474,8 +474,10 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
     finally:
         after.looks += [look.model_copy(update={"after_checks": acted}) for look in _with_pictures_of(ctx, folder, meter.looks)]
         after.opened, after.linked, after.not_opened = dict(pages.opened), list(pages.followed), pages.left
-    if pages.signed_out:  # as before the first turn: the next replay signs in by itself, and one more now might be one too many
-        ctx.signed_in_state = None
+    if pages.signed_out:
+        # As before the first turn: the next replay signs in by itself, and one more now might be one too many. Where the look of
+        # the pages is to be replaced they are opened again before any replay (restyle.py).
+        ctx.signed_in_state = await session.signed_in_state(app) if _replaces_the_look(ctx) else None
     return pages.why
 
 

@@ -263,6 +263,8 @@ class Looks(BaseModel):
     why_not_opened: str = ""
     # Of an attempt that passed: the pages of a list to remove at widths nobody could know before (``drawn.py``), a look for each.
     between: Looks | None = None
+    # Of ``between``: some of these pages on the code as it was found, at the widths where nobody could say otherwise whose a thing is.
+    as_found: Looks | None = None
 
     @property
     def measured(self) -> bool:

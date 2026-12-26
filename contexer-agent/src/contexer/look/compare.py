@@ -178,8 +178,11 @@ class _Key(NamedTuple):
 
 @lru_cache(maxsize=50_000)
 def _key(tag: str, role: str, name: str, id: str, classes: _Mark) -> _Key:
-    plain = " ".join(_NUMBERS.sub("#", name.casefold()).split())
-    return _Key(tag, role, plain, id, tuple(sorted({c for c in map(plain_class, classes) if c})), tuple(sorted(set(classes))))
+    return _Key(tag, role, _plain(name), id, tuple(sorted({c for c in map(plain_class, classes) if c})), tuple(sorted(set(classes))))
+
+
+def _plain(words: str) -> str:
+    return " ".join(_NUMBERS.sub("#", words.casefold()).split())
 
 
 def _paired(now: Sequence[_Key], then: Sequence[_Key]) -> dict[int, int]:
@@ -588,10 +591,15 @@ def _merged(things: Iterable[_Seen], said: Callable[[str, int, _Seen], str]) -> 
 
 def _how_many(members: Iterable[_Seen]) -> int:
     """The elements: each is counted once, not at each width and in each look."""
+    return _each(members).total()
+
+
+def _each(members: Iterable[_Seen]) -> Counter[_Key]:
+    """How many there are of each that nothing tells apart: the most at one place."""
     most: Counter[_Key] = Counter()
     for here in _by_place(members).values():
         most |= Counter(s.key for s in here)
-    return most.total()
+    return most
 
 
 def _by_place(members: Iterable[_Seen]) -> dict[tuple[int, int, str], list[_Seen]]:
@@ -810,7 +818,8 @@ def still_there(approved: Sequence[Item], after: Looks, *, before: Looks | None 
 def _still_there(approved: Sequence[Item], after: Looks, before: Looks | None, had: _Had, named: Look | None = None) -> list[tuple[Item, Finding]]:
     now: dict[tuple[str, str], list[_Seen]] = {}
     for s in _every_thing(_places(after)):
-        now.setdefault((s.rule, s.place.look.path), []).append(s)
+        if not had.came_with_the_data(s):
+            now.setdefault((s.rule, s.place.look.path), []).append(s)
     over = left_over(before, after, named=named) if before else []
     values = {(f.rule, f.path): f for f in (*over, *strays(after, named=named))}
     exactly = {(item.rule, item.path, item.when) for item in approved}
@@ -873,6 +882,7 @@ class _Had:
         places = _places(before) if before else []
         wanted = {(item.rule, item.path, item.when) for item in approved}
         self.paths = {place.look.path for place in places}
+        self._words = {(place.look.path, _plain(text)) for place in places for text in place.page.texts}
         asked = [*_all_broken(places), *(s for s in _generated(places) if not s.by_day_too)]
         self.to_go = [s for s in asked if (s.rule, s.place.look.path, s.when) in wanted]
         self._to_go = {(s.rule, s.place.look.path, s.key) for s in self.to_go}
@@ -886,6 +896,10 @@ class _Had:
 
     def anywhere(self, rule: str) -> bool:
         return any(rule == other for other, _ in self.any)
+
+    def came_with_the_data(self, s: _Seen) -> bool:
+        """A pale text the page did not say before, seen once checks had changed the app's data: "Your cart is empty" is as old as the app."""
+        return s.place.look.after_checks and s.rule == "low-contrast" and bool(s.key.name) and (s.place.look.path, s.key.name) not in self._words
 
     def is_to_go(self, rule: str, path: str, key: _Key) -> bool:
         return (rule, path, key) in self._to_go

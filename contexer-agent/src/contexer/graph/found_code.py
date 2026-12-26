@@ -1,4 +1,4 @@
-"""Whether an earlier check fails only since the change: the code as it was found is asked, once (#370).
+"""The code as it was found is asked while an attempt is judged: whether an earlier check fails only since the change (#370).
 
 A check that passed before the first turn and fails now was called broken by the change, whatever had changed in between.
 Contexer's own checks store rows, and ``[app] reset`` may not clear them. Seen on a live run: two checks of another page
@@ -21,15 +21,18 @@ So such a check is replayed once on the code as it was found, on the data as it 
   are put back whatever happens in between, Ctrl+C too. After a kill they are in the attempt's own snapshot, and a file in
   the run's folder says so (``context.py: ASKING_FILE``): ``runs show`` names the command that puts them back, a resume
   does it, and no other run starts while the files are as that kill left them (``resume_point.py: settle_left_asking``).
+
+``on_the_found_code`` is that last rule, for whatever is asked. A run that replaces how the pages look asks there what a page
+had at a width nobody could know before (``restyle.py``).
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Collection
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from contexer.appserver import RunningApp
 from contexer.appserver.services import ServiceError
@@ -64,6 +67,7 @@ from contexer.verification.models import CriterionResult
 
 # What else can come of the question, for one check (``facts.py``: FAILS_THERE, FAILS_OTHERWISE).
 _PASSES, _SERVER_FAILED, _NO_ANSWER = "passes", "its server failed", "no answer"
+T = TypeVar("T")
 
 
 async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResult, start: Callable[[], str | None]) -> dict[str, Any]:
@@ -76,19 +80,22 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
     failing = _to_ask(ctx, state, result, asked)
     if not failing:
         return {}
-    n, problem = state["n"], _why_not(ctx, state)
-    rows: dict[str, CriterionResult] = {}
-    went_back: list[str] = []
-    if not problem:
-        found = state["snapshots"]["0"]
-        changed = ctx.shadow.changed_paths(found, ctx.shadow.snapshot())
-        # With no file changed the attempt is that code, and what it showed is the answer.
-        if not changed:
-            rows = failing
-        elif ctx.app is None and (why := start()) is not None:
-            problem = f"the app did not start: {why.splitlines()[0]}"
-        else:
-            rows, problem, went_back = await _on_the_found_code(ctx, n, set(failing), found, state["snapshots"].get(str(n)), changed)
+    n, count = state["n"], f"{len(failing)} earlier check{'' if len(failing) == 1 else 's'}"
+
+    async def replay() -> dict[str, CriterionResult] | None:
+        return await _replay_only(ctx, n, set(failing), twice=True) or None
+
+    came_back, problem, went_back = await on_the_found_code(
+        ctx,
+        state,
+        start,
+        replay,
+        same=failing,
+        said=f"{count} that passed before this change {_verb(failing, 'fails', 'fail')}: replayed once",
+        doing=f"Replaying {count}",
+    )
+    rows = came_back or {}
+    problem = problem or ("" if rows else "nothing could be replayed on it")
 
     came = {label: _answer(was, rows.get(label)) for label, was in failing.items()}
     new = {label: _kept(n, how, failing[label], rows.get(label)) for label, how in came.items()}
@@ -138,41 +145,51 @@ def _why_not(ctx: RunContext, state: LoopState) -> str:
     return f"{named(lost)} changed during a coding turn, and no snapshot holds what it was" if lost else ""
 
 
-async def _on_the_found_code(
-    ctx: RunContext, n: int, labels: set[str], found: str, turned: str | None, changed: list[str]
-) -> tuple[dict[str, CriterionResult], str, list[str]]:
-    """Replay ``labels`` on the files of ``found`` and put those there are now back. The verdicts, why there are none, and
-    the files that were written since the turn (its snapshot is ``turned``) and went back with the code.
+async def on_the_found_code(
+    ctx: RunContext, state: LoopState, start: Callable[[], str | None], ask: Callable[[], Awaitable[T | None]], *, same: T, said: str, doing: str
+) -> tuple[T | None, str, list[str]]:
+    """What ``ask`` gets from the app on the code as it was found, with the files that are there now put back after it. The
+    answer, why there is none, and the files that were written since the coding turn and went back with the code.
+
+    ``same`` is the answer when no file changed: the attempt is that code. ``start`` starts the app where none runs, and says
+    why it did not. ``said`` and ``doing`` tell what is asked, for the person who watches.
 
     The app is stopped for each change of the files and not started again after the last: whatever needs it next starts it
     on the files there are then (``RunningApp.files_changed``). Packages are different: nothing would install those of the
     attempt again when the run ends here, so that is done at once.
     """
+    if why := _why_not(ctx, state):
+        return None, why, []
+    n, found, turned = state["n"], state["snapshots"]["0"], state["snapshots"].get(str(state["n"]))
+    changed = ctx.shadow.changed_paths(found, ctx.shadow.snapshot())
+    if not changed:
+        return same, "", []
+    if ctx.app is None and (why := start()) is not None:
+        return None, f"the app did not start: {why.splitlines()[0]}", []
     app = ctx.app
     assert app is not None
     if goes_on := _outlived(app):  # known since the restart for this attempt: nothing is changed to learn it again
-        return {}, goes_on, []
+        return None, goes_on, []
     due = app.needs_install or (app.server is not None and bool(DEPENDENCY_FILES & {Path(path).name for path in changed}))
     installed = app.install_problem
-    rows: dict[str, CriterionResult] = {}
-    problem = ""
-    count = f"{len(labels)} earlier check{'' if len(labels) == 1 else 's'}"
+    answer: T | None = None
     ctx.event(
         "strategy",
-        f"{count} that passed before this change {_verb(labels, 'fails', 'fail')}: replayed once on the code as it was found, then the files of attempt {n} "
-        f"are put back. If this run is killed meanwhile, `contexer restore {ctx.run.run_id} --attempt {n}` puts them back.",
+        f"{said} on the code as it was found, then the files of attempt {n} are put back. If this run is killed meanwhile, "
+        f"`contexer restore {ctx.run.run_id} --attempt {n}` puts them back.",
     )
-    ctx.event("phase-quiet", f"Replaying {count} on the code as it was found", actor="chromium")
+    ctx.event("phase-quiet", f"{doing} on the code as it was found", actor="chromium")
     # On Windows a file that the app or a service holds open cannot be replaced, so both are stopped first. The snapshot is
     # taken after that: what they had still to write is in it. An app that does not end keeps the attempt's files.
     try:
         app.stop()
     except (OSError, subprocess.SubprocessError):  # a TimeoutExpired quotes the whole command
-        return {}, "the app did not end when it was stopped", []
+        return None, "the app did not end when it was stopped", []
     held = ctx.shadow.snapshot(f"{ctx.run.run_id}/asked", "before the code as it was found was asked")
     # Files the app wrote since the turn, its data among them, are in the snapshots and go back with the code.
     went_back = ctx.shadow.changed_paths(turned, held) if turned else []
     write_whole(ctx.run.path / ASKING_FILE, json.dumps({"attempt": n}))
+    problem = ""
     try:
         problem = _put_in(ctx, found)
         app.needs_install = due
@@ -183,7 +200,7 @@ async def _on_the_found_code(
             except _NOT_STARTED as exc:  # DevServerError carries the server's log
                 problem = f"the app did not start on it: {_first_line(exc)}"
         if not problem:
-            rows = await _replay_only(ctx, n, labels, twice=True)
+            answer = await ask()
     finally:
         app.needs_install = app.needs_install or due
         if due:
@@ -196,9 +213,9 @@ async def _on_the_found_code(
             ctx.app_is_new = True
         except _NOT_STARTED as exc:  # the next start tries again and reports the failure
             ctx.event("app", f"The app did not restart on the files of attempt {n}: {exc}")
-    if rows:
+    if answer is not None:
         await _reset_on_these_files(ctx, n)
-    return rows, problem or ("" if rows else "nothing could be replayed on it"), went_back
+    return answer, problem, went_back
 
 
 def _put_in(ctx: RunContext, found: str) -> str:

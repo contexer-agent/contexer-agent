@@ -20,8 +20,11 @@ decides. This module holds what is different (docs/decisions/0008):
   run ends for a person.
 * The three widths the pages are measured at stand in ``contexer.toml``, where a coding agent can read them. So the pages of
   an attempt that passed are opened once more at widths that are drawn then (``look/drawn.py``), each in a window that has
-  the width from the start. Before that nothing is opened at another width: an app can log it. What was approved to go and is
-  there is still there; what the change may have made there is for a person, and so is a page that could not be measured.
+  the width from the start. Before that nothing is opened at another width: an app can log it. Where something of the kind is
+  there, the app as it was found is opened at that width too (``found_code.py``): what it did not have is still there, and what
+  it had and nobody was asked about is one line. Where it could not be asked, or a page not be measured, a person decides.
+* A page that was read only after the checks had changed the app's data (``Look.after_checks``) may miss a text for that, and
+  show another. Neither starts a turn.
 
 The sentences here are Contexer's. What a page says (its address, its elements, its texts) travels in ``seen``.
 """
@@ -33,6 +36,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from contexer.contract import Contract
@@ -41,8 +45,10 @@ from contexer.contract.store import approved_automatically
 from contexer.crew.reviewer import ReviewNote
 from contexer.gate.models import LookSummary, RestyledItem, RestyleSummary
 from contexer.graph.context import RunContext
+from contexer.graph.found_code import on_the_found_code
 from contexer.graph.look import (
     RunIt,
+    _checks_act,
     _findings,
     _keep,
     _looks,
@@ -53,8 +59,9 @@ from contexer.graph.look import (
     looks_alone,
     looks_worse,
 )
+from contexer.graph.replays import _app_answers
 from contexer.graph.state import LoopState
-from contexer.look import change, drawn
+from contexer.look import drawn
 from contexer.look.arrived import Arrived, Part, arrived, first_font
 from contexer.look.compare import not_measured_again, seen_whole, still_there
 from contexer.look.directions import as_a_look, font_stack
@@ -157,12 +164,15 @@ class _Compared:
     of: int = 0
     there: list[tuple[Item, Finding]] = field(default_factory=list)
     unknown: list[Item] = field(default_factory=list)  # their page was not measured again
-    # Gone at the usual widths. At one that was drawn there is something of the kind that the change may have made.
+    # Gone at the usual widths. At one that was drawn there is something of the kind, and nobody could ask the app as it was found.
     unsure: list[tuple[Item, Finding]] = field(default_factory=list)
+    why_unasked: str = ""  # as the end of a sentence, like the next one
+    ask: dict[int, list[str]] = field(default_factory=dict)  # by width: the pages to ask it about
     unseen: list[tuple[Item, list[int]]] = field(default_factory=list)  # and these on a page that was not measured there, or not in full: where
     why_unseen: str = ""  # what was tried, as the end of a sentence
-    beside: list[Finding] = field(default_factory=list)  # others of the kind there, which the change does not name
+    own: list[Finding] = field(default_factory=list)  # others of the kind there, which the app had before
     lost: dict[str, list[str]] = field(default_factory=dict)  # by page: the texts nobody can read there any more
+    other_data: set[str] = field(default_factory=set)  # pages that were read only after the checks had changed the app's data
     changes: list[Change] = field(default_factory=list)  # what was to stay and is not as it was
     unread: list[str] = field(default_factory=list)  # pages nobody could read again, so what they lost is not known
     look: Direction | None = None  # the look that was chosen; None where the app's own was to stay
@@ -209,19 +219,17 @@ class _Compared:
 def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True) -> _Compared:
     """``between``: with what was seen at the widths that were drawn, which an attempt is opened at only when it is about to be handed over."""
     before, after, own = _looks(ctx, 0) or Looks(), _looks(ctx, n) or Looks(), keeps_its_look(ctx)
-    there_too = after.between or Looks(widths=[])
+    there_too = after.between if between and after.between is not None else Looks(widths=[])
     pages, look = _pages_of(restyle, before), None if own else restyle.direction
     named = as_a_look(look) if look is not None else None
     there = still_there(restyle.remove, after, before=before, named=named)
     unknown = not_measured_again(restyle.remove, after, before=before, named=named)
-    other = drawn.Compared()
-    if between and there_too.looks:
-        other = drawn.compared(restyle.remove, there_too, before=before, change=_change(ctx, n), named=named)
-    known = [item for item, _ in there]
-    there += [(item, finding) for item, finding in other.there if item not in known]
+    untouched = there_too.as_found or Looks()
+    other = drawn.compared(restyle.remove, there_too, untouched, before=before, known=[item for item, _ in there], named=named)
+    there += other.there
     known = [item for item, _ in there]
     unknown = [item for item in unknown if item not in known]
-    unsure = [(item, finding) for item, finding in other.unsure if item not in known and item not in unknown]
+    unsure = [(item, finding) for item, finding in other.unsure if item not in unknown]
     known += [*unknown, *(item for item, _ in unsure)]
     dark = {look.path for look in before.looks for page in look.pages if page.scheme == "dark"}
     left = [item for item in restyle.remove if between and item not in known and item.rule != "new-size"]  # a size is not asked after there
@@ -232,10 +240,13 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
         there=there,
         unknown=unknown,
         unsure=unsure,
+        why_unasked=_why_unseen(untouched, [finding.path for _, finding in unsure]),
+        ask=other.ask if there_too.as_found is None else {},
         unseen=unseen,
         why_unseen=_why_unseen(there_too, [item.path for item, _ in unseen]),
-        beside=other.beside,
+        own=other.own,
         lost=_lost(before, after),
+        other_data=set(_read(after)) - {look.path for look in after.looks if look.as_opened and look.texts and not look.after_checks},
         changes=changed(before, after, restyle.remove, own=own),
         unread=[path for path in _read(before) if path not in _read(after)],
         look=look,
@@ -248,13 +259,11 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
 
 def _pages_of(restyle: Restyle, before: Looks) -> list[str]:
     """The approved pages as the looks name them."""
-    return list(dict.fromkeys(before.opened.get(address) or page_of(address) for address in restyle.pages))
+    return list(dict.fromkeys(_path_of(address, before) for address in restyle.pages))
 
 
-def _change(ctx: RunContext, n: int) -> change.Change:
-    """What attempt ``n`` wrote, as ``_findings`` reads it; nothing is known of one that has no snapshot."""
-    then, now = (ctx.mirror.get("snapshots", {}).get(number) for number in ("0", str(n)))
-    return change.Change(ctx.shadow.diff(then, now, max_chars=None) if then and now else "")
+def _path_of(address: str, before: Looks) -> str:
+    return before.opened.get(address) or page_of(address)
 
 
 def _missed(there: Looks, path: str, when: str = "", *, dark: bool = False) -> list[int]:
@@ -337,8 +346,8 @@ def _lost(before: Looks, after: Looks) -> dict[str, list[str]]:
 async def still_open(ctx: RunContext, state: LoopState, run_it: RunIt) -> list[ReviewNote]:
     """What the passing attempt left undone, as notes that may start its one repair; said in one line. [] in any other run.
 
-    ``run_it``: how the app comes to run when nothing runs it, which is so after a resume. Without it a run that was stopped here
-    would be looked at at the usual widths only.
+    ``run_it``: how the app comes to run on the files as they are when it does not, which is so after a resume. Without it a run
+    that was stopped here would be looked at at the usual widths only.
     """
     restyle = restyle_of(ctx.contract)
     if restyle is None:
@@ -347,12 +356,13 @@ async def still_open(ctx: RunContext, state: LoopState, run_it: RunIt) -> list[R
     if restyle.direction is not None:
         ctx.look_findings.pop(n, None)
         _findings(ctx, state, n, known=[as_a_look(restyle.direction)])  # its values are not "new to this app"
-    why = "" if ctx.app is not None or _looked_at_the_drawn(ctx, n) else await run_it(ctx)
     found = _compared(ctx, restyle, n)
+    why = "" if _app_answers(ctx) or (_looked_at_the_drawn(ctx, n) and not found.ask) else await run_it(ctx)
     again = [*found.lost, *(path for one in found.changes for path in one.paths), *found.not_seen]
     if again:
         await _open_again(ctx, n, list(dict.fromkeys(again)))
     await _open_at_other_widths(ctx, n, restyle, why)
+    await _ask_the_untouched(ctx, state, restyle, run_it, why)
     found = _compared(ctx, restyle, n)
     left = found.open + len(found.lost) + len(found.changes) + len(found.missing) + len(found.uncompared)
     ctx.event("strategy", " ".join(part for part in (f"After attempt {n}:", _line(found), _caveat(found)) if part), left=left)
@@ -371,7 +381,7 @@ def _notes(found: _Compared) -> list[ReviewNote]:
     notes += [
         note(
             f"This may be what was approved to go, moved or renamed, or something the app has of its own at {widths_said(finding.widths)}. The list was "
-            f"made at {widths_said(found.widths)}, so nobody can say. {explain(finding)}",
+            f"made at {widths_said(found.widths)}, and the app as it was found could not be asked, so nobody can say. {explain(finding)}",
             seen(finding),
             for_person=True,
         )
@@ -388,17 +398,14 @@ def _notes(found: _Compared) -> list[ReviewNote]:
     ]
     for path, texts in found.lost.items():
         many = len(texts)
-        quoted = " | ".join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])
-        notes.append(
-            note(
-                f"{many} text{'' if many == 1 else 's'} that could be read on this page before the change cannot be read there any more. "
-                f"Show {'it' if many == 1 else 'them'} again, in the same words.",
-                f"{path}: {quoted}",
-                severity="high",
-            )
-        )
+        quoted = f"{path}: {' | '.join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])}"
+        gone = f"{many} text{'' if many == 1 else 's'} that could be read on this page before the change cannot be read there any more."
+        if path in found.other_data:
+            notes.append(note(f"{gone} The checks had changed the app's data by then and nothing put it back, so that may be why.", quoted, for_person=True))
+        else:
+            notes.append(note(f"{gone} Show {'it' if many == 1 else 'them'} again, in the same words.", quoted, severity="high"))
     for one in found.changes:
-        if one.unsure:
+        if one.unsure or (one.kind == "picture" and found.other_data.issuperset(one.paths)):
             notes.append(note(f"This was not on the list: {one.said}", one.seen, for_person=True))
             continue
         # A picture is something the page says, as its texts are.
@@ -433,8 +440,11 @@ async def _open_again(ctx: RunContext, n: int, paths: Sequence[str]) -> None:
     before, after = _looks(ctx, 0) or Looks(), _looks(ctx, n) or Looks(widths=_settings(ctx).widths)
     addresses = {path: address for address, path in before.opened.items()}
     meter = SaidMeter(ctx.attempt_dir(n).path / AGAIN_DIR, _settings(ctx).widths)
-    await _open(ctx, [addresses.get(path, path) for path in paths if path in addresses or ":id" not in path], {VIEWPORT[0]: meter}, AGAIN_SECONDS)
-    seen_again = [look for look in meter.looks if look.pages]
+    wanted = [addresses.get(path, path) for path in paths if path in addresses or ":id" not in path]
+    await _open(ctx, {VIEWPORT[0]: wanted}, {VIEWPORT[0]: meter}, AGAIN_SECONDS)
+    config = ctx.config()
+    acted = _checks_act(ctx) and not (config is not None and config.app.reset)
+    seen_again = [look.model_copy(update={"after_checks": acted}) for look in meter.looks if look.pages]
     if seen_again:
         after.looks += _with_pictures_of(ctx, ctx.attempt_dir(n).path / AGAIN_DIR, seen_again)
         _keep(ctx, n, after)
@@ -448,44 +458,84 @@ def _looked_at_the_drawn(ctx: RunContext, n: int) -> bool:
 async def _open_at_other_widths(ctx: RunContext, n: int, restyle: Restyle, why: str = "") -> None:
     """Look at the approved pages of an attempt that passed at widths that are drawn now, once. ``why``: why no app runs to open them in.
 
-    The next turn may be told them, so an attempt after this one gets others. A page that could not be measured is opened once
-    more, alone and with more time: a machine that is busy is no news of the app.
+    The next turn may be told them, so an attempt after this one gets others.
     """
     after = _looks(ctx, n)
     if after is None or _looked_at_the_drawn(ctx, n):
         return
     known = [width for m in range(1, n) if (earlier := _looks(ctx, m)) is not None and earlier.between is not None for width in earlier.between.widths]
     widths = drawn.draw([*_settings(ctx).widths, *after.widths, *known])
-    addresses = [address for address in restyle.pages if "${" not in address]
-    folder, before = ctx.attempt_dir(n).path / BETWEEN_DIR, _looks(ctx, 0) or Looks()
-    seen_there = after.between = Looks(widths=widths, why=why)
-
-    async def look(pages: Sequence[str], at: Sequence[int], seconds: float, limit: float = PAGE_SECONDS) -> None:
-        meters = {width: LookMeter(folder, [width], shots=False, limit=limit) for width in at}
-        seen_there.why = await _open(ctx, pages, meters, seconds)
-        seen_there.looks += [one for meter in meters.values() for one in meter.looks]
-
-    if not why:
-        await look(addresses, widths, BETWEEN_SECONDS * len(widths))
-    began = time.monotonic()
-    for address in addresses if ctx.app is not None else ():
-        left = ALL_ALONE_SECONDS - (time.monotonic() - began)
-        missed = _missed(seen_there, before.opened.get(address) or page_of(address))
-        if missed and left > 0:
-            await look([address], missed, left, ALONE_SECONDS)
-            if seen_there.why:  # it is not this page alone that cannot be opened
-                break
+    wanted = dict.fromkeys(widths, _addresses(restyle))
+    after.between = Looks(widths=widths, why=why) if why else await _opened_at(ctx, ctx.attempt_dir(n).path / BETWEEN_DIR, wanted)
     _keep(ctx, n, after)
 
 
-async def _open(ctx: RunContext, addresses: Sequence[str], meters: Mapping[int, LookMeter], seconds: float) -> str:
-    """Open these pages of the running app, as the replay left it but with its data put back. Never fails a run. Why not, or ''.
+async def _ask_the_untouched(ctx: RunContext, state: LoopState, restyle: Restyle, run_it: RunIt, why: str) -> None:
+    """Look at the pages as they were found, only those and at only the widths where something of the kind is there now. Once."""
+    n, after, before = state["n"], _looks(ctx, state["n"]), _looks(ctx, 0) or Looks()
+    ask = _compared(ctx, restyle, n).ask
+    if after is None or after.between is None or not ask:
+        return
+    folder = ctx.attempt_dir(n).path / BETWEEN_DIR
+    wanted = {width: [address for address in _addresses(restyle) if _path_of(address, before) in paths] for width, paths in ask.items()}
 
-    ``meters``: each by how wide the window is that it gets the pages in.
+    async def look() -> Looks:
+        try:
+            missing = await run_it(ctx)  # it was started for this, so nobody is signed in to it
+            return Looks(widths=list(wanted), why=missing) if missing else await _opened_at(ctx, folder, wanted)
+        finally:
+            ctx.signed_in_state = None  # this app is stopped after it, and the next start signs in by itself
+
+    paths = [path for paths in ask.values() for path in paths]
+    seen_then, problem, _ = await on_the_found_code(
+        ctx,
+        state,
+        lambda: why or "nothing runs it",
+        look,
+        same=after.between.model_copy(),
+        said=f"{_pages(paths, 'have', 'has')} something at {widths_said(sorted(ask))} that was approved to go or that the app had there before: opened once",
+        doing=f"Opening {'a page' if len(set(paths)) == 1 else f'{len(set(paths))} pages'} at {widths_said(sorted(ask))}",
+    )
+    after.between.as_found = seen_then or Looks(widths=list(wanted), why=problem)
+    _keep(ctx, n, after)
+
+
+def _addresses(restyle: Restyle) -> list[str]:
+    return [address for address in restyle.pages if "${" not in address]
+
+
+async def _opened_at(ctx: RunContext, folder: Path, wanted: Mapping[int, Sequence[str]]) -> Looks:
+    """The addresses of each width, each in a window that has the width from the start.
+
+    A page that could not be measured is opened once more, alone and with more time: a machine that is busy is no news of the app.
+    """
+    found, before = Looks(widths=list(wanted)), _looks(ctx, 0) or Looks()
+
+    async def look(at: Mapping[int, Sequence[str]], seconds: float, limit: float = PAGE_SECONDS) -> None:
+        meters = {width: LookMeter(folder, [width], shots=False, limit=limit) for width in at}
+        found.why = await _open(ctx, at, meters, seconds)
+        found.looks += [one for meter in meters.values() for one in meter.looks]
+
+    await look(wanted, BETWEEN_SECONDS * len(wanted))
+    began = time.monotonic()
+    for address in dict.fromkeys(address for addresses in wanted.values() for address in addresses):
+        left = ALL_ALONE_SECONDS - (time.monotonic() - began)
+        missed = [width for width in _missed(found, _path_of(address, before)) if address in wanted[width]]
+        if missed and left > 0:
+            await look(dict.fromkeys(missed, [address]), left, ALONE_SECONDS)
+            if found.why:  # it is not this page alone that cannot be opened
+                break
+    return found
+
+
+async def _open(ctx: RunContext, wanted: Mapping[int, Sequence[str]], meters: Mapping[int, LookMeter], seconds: float) -> str:
+    """Open pages of the running app, as the replay left it but with its data put back. Never fails a run. Why not, or ''.
+
+    ``wanted``: the addresses by how wide the window is that they are opened in. ``meters``: what measures them, by the same.
     """
     app, folder = ctx.app, next(iter(meters.values())).folder
-    if app is None or folder is None or not addresses:
-        return "the app was not running" if app is None else ""
+    if app is None or not _app_answers(ctx) or folder is None or not any(wanted.values()):
+        return "" if _app_answers(ctx) else "the app was not running"
     try:
         session = _session(ctx, folder)
         if session.routes_error is not None:
@@ -502,7 +552,7 @@ async def _open(ctx: RunContext, addresses: Sequence[str], meters: Mapping[int, 
                 await asyncio.sleep(pause if number else 0)
                 await measure_pages(
                     app.url,
-                    addresses,
+                    wanted[width],
                     meter,
                     storage_state=ctx.signed_in_state,
                     routes=session.routes,
@@ -574,7 +624,8 @@ def what_became_of_it(ctx: RunContext, n: int | None) -> RestyleSummary | None:
             state = "not measured"
         else:
             state = "unclear" if at else "gone"
-        items.append(RestyledItem(said=item.said, path=item.path, seen=item.seen, state=state, widths=sorted(at)))
+        said = _what_is_left(item, found)[0] if item in found.items else item.said
+        items.append(RestyledItem(said=said, path=item.path, seen=item.seen, state=state, widths=sorted(at)))
     fresh = restyle.style == "fresh" and restyle.direction is not None
     approval = ctx.contract.approval if ctx.contract is not None else None
     return RestyleSummary(
@@ -643,11 +694,11 @@ def _caveat(found: _Compared) -> str:
             said.append(f"{_pages(left_out, 'have', 'has')} not all of the look that was chosen.")
     if one_way := [path for path in found.one_way if not any(item.path == path for item in (*found.unknown, *(item for item, _ in found.unseen)))]:
         said.append(f"{_pages(one_way)} measured in full at {widths_said(found.widths)} only, and not at every other width.")
-    if len(found.beside) == 1:
-        [one] = found.beside
-        said.append(f"Something else of the kind is there {_at(one)}, and the change does not name it: {_lower(one.said)}.")
-    elif found.beside:
-        said.append(f"{len(found.beside)} other things of the kind are there, and the change does not name them: {_at_their_widths(found.beside)}.")
+    if len(found.own) == 1:
+        [one] = found.own
+        said.append(f"Your app had this {_at(one)} before, and it was not on the list: {_lower(one.said)}.")
+    elif found.own:
+        said.append(f"Your app had these before, and they were not on the list: {_at_their_widths(found.own)}.")
     return " ".join(said)
 
 
@@ -683,7 +734,10 @@ def _line(found: _Compared) -> str:
         said.append(f"{_things(len(unknown), found.of)} approved to go {_is(unknown)} on a page that was not measured again{_where(unknown)}, so nobody can say whether {'it is' if len(unknown) == 1 else 'they are'} gone.")
     if found.unsure:
         seen_there = _at_their_widths([finding for _, finding in found.unsure])
-        said.append(f"{_gone_there(found, [item for item, _ in found.unsure])} at every width. What is there may be it, moved or renamed, or the app's own: {seen_there}.")
+        said.append(
+            f"{_gone_there(found, [item for item, _ in found.unsure])} at every width. What is there may be it, moved or renamed, or the app's own, and "
+            f"the app as it was found could not be asked: {found.why_unasked}. There is {seen_there}."
+        )
     if found.unseen:
         said.append(f"{_gone_there(found, [item for item, _ in found.unseen])} at other widths: {found.why_unseen}.")
     return " ".join([*said, *kept])
@@ -696,11 +750,22 @@ def _gone_there(found: _Compared, items: Sequence[Item]) -> str:
 
 
 def _where_seen(item: Item, found: _Compared) -> str:
-    """The thing as the list has it. One that is left at a width of its own is said with that width."""
-    widths = {width for other, finding in found.there if other == item for width in finding.widths}
-    if not widths or not widths.isdisjoint(found.widths):
-        return _lower(item.said)
-    return f"{_lower(next(finding.said for other, finding in found.there if other == item))}, at {widths_said(sorted(widths))}"
+    said, widths = _what_is_left(item, found)
+    return f"{_lower(said)}{f', at {widths_said(widths)}' if widths else ''}"
+
+
+def _what_is_left(item: Item, found: _Compared) -> tuple[str, list[int]]:
+    """The thing as the list has it, or with how much of it is left; and where, when that is at widths of its own only."""
+    left = [finding for other, finding in found.there if other == item]
+    widths = {width for finding in left for width in finding.widths}
+    one, only_there = left[0], bool(widths) and widths.isdisjoint(found.widths)
+    if one.count >= item.count or item.rule == "sideways-scroll":  # that one is of the page, however many push it
+        said = one.said if only_there else item.said
+    elif one.count == 1:
+        said = f"{one.said} (1 of {item.count})"
+    else:
+        said = re.sub(rf"\b{one.count}\b", f"{one.count} of {item.count}", one.said, count=1)
+    return said, sorted(widths) if only_there else []
 
 
 def _not_come(found: _Compared) -> list[str]:
