@@ -129,32 +129,20 @@ def test_a_check_that_expects_nothing_to_be_gone_is_not_what_this_is_about() -> 
 
 
 @pytest.mark.parametrize(
-    ("after", "flagged"),
+    "after",
     [
-        ([_types("q7 bread"), ADD], False),  # both were used before the row was deleted: the page was there again
-        ([AGAIN, _types("q7 bread")], False),
-        ([AGAIN], True),  # an address opens whatever the page shows
-        ([_press("Yes")], True),  # this may be what deletes it
-        ([_press("All")], True),
-        ([{"action": "press", "value": "Enter"}], True),
-        ([{"action": "wait", "value": "300"}], True),
+        [_types("q7 bread"), ADD],
+        [_types("q7 bread"), ADD, AGAIN],
+        [AGAIN],
+        [_press("Yes")],
+        [{"action": "press", "value": "Enter"}],
+        [{"action": "wait", "value": "300"}],
     ],
 )
-def test_a_step_after_it_counts_only_when_it_uses_what_the_check_had_used_before(after: list[dict[str, Any]], flagged: bool) -> None:
-    assert _flagged(_check(GONE, steps=[*STEPS, *after])) is flagged
-
-
-def test_which_step_took_it_away_has_to_be_plain() -> None:
-    """Else a later step may be the one: a search, a filter, a switch that is pressed again."""
-    search, star = {"action": "fill", "target": FIELD, "value": "zzz"}, _press("Star", within=ROW)
-    assert _flagged(_check(GONE, steps=[_types("q7 milk"), ADD, star, search]))
-    show = _press("Show hidden")
-    assert _flagged(_check(_hidden(role="button", name="Unhide q7 milk"), steps=[_press("Hide q7 milk"), show, show]))
-    # Two are deleted and the last press may be what answers the second question.
-    both = [_press("Delete q7 milk"), _press("Yes"), _press("Delete q7 bread"), _press("Yes")]
-    assert _flagged(_check(GONE, _hidden(text="q7 bread"), steps=both))
-    # Nothing says which row the count is about.
-    assert _flagged(_check({"kind": "count", "target": {"role": "listitem"}, "max": 0}, steps=[*STEPS, _types("q7 bread")]))
+def test_no_step_after_it_is_a_proof_of_the_page(after: list[dict[str, Any]]) -> None:
+    """What is expected is read after the last step, and that one may be what emptied the page, though it was used before."""
+    assert _flagged(_check(GONE, steps=[*STEPS, *after]))
+    assert _flagged(_check(GONE, steps=[{"action": "click", "target": {"role": "link", "name": "Tasks"}}, *STEPS, *after, {"action": "click", "target": {"role": "link", "name": "Tasks"}}]))
 
 
 def _contract(**checks: Check) -> Contract:
@@ -202,34 +190,148 @@ def test_a_check_that_has_to_come_back_with_other_steps_gets_that_note_alone() -
     assert [note.rewrite for note in notes(goal, drafts, SEEN) if note.check_id] == [True]
 
 
+def _count(least: int, **target: Any) -> dict[str, Any]:
+    return {"kind": "count", "target": target, "min": least}
+
+
 def test_an_answer_that_adds_what_stays_is_taken_though_it_was_there_before() -> None:
     old = _check(GONE, NO_ERRORS)
-    left = {"kind": "text", "target": {"test_id": "left"}, "equals": "1 left"}
-    for added in (HEADING, _shown(role="button", name="Add"), {"kind": "count", "target": {"role": "listitem"}, "min": 1}):
+    for added in (HEADING, _shown(role="heading", name=" tasks "), _count(1, role="heading", name="Tasks"), _shown(role="button", name="Add")):
         assert _settled(old, _check(GONE, NO_ERRORS, added)), added
         assert check_flags(_check(GONE, NO_ERRORS, added), "x", seen=SEEN, goal=GOAL) == []
-    assert _settled(old, _check(GONE, NO_ERRORS, left), seen=SEEN + '\n  - paragraph [data-testid="left"]: 2 left')
     assert _settled(_check(GONE), _check(GONE, HEADING, NO_ERRORS))
-    # Where no page was read, nobody can say that the heading is not there.
-    assert _settled(old, _check(GONE, NO_ERRORS, _shown(role="heading", name="My list")), seen=None)
 
 
-def test_another_row_is_still_there_also_when_a_step_or_the_goal_names_it() -> None:
-    """Each was flagged as held before, or as held by a button, and the good answer was refused for it."""
-    steps = [_types("q7 milk"), ADD, _types("q7 bread"), ADD, {"action": "check", "target": {"role": "checkbox", "name": "q7 bread"}}, DELETE]
+def test_where_the_page_does_not_say_it_only_the_whole_name_in_quotes_in_the_goal_does() -> None:
+    old, mine, tasks = _check(GONE, NO_ERRORS), _check(GONE, NO_ERRORS, _shown(role="heading", name="My list")), _check(GONE, NO_ERRORS, HEADING)
+    cut = SEEN + "\n- ... (truncated)"
+    quoted = GOAL + ' from "My list"'
+    assert _settled(old, tasks, seen=cut)  # that line was not cut away
+    for seen in (None, "", cut):
+        assert not _settled(old, mine, seen=seen) and not _settled(old, mine, GOAL + " from My list", seen)
+        assert _settled(old, mine, quoted, seen) and not _settled(old, mine, GOAL + ' from "My list of tasks"', seen)
+    assert not _settled(old, mine, quoted)  # the whole page was read, and it has no such heading
+
+
+def test_another_item_that_the_check_typed_into_the_same_field_is_still_there() -> None:
+    """It was flagged as held before when a step names it, and the good answer was refused for it."""
+    tick = {"action": "check", "target": {"role": "checkbox", "name": "q7 bread"}}
+    two = [_types("q7 milk"), ADD, _types("q7 bread"), ADD]
     bread = _shown(text="q7 bread")
-    assert _settled(_check(GONE, steps=steps), _check(GONE, bread, steps=steps))
-    assert check_flags(_check(GONE, bread, steps=steps), "x", seen=SEEN, goal=GOAL) == []
+    for steps in ([*two, DELETE], [*two, tick, DELETE]):
+        assert _settled(_check(GONE, steps=steps), _check(GONE, bread, steps=steps))
+        assert check_flags(_check(GONE, bread, steps=steps), "x", seen=SEEN, goal=GOAL) == []
+    # By the role the check itself finds such an item by, and by no other.
+    assert _settled(_check(GONE, steps=[*two, DELETE]), _check(GONE, _shown(role="listitem", name="q7 bread"), steps=[*two, DELETE]))
+    assert not _settled(_check(GONE, steps=[*two, DELETE]), _check(GONE, _shown(role="row", name="q7 bread"), steps=[*two, DELETE]))
+    # One item was given what a filter keeps, and the other one is what the filter hides.
+    star = [*two, _press("Star", within=ROW), {"action": "check", "target": {"role": "checkbox", "name": "Starred only"}}]
+    assert _settled(_check(_hidden(text="q7 bread"), steps=star), _check(_hidden(text="q7 bread"), _shown(text="q7 milk"), steps=star))
 
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        [DELETE, _press("Delete", within={"role": "listitem", "name": "q7 bread"})],  # both are deleted
+        [_press("Archive q7 bread"), DELETE],
+        [_press("Star", within=ROW), {"action": "check", "target": {"role": "checkbox", "name": "Archived only"}}, _press("Delete", within=ROW)],
+        [{"action": "fill", "target": {"label": "Search"}, "value": "zzz"}],
+        [DELETE, {"action": "fill", "target": {"label": "Search"}, "value": "zzz"}, {"action": "press", "value": "Enter"}],
+        [_press("Done")],  # a tab, and nobody knows which of them it shows
+    ],
+)
+def test_another_item_is_not_taken_where_the_same_steps_may_hide_it_too(after: list[dict[str, Any]]) -> None:
+    steps = [_types("q7 milk"), ADD, _types("q7 bread"), ADD, *after]
+    assert not _settled(_check(GONE, steps=steps), _check(GONE, _shown(text="q7 bread"), steps=steps))
+
+
+def test_what_was_typed_into_another_field_is_no_other_item() -> None:
+    """A tag or a status holds in the name of what the steps press, and the check with it passes on a page with no list."""
+    seen = '- main:\n  - heading "Notes"\n  - textbox "Note"\n  - textbox "Tag"\n  - button "Add"\n  - list'
+
+    def note(name: str, tag: str) -> list[dict[str, Any]]:
+        return [{"action": "fill", "target": {"label": "Note"}, "value": name}, {"action": "fill", "target": {"label": "Tag"}, "value": tag}, ADD]
+
+    steps, gone, tag = [*note("q7 plan", "work"), *note("q7 cake", "home"), _press("work")], _hidden(text="q7 cake"), _shown(text="work")
+    [flag] = check_flags(_check(tag, gone, steps=steps), "x", seen=seen, goal="Pressing a tag shows only the notes with that tag.")
+    assert HELD_BEFORE in flag
+    assert not _settled(_check(gone, steps=steps), _check(gone, tag, steps=steps), seen=seen)
+    # The same field by another of its names is the same field.
+    by_role = {"action": "fill", "target": {"role": "textbox", "name": "New task"}, "value": "q7 bread"}
+    two = [_types("q7 milk"), ADD, by_role, ADD, DELETE]
+    assert _settled(_check(GONE, steps=two), _check(GONE, _shown(text="q7 bread"), steps=two))
+
+
+def test_a_row_of_the_page_may_be_said_also_when_the_steps_act_on_it() -> None:
     from contexer.pagefacts import PageRow, fact_lines
 
+    def seen(verb: str, after: str = "") -> str:
+        rows = [PageRow(heading="Loans", name=name, texts=[name], controls=[f'button "{verb} {name}{after}"']) for name in ("Car loan", "Student loan")]
+        controls = [f'\n  - button "{verb} {row.name}{after}"' for row in rows]
+        return "\n".join(["- main:" + "".join(controls), *fact_lines(rows, [], GOAL)])
+
     goal = "Each loan can be deleted. Deleting the Car loan leaves the Student loan."
-    rows = [PageRow(heading="Loans", name=name, texts=[name], controls=[f'button "Delete {name}"']) for name in ("Car loan", "Student loan")]
-    seen = "\n".join(['- main:\n  - button "Delete Car loan"\n  - button "Delete Student loan"', *fact_lines(rows, [], goal)])
-    press, gone = [_press("Delete Car loan")], _hidden(text="Car loan")
-    student = _shown(text="Student loan")
-    assert _settled(_check(gone, steps=press), _check(gone, student, steps=press), goal, seen)
-    assert check_flags(_check(gone, student, steps=press), "x", seen=seen, goal=goal) == []
+    press, gone, student = [_press("Delete Car loan")], _hidden(text="Car loan"), _shown(text="Student loan")
+    assert check_flags(_check(gone, student, steps=press), "x", seen=seen("Delete"), goal=goal) == []
+    # Its button is there by its role; that a text is there, code cannot tell from a text that is not the row.
+    assert _settled(_check(gone, steps=press), _check(gone, _shown(role="button", name="Delete Student loan"), steps=press), goal, seen("Delete"))
+    assert not _settled(_check(gone, steps=press), _check(gone, student, steps=press), goal, seen("Delete"))
+    paid = _check(_hidden(text="Overdue"), _shown(text="Car loan"), steps=[_press("Mark Car loan paid")])
+    assert check_flags(paid, "x", seen=seen("Mark", " paid"), goal="A loan can be marked paid, and its Overdue badge goes away.") == []
+
+
+def test_another_row_of_the_page_is_known_by_its_role_and_by_what_it_says() -> None:
+    page = SEEN + ":\n    - listitem:\n      - text: Buy bread\n      - button \"Delete\"\n    - listitem: Buy tea\n  - table:\n    - row \"Car loan $4\""
+    old = _check(GONE, NO_ERRORS)
+    for item in (_shown(role="listitem", name="Buy bread"), _shown(role="listitem", name="Buy tea"), _shown(role="row", name="Car loan $4")):
+        assert _settled(old, _check(GONE, NO_ERRORS, item), seen=page), item
+    for item in (_shown(role="listitem", name="Buy"), _shown(role="row", name="Buy tea"), _shown(role="listitem", name="Delete"), _shown(role="button", name="Delete")):
+        assert not _settled(old, _check(GONE, NO_ERRORS, item), seen=page), item
+    # The row that the steps take away themselves, and one a filter may hide.
+    tea, bread = _press("Delete", within={"role": "listitem", "name": "Buy tea"}), _press("Delete", within={"role": "listitem", "name": "Buy bread"})
+    drops, stays = _hidden(text="Buy tea"), _shown(role="listitem", name="Buy bread")
+    assert _settled(_check(drops, steps=[tea]), _check(drops, stays, steps=[tea]), seen=page)
+    assert not _settled(_check(drops, steps=[bread, tea]), _check(drops, stays, steps=[bread, tea]), seen=page)
+    only = [_types("q7 milk"), ADD, {"action": "check", "target": {"role": "checkbox", "name": "Starred only"}}]
+    assert not _settled(_check(GONE, steps=only), _check(GONE, stays, steps=only), seen=page)
+
+
+def test_what_opened_a_dialog_is_still_there_when_the_dialog_of_that_name_is_closed() -> None:
+    dialog, opener = _hidden(role="dialog", name="New task"), _shown(role="button", name="New task")
+    steps, seen = [_press("New task"), _press("Cancel")], '- main:\n  - heading "Tasks" [level=1]\n  - button "New task"\n  - list'
+    old, goal = _check(dialog, NO_ERRORS, steps=steps), 'A "New task" button opens a dialog with "Cancel"'
+    assert _settled(old, _check(dialog, NO_ERRORS, opener, steps=steps), goal, seen)
+    assert not _settled(old, _check(dialog, NO_ERRORS, _shown(role="button", name="Cancel"), steps=steps), goal, seen)
+    # What goes was on the page, or nobody knows: then what is named after it may go with it.
+    listed = SEEN + ':\n    - listitem: Milk\n  - button "Delete Milk"'
+    milk, press = _hidden(role="listitem", name="Milk"), [_press("Delete", within={"role": "listitem", "name": "Milk"})]
+    for seen in (listed, listed + "\n- ... (truncated)"):
+        assert not _settled(_check(milk, steps=press), _check(milk, _shown(role="button", name="Delete Milk"), steps=press), seen=seen)
+        assert _settled(_check(milk, steps=press), _check(milk, HEADING, steps=press), seen=seen)
+    # The control that did it may be called something else now.
+    less = [_press("Show less")]
+    page = SEEN + '\n  - button "Show less"\n  - text: The details'
+    assert not _settled(_check(_hidden(text="The details"), steps=less), _check(_hidden(text="The details"), _shown(role="button", name="Show less"), steps=less), seen=page)
+
+
+def test_a_list_that_ends_empty_is_asked_for_its_heading_or_for_the_message_that_says_so() -> None:
+    assert "the message" in SAY_WHAT_STAYS and "ends empty" in SAY_WHAT_STAYS and '"role": "heading"' in SAY_WHAT_STAYS
+    old, none = _check(GONE, NO_ERRORS), _shown(text="No tasks yet")
+    says, asked = SEEN + "\n  - paragraph: No tasks yet", GOAL + '. An empty list says "No tasks yet"'
+    assert _settled(old, _check(GONE, NO_ERRORS, none), seen=says)
+    assert _settled(old, _check(GONE, NO_ERRORS, none), asked)
+    assert _settled(old, _check(GONE, NO_ERRORS, HEADING), asked, says)
+    # Nobody says it; it is one of two; the list may have had items before; nobody read the page.
+    assert not _settled(old, _check(GONE, NO_ERRORS, none)) and not _settled(old, _check(GONE, NO_ERRORS, none), GOAL + ". Then it says No tasks yet")
+    assert not _settled(old, _check(GONE, NO_ERRORS, none), asked + ', and a search with no match "No task found"')
+    assert not _settled(old, _check(GONE, NO_ERRORS, none), asked, SEEN + ":\n    - listitem: Buy tea") and not _settled(old, _check(GONE, NO_ERRORS, none), asked, None)
+    # An item is left, or the item is only hidden. Also when the message is a heading of the page.
+    left = [_types("q7 bread"), ADD, *STEPS]
+    only = [_types("q7 milk"), ADD, {"action": "check", "target": {"role": "checkbox", "name": "Starred only"}}]
+    title = _shown(role="heading", name="No tasks yet")
+    for steps in (left, only):
+        assert not _settled(_check(GONE, steps=steps), _check(GONE, none, steps=steps), asked, says)
+        assert not _settled(_check(GONE, steps=steps), _check(GONE, title, steps=steps), asked, SEEN + '\n  - heading "No tasks yet"')
 
 
 def test_a_mark_and_the_row_that_was_pressed_are_still_flagged() -> None:
@@ -259,26 +361,116 @@ def test_a_mark_and_the_row_that_was_pressed_are_still_flagged() -> None:
         _check(GONE, NO_ERRORS, {"kind": "css", "target": {"css": "body"}, "property": "display", "equals": "block"}),
         # It is in the name of what the steps press, and goes with the row.
         _check(GONE, NO_ERRORS, _shown(text="Delete")),
+        _check(GONE, NO_ERRORS, _shown(role="button", name="Delete")),
         # No right app passes these: it is what has to be gone, or nobody ever said that the page has it.
         _check(GONE, NO_ERRORS, _shown(text="q7 milk")),
         _check(GONE, NO_ERRORS, _shown(role="button", name="Delete q7 milk")),
         _check(GONE, NO_ERRORS, _shown(role="heading", name="Shopping")),
         _check(GONE, NO_ERRORS, HEADING, _shown(text="Nothing to do yet")),
+        _check(GONE, NO_ERRORS, HEADING, _hidden(role="button", name="Add")),
+        # The words are on the page or in the steps, and no element is called that.
+        _check(GONE, NO_ERRORS, _shown(role="heading", name="Task list")),
+        _check(GONE, NO_ERRORS, _shown(role="heading", name="New task")),
+        _check(GONE, NO_ERRORS, _shown(role="heading", name="Task")),
+        _check(GONE, NO_ERRORS, _shown(role="checkbox", name="New task")),
+        _check(GONE, NO_ERRORS, _shown(text="Tasks")),
+        _check(GONE, NO_ERRORS, _shown(text="2026")),
+        # The list may be empty now, and how many there are is not known.
+        _check(GONE, NO_ERRORS, _count(1, role="listitem")),
+        _check(GONE, NO_ERRORS, _count(5, role="listitem")),
+        _check(GONE, NO_ERRORS, _shown(role="listitem")),
+        _check(GONE, NO_ERRORS, _count(2, role="heading", name="Tasks")),
+        _check(GONE, NO_ERRORS, {**_count(1, role="heading", name="Tasks"), "max": 1}),
+        _check(GONE, NO_ERRORS, _count(1, css="main")),
+        # More than that it is there.
+        _check(GONE, NO_ERRORS, {"kind": "text", "target": {"role": "heading", "name": "Tasks"}, "equals": "Tasks (0)"}),
+        _check(GONE, NO_ERRORS, {"kind": "value", "target": FIELD, "equals": ""}),
+        _check(GONE, NO_ERRORS, _shown(role="heading", name="Tasks", within={"role": "listitem", "name": "q7 bread"})),
     ],
 )
 def test_an_answer_that_is_weaker_or_that_a_right_app_fails_is_not_taken(answer: Check) -> None:
     assert not _settled(_check(GONE, NO_ERRORS), answer)
 
 
-def test_one_that_says_which_control_it_means_is_still_taken_without_more() -> None:
-    """The other note about such a check (#346) can be followed alone, and both at once."""
+def test_the_page_that_was_read_is_not_the_one_of_every_check() -> None:
+    """A name with a number in it may count the items, and a visitor who is signed out may see another page."""
+    counted = SEEN.replace('"Tasks"', '"Tasks 3"')
+    assert not _settled(_check(GONE), _check(GONE, _shown(role="heading", name="Tasks 3")), seen=counted)
+    out = [Check.model_validate({"login": False, "steps": [AGAIN], "expect": [_hidden(role="link", name="Admin"), *more]}) for more in ([], [HEADING])]
+    assert not _settled(out[0], out[1])
+
+
+def test_what_is_named_after_the_thing_that_goes_goes_with_it() -> None:
+    """The other buttons of the row are on the page as read, and gone with it."""
+    seen = '- main:\n  - heading "Tasks" [level=1]\n  - list:\n    - listitem:\n      - text: Milk\n      - button "Remove Milk"\n      - button "Edit Milk"'
+    steps = [{"action": "click", "target": {"role": "button", "name": "Remove Milk"}}]
+    for gone in ({"kind": "hidden", "target": {"text": "Milk"}}, {"kind": "count", "target": {"role": "listitem", "name": "Milk"}, "max": 0}):
+        old = _check(gone, steps=steps)
+        assert not _settled(old, _check(gone, _shown(role="button", name="Edit Milk"), steps=steps), seen=seen)
+        assert _settled(old, _check(gone, HEADING, steps=steps), seen=seen)
+
+
+def test_a_heading_of_another_page_is_not_one_that_stays() -> None:
+    """A draft reads several pages, and each is said with its address. A link may lead to any of them."""
+    seen = f'{SEEN}\n\nThe page at /archive:\n- main:\n  - heading "Archive" [level=1]\n\nThe app answered /old with the page at /new:\n- main:\n  - heading "News"'
+    archive, news = _shown(role="heading", name="Archive"), _shown(role="heading", name="News")
+
+    def at(*addresses: str) -> list[dict[str, Any]]:
+        return [*STEPS, *({"action": "goto", "value": address} for address in addresses)]
+
+    for steps, said in ((at(), HEADING), (at("/archive/", "/"), HEADING), (at("/archive"), archive), (at("http://localhost:3000/old"), news), (at("/new"), news)):
+        for heading in (HEADING, archive, news):
+            assert _settled(_check(GONE, steps=steps), _check(GONE, heading, steps=steps), seen=seen) is (heading == said), (steps[-1], heading)
+    link = [*STEPS, {"action": "click", "target": {"role": "link", "name": "Archive"}}]
+    for steps in (link, at("/unread")):
+        assert not any(_settled(_check(GONE, steps=steps), _check(GONE, heading, steps=steps), seen=seen) for heading in (HEADING, archive))
+    signed_in = "Page address: /home (where the app puts a person who has signed in; a check starts at /, so a check about this page begins with a goto to /home)\n"
+    sent = "Page address: /home (where the app sent the browser when it opened /; a check starts at /)\n"
+    for first, steps, taken in ((signed_in, at(), False), (signed_in, at("/home"), True), (sent, at(), True), (sent, at("/home"), True)):
+        assert _settled(_check(GONE, steps=steps), _check(GONE, HEADING, steps=steps), seen=first + SEEN) is taken
+    # What a page that was still loading does not show is not known: here only the goal knows it.
+    loading = "This page was still loading when it was read: what it shows once it has loaded is not known.\n" + SEEN
+    mine = _shown(role="heading", name="My list")
+    assert _settled(_check(GONE), _check(GONE, mine), GOAL + ' from "My list"', loading) and not _settled(_check(GONE), _check(GONE, mine), seen=loading)
+
+
+def test_one_check_never_gets_two_orders_that_cannot_both_be_followed() -> None:
+    """ "Change nothing else" and "one more": the older note goes alone (#346), and an answer to it may add what stays all the same."""
     seen = SEEN + '\n  - button "Save profile"'
     steps = [_press("Open"), _press("Cancel")]
     save, exactly = _hidden(role="button", name="Save"), {**_hidden(role="button", name="Save"), "exactly": True}
     old = _check(save, steps=steps)
-    assert len(notes(GOAL, [_draft(old)], seen)) == 2
+    [note] = notes(GOAL, [_draft(old)], seen)
+    assert "change nothing else" in note.ask and not note.one_more
+    assert "one more" not in ask_text([note], [_draft(old)], str)
     assert _settled(old, _check(exactly, steps=steps), seen=seen) and _settled(old, _check(exactly, HEADING, steps=steps), seen=seen)
-    assert _settled(old, _check(save, HEADING, steps=steps), seen=seen)
+    assert not _settled(old, _check(exactly, _shown(role="heading", name="Task list"), steps=steps), seen=seen)
+
+
+def test_a_rewrite_that_ends_a_contradiction_is_not_refused_for_this_flag() -> None:
+    goal, seen = "Cards can be hidden and shown again with Hide and Unhide", '- main:\n  - heading "Cards"\n  - button "Hide Card A"'
+    hide, unhide = _press("Hide Card A"), _press("Unhide Card A")
+    first = _draft(_check(_hidden(role="button", name="Hide Card A"), _shown(role="heading", name="Cards"), steps=[hide]), "hide")
+    back = _draft(_check(_shown(role="button", name="Unhide Card A"), steps=[hide, hide]), "back")
+    better = _draft(_check(_hidden(role="button", name="Unhide Card A"), steps=[hide, unhide]), "back")
+    assert [note.check_id for note in notes(goal, [first, back], seen) if note.rewrite] == ["back"]
+    assert settle(goal, [first, back], [better], seen) == [first, better]
+    assert check_flags(better[2], "x", seen=seen, goal=goal) == [ONLY_SAYS_GONE]
+    # Any other flag that the first one had not still refuses it.
+    worse = _draft(_check(_hidden(role="button", name="Unhide Card A"), _shown(text="Hide"), steps=[hide, unhide]), "back")
+    assert settle(goal, [first, back], [worse], seen) == [first, back]
+
+
+def test_every_gap_that_wants_something_that_stays_asks_for_it_by_its_role() -> None:
+    """A model that wrote ``text "Cards"`` had its check dropped: "Sort cards" holds that too."""
+    show, hides = {"action": "click", "target": {"role": "button", "name": "Show hidden"}}, _press("Hide Card A")
+    goal = """Cards can be hidden. A 'Show hidden' toggle shows the hidden cards. A note on a card has "Cancel"."""
+    drafts = [
+        _draft(_check(_shown(role="button", name="Unhide Card A"), steps=[hides, show]), "shows"),
+        _draft(_check(_shown(text="q7 note"), steps=[{"action": "fill", "target": {"label": "Note"}, "value": "q7 note"}, _press("Save")]), "notes"),
+    ]
+    asks = [note.ask for note in notes(goal, drafts, SEEN) if "still there then" in note.ask]
+    assert len(asks) == 3 and all("by its role" in ask for ask in asks)
 
 
 def test_nothing_is_said_twice_where_the_check_is_told_to_expect_what_the_page_then_shows() -> None:

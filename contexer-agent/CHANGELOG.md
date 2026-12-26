@@ -50,8 +50,10 @@
   as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
   missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked
   once to add it, and is told the rule before it writes. Its answer is taken only when the check still says all that it said,
-  and what it adds is on the page or named by the goal. Contexer adds no expectation itself, and refuses no approval for it.
-  A text that names another row is no longer flagged as held before in a check that expects something to be gone.
+  and code can tell that a right app still shows what it adds: an element that the page has by that role and that whole name,
+  or whose name the goal quotes where the page is not known. Otherwise the flag stays. Contexer adds no expectation itself, and
+  refuses no approval for it. The name of a row, or of another item typed into the same field, is no longer flagged as held
+  before in a check that expects something else to be gone.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.

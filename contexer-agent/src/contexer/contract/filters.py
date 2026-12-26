@@ -173,6 +173,11 @@ def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]
     return found
 
 
+def ends_filtered(check: Check, goal: str) -> bool:
+    """Whether a filter that ``check`` turned on is still on when its expectations are read."""
+    return bool(_walk(check, goal)[-1][2])
+
+
 def _given(before: Sequence[Step], scope: Locator) -> bool:
     """Whether a step of ``before`` did something inside ``scope`` that no later one of them took back."""
     standing: list[str] = []

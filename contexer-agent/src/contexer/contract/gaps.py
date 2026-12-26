@@ -60,7 +60,7 @@ NOT_OWN_VALUE = "nothing checks that two items keep their own values"
 NOT_KEPT = "nothing checks that a saved change is still there after the page is opened again"
 NOT_REFUSED = "nothing checks that"
 # For a check that is asked for because something has to be gone: alone, an empty page passes it (gone.py, #381).
-_AND_WHAT_STAYS = " Expect also something that is still there then, such as the heading of the list."
+_AND_WHAT_STAYS = " Expect also something that is still there then, by its role and its whole name, such as the heading of the list."
 
 # A goal that says a state is kept. "still" and "stays" alone are said of too much else to count.
 _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b", re.IGNORECASE)

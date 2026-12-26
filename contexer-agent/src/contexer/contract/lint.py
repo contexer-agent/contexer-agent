@@ -53,7 +53,8 @@ item. A text the goal does not use is left alone: "Card B is still there" is exp
 
 One is of the whole check again (#381, ``gone.py``): everything it expects is that something is gone, which an empty page
 passes. What it lacks is something that must still be there, and that held before the steps like all that stays. So a text
-that names another item is not flagged for it in a check that expects something to be gone.
+that names a row of the page, or another item typed into the same field, is not flagged for it in a check that expects
+something else to be gone.
 
 Three flags are for a check no correct app can pass: a step inside an item while a filter the check turned on
 hides it (#312, ``filters.py``), a word of the check's own data counted as the mark it looks for (#321), and an
@@ -76,7 +77,7 @@ from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
-from contexer.pagefacts import rows_in
+from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
@@ -105,9 +106,6 @@ OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until 
 _VERDICTS = frozenset("true false valid invalid sorted unsorted ascending descending asc desc ok yes no pass passed correct".split())
 _VALUE_WORD = re.compile(r"[a-z0-9]+")
 _TEST_ID_IN_CSS = re.compile(r"""data-testid\s*=\s*["']?([^"'\]\s]+)""")
-# Where a page's text was cut at its size limit (observer/playwright.py, gate/grounding.py): what is not in it may be on the page.
-_CUT_SHORT = re.compile(r"\(truncated\)|- \.\.\. \(\d+ lines? left out\)")
-
 # One line of the ARIA tree a page is read as (observer/playwright.py): its indent, its role and its name.
 _TREE_LINE = re.compile(r'^(\s*)- (\w+)(?: "((?:[^"\\]|\\.)*)")?')
 _QUOTE = r"""["'`“”‘’]?"""
@@ -158,7 +156,7 @@ def check_flags(
     flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
     if (saved := saves_nothing(check, seen)) is not None:
         flags.append(f"{saved.describe()} is pressed {SAVES_NOTHING}")
-    # That another row was there before the steps is the point in a check that expects one to be gone (#381).
+    # That a row is still there is the point in a check that expects something to be gone (#381).
     flags += [flag for e in reads if not another_stays(check, e, seen) and (flag := _was_there(check, e, seen, goal, others))]
     if flag := nothing_stays(check, seen, goal):
         flags.append(flag)
@@ -186,11 +184,6 @@ def cannot_fail(
         if flag:
             found.append((expectation, flag))
     return found
-
-
-def was_cut(page: str) -> bool:
-    """Whether the text of a page was cut at its size limit: what is not in it may be on the page."""
-    return _CUT_SHORT.search(page) is not None
 
 
 def nothing_stays(check: Check, seen: str | None, goal: str) -> str:
@@ -329,7 +322,7 @@ def _order_over_one(expectation: Expectation, seen: str | None) -> str:
     if target.text:
         return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
     pages = (seen or "").strip().lower()
-    if not target.test_id or not pages or _CUT_SHORT.search(pages):
+    if not target.test_id or not pages or was_cut(pages):
         return ""
     once = pages.count(f'data-testid="{target.test_id}"'.lower()) == 1
     return f'"{expectation.describe()}": {ORDER_OVER_ONE_SEEN}' if once else ""
@@ -349,7 +342,7 @@ def _steps_not_seen(steps: list[Step], seen: str | None, goal: str) -> list[str]
     Each target once: three steps on one missing field are one flag.
     """
     pages = _folded((seen or "").strip())
-    if not pages or _CUT_SHORT.search(pages):
+    if not pages or was_cut(pages):
         return []
     said = _folded(goal)
     flags: list[str] = []
@@ -425,7 +418,7 @@ def _option_not_seen(steps: list[Step], expectation: Expectation, seen: str | No
     certain = f'"{expectation.describe()}": {OPTION_CANNOT_PASS}: {count_option(" ".join(said.split()))}'
     if listed:
         return "" if (drawn if by_role else shown) else certain
-    if drawn or shown or (pages and not _CUT_SHORT.search(pages) and not of_select):
+    if drawn or shown or (pages and not was_cut(pages) and not of_select):
         return ""
     likely = certain.replace(OPTION_CANNOT_PASS, OPTION_MAY_NOT_PASS, 1)
     if by_role:
@@ -460,7 +453,7 @@ def _states_its_verdict(expectation: Expectation, seen: str | None, goal: str) -
         return ""
     subject = f'attribute "{expectation.attribute}" expected to say "{said}"'
     pages = (seen or "").strip()
-    if not pages or _CUT_SHORT.search(pages):
+    if not pages or was_cut(pages):
         return "" if _named(attribute, pages) else f"{subject}: {MAY_BE_WRITTEN}"
     test_id = _test_id(expectation)
     missing = [] if _named(attribute, pages) else ["the attribute"]

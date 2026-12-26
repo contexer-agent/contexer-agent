@@ -32,8 +32,9 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   else is gone, and there is no flag that was not there before.
 - That a row is still there may be said in a new check, and closes no gap: a button of the page may hold that name.
 - A check that only says what is gone (``gone.py``, #381) may come back with what must still be there. All it expected is still
-  in it, the steps are the same, and what it adds is something the page, the goal or a step names (``_says_what_stays``). A
-  heading held before the steps, and here that is right: found by its role it has no flag. One with a flag of its own is not taken.
+  in it, the steps are the same, and code can tell that a right app shows all that it adds (``gone.py: still_there``). A
+  heading held before the steps, and here that is right: found by its role it has no flag. That a check only says what is
+  gone refuses no other answer: not a new check that closes a gap, nor one with other steps for a check that could not pass.
 
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
@@ -46,22 +47,20 @@ What is still flagged afterwards is printed as before. Nothing here refuses a dr
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from contexer.contract.coverage import names_of
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags, is_gone
 from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.gone import (
     ONLY_SAYS_GONE,
     another_stays,
     held_all_the_time,
-    holds_on_an_empty_page,
-    is_any_page,
     may_say_exactly,
     only_says_gone,
+    page_at_the_end,
+    still_there,
 )
 from contexer.contract.lint import (
     HELD_BEFORE,
@@ -73,20 +72,17 @@ from contexer.contract.lint import (
     nothing_stays,
     scoped_count,
     values_nobody_changes,
-    was_cut,
 )
 from contexer.contract.openform import field_flags, form_flags, read_from_fields, values_of_the_open_form
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, asked_line, find_unused, is_the_field, tries
 from contexer.pagefacts import rows_in
-from contexer.verification.checks import Check, Expectation, Locator, holds
-from contexer.verification.under import ITEM_ROLES
+from contexer.verification.checks import Check, Expectation, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
 Drafted = tuple[str, str, Check]
 
-_WORD = re.compile(r"[^\W\d_]+")
 _UNUSED = "no check changes "  # how such a field is counted among the gaps
 
 SAY_WHERE = (
@@ -119,9 +115,10 @@ SAY_EXACTLY = (
     "one, return nothing for this line"
 )
 SAY_WHAT_STAYS = (
-    "Add one expectation for something that has to be there still after these steps, by its role and the name it has on the page: the "
-    'heading of the list, or another row that stays, as in {"kind": "visible", "target": {"role": "heading", "name": "<its name on the '
-    'page>"}}. That it was there before the steps is right here: what counts is that it is still there'
+    "Add one expectation for something that has to be there still after these steps, by its role and the whole name it has on the page: "
+    'the heading of the list, or another row that stays, as in {"kind": "visible", "target": {"role": "heading", "name": "<its name on '
+    'the page>"}}. Where the list ends empty, the message that the page or the goal has for that will do too: {"kind": "visible", '
+    '"target": {"text": "<the message>"}}. That it was there before the steps is right here: what counts is that it is still there'
 )
 SAY_WHAT_THE_APP_DID = "this reads back what the check itself typed or selected. Expect what the app did with the value: a text, a count, a list that changed"
 
@@ -169,8 +166,9 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         found += rewrites
-        # Not of one that has to come back with other steps: it is asked for "the same steps" here.
-        if not rewrites and check_id not in {gap.check_id for gap in gaps} and (flag := nothing_stays(check, seen, goal)):
+        # Alone, or not at all: "change nothing else", "other steps" and "one more" are orders that cannot all be followed.
+        told = {note.check_id for note in found} | {gap.check_id for gap in gaps}
+        if check_id not in told and (flag := nothing_stays(check, seen, goal)):
             found.append(Note(check_id, flag, SAY_WHAT_STAYS, one_more=True))
     unused = find_unused([check for _id, _d, check in drafts], seen, goal)
     for form in dict.fromkeys(field.form for field in unused):  # one line for a form: one check can change all of its fields
@@ -183,7 +181,7 @@ def _says_nothing(check: Check, description: str, seen: str | None, goal: str, o
     """The expectations of ``check`` that hold whatever its steps do, each with its flag: what may be said otherwise or left out.
 
     Not the name of a row, though a button of the page may hold it: that is no mark on the row, it says that the row is there.
-    Nor that of another item which the check typed, where one is expected to be gone (``gone.py: another_stays``).
+    Nor that of another item typed into the same field, where one is expected to be gone (``gone.py: another_stays``).
     """
     rows = {" ".join(row.name.split()).casefold() for row in rows_in(seen or "")}
 
@@ -235,9 +233,11 @@ def _read(check: Check) -> int:
     return sum(1 for expectation in check.expect if expectation.target is not None)
 
 
-def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None) -> int:
+def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, *, but: str = "") -> int:
+    """How many flags the check has, ``but`` that one left out."""
     others = _others(drafts)
-    return sum(len(check_flags(check, description, seen=seen, goal=goal, others=others)) for name, description, check in drafts if name == check_id)
+    found = [check_flags(check, description, seen=seen, goal=goal, others=others) for name, description, check in drafts if name == check_id]
+    return sum(flag != but for flags in found for flag in flags)
 
 
 def _reads_the_form(goal: str, old: Check, new: Check, description: str, seen: str | None, others: Sequence[Locator]) -> bool:
@@ -253,30 +253,13 @@ def _reads_the_form(goal: str, old: Check, new: Check, description: str, seen: s
 
 
 def _says_what_stays(goal: str, old: Check, new: Check, seen: str | None) -> bool:
-    """Whether what ``new`` expects more than ``old`` is that something of the page is still there, and a right app can pass it (#381).
+    """Whether all that ``new`` expects more than ``old`` is something that is still there, as far as code can tell (#381).
 
-    Each such expectation needs an element, and not the page itself: an address, a body and a heading without a name are on an
-    error page too. A row without a name is one of the list. The page, the goal or a step of the check names the element, or
-    nobody knows that there is one. And it is not what the check expects to be gone, nor named after it: "Delete Milk" goes with
-    "Milk". That a filter hides the other row as well is not seen here.
+    Errors aside. And that the one called exactly that has to be gone is no more than ``old`` said (#346).
     """
-    page = seen or ""
-    named = [said for step in old.steps for said in (step.value or "", *names_of(step.target))]
-    known = set(_WORD.findall(" ".join([page, goal, *named]).casefold()))
-    gone = [e.target for e in new.expect if is_gone(e) and e.target is not None and e.target.within is None and not e.exactly]
-    added = [e for e in new.expect if e not in old.expect and e.kind != "no_errors" and not is_gone(e)]
-    for expectation in added:
-        target = expectation.target
-        if target is None or is_any_page(target) or holds_on_an_empty_page(expectation):
-            return False
-        names = [*names_of(target), *(said for said in (target.test_id, target.css) if said)]
-        if not names and target.role not in ITEM_ROLES:
-            return False
-        if page and not was_cut(page) and not set(_WORD.findall(" ".join(names).casefold())) <= known:
-            return False
-        if any(target == other or any(holds(other, said) for said in names) for other in gone):
-            return False
-    return bool(added)
+    said = [e for e in old.expect if is_gone(e)]
+    more = [e for e in new.expect if e.kind != "no_errors" and e not in old.expect and not (e.exactly and e.model_copy(update={"exactly": None}) in said)]
+    return bool(more) and all(still_there(new, e, goal, page_at_the_end(new, seen)) for e in more)
 
 
 def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str]:
@@ -351,7 +334,8 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             # A gap that is there with the old check still beside the new one is only revealed. Any other was covered, and is lost.
             beside = [*kept, (f"{check_id} as returned", description, check)]  # an id of its own: checks are looked up by id
             lost = _gaps(goal, candidate, seen) - _gaps(goal, kept, seen) - _gaps(goal, beside, seen)
-            no_worse = _flags(goal, candidate, check_id, seen) <= _flags(goal, kept, check_id, seen) and not lost
+            now, before = (_flags(goal, drafted, check_id, seen, but=ONLY_SAYS_GONE) for drafted in (candidate, kept))
+            no_worse = now <= before and not lost
             if fewer and no_worse and keeps_the_order(old, check, goal) and check.steps and _read(check) >= max(_read(old), 1):
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer

@@ -26,10 +26,13 @@ The second is a check that says what is gone and nothing that must still be ther
 it as well as one that deleted the row (``only_says_gone``). It is flagged, and the model that wrote it is asked once for one
 expectation more. Code adds none: what has to stay is a part of what the person approves. Steps are no proof of the page,
 because what is expected is read after the last one, and that may be the one that emptied it: "Yes" after "Delete", a search, a
-switch pressed again. One case is plain: the check deletes the thing by name and then uses a control again that it had used before.
+switch pressed again, a link to the same page.
+
+What the model adds is taken only where code can tell that a right app still shows it (``still_there``). An expectation that a
+right app may fail is worse than a weak check whose flag a person reads: so where code cannot tell, the flag stays.
 
 And what such a check has to say, "the other row is still there", held before the steps like all that stays. ``lint.py`` flags
-a text that held before, so it asks here whether the text names another item (``another_stays``).
+a text that held before, so it asks here whether the text names an item (``another_stays``).
 """
 
 from __future__ import annotations
@@ -38,10 +41,11 @@ import re
 from collections.abc import Sequence
 
 from contexer.contract.coverage import names_of, needs_its_target
-from contexer.contract.filters import is_gone
+from contexer.contract.filters import ends_filtered, is_gone
 from contexer.contract.openform import free_id, shuts_a_form
-from contexer.pagefacts import rows_in
+from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, holds, whole_words
+from contexer.verification.under import ITEM_ROLES
 
 # A drafted check: its id, what it is said to prove, and the check (``sendback.py: Drafted``).
 _Drafted = tuple[str, str, Check]
@@ -59,6 +63,20 @@ ONLY_SAYS_GONE = (
     "heading of the list"
 )
 _NAMED = re.compile(r'^\s*- (\w+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
+# A line of a page's outline: how deep it lies, its role, its name, and what it says after a colon.
+_LINE = re.compile(r"""^(?P<pad>\s*)- '?(?P<role>\w+)(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?: \[[^\]]*\])*'?(?::(?: (?P<says>.*))?)?$""")
+# The lines inside an item that say what it is called: what a button in it is called is no name of the item.
+_SAYS_THE_ITEM = ("text", "paragraph", "heading", "link", "cell", "strong")
+_QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,80})["'`”’]""")
+_SAYS_EMPTY = re.compile(r"\b(?:no|nothing|none|empty)\b", re.IGNORECASE)
+_TICKED = ("checkbox", "switch", "radio")
+# How each page that a draft read is introduced (gate/grounding.py, gate/session.py): its address, and the one that led to it.
+_PAGE_AT = re.compile(
+    r"^(?:Page address: (\S+) \(where the app (?:sent the browser when it opened (\S+);)?.*"
+    r"|The page at (\S+?)(?:, .*)?:|The app answered (\S+) with the page at (\S+?)(?:, .*)?:)$",
+    re.MULTILINE,
+)
+_STILL_LOADING = "was still loading when it was read"
 
 
 def held_all_the_time(check: Check, seen: str | None, goal: str) -> list[tuple[Expectation, str]]:
@@ -104,11 +122,12 @@ def may_say_exactly(check: Check, seen: str | None) -> bool:
     return False
 
 
-def closed_before_a_reload(drafts: Sequence[_Drafted]) -> list[list[_Drafted]]:
+def closed_before_a_reload(drafts: Sequence[_Drafted], goal: str = "", seen: str | None = None) -> list[list[_Drafted]]:
     """Each of ``drafts``, and beside one that opens the page again after it closed a form a check that does not.
 
     Only for what is expected to be gone as the one called exactly that. The draft itself stays as it is. Nothing is added
-    when a check of ``drafts`` looks there already.
+    when a check of ``drafts`` looks there already. What the draft says is still there is said in the added check too, where
+    the draft opens the same page again and code can tell that a right app shows it before that (``still_there``).
     """
     found = [[draft] for draft in drafts]
     taken = {check_id for check_id, _d, _c in drafts}
@@ -123,71 +142,246 @@ def closed_before_a_reload(drafts: Sequence[_Drafted]) -> list[list[_Drafted]]:
         name = free_id(f"{check_id}-closed", taken)
         taken.add(name)
         said = f"{description.strip().rstrip('.')}: right after {steps[-1].describe()}, before the page is opened again."
-        expect = [*gone, *(e for e in check.expect if e.kind == "no_errors")]
-        found[at].append((name, said, check.model_copy(update={"steps": steps, "expect": expect})))
+        early = check.model_copy(update={"steps": steps, "expect": [*gone, *(e for e in check.expect if e.kind == "no_errors")]})
+        here = page_at_the_end(early, seen)
+        stays = [e for e in check.expect if _opens_the_same_page(check.steps, pressed) and still_there(early, e, goal, here)]
+        found[at].append((name, said, early.model_copy(update={"expect": [*gone, *stays, *early.expect[len(gone) :]]})))
     return found
 
 
-# What takes a thing away for good. Not "Hide" or "Close": a later step may be the one that did it.
-_REMOVES = re.compile(r"^\W*(?:delete|remove)\b", re.IGNORECASE)
+def _opens_the_same_page(steps: Sequence[Step], pressed: int) -> bool:
+    """Whether all that ``steps`` do after the one at ``pressed`` is to open the page again that they were on. A link may lead anywhere."""
+    opened = [_path(step.value) for step in steps[:pressed] if step.action == "goto"]
+    if any(step.target is not None and step.target.role == "link" for step in steps[:pressed]):
+        return False
+    here = opened[-1] if opened else "/"  # where a check starts
+    return all(step.action == "wait" or (step.action == "goto" and _path(step.value) == here) for step in steps[pressed + 1 :])
 
 
 def only_says_gone(check: Check) -> bool:
     """Whether ``check`` expects something to be gone, and an empty page passes all else that it expects (#381)."""
     reads = [expectation for expectation in check.expect if expectation.kind != "no_errors"]
-    gone = [expectation for expectation in reads if is_gone(expectation)]
-    return bool(gone) and all(holds_on_an_empty_page(expectation) for expectation in reads) and not _page_was_used_after(check, gone)
+    return any(is_gone(expectation) for expectation in reads) and all(_holds_on_an_empty_page(expectation) for expectation in reads)
 
 
-def holds_on_an_empty_page(expectation: Expectation) -> bool:
+def _holds_on_an_empty_page(expectation: Expectation) -> bool:
     """Whether ``expectation`` holds where the app shows nothing. False when that is not known: an address, a title, a style."""
     target = expectation.target
     if target is None or expectation.kind == "css":
         return False
-    if is_any_page(target) and expectation.kind in ("visible", "count"):
+    if _is_any_page(target) and expectation.kind in ("visible", "count"):
         return True
     if expectation.within is not None or (target.within is not None and target.within.under):
         return False  # it fails where the item it looks in is not there (verification/runner.py)
     return not needs_its_target(expectation)
 
 
-def is_any_page(target: Locator) -> bool:
+def _is_any_page(target: Locator) -> bool:
     """Whether ``target`` is the page itself, which an error page has too."""
     return target.role == "document" or (target.css or "").strip().lower() in ("body", "html", ":root", "*")
 
 
-def _page_was_used_after(check: Check, gone: Sequence[Expectation]) -> bool:
-    """Whether a step after the ones that took all of ``gone`` away uses a control that the check had used before them.
-
-    Such a control is a part of the page, so the page was there again. A new one may belong to the question "Delete" asks.
-    """
-    taken = [[at for at, step in enumerate(check.steps) if _removes(step, expectation)] for expectation in gone]
-    if not all(taken):
-        return False
-    before = [step.target for step in check.steps[: min(at[0] for at in taken)] if step.target is not None]
-    return any(step.target in before for step in check.steps[max(at[-1] for at in taken) + 1 :])
-
-
-def _removes(step: Step, gone: Expectation) -> bool:
-    """Whether ``step`` presses a "Delete" that names what is ``gone``, or that is inside it."""
-    target = step.target
-    if step.action != "click" or target is None or gone.target is None or not _REMOVES.match(target.name or target.text or target.label or ""):
-        return False
-    return any(holds(gone.target, said) for said in names_of(target))
-
-
 def another_stays(check: Check, expectation: Expectation, seen: str | None) -> bool:
-    """Whether the text ``expectation`` looks for is the name of another item than the one ``check`` expects to be gone.
+    """Whether the text ``expectation`` looks for is the name of an item, in a ``check`` that expects something else to be gone.
 
-    An item is a row of the page, or what the check itself typed. That it held before the steps is then the point: an app that
-    takes away too much fails it. Not so of a mark, or of the very item that is acted on.
+    An item is a row of the page, also one that the steps act on: "Car loan" is still there after "Mark Car loan paid" took
+    its badge away. Or it is what the check typed into the field in which it typed the thing that is gone. That it held before
+    the steps is then the point: an app that takes away too much fails it. A tag or a status typed into another field is a
+    mark, and what holds it may be the button that was pressed.
     """
     said = _folded(expectation.target.text if expectation.target is not None else "")
-    gone = [name for other in check.expect if is_gone(other) for part in (other.target, other.within) for name in names_of(part)]
+    gone = _names_gone(check)
     if not said or not gone or any(said in _folded(name) for name in gone):
         return False
-    typed = [step.value for step in check.steps if step.action == "fill"]
-    return said in {_folded(name) for name in [*typed, *(row.name for row in rows_in(seen or ""))]}
+    return said in {_folded(name) for name in [*_typed_beside(check), *(row.name for row in rows_in(seen or ""))]}
+
+
+def page_at_the_end(check: Check, seen: str | None) -> str:
+    """The page of ``seen`` on which the steps of ``check`` end. Empty when code cannot tell: a link may lead anywhere."""
+    at = "/"
+    for step in check.steps:
+        if step.action == "goto":
+            at = _path(step.value)
+        elif step.target is not None and step.target.role == "link":
+            at = ""
+    text = seen or ""
+    heads = list(_PAGE_AT.finditer(text))
+    pages = {"/": text[: heads[0].start()] if heads else text}
+    for n, head in enumerate(heads):
+        page = text[head.start() : heads[n + 1].start() if n + 1 < len(heads) else len(text)]
+        pages.update({_path(address): page for address in head.groups() if address})
+    return pages.get(at, "")
+
+
+def _path(address: str | None) -> str:
+    return re.sub(r"^\w+://[^/]*", "", (address or "").strip()).rstrip("/") or "/"
+
+
+def still_there(check: Check, expectation: Expectation, goal: str, seen: str | None) -> bool:
+    """Whether ``expectation`` says that something stays which a right app still shows after the steps of ``check``.
+
+    ``seen`` is the page on which they end, as the draft read it (``page_at_the_end``). No, wherever code cannot tell. It says
+    that one element is there, by its role and its whole name, and nothing more of it. The page has that very element, or the
+    goal quotes the name where the page is not known. It does not go with what goes, and an item has to be left when another
+    one is taken away (``_is_left``).
+
+    Two are found by their text: another item that the check typed, and the message of a list that ends empty.
+    """
+    target = expectation.target
+    one = expectation.kind == "visible" or (expectation.kind == "count" and expectation.min == 1 and expectation.max is None)
+    if target is None or not one or target.within is not None or expectation.within is not None or check.login is False:
+        return False
+    name = " ".join(((target.name if target.role else target.text) or "").split())
+    if not name:
+        return False
+    if _SAYS_EMPTY.search(name):
+        return _ends_empty(check, name, goal, seen)
+    if _folded(name) in {_folded(said) for said in _typed_beside(check)}:
+        return (not target.role or target.role in _roles_of_what_was_typed(check)) and _is_left(check, name, goal, seen, typed=True)
+    if not target.role:
+        return False
+    on_page = _has(seen, target.role, name)
+    if not on_page and (_known(seen) or _folded(name) not in {_folded(said) for said in _QUOTED.findall(goal)}):
+        return False
+    for other in (e.target for e in check.expect if is_gone(e)):
+        if other is None or not (holds(other, name) or any(whole_words(said).search(name) for said in (other.label, other.placeholder) if said)):
+            continue
+        if not on_page or _was_there(other, check, seen) is not False:
+            return False  # "Delete Milk" goes with "Milk". The button "New task" stays when the dialog "New task" is closed
+    pressed = [step for step in _acting(check) if step.target is not None and _same(step.target, target)]
+    if any(step is _acting(check)[-1] or (step.target is not None and step.target.within is not None) for step in pressed):
+        return False  # it goes with the item it is in, or is called something else now: "Show less"
+    item = name if target.role in ITEM_ROLES else next((row.name for row in rows_in(seen or "") if whole_words(row.name).search(name)), "")
+    if item:
+        return check.data is None and _is_left(check, item, goal, seen, typed=False)
+    return re.search(r"\d", name) is None  # "Tasks (3)" counts the items
+
+
+def _is_left(check: Check, name: str, goal: str, seen: str | None, *, typed: bool) -> bool:
+    """Whether the item ``name`` is still listed when what ``check`` expects to be gone is. ``typed``: the check made it.
+
+    Yes when something was done to it and not to the other one: it has what a filter keeps. Else what took the other one away
+    has to be plain, and this one was not pressed and not ticked like it. A filter or a search may hide both.
+    """
+    mine, its = _done_to(check, [name]), _done_to(check, _names_gone(check))
+    was_there = [_was_there(e.target, check, seen) for e in check.expect if is_gone(e)]
+    if mine and not its and all(was_there):
+        return True
+    last = next(iter(reversed([step for step in _acting(check) if (step.action, _folded(step.value)) != ("press", "enter")])), None)
+    if last is None or ends_filtered(check, goal) or (last.action in ("fill", "select") and not whole_words(name).search(last.value or "")):
+        return False
+    is_plain = bool(its) or all(there is False for there in was_there) or (not typed and shuts_a_form(last))
+    return is_plain and "press" not in mine and not mine & its
+
+
+def _ends_empty(check: Check, message: str, goal: str, seen: str | None) -> bool:
+    """Whether ``message`` is what the page or the goal says of an empty list, and the list is empty after the steps of ``check``.
+
+    The check made the one item there is and took it away again. The page had the message when it was read, or it had no item
+    then and the goal quotes this message and no other one.
+    """
+    gone = [e for e in check.expect if is_gone(e) and e.target is not None]
+    names = _names_gone(check)
+    if not _known(seen) or check.data is not None or any(e.target is not None and e.target.within for e in gone) or _typed_beside(check):
+        return False
+    if not _done_to(check, names) or not any(_typed_as(names, step) for step in check.steps) or not _is_left(check, message, goal, seen, typed=True):
+        return False
+    if _has(seen, "", message):
+        return True
+    quoted = {_folded(said) for said in _QUOTED.findall(goal) if _SAYS_EMPTY.search(said)}
+    lines = [found for line in (seen or "").split("\n") if (found := _LINE.match(line))]
+    return quoted == {_folded(message)} and not rows_in(seen or "") and not any(line["role"] in ITEM_ROLES for line in lines)
+
+
+def _names_gone(check: Check) -> list[str]:
+    return [name for e in check.expect if is_gone(e) for part in (e.target, e.within) for name in names_of(part)]
+
+
+def _typed_as(names: Sequence[str], step: Step) -> bool:
+    """Whether ``step`` types one of ``names``, or what one of them is made of: "Delete q7 milk" of "q7 milk"."""
+    said = " ".join((step.value or "").split())
+    return step.action == "fill" and bool(said) and any(whole_words(said).search(name) or whole_words(name).search(said) for name in names)
+
+
+def _typed_beside(check: Check) -> list[str]:
+    """What ``check`` typed into the field in which it typed what is gone: other items of the same list. A number is shown otherwise."""
+    names = _names_gone(check)
+    fields = [_field(step.target) for step in check.steps if _typed_as(names, step)]
+    typed = [step for step in check.steps if step.action == "fill" and step.value and _field(step.target) in fields and not _typed_as(names, step)]
+    return [step.value or "" for step in typed if re.search(r"[^\W\d_]", step.value or "")]
+
+
+def _field(target: Locator | None) -> object:
+    """A field by its name: ``label "New task"`` and ``textbox "New task"`` are one."""
+    return [_folded(name) for name in names_of(target)] or target
+
+
+def _roles_of_what_was_typed(check: Check) -> set[str]:
+    """The roles by which ``check`` finds what it typed: how the app writes such an item, as the draft has it."""
+    found = [part for step in check.steps if step.target is not None for part in (step.target, step.target.within)]
+    found += [e.target for e in check.expect if is_gone(e)]
+    typed = {_folded(step.value) for step in check.steps if step.action == "fill"}
+    return {part.role for part in found if part is not None and part.role and _folded(part.name) in typed}
+
+
+def _acting(check: Check) -> list[Step]:
+    return [step for step in check.steps if step.action not in ("goto", "wait", "accept_dialog", "dismiss_dialog")]
+
+
+def _done_to(check: Check, names: Sequence[str]) -> set[str]:
+    """What the steps do to the item called one of ``names``, to it or inside it: "tick", "press", or both."""
+    done: set[str] = set()
+    for step in _acting(check):
+        if step.target is not None and any(whole_words(name).search(said) for name in names for said in names_of(step.target)):
+            done.add("tick" if step.action in ("check", "uncheck") or step.target.role in _TICKED else "press")
+    return done
+
+
+def _known(seen: str | None) -> bool:
+    """Whether the whole page was read, so that what is not in ``seen`` was not on it."""
+    return bool((seen or "").strip()) and not was_cut(seen or "") and _STILL_LOADING not in (seen or "")
+
+
+def _has(seen: str | None, role: str, name: str) -> bool:
+    """Whether the page has an element of that very role and that very name: ``heading "Tasks"``, ``listitem: Buy milk``.
+
+    An item is called too what a line inside it says. With no ``role``: whether any line says it.
+    """
+    wanted, inside = _folded(name), -1
+    for line in (seen or "").split("\n"):
+        found = _LINE.match(line)
+        if found is None:
+            continue
+        depth, its = len(found["pad"]), found["role"]
+        inside = -1 if depth <= inside else inside
+        said = found["name"].replace('\\"', '"') if found["name"] is not None else (found["says"] or "").strip("\"'")
+        if _folded(said) == wanted and (not role or its == role or (inside >= 0 and its in _SAYS_THE_ITEM)):
+            return True
+        if inside < 0 and its == role and role in ITEM_ROLES:
+            inside = depth
+    return False
+
+
+def _was_there(target: Locator | None, check: Check, seen: str | None) -> bool | None:
+    """Whether what ``target`` finds was there before the steps, or was typed by them. False: the check opened it. None: not known."""
+    name = (target.name if target.role else target.text or target.label or target.placeholder) if target is not None else None
+    if target is None or not name:
+        return None
+    if any(_typed_as([name], step) for step in check.steps):
+        return True
+    exactly = any(e.exactly for e in check.expect if e.target == target)
+    for line in (seen or "").split("\n"):
+        found = _LINE.match(line)
+        if target.role and target.role not in ITEM_ROLES and (found is None or found["role"] != target.role):
+            continue
+        said = line.replace('\\"', '"')
+        if whole_words(name).search(said) and not (exactly and found is not None and _folded((found["name"] or "").replace('\\"', '"')) != _folded(name)):
+            return True
+    return False if _known(seen) else None
+
+
+def _same(one: Locator, other: Locator) -> bool:
+    return bool(one.role) and one.role == other.role and _folded(one.name) == _folded(other.name)
 
 
 def _folded(text: str | None) -> str:

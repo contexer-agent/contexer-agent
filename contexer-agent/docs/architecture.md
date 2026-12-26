@@ -2563,22 +2563,35 @@ changed nothing (`go_on_after`), while a repair round is left.
   inside an item, which fails where the item is not there, nor what is not
   known of an empty page: its address, its title, its style. Steps are no
   proof, because expectations are read after the last one and that may be
-  what emptied the page ("Yes" after "Delete", a search, a switch pressed
-  again). One case is taken: the check presses "Delete" or "Remove" of the
-  thing by name and later uses a control again that it had used before.
-  The check goes back once for one expectation more, unless it has to
-  come back with other steps anyway. The answer is taken when all that was
-  expected is still in it and each thing it adds needs an element, by a name
-  that the page, the goal or a step has, that is not the thing that is
-  gone. An address, the body or a heading without a name is on an error page
-  too, and is not taken. What stays was there before the steps, which the
-  rule on expectations that held before (#299) would flag: a heading found by
-  its role is never read by that rule, and a text that is the name of another
-  row, or of another item the check typed, is not flagged in a check that
-  expects something to be gone. It still closes no gap, and the name of what a
-  step pressed is still flagged. A new check that closes a gap is kept with
-  this flag, because without it nothing would look there. No expectation is
-  added by code.
+  what emptied the page ("Yes" after "Delete", a search, a link to the same
+  page). The check goes back once for one expectation more, unless something
+  else about it goes back too: "change nothing else" and "one more" cannot both
+  be followed.
+  What the model adds is taken only where code can tell that a right app still
+  shows it (`still_there`), because an expectation that a right app may fail is
+  worse than a weak check whose flag a person reads. It has to be `visible`, or
+  a `count` with `min: 1` and no `max`, of a role and a name, and the page on
+  which the steps end has a line of that very role and that whole name. Where
+  that page was not read or was cut, the goal has to quote the name. After a
+  link code does not know which page that is. A thing named after what is gone
+  goes with it ("Delete Milk"), unless what is gone was not on the page as read:
+  the button "New task" stays when the dialog "New task" closes. A name with a
+  number in it may be a count of the items. Another item has to be left as well:
+  not where a filter or a search may hide both, or both were pressed. Two things
+  are taken by their text: another item that the check typed into the same field,
+  and the message of a list that ends empty, when the page or the goal has it.
+  What stays was there before the steps, which the rule on expectations that
+  held before (#299) would flag. A heading found by its role is never read by
+  that rule. A text is not flagged in a check that expects something else to be
+  gone when it is the name of a row of the page, also of one the steps act on
+  ("Car loan" after "Mark Car loan paid"), or of another item typed into the same
+  field. A tag typed into another field is, and none of them closes a gap.
+  The flag refuses no other answer: a new check that closes a gap is kept with
+  it, and so is a check that came back with other steps because it could not
+  pass. No expectation is added by code. The check that code itself puts beside
+  one that opens the page again (`-closed`, below) takes over what the draft says
+  is still there, where the same rule holds and the draft opens the same page
+  again; else it keeps the flag.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
