@@ -255,12 +255,19 @@ class ShadowRepo:
     def begin(self) -> None:
         """Right after a run's first snapshot, before any agent runs: what that left out is the person's.
 
-        It stays out of every later snapshot, so no diff shows it and going back does not delete it. No path that the snapshot
-        holds is on that list. The junctions there now are folders of the project, as git has them; one made later is left out
-        (``_left_apart``).
+        It stays out of every later snapshot, so no diff shows it and going back does not delete it. The junctions there now
+        are folders of the project, as git has them; one made later is left out (``_left_apart``).
         """
-        self.left_out = left_out_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
-        self.links = {fold(folder): target for folder, target in self._junctions(self._entries()).items()}
+        self.left_out, self.links = self.beside_snapshot()
+
+    def beside_snapshot(self) -> tuple[list[str], dict[str, str]]:
+        """What the snapshot that was just taken left out, and the junctions in it -> where they lead (``left_out``, ``links``).
+
+        A path that the snapshot holds is never one of the first.
+        """
+        ignored = left_out_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
+        links = {fold(folder): target for folder, target in self._junctions(self._entries()).items()}
+        return sorted({*ignored, *(self.left_out or ())}), links
 
     def tree(self) -> str:
         """The id of the current files as a tree: the same files give the same id. Records no snapshot."""

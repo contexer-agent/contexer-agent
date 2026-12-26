@@ -700,6 +700,37 @@ def test_an_undo_gives_back_what_was_there_with_the_rules_and_links_of_then(shop
     assert _is_link(root / "shared") is linked and _is_link(root / "made" / "in") is linked
 
 
+@pytest.mark.parametrize(
+    ("then", "now"),
+    [("!mine/\n", "mine/\n"), ("mine/\n", "!mine/\n!mine/**\n")],
+    ids=["ignored only at the undo", "ignored only when the run began"],
+)
+def test_no_undo_deletes_what_was_ignored_on_one_side_of_it(tmp_path: Path, then: str, now: str) -> None:
+    """The restore and its undo turn the rule round, and a rule that lets a file in is stronger than what a snapshot left out."""
+    _write(tmp_path, {".gitignore": then, "app.js": "one\n"} | ({} if then.startswith("!") else {"mine/a.txt": PRIVATE}))
+    _shadow, run = _began(tmp_path)
+    _write(tmp_path, {".gitignore": now, "app.js": "two\n", "mine/a.txt": PRIVATE})
+    work = _files(tmp_path)
+    _restored(tmp_path, run)
+    restored = _files(tmp_path)
+    assert restored == {".gitignore": then, "app.js": "one\n", "mine/a.txt": PRIVATE}
+    for files in (work, restored, work):
+        _restored(tmp_path, run, "--undo")
+        assert _files(tmp_path) == files
+
+
+def test_nor_what_was_ignored_on_neither_side_but_when_the_run_began(tmp_path: Path) -> None:
+    _write(tmp_path, {".gitignore": "mine/\n", "app.js": "one\n", "mine/a.txt": PRIVATE})
+    shadow, run = _began(tmp_path)
+    _write(tmp_path, {".gitignore": "!mine/\n!mine/**\n", "app.js": "two\n"})
+    shadow.snapshot(f"{run}/1")
+    _write(tmp_path, {"app.js": "three\n"})
+    work = _files(tmp_path)
+    _restored(tmp_path, run, "--attempt", "1")
+    _restored(tmp_path, run, "--undo")
+    assert _files(tmp_path) == work
+
+
 def test_a_symlink_the_run_made_goes_back_and_nothing_behind_it(tmp_path: Path) -> None:
     """git records where such a link points and never what is behind it, so a snapshot holds all that going back removes."""
     root, outside = tmp_path / "shop", tmp_path / "elsewhere"

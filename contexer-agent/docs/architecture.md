@@ -2940,9 +2940,11 @@ changed nothing (`go_on_after`), while a repair round is left.
   the same repository, which it looks for itself. Those the person had are folders of the
   project, as before. A symbolic link is recorded as a link, never what is
   behind it.
-- `contexer restore` takes a snapshot first (`<run>/undo`). An undo moves that
-  one only when it went through, so one that was stopped is run again and goes
-  back to the same.
+- The snapshot before a `contexer restore` puts the ignore files back too, so
+  what it left out is noted as well (`<run>.undo`), and `--undo` goes by that:
+  a rule that lets a file in again would have it deleted. An undo moves both
+  only when it went through, so one that was stopped is run again and goes back
+  to the same.
 - `changed_paths` (`diff --name-only --no-renames`), `diff` (stat and patch,
   masked and cut at 200,000 characters; `max_chars=None` is all of it, unmasked,
   for code to read), `resolve(ref)`.

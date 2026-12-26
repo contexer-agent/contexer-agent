@@ -318,14 +318,6 @@ def _not_meant_to_go(plan: HandoffPlan, commits: str) -> list[str]:
     return [_in_project(path, plan.project.relative_to(plan.root)) for path in added if path in ignored or is_secret_file(path)]
 
 
-def _untracked(root: Path, under: str = "") -> list[str] | None:
-    """The files in the checkout that are not in git and that it does not ignore, from its root. None if git could not say."""
-    found = _git_raw(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", under or ".")
-    if found is None or found.returncode != 0:
-        return None
-    return [path for path in found.stdout.decode("utf-8", errors="surrogateescape").split("\0") if path]
-
-
 def own_work(plan: HandoffPlan, outcome: RunOutcome) -> list[str]:
     """The files the run changed that were in the project, not in git, before it started. Named from the project (#305).
 
@@ -366,7 +358,7 @@ def _left_behind(plan: HandoffPlan, diff: str, committed: list[str]) -> list[str
     """
     prefix = plan.project.relative_to(plan.root)
     top = "" if prefix.as_posix() == "." else prefix.as_posix()
-    there = [path for path in _untracked(plan.root, top) or [] if not left_out(_in_project(path, prefix))]
+    there = [path for path in untracked_now(plan.root, top) or [] if not left_out(_in_project(path, prefix))]
     kept = set(among([*plan.ignored, *plan.links], there))  # git ignored them: that this branch does not have them is no news
     return left_behind(diff, committed, [path for path in there if path not in kept], top)
 
@@ -392,7 +384,7 @@ def _checks_need(plan: HandoffPlan) -> list[str]:
         return []
     prefix = plan.project.relative_to(plan.root)
     top = "" if prefix.as_posix() == "." else prefix.as_posix()
-    untracked = set(_untracked(plan.root, top) or [])
+    untracked = set(untracked_now(plan.root, top) or [])
     return [path for path in named if (prefix / path).as_posix() in untracked]
 
 

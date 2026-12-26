@@ -620,6 +620,7 @@ def _diff_style(line: str) -> str:
 # A run folder is named by `RunDir.create`. Prune removes folders with such a name and no others.
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _JUNCTION = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+_UNDO = ".undo"  # after a run's id: the record of what the snapshot before a restore from it left out
 
 
 @dataclass
@@ -726,7 +727,8 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
             KeptSecrets(project, path.name).drop()
-            runrecord.forget(project, path.name)  # what a resume or a restore of it went by: nothing does now
+            for record in (path.name, f"{path.name}{_UNDO}"):  # what a resume or a restore of it went by: nothing does now
+                runrecord.forget(project, record)
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
@@ -952,7 +954,7 @@ def restore(
 def _restore(console: Console, project: Path, run_id: str, name: str, secrets: bool, number: int) -> None:
     """``name``: the snapshot, or '' for the run's own copy of the secret files, of which ``number`` is the version."""
     stays: list[str] = []  # what is not put back, or in no snapshot, and why
-    shadow, run = ShadowRepo(project, run_id, stays.append), escape(run_id)
+    shadow, run = ShadowRepo(project, f"{run_id}{_UNDO}" if name == "undo" else run_id, stays.append), escape(run_id)
     commit = shadow.resolve(f"{run_id}/{name or 0}")
     try:
         kept = KeptSecrets(project, run_id)
@@ -981,12 +983,20 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
         what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
         term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
         raise typer.Exit(code=2)
-    before = shadow.snapshot(message="before a restore")  # so the restore itself can be undone
-    if name != "undo":
+    before, beside = shadow.snapshot(message="before a restore"), shadow.beside_snapshot()
+
+    def keep_undo() -> None:  # with what it left out: the ignore files go back too, so that may not be ignored when it is undone
         shadow.keep(f"{run_id}/undo", before)
+        try:
+            runrecord.keep_start(project, f"{run_id}{_UNDO}", "", [], None, *beside)
+        except (OSError, ValueError):
+            runrecord.forget(project, f"{run_id}{_UNDO}")
+
+    if name != "undo":
+        keep_undo()
     left = shadow.restore(commit)
     if name == "undo":  # only now: one that git could not finish is run again, and goes back to the same
-        shadow.keep(f"{run_id}/undo", before)
+        keep_undo()
     if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
         from contexer.graph.context import ASKING_FILE
 
