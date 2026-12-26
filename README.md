@@ -220,7 +220,7 @@ Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
 
 What is not proven yet:
 
-- **Web apps only**, in Chromium. No visual-design checks.
+- **Web apps only**, in Chromium. How pages look is measured and reported, never judged.
 - **Set up inside an agent was run in Claude Code, and once in OpenCode**
   (1.4.3, one model, one fixture); not in Codex.
 - **The two-job issue workflow has not been run on GitHub.**

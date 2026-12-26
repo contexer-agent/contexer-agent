@@ -1003,6 +1003,20 @@ def port_taken(result: RunResult) -> str:
     return reason if result.decision.outcome == "needs_action" and port_held(reason) else ""
 
 
+def no_browser_line(result: RunResult, contract_id: str) -> str:
+    """How a run ends when no browser could be started to check an attempt; '' when one could (#429).
+
+    Nothing was seen of the app, and no coding turn starts a browser, as none frees a port (``port_taken_line``).
+    """
+    if not result.no_browser:
+        return ""
+    return (
+        f"Could not be checked: {result.no_browser.rstrip('.')}. That is not held against the change. No repair turn was sent for "
+        "it, since no change of the code starts a browser. When `contexer doctor` says that one starts, "
+        f"`contexer verify --contract {contract_id}` checks the files as they are now."
+    )
+
+
 def kept_services_line(attempts: Sequence[Attempt], best: int | None) -> str:
     """The services that ran as they were before the change in the attempt that stands (or the last one); '' when none did."""
     stands = next((a for a in attempts if a.n == best), attempts[-1] if attempts else None)

@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
+  1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
+  looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
+  The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
+  request's draft state. An app that is started only for this is stopped again and what its start wrote is taken back;
+  no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
+  one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
+  in the run folder.
 - **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
   opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
   then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
@@ -222,7 +230,8 @@
   start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
   second counted as a free port. The app was then started again beside the old one, and the checks judged the code from
   before the change: a right change failed, and further turns were paid for. The system is now asked who listens there,
-  and on macOS, which cannot say, the port gets longer to answer.
+  and on macOS, which cannot say, the port gets longer to answer. There, a port is not taken only because `::1` is
+  silent, as behind a firewall that drops IPv6 (#430).
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
@@ -232,6 +241,25 @@
   that regression first, before the new work. No coding turn is spent on it now, as for a check of the goal itself. It is
   still reported as a regression, and the run ends Needs human, with what to correct in the check. Any other check that
   passed before the change and fails after it is repaired as before.
+- **A snapshot no longer fails on Windows when SQLite deletes its journal at that moment (#431).** Windows still lists a
+  file that is being deleted and answers "Permission denied" to who opens it. SQLite deletes `app.db-journal` after
+  every write, so a run could end with "app.db could not be recorded" though nothing was wrong. The database and its
+  logs are now read again, for up to 5 seconds, as when the app wrote to them meanwhile, and at least once more when a
+  stalled machine took longer than that for the first reading. A file that stays closed gives the error it gave before,
+  with its name, and no snapshot is made without it.
+- **A browser that does not start costs no coding turn and is not called an app that cannot be reached (#429).** When
+  Chromium did not start, on a machine short of memory for example, the attempt said "Application unreachable" and the
+  coding agent was asked to repair an app that had nothing wrong with it.
+  - A start that fails is made once more, in every command that opens a browser for checks. It has up to 90 seconds
+    each time.
+  - When that fails too, the run ends **Needs human** with the browser named as the reason. No repair turn is sent and
+    the attempt's files stay, also those of a repair. When it happens before the first turn, nothing is spent on the
+    coding agent.
+  - The same holds when the browser does not start for the sign-in or for the checks themselves. A sign-in is then not
+    said to have failed.
+  - `contexer verify` and the MCP replay name the browser too, and end as an error (exit code 3). A browser that started
+    for the page and not for the checks was "needs action" (exit code 2) before.
+  - An app that does not answer is handled as before.
 
 ## 0.11.1 — 2026-12-25
 

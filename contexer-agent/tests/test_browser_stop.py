@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from contexer.browser import launch
 from contexer.verification.checks import Check
@@ -45,7 +46,8 @@ class _Browser:
 class _Playwright:
     """What `async_playwright()` gives: a manager whose `start()` returns the object with `.chromium`."""
 
-    def __init__(self, starts: bool = True, launches: bool = True, close_answers: bool = True) -> None:
+    def __init__(self, starts: bool = True, launches: bool = True, close_answers: bool = True, refuses: str = "") -> None:
+        self.refuses = refuses  # what Playwright says of a Chromium that does not start
         self.starts = starts
         self.launches = launches
         self.close_answers = close_answers
@@ -65,6 +67,8 @@ class _Playwright:
     async def launch(self, headless: bool = True) -> _Browser:
         if not self.launches:
             await _never()
+        if self.refuses:
+            raise PlaywrightError(self.refuses)
         return self.browser
 
     async def stop(self) -> None:
@@ -80,9 +84,17 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     state: dict[str, Any] = {"ended": []}
 
-    def install(**kwargs: Any) -> _Playwright:
+    def install(*then: _Playwright, **kwargs: Any) -> _Playwright:
+        """Each start is given the next of the first one and ``then``, and the last one for good."""
         state["playwright"] = _Playwright(**kwargs)
-        monkeypatch.setattr(playwright.async_api, "async_playwright", lambda: state["playwright"])
+        state["given"] = []
+        order = [state["playwright"], *then]
+
+        def give() -> _Playwright:
+            state["given"].append(order[min(len(state["given"]), len(order) - 1)])
+            return state["given"][-1]
+
+        monkeypatch.setattr(playwright.async_api, "async_playwright", give)
         return state["playwright"]
 
     monkeypatch.setattr(launch, "_end_driver", lambda *owners: state["ended"].append(owners))
@@ -106,7 +118,53 @@ async def test_a_browser_that_does_not_start_is_an_error_within_the_limit(fake: 
         async with launch.chromium():
             pytest.fail("the browser never started, so nothing may run in it")
     assert time.monotonic() - began < 5
-    assert len(fake["ended"]) == 1  # the driver that was started for it is not left running
+    assert len(fake["given"]) == 2  # it was started once more (#429)
+    assert len(fake["ended"]) == 2  # neither of the drivers that were started for it is left running
+
+
+@pytest.mark.parametrize("first", [{"starts": False}, {"launches": False}, {"refuses": "BrowserType.launch: Timeout 30000ms exceeded."}], ids=str)
+async def test_a_browser_that_did_not_start_is_started_once_more(fake: Any, monkeypatch: pytest.MonkeyPatch, first: dict[str, Any]) -> None:
+    """A machine that was short of memory for a moment has it the next (#429)."""
+    second = _Playwright()
+    fake["install"](second, **first)
+    monkeypatch.setattr(launch, "START_TIMEOUT_SECONDS", 0.2)
+    async with launch.chromium() as browser:
+        assert browser is second.browser
+    assert len(fake["given"]) == 2 and second.browser.closed and second.stopped
+
+
+async def test_a_browser_playwright_cannot_start_is_told_in_its_words(fake: Any) -> None:
+    """Playwright gives Chromium 30 s of its own, so this is what a slow machine meets first."""
+    playwright = fake["install"](refuses="BrowserType.launch: Timeout 30000ms exceeded.")
+    with pytest.raises(launch.BrowserStartError, match="Timeout 30000ms exceeded"):
+        async with launch.chromium():
+            pytest.fail("the browser never started, so nothing may run in it")
+    assert len(fake["given"]) == 2 and playwright.stopped
+
+
+async def test_what_goes_wrong_in_a_browser_that_started_is_no_reason_to_start_another(fake: Any) -> None:
+    fake["install"]()
+    with pytest.raises(PlaywrightError, match="net::ERR_CONNECTION_REFUSED"):
+        async with launch.chromium():
+            raise PlaywrightError("net::ERR_CONNECTION_REFUSED")
+    assert len(fake["given"]) == 1
+
+
+async def test_a_start_that_is_stopped_is_not_made_again(fake: Any) -> None:
+    fake["install"](starts=False)
+
+    async def opened() -> None:
+        async with launch.chromium():
+            pytest.fail("the browser never started, so nothing may run in it")
+
+    task = asyncio.ensure_future(opened())
+    while not fake["given"]:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(fake["given"]) == 1
 
 
 async def test_checks_say_the_browser_did_not_start(fake: Any, monkeypatch: pytest.MonkeyPatch) -> None:
