@@ -398,18 +398,26 @@ draw();
     }  # fmt: skip
 
 
+def stock(does: str = "", more: str = "") -> str:
+    """An app with its list at "/", and at every other address a page with a Save."""
+    return HEAD + """<div></div><script>
+const draw = () => { document.querySelector("div").innerHTML = location.pathname === "/"
+  ? `<h1>Stock</h1><ul><li>Milk ${localStorage.n ?? 2} left</li></ul><p data-testid="count">${localStorage.c ?? 3} items</p><button>Sort</button>`
+  : `<h1>Edit</h1>MORE<button onclick="DOES">Save</button>`; };
+draw();
+</script>""".replace("DOES", does).replace("MORE", more)
+
+
+STORED = "localStorage.n = 5; localStorage.c = 2; "
+
+
 async def test_an_app_that_goes_back_to_where_the_check_came_from(runner: CheckRunner) -> None:
     """A Save that stores nothing leads to the list too, and the list says what it said when the check was opened."""
     runner.first_text_timeout = 0.2
-    app = HEAD + """<div></div><script>
-const draw = () => { document.querySelector("div").innerHTML = location.pathname === "/"
-  ? `<ul><li>Milk ${localStorage.n ?? 2} left</li></ul><p data-testid="count">${localStorage.c ?? 3} items</p><button>Sort</button>` : `<button onclick="DOES">Save</button>`; };
-draw();
-</script>"""
     leads = {"load": "location.href = '/'", "one page": "history.pushState({}, '', '/'); draw()"}
-    pages = {"index": app}
+    pages = {"index": stock()}
     for how, where in leads.items():
-        pages |= {f"{how[:3]}-dead": app.replace("DOES", where), f"{how[:3]}-works": app.replace("DOES", f"localStorage.n = 5; localStorage.c = 2; {where}")}
+        pages |= {f"{how[:3]}-dead": stock(where), f"{how[:3]}-works": stock(STORED + where)}
     # Found by a search what the first page lists too: at another address, so the search did it.
     pages["search"] = HEAD + "<button onclick=\"document.querySelector('ul').innerHTML = '<li>Milk 2 left</li>'\">Save</button><ul></ul>"
     save, count = click("Save"), {"test_id": "count"}
@@ -430,6 +438,34 @@ draw();
     assert {name: ended(result) for name, result in seen.items()} == {name: ends for name, (_, _, ends) in does.items()}
     # It is not said to have come up: a coding agent would look for what is wrong with that.
     assert seen["save, dead"].outcomes[0].actual == '"Milk 2 left" → "Milk 2 left"'
+
+
+@pytest.mark.parametrize(
+    ("leads", "more"),
+    [("location.href = '/?saved=1'", ""), ("history.pushState({}, '', '/#saved'); draw()", ""), ("location.href = '/'", "<ol><li>Stock</li><li>Milk</li></ol>")],
+    ids=["another query", "another hash", "a breadcrumb on the page with the button"],
+)
+async def test_an_app_that_may_have_gone_back_there_is_left_to_a_person(runner: CheckRunner, leads: str, more: str) -> None:
+    """A search at "/?q=Milk" finds what "/" lists, and a Save that stores nothing leads to "/?saved=1". They look the same."""
+    runner.first_text_timeout = 0.2
+    pages = {"index": stock(), "dead": stock(leads, more), "works": stock(STORED + leads, more)}
+    save = click("Save")
+    checks = {
+        "dead": check(goto("dead"), save),
+        "works": check(goto("works"), save),
+        "stays": check(goto("dead"), save, expect=text(changed=False)),
+        # A right sign-in that leads home is one too: only the address and the title are known to be others.
+        "heading": check(goto("dead"), save, expect=text({"role": "heading"})),
+        "plainly wrong": check(goto("dead"), save, expect=text(contains="5 left")),
+    }
+    seen = await results(runner, pages, checks)
+    assert {name: ended(result) for name, result in seen.items()} == {
+        "dead": "in doubt", "works": "passed", "stays": "in doubt", "heading": "in doubt", "plainly wrong": "failed",
+    }  # fmt: skip
+    fact = suspected([], seen["dead"])
+    assert fact is not None and fact.kind == "not_told"
+    for said in (seen["dead"].outcomes[0].actual, fact.line):
+        assert "the page the check came from said the same before the steps" in said and "heading" not in said
 
 
 async def test_a_sign_in_that_leads_to_what_was_not_there(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -589,7 +625,7 @@ async def test_a_page_that_is_never_quiet_is_waited_for_once(runner: CheckRunner
 
 async def test_a_page_that_is_never_quiet_is_still_looked_at(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     """The wait for quiet takes all the time there is, and a list that is fetched again all the time is away at one look."""
-    monkeypatch.setattr(runner_module, "_BUSY_LOOK_SECONDS", 30.0, raising=False)
+    monkeypatch.setattr(runner_module, "_BUSY_LOOK_SECONDS", 30.0)
     runner.first_text_timeout = 0.1
 
     async def never(self: Any, state: str = "load", **_: Any) -> None:

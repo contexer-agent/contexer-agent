@@ -293,7 +293,7 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     """
     failed = [o for o in result.outcomes if not o.passed]
     why = result.in_doubt()
-    not_told = next((f"it expects {o.description}" for o in failed if o.not_told and why), "")
+    not_told = next((f"it expects {o.description}" for o in failed if o.not_told and (why in UNTOLD or not o.actual.endswith(UNTOLD))), "")
     if why in UNTOLD:
         return CheckFact("not_told", f"{not_told}, and {why}. The page may be right: let the check say what it has to show.")
     if result.not_told:

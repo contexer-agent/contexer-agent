@@ -876,7 +876,8 @@ _MAX_OTHER_CHARS = 240
 # How the evidence of a `changed` ends that nobody can judge by its first text (runner.py: _compare, #420).
 NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
 SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
-UNTOLD = (NOTHING_BEFORE, SAME_SINCE)
+SAME_AT_FIRST = "the page the check came from said the same before the steps"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
 
 
 class ExpectationOutcome(BaseModel):

@@ -37,6 +37,7 @@ from contexer.verification.checks import (
     RATE_LIMIT_WAIT,
     RATE_LIMIT_WAIT_LIMIT,
     RESPONSE_KINDS,
+    SAME_AT_FIRST,
     SAME_SINCE,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
@@ -1078,8 +1079,8 @@ class CheckRunner:
             home, at_home = page.url, dict[int, str | None]()
             if any(step.action == "goto" for step in check.steps[: first_at - 1]):
                 for i, exp in compared.items():
-                    with contextlib.suppress(Exception):
-                        at_home[i] = await self._read_or_none(page, exp, 0.0)
+                    with contextlib.suppress(Exception):  # that the address or the title is another one now is certain
+                        at_home[i] = await self._read_or_none(page, exp, 0.0) if exp.target is not None else None
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             for n, step in enumerate(check.steps, 1):
@@ -1172,7 +1173,7 @@ class CheckRunner:
                 await _quiet(page, self.first_text_timeout)  # a page the steps opened has its data to fetch too
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    before = replace(firsts.get(i, _First()), at_home=lambda i=i: at_home.get(i) if page.url == home else None)
+                    before = replace(firsts.get(i, _First()), at_home=(at_home.get(i), home))
                     outcomes[i] = await self._evaluate(page, exp, before, typed, coming)
                     if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
                         await self._note_names(page, names_of_all(_found(page, exp.target)))
@@ -1486,8 +1487,11 @@ class CheckRunner:
                 passed, untold = _compare(exp, None, before)
                 return passed, _MISSING + untold
             value = await self._read(page, exp, scope)
-            if value is not None and (before.text is None or before.late) and value == before.at_home():
-                before = _First(value)  # a Save that stores nothing leads back to the list too
+            said, home = before.at_home
+            if value is not None and value == said and re.split("[?#]", page.url)[0] == re.split("[?#]", home)[0]:
+                # A Save that stores nothing leads back to the list too. With another query it may be a search's answer.
+                back = page.url == home and (before.text is None or before.late)
+                before = _First(value) if back else replace(before, untold=lambda: SAME_AT_FIRST)
             passed, untold = _compare(exp, value, before)
             return passed, _show(value, before.text, exp, whole=exp.kind == "text" and not passed) + untold
         except Exception as exc:
@@ -1531,8 +1535,8 @@ class CheckRunner:
         ends = 0.0 if late else max(began + self.first_text_timeout, time.monotonic() + _BUSY_LOOK_SECONDS)
         here = asked_for().rstrip("/")
 
-        def opened_another() -> bool:  # by a `goto`, which is the check's doing: a page the app goes to is its answer
-            return asked_for().rstrip("/") != here
+        def opened_another() -> str:  # by a `goto`, which is the check's doing: a page the app goes to is its answer
+            return NOTHING_BEFORE if asked_for().rstrip("/") != here else ""
 
         for i, exp in wanted:
             untold = opened_another
@@ -1548,7 +1552,7 @@ class CheckRunner:
                     text = await self._read_or_none(page, exp, ends)
             except Exception as exc:  # noqa: BLE001 - it was there and could not be read: that is not "it was not there"
                 logger.debug("Nothing read before the steps for %s: %s", exp.describe(), _short(exc))
-                text, untold = None, lambda: True
+                text, untold = None, lambda: NOTHING_BEFORE
             firsts[i] = _First(text, untold, late)
         return True
 
@@ -1771,12 +1775,12 @@ class _First:
     """What a ``changed`` compares with (#420): the text from before the steps, or None for an element that was not there."""
 
     text: str | None = None
-    # Whether that says nothing of the page that is open now.
-    untold: Callable[[], bool] = lambda: False
+    # Why that says nothing of the page that is open now, or "".
+    untold: Callable[[], str] = lambda: ""
     # It was not there before the first step, and this is what it said, or that it was still not there, before a later one.
     late: bool = False
-    # What the first page said that a `goto` left, while the app is back there.
-    at_home: Callable[[], str | None] = lambda: None
+    # What the first page said that a `goto` left, and its address.
+    at_home: tuple[str | None, str] = (None, "")
 
 
 def _compare(exp: Expectation, value: str | None, before: _First) -> tuple[bool, str]:
@@ -1789,7 +1793,7 @@ def _compare(exp: Expectation, value: str | None, before: _First) -> tuple[bool,
     if exp.changed is None or (value is None and before.late):
         return exp.compare(value), ""  # gone again is as before the steps
     same = value == before.text
-    why = SAME_SINCE if same and before.late else NOTHING_BEFORE if not same and before.untold() else ""
+    why = before.untold() if not same else SAME_SINCE if before.late else ""
     if not why:
         return exp.compare(value, before.text), ""
     rest = exp.compare(None, before.text) if value is None else exp.model_copy(update={"changed": None}).compare(value)
