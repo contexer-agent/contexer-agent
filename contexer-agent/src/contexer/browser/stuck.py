@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar
@@ -21,6 +22,9 @@ ASKED_AFTER = 5.0
 # Seconds without an answer after which the page is given up. The longest answer seen from a right page, on a computer at
 # full load, took 1.4 s.
 SILENT_FOR = 15.0
+# Seconds the page may take that another one is opened from. Until the new one is there, the browser answers nothing about
+# the old one, and a dev server compiles a page when it is first asked for: the sign-in gives it 60 s.
+OPENED_WITHIN = 90.0
 
 
 class PageStuck(Exception):
@@ -35,11 +39,11 @@ async def answering(context: C) -> AsyncIterator[C]:
     :class:`PageStuck` is raised in its place: what it made of those errors says nothing of the app.
 
     A body that ends while the page still owes an answer waits for that: a page that loops while it loads ends a ``goto``
-    with "Timeout", which says nothing of the loop. A right page answers at once.
+    with "Timeout", which says nothing of the loop. A right page answers at once. Not when the server has not sent the
+    page yet: "Timeout" says it all then.
     """
-    stuck: list[str] = []
-    asked: list[asyncio.Future[Any]] = []  # the last question
-    watching = asyncio.ensure_future(_watch(context, asked, stuck))
+    watch = _Watch(context)
+    watching = asyncio.ensure_future(watch.run())
     watching.add_done_callback(lambda task: task.cancelled() or task.exception())
     failed: Exception | None = None
     try:
@@ -47,29 +51,58 @@ async def answering(context: C) -> AsyncIterator[C]:
             yield context
         except Exception as exc:  # noqa: BLE001 - raised again below, unless the page is why
             failed = exc
-        if asked and not asked[-1].done():
-            await asyncio.wait({watching, asked[-1]}, return_when=asyncio.FIRST_COMPLETED)
+        while watch.owes_an_answer() and not watching.done():
+            await asyncio.wait({watching}, timeout=0.05)
     finally:
         watching.cancel()
-    if stuck:
-        raise PageStuck(stuck[0])
+    if watch.why:
+        raise PageStuck(watch.why)
     if failed is not None:
         raise failed
 
 
-async def _watch(context: Any, asked: list[asyncio.Future[Any]], stuck: list[str]) -> None:
-    while True:
-        await asyncio.sleep(ASKED_AFTER)
-        page = next(iter(context.pages), None)
-        if page is None:
-            continue
-        # Beside the wait for it: a call of Playwright that is cancelled waits for the page once more. An error is an
-        # answer too: the page is just being left, or was closed.
-        asked[:] = [asyncio.ensure_future(page.evaluate("1"))]
-        asked[0].add_done_callback(lambda task: task.cancelled() or task.exception())
-        done, _ = await asyncio.wait(asked, timeout=SILENT_FOR)
-        if not done:
-            stuck.append(f"the page stopped answering for {SILENT_FOR:.0f} s: a script on it may run in an endless loop")
-            logger.debug("A page gave no answer for %.0f s: its context is closed.", SILENT_FOR)
-            await context.close()
-            return
+class _Watch:
+    """Asks the first page of a context for a sign of life, and closes the context of one that gives none."""
+
+    def __init__(self, context: Any) -> None:
+        self.why = ""  # why the context was closed
+        self._context = context
+        self._asked: asyncio.Future[Any] | None = None  # the last question
+        self._on_its_way: set[Any] = set()  # the documents that were asked for and have no answer yet
+        context.on("request", lambda request: self._on_its_way.add(request) if request.resource_type == "document" else None)
+        context.on("response", lambda response: self._on_its_way.discard(response.request))
+        context.on("requestfailed", lambda request: self._on_its_way.discard(request))
+
+    def owes_an_answer(self) -> bool:
+        return self._asked is not None and not self._asked.done() and not self._opens()
+
+    def _opens(self) -> bool:
+        """Whether another page is on its way to where the first one is; a frame in it is none."""
+        page = next(iter(self._context.pages), None)
+        return page is not None and any(request.frame == page.main_frame for request in self._on_its_way)
+
+    async def run(self) -> None:
+        while not self.why:
+            await asyncio.sleep(ASKED_AFTER)
+            page = next(iter(self._context.pages), None)
+            if page is not None:
+                self.why = await self._ask(page)
+        logger.debug("The context of a page is closed: %s", self.why)
+        await self._context.close()
+
+    async def _ask(self, page: Any) -> str:
+        """Why the page is given up; nothing when it answered. An error is an answer too: the page was just left, or closed."""
+        # Beside the wait for it: a call of Playwright that is cancelled waits for the page once more.
+        self._asked = asked = asyncio.ensure_future(page.evaluate("1"))
+        asked.add_done_callback(lambda task: task.cancelled() or task.exception())
+        began = silent = time.monotonic()
+        while not asked.done():
+            await asyncio.wait({asked}, timeout=0.2)
+            now = time.monotonic()
+            if self._opens():
+                silent = now
+                if now - began > OPENED_WITHIN:
+                    return f"the page that was being opened did not come within {OPENED_WITHIN:.0f} s"
+            elif now - silent > SILENT_FOR:
+                return f"the page stopped answering for {SILENT_FOR:.0f} s: a script on it may run in an endless loop"
+        return ""

@@ -8,8 +8,10 @@ here are real; only the time a page may stay silent is shorter.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, TypeVar
@@ -54,6 +56,41 @@ def app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
 
 @pytest.fixture
+def slow() -> Iterator[Callable[[float], str]]:
+    """A server whose first page leads to "/next", which it answers after the seconds given, with "Saved"."""
+    over, servers = threading.Event(), list[ThreadingHTTPServer]()
+
+    def serve(seconds: float) -> str:
+        class App(BaseHTTPRequestHandler):
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                if self.path == "/next":
+                    over.wait(seconds)
+                script = "say('Saved')" if self.path == "/next" else "edit = () => { setTimeout(() => { location.href = '/next' }, 1000) }"
+                body = PAGE.replace("SCRIPT", script).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass  # the browser is gone
+
+        servers.append(ThreadingHTTPServer(("127.0.0.1", 0), App))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{servers[-1].server_port}"
+
+    yield serve
+    over.set()
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
 def soon(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stuck, "ASKED_AFTER", 1.0)
     monkeypatch.setattr(stuck, "SILENT_FOR", 4.0)
@@ -61,6 +98,10 @@ def soon(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _check(page: str, *steps: dict[str, Any]) -> Check:
     return Check.model_validate({"steps": [{"action": "goto", "value": f"/{page}.html"}, *steps], "expect": [SAVED]})
+
+
+def _open_and(*steps: dict[str, Any]) -> Check:
+    return Check.model_validate({"steps": [{"action": "goto", "value": "/"}, *steps], "expect": [SAVED]})
 
 
 async def _ends(work: Awaitable[T], within: float = 90.0) -> T:
@@ -111,9 +152,30 @@ async def test_a_page_that_is_busy_for_some_seconds_is_judged_as_before(app: str
     assert result.passed, result.summary()
 
 
+async def test_a_page_that_the_server_takes_long_for_is_waited_for(slow: Callable[[float], str], soon: None) -> None:
+    """The browser answers nothing about the page before while the next one is on its way: that is no loop. Seen on dev
+    servers, which compile a page when it is first asked for."""
+    [result] = await _run(slow(10.0), _open_and(EDIT))
+    assert result.passed, result.summary()
+
+
+async def test_a_page_that_never_comes_ends_too(slow: Callable[[float], str], soon: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stuck, "OPENED_WITHIN", 6.0)
+    [result] = await _run(slow(600.0), _open_and(EDIT, A_MOMENT, FILL))
+    assert not result.passed and not result.outcomes
+    assert "the page that was being opened did not come within 6 s" in result.summary() and "loop" not in result.summary()
+
+
+async def test_a_step_that_gave_up_on_a_slow_page_keeps_its_own_reason(slow: Callable[[float], str], soon: None) -> None:
+    began = time.monotonic()
+    [result] = await _run(slow(600.0), _open_and({"action": "goto", "value": "/next"}))
+    assert "Timeout 3000ms exceeded" in result.summary(), result.summary()
+    assert time.monotonic() - began < 30
+
+
 async def test_what_goes_wrong_beside_it_is_passed_on() -> None:
     with pytest.raises(ValueError, match="its own"):
-        async with stuck.answering(SimpleNamespace(pages=[])):
+        async with stuck.answering(SimpleNamespace(pages=[], on=lambda *_: None)):
             raise ValueError("its own")
 
 
