@@ -58,6 +58,25 @@
 
 ### Fixed
 
+- **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
+  the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
+  row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
+  sees of it: the chosen option, and no part that is not drawn. When only such a part has the name, the evidence says so.
+  **What changes for you:** a check that found a row only by such a part fails now.
+- **A group with a heading or words of its own is not counted as one of its items (#414).** In a list "Dairy" with one "Milk"
+  in it, `listitem "Milk"` was two, so a check that adds a second one passed on an app that dropped it, and a click in the
+  row "Milk" was refused. A group counts when its own words, a label or a field of its own say the name. One with no
+  words but those of its buttons is counted as before, because it may be a card whose fields are list items.
+- **A row whose words run together is found inside a `within` too (#415).** React writes "RentDelete" for a name and a
+  button. On the whole page that row was found, and in `region "Expenses"` it was not, so an app that was right failed.
+  A click on such a list item, table row or tree item finds it now too. A button or a link is still pressed only by a name
+  it has as it is, so "Save" does not press "Save", "3" or "Saved".
+- **An app with its own global `class Node` is read as any other (#462).** On such a page, common for lists, trees and
+  graphs, a row whose words sit in neighbouring elements was not found, so a check that expects it to be gone passed, and
+  a click within a row failed. The same for `Document`. When a page cannot be read at all, as with a `class Element` and
+  the newest Playwright, no check passes any more because something was not found on it.
+- **A check on a name with a slash works (#475).** A row "Dentist 12/25/2026" or a button "Export CSV/PDF now" ended the
+  expression that the browser is asked with, and the check failed whatever the app did. So since 0.11.0.
 - **A run whose agent used `git mv`, `git rm` or `git commit` itself is handed over (#357).** The checks passed, and the pull
   request ended in git's own error: "pathspec did not match any files" for a file the agent had moved or removed with
   git, and "nothing to commit" when it had committed all of its work. Its commits are now the change; what is read

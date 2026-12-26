@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from contexer.browser.launch import chromium
 from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check, Expectation, Step
 from contexer.verification.runner import CheckRunner, ScopeNotOne, short_error
@@ -85,16 +86,10 @@ def runner(project: Path) -> CheckRunner:
 
 @pytest.fixture
 async def page() -> AsyncIterator[Any]:
-    from playwright.async_api import async_playwright
-
-    async with async_playwright() as started:
-        browser = await started.chromium.launch()
-        try:
-            opened = await browser.new_page()
-            await opened.set_content(ROW)
-            yield opened
-        finally:
-            await browser.close()
+    async with chromium() as browser:  # as the product starts it: with the engines the runner asks (rows.py, says.py)
+        opened = await browser.new_page()
+        await opened.set_content(ROW)
+        yield opened
 
 
 def step(action: str, target: dict[str, Any], value: str | None = None) -> Step:
