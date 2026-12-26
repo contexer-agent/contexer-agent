@@ -40,6 +40,9 @@
 
 ### Fixed
 
+- **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
+  was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
+  an answer nobody waited for.
 - **A text on `visible` or `count` is not dropped without a word any more (#427).** `{"kind": "visible", "target": ...,
   "contains": "Bread"}` passed on a page without "Bread": only `text` and a few others compare. Such a field is now
   refused when a check is drafted, edited or approved, with the kind to use. If you have approved one before, it runs
