@@ -13,6 +13,7 @@ The `contexer` command: parses, calls the packages below, prints, exits. Group: 
 | `test_cli.py` | `contexer test`: understand the goal, test the app, write the fix prompt. No coding agent |
 | `issue_cli.py` | `contexer issue`: from an issue to a pull request |
 | `look_cli.py` | `contexer look`: how pages look. Never a gate |
+| `deslop_cli.py`, `restyle_view.py` | `contexer deslop`: replace what looks generated; how its list and look are shown |
 | `runview.py`, `term.py` | The live view of a run; terminal style |
 | `runblock.py`, `mascot.py`, `usage.py` | The redrawn block: a lane per actor; the mascot; tokens in words |
 | `runs_cli.py`, `measure_cli.py` | `contexer runs`, `show`, `prune`, `restore`, `row`, `compare` |
@@ -50,8 +51,6 @@ The `contexer` command: parses, calls the packages below, prints, exits. Group: 
 
 ## Tests
 
-`tests/test_cli.py`, `tests/test_run_cli.py`, `tests/test_run_approval.py`, `tests/test_run_cost_cli.py`,
-`tests/test_test_cli.py`, `tests/test_issue_flow.py`, `tests/test_write_token.py`, `tests/test_runview.py`,
-`tests/test_runs_cli.py`, `tests/test_init_cli.py`, `tests/test_doctor.py`, `tests/test_verify_cli.py`,
-`tests/test_live_site.py`, `tests/test_look_cli.py`.
+`tests/test_*_cli.py`, `tests/test_cli.py`, `tests/test_run_approval.py`, `tests/test_issue_flow.py`,
+`tests/test_write_token.py`, `tests/test_runview.py`, `tests/test_doctor.py`, `tests/test_live_site.py`.
 Reference: `docs/usage.md`.

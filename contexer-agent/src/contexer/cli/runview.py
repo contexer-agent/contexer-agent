@@ -578,7 +578,7 @@ def _informational(event: RunEvent) -> bool:
         return not event.data.get("high")
     if event.kind == "revert":  # back to a better attempt is the run working; back to nothing is not
         return not event.message.startswith("No attempt")
-    return "move" in event.data or "sources" in event.data or "session" in event.data
+    return "move" in event.data or "sources" in event.data or "session" in event.data or event.data.get("left") == 0  # graph/restyle.py: all gone
 
 
 def _command_line(data: dict[str, Any]) -> str:

@@ -2,8 +2,8 @@
 
 It loads the environment (exported variables, then the nearest ``.env``, then
 what ``contexer setup`` saved) and routes to the commands registered in
-``gate_cli.register``: setup, demo, doctor, init, run, verify, contract, runs,
-restore, replay, issue, models and bench. Those render through ``cli/term.py``.
+``gate_cli.register``: setup, demo, doctor, init, run, verify, look, deslop, contract,
+runs, restore, replay, issue, models and bench. Those render through ``cli/term.py``.
 """
 
 from __future__ import annotations
