@@ -1,0 +1,151 @@
+"""The fields of the form that no check changes are tried before a passed run is handed over (#446).
+
+A passed check shows how the form is opened and saved (``contract/otherfields.py``). Code replays that way twice when the app
+takes it and keeps everything: once to read the fields, and once with all the others changed. What was lost is replayed twice
+more: typed without a save, as a value that was never in the field was not lost, and once again whole, as a loss that does not
+happen twice is not said. When the app refuses the save, the fields are tried alone, a few of them.
+
+What was lost is a fact a browser showed, and no model had a part in it. So it is asked for in the one repair a review has,
+when the goal says that changes are kept, and a run does not end as succeeded with it. With a goal that says nothing of that,
+it is a note for a person: the field may be older than the work and none of its business.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+
+from contexer.contract.gaps import says_kept
+from contexer.contract.otherfields import (
+    FormField,
+    Judged,
+    Lost,
+    Way,
+    attempt,
+    held,
+    judged,
+    look,
+    new_value,
+    not_changed,
+    typed_only,
+    way_in,
+)
+from contexer.crew.reviewer import ReviewNote
+from contexer.verification.checks import Check
+
+# Replays one check on the delivered code, from the start data. The fields of the form at its end; None when it did not get there.
+Replay = Callable[[Check, Way], Awaitable[list[FormField] | None]]
+_MOST_ALONE = 6
+_MOST_NAMED = 6
+_MOST_CHARS = 60
+
+
+@dataclass
+class Tried:
+    lost: list[Lost] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+    not_told: list[str] = field(default_factory=list)
+
+
+async def try_other_fields(goal: str, checks: Sequence[tuple[str, Check]], replay: Replay, today: dt.date | None = None) -> Tried:
+    """Change what no check of ``checks``, which have all passed, changes in the form one of them saves."""
+    way, day = way_in(goal, checks), today or dt.date.today()
+    before = await replay(look(way), way) if way is not None else None
+    if way is None or not before:
+        return Tried()
+    others = not_changed(way, before, checks, goal)
+
+    async def once(some: Sequence[FormField]) -> Judged:
+        back = await replay(attempt(way, some, day), way)
+        return judged(way, before, some, back or [], day)
+
+    can = [one for one in others if new_value(one, day) is not None]
+    found = await once(can) if can else Judged()
+    if not found.saved and len(can) > 1:
+        for one in can[:_MOST_ALONE]:
+            alone = await once([one])
+            found.lost += alone.lost
+            found.kept += alone.kept
+    if found.lost:
+        names = {one.name for one in found.lost}
+        doubted = [one for one in can if one.name in names]
+        names = held(doubted, await replay(typed_only(way, doubted, day), way) or [], day)
+        doubted = [one for one in doubted if one.name in names]
+        again = {one.name for one in (await once(doubted)).lost} if doubted else set[str]()
+        found.lost = [one for one in found.lost if one.name in again]
+    told = {*found.kept, *(one.name for one in found.lost)}
+    return Tried(found.lost, found.kept, [one.name or f"a {one.kind} field without a name" for one in others if one.name not in told])
+
+
+def lost_note(tried: Tried, goal: str, mask: Callable[[str], str] = str) -> ReviewNote | None:
+    """What was lost, as a note code stands behind; None when nothing was. The names and values are words of the page: short, masked."""
+    if not tried.lost:
+        return None
+    asked = says_kept(goal)
+    names, one = _named([one.name for one in tried.lost], mask), len(tried.lost) == 1
+    return ReviewNote(
+        severity="high" if asked else "medium",
+        category="logic",
+        source="form",
+        backed=True,
+        for_person=not asked,
+        explanation=f"The app loses what is typed into {names}: a program typed a new value, saved and opened the page again, and the old "
+        f"value was there. Another field of the same save was kept. No check changes {'it' if one else 'them'}.",
+        evidence="\n".join(
+            f'"{_short(lost.name, mask)}": typed "{_short(lost.typed, mask)}"; after the page was opened again it had "{_short(lost.back, mask)}"'
+            for lost in tried.lost
+        ),
+    )
+
+
+def unsettled_note(lost_before: Sequence[str], tried: Tried, goal: str, mask: Callable[[str], str] = str) -> ReviewNote | None:
+    """A field that was lost before the repair, and of which this look can say neither that it is kept nor that it is lost.
+
+    ``lost_before`` has the names as :func:`names_of` gave them. Without this note, a repair that takes the field out of the
+    form, or makes the app refuse the save, would end the run as succeeded.
+    """
+    told = {*names_of(tried.kept, mask), *names_of([one.name for one in tried.lost], mask)}
+    open_still = [name for name in lost_before if name not in told]
+    if not open_still:
+        return None
+    asked = says_kept(goal)
+    return ReviewNote(
+        severity="high" if asked else "medium",
+        category="logic",
+        source="form",
+        backed=True,
+        for_person=not asked,
+        explanation=f"The app lost what was typed into {_named(open_still, mask)} before the repair, and after it a program could not tell whether a "
+        "new value is kept there: the form has no such field any more, or the save was refused.",
+    )
+
+
+def names_of(names: Sequence[str], mask: Callable[[str], str] = str) -> list[str]:
+    """``names`` as a run keeps them in its state: masked, on one line and short."""
+    return [_short(name, mask) for name in names]
+
+
+def lost_line(notes: Sequence[ReviewNote]) -> str:
+    """What the end of a run says of it; '' when nothing was lost that the goal says is kept."""
+    return " ".join(note.explanation for note in notes if note.source == "form" and not note.for_person)
+
+
+def tried_lines(tried: Tried, mask: Callable[[str], str] = str) -> list[str]:
+    """What a person reads beside the result: which fields were tried without a check, and which could not be."""
+    lines: list[str] = []
+    if tried.kept:
+        lines.append(f"No check changes {_named(tried.kept, mask)}. A program did, saved, and found the new value after the page was opened again.")
+    if tried.not_told:
+        lines.append(f"No check changes {_named(tried.not_told, mask)}, and a program could not tell whether the app keeps a new value there.")
+    return lines
+
+
+def _named(names: Sequence[str], mask: Callable[[str], str]) -> str:
+    said = [f'"{_short(name, mask)}"' for name in names[:_MOST_NAMED]] + ([f"{len(names) - _MOST_NAMED} more"] if len(names) > _MOST_NAMED else [])
+    return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+
+
+def _short(text: str, mask: Callable[[str], str]) -> str:
+    line = " ".join(mask(text).split())
+    return line if len(line) <= _MOST_CHARS else line[: _MOST_CHARS - 1] + "…"

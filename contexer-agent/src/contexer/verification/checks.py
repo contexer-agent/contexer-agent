@@ -311,7 +311,7 @@ class Expectation(BaseModel):
     Comparators combine with AND. ``contains`` is case-insensitive and
     whitespace-normalised; ``equals`` is exact after whitespace normalisation;
     ``matches`` is a regular expression; ``changed`` compares against the value
-    captured before any step ran.
+    read on the page the steps begin on, before the first that does something.
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True, populate_by_name=True)
@@ -930,6 +930,13 @@ def _and(names: list[str]) -> str:
 _MAX_OTHER_CHARS = 240
 
 
+# How the evidence of a `changed` ends that nobody can judge by its first text (runner.py: _compare, #420).
+NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
+SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
+SAME_AT_FIRST = "the page the check came from said the same before the steps"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -943,7 +950,8 @@ class ExpectationOutcome(BaseModel):
     # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
     held_before: bool = False
     # A failed one only: its item is named ``under`` a heading the page has, and the page does not tell which item that
-    # is (runner.py: _not_told, #350). Such a check is doubted too: the page may be right.
+    # is (runner.py: _not_told, #350), or ``actual`` ends with one of ``UNTOLD``. Such a check is doubted
+    # too: the page may be right.
     not_told: bool = False
 
 
@@ -993,6 +1001,9 @@ class CheckResult(BaseModel):
     # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
     # app against the fixture, not against the live service, and every reader of the result is told (#265).
     stubbed: list[str] = Field(default_factory=list)
+    # What the steps made the page send that had no answer yet when the check opened a page again, or asked the server
+    # itself (#460): "POST /api/loans had no answer after 10.2 s". What the app made of it is not known.
+    left_unanswered: list[str] = Field(default_factory=list)
     # The controls the check used that a person reads under other words than their label's (#323):
     # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
     # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
@@ -1117,8 +1128,11 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         failed = [o for o in self.outcomes if not o.passed]
-        if self.not_told or any(o.not_told for o in failed):
+        whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
+        if self.not_told or "" in whys:
             return "the page does not tell which item the check means"
+        if whys and len(whys) == len(failed):  # one that plainly fails is the code's to repair
+            return whys[0]
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
         if failed and not self.failed_step and self.page_said_as_found:
@@ -1289,6 +1303,8 @@ class CheckResult(BaseModel):
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
             if self.uploads:
                 proven += f"; uploaded {', '.join(self.uploads)}"
+            if self.left_unanswered:
+                proven += f" ({', '.join(self.left_unanswered)} when the check went on: what the app made of it is not known)"
             if self.stubbed:
                 proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
@@ -1343,6 +1359,7 @@ class CheckResult(BaseModel):
                 "server_trouble": [mask(r) for r in self.server_trouble],
                 "writes": [mask(w) for w in self.writes],
                 "unanswered": [mask(r) for r in self.unanswered],
+                "left_unanswered": [mask(r) for r in self.left_unanswered],
                 "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
                 "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
