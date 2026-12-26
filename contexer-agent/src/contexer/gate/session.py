@@ -247,6 +247,11 @@ class VerificationSession:
                 self.sign_in_seconds += time.monotonic() - started
         return self._signed_in_state
 
+    @property
+    def last_sign_in(self) -> dict[str, Any] | None:
+        """The browser state the last sign-in got, None when none was made or it failed. Asking for it signs nobody in."""
+        return self._signed_in_state
+
     async def sign_in_again(self, app: RunningApp, used: dict[str, Any]) -> dict[str, Any] | None:
         """A new signed-in state for a check that ended on the sign-in page with ``used``; None when none is made (#290).
 

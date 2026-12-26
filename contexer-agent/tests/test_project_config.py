@@ -168,7 +168,7 @@ def _look(tmp_path: Path, text: str) -> LookSettings:
 
 def test_how_the_pages_look_is_reported_at_three_widths_when_nothing_is_set(tmp_path: Path) -> None:
     look = load_project_config(tmp_path).look
-    assert (look.mode, look.widths, look.allow) == ("report", list(DEFAULT_WIDTHS), [])
+    assert (look.mode, look.widths, look.allow, look.linked_pages) == ("report", list(DEFAULT_WIDTHS), [], 0)
     # The commands pass the project's mode on (tests/test_look_cli.py). A run that is given none measures nothing.
     assert RunSettings().look == "off"
 
@@ -177,6 +177,7 @@ def test_the_widths_keep_the_order_they_are_written_in(tmp_path: Path) -> None:
     look = _look(tmp_path, '[look]\nmode = "repair"\nwidths = [1280, 390]\nallow = ["gradient", "new-colour"]\n')
     assert (look.mode, look.widths, look.allow) == ("repair", [1280, 390], ["gradient", "new-colour"])
     assert _look(tmp_path, '[look]\nmode = "off"\nwidths = [240, 768, 1024, 1440, 3840]\n').widths == [240, 768, 1024, 1440, 3840]
+    assert [_look(tmp_path, f"[look]\nlinked_pages = {many}\n").linked_pages for many in (0, 20)] == [0, 20]
 
 
 @pytest.mark.parametrize(
@@ -194,6 +195,10 @@ def test_the_widths_keep_the_order_they_are_written_in(tmp_path: Path) -> None:
         ("widths = 375", "[look] widths"),
         ("widths = [375, 768, 375]", "375 is there twice"),
         ('allow = "gradient"', "[look] allow"),
+        ("linked_pages = -1", "[look] linked_pages"),
+        ("linked_pages = 21", "[look] linked_pages"),
+        ("linked_pages = true", "[look] linked_pages"),
+        ('linked_pages = "4"', "[look] linked_pages"),
         ("colours = 3", "[look] colours is not a setting"),
     ],
 )

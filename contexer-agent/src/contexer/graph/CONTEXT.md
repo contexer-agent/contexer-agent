@@ -12,7 +12,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
 | `found_code.py` | Asks the code as found why an earlier check fails |
-| `look.py` | How pages look: notes, never a verdict |
+| `look.py`, `look_record.py` | How pages look: notes, never a verdict; is a kept look still the one measured? |
 | `untouched_rows.py` | The page before turn one: is a value doubted? |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Questions about the state and results |
@@ -53,10 +53,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 ## Tests
 
-`tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
-`tests/test_graph_resume.py`, `tests/test_resume_*.py`, `tests/test_graph_review.py`, `tests/test_graph_look.py`,
-`tests/test_run_stop.py`, `tests/test_repair_session.py`, `tests/test_untouched_row_in_a_run.py`,
+`tests/test_graph.py`, `tests/test_graph_*.py`, `tests/test_resume_*.py`, `tests/test_look_*.py`, `tests/test_untouched_row_in_a_run.py`,
+`tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
-`tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`,
-`tests/test_stale_server.py`, `tests/test_server_trouble.py`,
+`tests/test_commands_before.py`, `tests/test_check_*.py`, `tests/test_kept_attempt.py`,
+`tests/test_stale_server.py`, `tests/test_server_trouble.py`, `tests/test_outlived_service.py`,
 `tests/test_false_regression.py`, `tests/test_left_to_a_person.py`. Reference: `docs/architecture.md`.

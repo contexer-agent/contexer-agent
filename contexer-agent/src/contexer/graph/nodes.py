@@ -180,6 +180,7 @@ from contexer.graph.kept_secrets import (
 )
 from contexer.graph.look import (
     before_first_turn,
+    look_at_the_rest,
     look_notes,
     look_summary,
     looks_alone,
@@ -960,7 +961,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             replay = session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
-            result = await measured(ctx, n, replay)  # with how the pages look where each passing check left them
+            result = await measured(ctx, n, replay, session)  # with how the pages look where each passing check left them
             if result.sign_in_tries > 1 and not result.sign_in_failed:
                 ctx.event(
                     "strategy",
@@ -1204,6 +1205,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     async def review_node(state: LoopState) -> dict[str, Any]:
         n = state["n"]
         updates: dict[str, Any] = {"reviewed": n}
+        await look_at_the_rest(ctx, state)  # the pages no check ended on, once the checks are done with the app
         looks = look_notes(ctx, state)  # said here, with the review off too
         if not ctx.settings.review:
             return updates

@@ -5,16 +5,18 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from contexer.cli import app, run_cli
-from contexer.cli.look_cli import _render
+from contexer.cli import app, look_cli, run_cli
+from contexer.cli.look_cli import _as_json, _pages_of, _render
 from contexer.controller import RunSettings
 from contexer.look.models import Finding, Look, Looks, Origin, PageFacts
+from contexer.look.paths import MOST_LINKS
 from contexer.workflow.app_server import StaticAppServer
 from tests.loop_helpers import CONTRACT_ID, GOOD_JS, copy_todo
 from tests.test_issue_flow import _post_draft, github  # noqa: F401  (github is a fixture)
@@ -200,6 +202,152 @@ def test_what_the_saved_look_does_not_know_is_not_called_new(tmp_path: Path) -> 
     out = io.StringIO()
     _render(Console(file=out, width=200), looks, [_wide("unclear", "/b")], tmp_path / "before.json")
     assert "Nothing that before.json knows to be new." in out.getvalue()
+
+
+# -- the pages nobody named -----------------------------------------------------------------------------------
+
+LINKS = '<a href="/a.html">A</a> <a href="/b.html">B</a> <a href="/logout">Log out</a> <a href="https://example.com/x">Elsewhere</a> <a href="/n1.html">1</a> <a href="/n2.html">2</a>'
+
+
+def _paths(result: Any) -> list[str]:
+    assert result.exit_code == 0, result.output
+    return [page["path"] for page in json.loads(result.stdout)["pages"]]
+
+
+@pytest.fixture
+def linked(project: Path) -> Path:
+    """A start page with links; ``/a.html`` leads to one page more. Two links have a number, which may be that of a thing."""
+    _write(project, LINKS)
+    _write(project, '<a href="/c.html">C</a>', name="a.html")
+    for name in ("b", "c", "n1", "n2"):
+        _write(project, name=f"{name}.html")
+    return project
+
+
+def test_no_link_is_followed_unless_somebody_asks_for_it(linked: Path) -> None:
+    """To open a page can change something in the app, and nobody said that it may."""
+    result = _look("--dir", str(linked), "--width", "375")
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0 and "2 more pages are linked to and were not opened: --linked opens such pages too" in said, result.output
+    assert "/a.html" not in said and "Because of a link" not in said
+    data = json.loads(_look("--dir", str(linked), "--width", "375", "--json").stdout)
+    assert [page["path"] for page in data["pages"]] == ["/"] and data["not_opened"] == 2 and data["linked"] == []
+    for asked in (["--no-linked"], ["b.html"]):  # what was asked for, and no more: there is nothing to say of the others
+        assert "linked to" not in _look(*asked, "--dir", str(linked), "--width", "375").output
+
+
+def test_the_pages_that_are_linked_to_are_measured_when_they_are_asked_for_and_named(linked: Path) -> None:
+    result = _look("--dir", str(linked), "--width", "375", "--linked", "--json")
+    assert _paths(result) == ["/", "/a.html", "/b.html", "/c.html"]
+    data = json.loads(result.stdout)
+    assert [page["linked"] for page in data["pages"]] == [False, True, True, True] and data["not_opened"] == 0
+    assert data["linked"] == ["/a.html", "/b.html", "/c.html"]
+    assert _paths(_look("a.html", "--dir", str(linked), "--width", "375", "--linked", "--json")) == ["/a.html", "/c.html"]
+    said = " ".join(_look("--dir", str(linked), "--width", "375", "--linked").output.split())
+    assert "Because of a link /a.html, /b.html, /c.html" in said
+
+
+def test_a_project_can_ask_for_them_and_says_how_many(linked: Path) -> None:
+    (linked / "contexer.toml").write_text("[look]\nlinked_pages = 2\n", encoding="utf-8")
+    assert _paths(_look("--dir", str(linked), "--width", "375", "--json")) == ["/", "/a.html", "/b.html"]
+    assert _paths(_look("--dir", str(linked), "--width", "375", "--no-linked", "--json")) == ["/"]
+    assert _paths(_look("b.html", "--dir", str(linked), "--width", "375", "--json")) == ["/b.html"]
+
+
+def test_links_are_not_followed_on_another_machine_whatever_was_asked_for(linked: Path) -> None:
+    """As in a run. The name leads here all the same, but it is none that says so."""
+    with StaticAppServer(linked) as server:
+        elsewhere = server.url.replace("127.0.0.1", "app.localhost").replace("//localhost", "//app.localhost")
+        assert "app.localhost" in elsewhere
+        result = _look("--dir", str(linked), "--url", elsewhere, "--linked", "--width", "375", "--json")
+    data = json.loads(result.stdout)
+    assert _paths(result) == ["/"] and data["not_opened"] == 2 and data["why_not_opened"] == "the app does not run on this machine"
+
+
+def test_an_app_that_limits_its_requests_is_opened_at_its_pace_and_no_link_is_followed(linked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (linked / "contexer.toml").write_text("[checks]\npause = 0.3\n[look]\nlinked_pages = 4\n", encoding="utf-8")
+    real, given = look_cli.measure_pages, {}
+
+    async def measures(*args: Any, **options: Any) -> None:
+        given.update(options)
+        await real(*args, **options)
+
+    monkeypatch.setattr(look_cli, "measure_pages", measures)
+    said = " ".join(_look("--dir", str(linked), "--width", "375").output.split())
+    assert given["pause"] == 0.3 and "2 more pages are linked to and were not opened: the app limits how many requests it answers" in said
+
+
+def test_the_linked_pages_of_a_kept_look_are_opened_again_only_where_links_are_followed(linked: Path) -> None:
+    kept = linked.parent / "before.json"
+    args = ["--dir", str(linked), "--width", "375"]
+    assert _look(*args, "--linked", "--save", str(kept)).exit_code == 0
+    again = json.loads(_look(*args, "--against", str(kept), "--json").stdout)
+    assert [page["path"] for page in again["pages"]] == ["/", "/a.html", "/b.html", "/c.html"] and again["linked"] == ["/a.html", "/b.html", "/c.html"]
+    (linked / "contexer.toml").write_text("[checks]\npause = 0.1\n", encoding="utf-8")
+    result = _look(*args, "--against", str(kept))
+    assert "Because of a link" not in result.output and "3 pages of before.json were not opened again" in " ".join(result.output.split())
+
+
+def test_how_many_pages_were_found_and_not_opened_is_said(linked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_cli, "MAX_PAGES", 2)
+    result = _look("--dir", str(linked), "--width", "375", "--linked")
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0 and "2 more pages are linked to and were not opened. Name one" in said, result.output
+
+
+def test_the_pages_of_the_saved_look_are_opened_again(linked: Path, tmp_path: Path) -> None:
+    """A page that is no longer linked to is one the change may have lost: it is compared, not left out."""
+    kept = tmp_path / "before.json"
+    assert _look("--dir", str(linked), "--width", "375", "--linked", "--save", str(kept)).exit_code == 0
+    _write(linked)
+    _write(linked, SLOP, name="b.html")
+    result = _look("--dir", str(linked), "--against", str(kept), "--json")
+    assert _paths(result) == ["/", "/a.html", "/b.html", "/c.html"]
+    assert [(f["rule"], f["origin"]) for f in json.loads(result.stdout)["findings"] if f["family"] == "slop"] == [("purple-gradient", "new")]
+    assert _paths(_look("a.html", "--dir", str(linked), "--against", str(kept), "--json")) == ["/a.html"]
+
+
+def test_the_pages_of_an_older_saved_look_and_of_one_somebody_wrote() -> None:
+    """A file of a version that kept no addresses has the pages by name; one of an item cannot be opened again by that."""
+    older = Looks(looks=[Look(path="/"), Look(path="/notes/:id"), Look(path="/new", after="goal/adds", as_opened=False), Look(path="/about")])
+    assert _pages_of(older) == ["/about"]  # the start page is opened anyway
+    written = Looks(opened=dict.fromkeys(["/ok", "//example.com/a", "https://example.com", "\\\\example.com", "/${HOME}", "/a\nb", ""], "/"))
+    assert _pages_of(written) == ["/ok"]
+    # Such a file is followed like the links of a page, and no further.
+    assert _pages_of(Looks(opened=dict.fromkeys(["/logout", "/notes/3/delete", "/ok?next=/logout", "/api/spend", "/notes/3", "/ok"], "/"))) == ["/ok"]
+    many = {f"/{chr(97 + n // 26)}{chr(97 + n % 26)}": "/" for n in range(150)}
+    assert len(_pages_of(Looks(opened=many))) == MOST_LINKS
+
+
+def test_a_page_of_the_saved_look_that_was_not_opened_again_is_said(linked: Path, tmp_path: Path) -> None:
+    kept = tmp_path / "before.json"
+    kept.write_text(Looks(looks=[Look(path="/"), Look(path="/checkout")], opened={"/": "/", "/checkout": "/checkout"}).model_dump_json(), encoding="utf-8")
+    said = " ".join(_look("--dir", str(linked), "--width", "375", "--no-linked", "--against", str(kept)).output.split())
+    assert "1 page of before.json was not opened again, and is not compared: name it to look at it" in said
+
+
+def test_contrast_that_could_not_be_judged_is_said() -> None:
+    """Seen on a generated dashboard: 105 texts over a gradient, one of them too pale, and "nothing stands out"."""
+    pages = [PageFacts(width=375, height=800, elements=9, unknown_contrast=4), PageFacts(width=1280, height=800, elements=9, unknown_contrast=7)]
+    dialog = Look(path="/", after="a/opens", as_opened=False, pages=[pages[0]])
+    looks = Looks(looks=[Look(path="/", pages=pages), dialog, Look(path="/b", pages=[pages[0]])], widths=[375, 1280])
+    assert look_cli._left_out(looks) == ["11 texts lie over an image, a gradient or a see-through layer: contrast not judged."]
+    one = PageFacts(width=375, height=800, elements=9, unknown_contrast=1)
+    assert look_cli._left_out(Looks(looks=[Look(path="/", pages=[one])], widths=[375]))[0].startswith("1 text lies over")
+    listed = _as_json(cast(Any, SimpleNamespace(path=Path("."))), looks, [])["pages"]
+    assert [page["contrast_not_judged"] for page in listed] == [7, 4, 4]
+
+
+def test_what_was_left_out_and_what_was_seen_in_the_dark_is_said() -> None:
+    pages = [PageFacts(width=375, height=800, elements=9, frames_left_out=2), PageFacts(width=1280, height=800, elements=9, frames_left_out=2)]
+    dark = PageFacts(width=1280, height=800, elements=9, scheme="dark", frames_left_out=2)
+    looks = Looks(looks=[Look(path="/", pages=[*pages, dark], dark_shot="look/dark.jpg")], not_opened=1, why_not_opened="a linked page took 11 s")
+    out = io.StringIO()
+    _render(Console(file=out, width=200), looks, [], None)
+    said = " ".join(out.getvalue().split())
+    assert "2 frames show a page of another site, and were not looked at" in said and "in dark mode too" in said
+    assert "1 more page is linked to and was not opened: a linked page took 11 s" in said
+    assert _as_json(cast(Any, SimpleNamespace(path=Path("."))), looks, [])["pages"][0]["dark_picture"] == "look/dark.jpg"
 
 
 # -- the commands that start a coding agent ------------------------------------------------------------------

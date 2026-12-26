@@ -1291,7 +1291,8 @@ def _look_rows(outcome: RunOutcome, looks: list[ReviewNote]) -> list[tuple[str, 
     open_ = look is None or look.unclear or look.allowed or look.why or look.partly or (look.why_before and not look.new_app)
     if look is not None and look.pages and not (looks or look.found or open_):
         clear = "nothing broken or generated-looking" if look.new_app else "nothing new"
-        return [("Looks", f"{clear} on {look.pages} page{'' if look.pages == 1 else 's'} at {widths_said(look.widths)}")]
+        dark = ", and in dark mode" if look.dark else ""
+        return [("Looks", f"{clear} on {look.pages} page{'' if look.pages == 1 else 's'} at {widths_said(look.widths)}{dark}")]
     listed = sum(1 for found in look.found if not found.asked_for) + look.more if look is not None else 0
     total = max(len(looks), listed)
     shown = looks[: 4 if total <= 4 else 3]

@@ -29,7 +29,7 @@ from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, RunResult
 from contexer.graph import GraphController
 from contexer.graph.routing import after_review
-from contexer.look.models import Element, Finding, Look, Looks, PageFacts, Problem
+from contexer.look.models import DEFAULT_WIDTHS, Element, Finding, Look, Looks, PageFacts, Problem
 from contexer.verification.checks import CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
 from tests.loop_helpers import BROKEN_JS, GOOD_JS, RecordingAgent, copy_todo, wait_in_run
@@ -37,7 +37,7 @@ from tests.test_graph_look import CLEAN, CUT_SHORT, PURPLE, SLOP, _contract, _gr
 
 pytestmark = pytest.mark.anyio
 
-FACTS = [PageFacts(width=375, height=812)]
+FACTS = [PageFacts(width=width, height=812, elements=3) for width in DEFAULT_WIDTHS]
 GRADIENT = Finding(rule="purple-gradient", family="slop", path="/", widths=[375], said="a purple gradient", elements=["button.cta"])
 LIMITED = "the app answered with an error (429)"
 PORT_TAKEN = "port 5173 is already in use, so `npm run dev` cannot start there. Stop what is running on it."
@@ -99,7 +99,9 @@ def _attempt(run: SimpleNamespace, n: int, text: str, **more: Any) -> None:
         baseline_commands=[],
         **more,
     )
-    run.ctx.looks = {0: Looks(looks=[Look(path="/", pages=FACTS)]), **run.ctx.looks, n: Looks(looks=[Look(path="/", after="goal/new", pages=FACTS)])}
+    # `opened`: the pages no check ends on were looked at too.
+    looks = Looks(looks=[Look(path="/", after="goal/new", pages=FACTS)], opened={"/": "/"})
+    run.ctx.looks = {0: Looks(looks=[Look(path="/", pages=FACTS)]), **run.ctx.looks, n: looks}
 
 
 def _passed_with_a_gradient(run: SimpleNamespace, **more: Any) -> None:
@@ -191,7 +193,7 @@ async def test_a_start_only_to_look_leaves_no_file_and_no_app(tmp_path: Path, mo
     run = _run(tmp_path, ScriptedAgent([], fail_after=0), look=look)
     await _go(run, "baseline")
     assert run.ctx.app is None and [app.stopped for app in started] == ([1] if look == "report" else [])
-    assert look == "off" or run.state["look_before"] == {"ran": True, "why": "", "new_app": False}
+    assert look == "off" or run.state["look_before"] == {"ran": True, "why": "", "new_app": False, "from": ""}
 
     await _go(run, "coder_turn", "guard_snapshot")
     assert run.state["changed"] == [] and run.state["terminal"] == "agent_error"
@@ -296,13 +298,18 @@ async def test_the_pages_are_opened_at_the_pace_of_the_checks_and_not_after_a_42
     assert run.state["look_before"]["ran"] and "(429)" in run.state["look_before"]["why"]
 
 
-async def test_the_pages_of_signed_out_checks_are_not_opened_after_a_429_either(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = _pages(monkeypatch, {"/a": LIMITED})
+@pytest.mark.parametrize(("limited", "asked"), [("/open", ["/open"]), ("/", ["/open", "/"])])
+async def test_no_page_is_opened_after_a_429_whoever_is_signed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limited: str, asked: list[str]
+) -> None:
+    """The pages of signed-out checks are opened first, in a browser of their own: the app is the same one."""
+    seen = _pages(monkeypatch, {limited: LIMITED})
     signs_in = '[auth]\nurl = "/login"\nsteps = [{action = "click", target = {text = "Sign in"}}]\nexpect = [{kind = "visible", target = {text = "Hi"}}]\n'
     run = _run(tmp_path, toml=signs_in, checks={"a": _shows("/a", "a"), "open": _shows("/open", "open", login=False)})
     run.ctx.app, run.ctx.signed_in_checked, run.ctx.signed_in_state = _App(), True, {"cookies": []}
     await _go(run, "baseline")
-    assert seen.asked == ["/", "/a"]
+    assert seen.asked == asked
+    assert run.state["look_before"]["why"].startswith("the app limits how many requests it answers")
 
 
 # -- a repair of the looks that is not worth keeping ----------------------------------------------------------
@@ -325,7 +332,7 @@ async def test_a_look_repair_whose_checks_pass_only_at_the_second_try_costs_no_p
 
 def _wide(path: str, broken: int, **more: Any) -> Look:
     problems = [Problem(rule="sideways-scroll", element=Element(tag="html"), found="200 px")] * broken
-    return Look(path=path, after=f"goal{path}", pages=[PageFacts(width=375, height=812, problems=problems)], **more)
+    return Look(path=path, after=f"goal{path}", pages=[PageFacts(width=375, height=812, elements=3, problems=problems)], **more)
 
 
 @pytest.mark.parametrize(
@@ -396,7 +403,8 @@ def test_a_look_before_that_cannot_be_read_is_not_taken_for_nothing_new(tmp_path
         settings=RunSettings(look="report"),
         config=lambda: None,
         contract=None,
-        run=SimpleNamespace(path=tmp_path),
+        project=tmp_path,
+        run=SimpleNamespace(path=tmp_path, run_id="20270101-000000-abcd"),
         looks={1: Looks(looks=[Look(path="/", after="goal/new", pages=FACTS)])},
         look_findings={},
         shadow=SimpleNamespace(diff=lambda *_args, **_kwargs: ""),

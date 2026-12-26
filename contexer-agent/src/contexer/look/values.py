@@ -16,6 +16,10 @@ from contexer.look.colour import RGB, Shades, parse_hex, to_hex
 ANOTHER_FONT = "another font"
 # Two sizes closer than this are one: 14px and 14.4px are the same to an eye, and rem values land between pixels.
 SAME_SIZE_PX = 0.5
+# Pictures, drawings and code: their colours and sizes are content.
+CONTENT_TAGS = frozenset(
+    "img picture video canvas iframe svg path g circle rect line polyline polygon ellipse use text tspan pre code kbd samp".split()
+)
 _LONGEST = 1_000  # characters of a value that are read
 _MOST_LAYERS = 20
 
@@ -43,6 +47,11 @@ class Layer:
         sizes = " ".join(f"{number_said(n)}px" if round(n, 1) else "0" for n in lengths)
         opacity = "" if self.alpha > 0.994 else f" at {round(self.alpha * 100)}%"
         return f"{'inset ' if self.inset else ''}{sizes} {to_hex(self.colour)}{opacity}"
+
+    def css(self) -> str:
+        """As a stylesheet writes it."""
+        sizes, red, green, blue = self.said().partition("#")[0].strip(), *self.colour
+        return f"{sizes} rgba({red}, {green}, {blue}, {round(self.alpha, 3):g})"
 
 
 _LAYER = re.compile(r"(?:[^,(]|\([^()]*\))+")

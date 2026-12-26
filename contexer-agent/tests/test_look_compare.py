@@ -11,9 +11,14 @@ from typing import Any
 
 import pytest
 
-from contexer.look.compare import MAX_ELEMENTS, MAX_VALUES, MOST_PER_RULE, findings
-from contexer.look.models import Decor, Element, Finding, Look, Looks, PageFacts, Problem, Used
-from contexer.look.words import explain, headline, style_brief
+from contexer.look.compare import (
+    MAX_VALUES,
+    MOST_PER_RULE,
+    absolute,
+    findings,
+)
+from contexer.look.models import MOST_TEXTS, Decor, Element, Finding, Look, Looks, PageFacts, Problem, Used
+from contexer.look.words import MAX_ELEMENTS, explain, headline, style_brief
 
 WIDTHS = (375, 768, 1280)
 INDIGO, VIOLET, BLUE, CYAN = (99, 102, 241, 1.0), (139, 92, 246, 1.0), (59, 130, 246, 1.0), (6, 182, 212, 1.0)
@@ -87,6 +92,41 @@ def _added(*lines: str, path: str = "src/App.jsx", removed: tuple[str, ...] = ()
     old, new = len(removed) + len(context), len(lines) + len(context)
     body = [*(f" {c}" for c in context), *(f"-{r}" for r in removed), *(f"+{a}" for a in lines)]
     return "\n".join([f"diff --git a/{path} b/{path}", f"--- a/{path}", f"+++ b/{path}", f"@@ -1,{old} +1,{new} @@", *body]) + "\n"
+
+
+# after the checks have changed the app's data
+
+
+def _says(*texts: str, checks: bool = False, **more: Any) -> Looks:
+    look = _look(after_checks=checks, **more)
+    for page in look.pages:
+        page.texts = list(texts)
+    return _looks(look)
+
+
+SAID = ("Your cart", "Delivered by Friday")
+PALE: dict[str, Any] = {"problems": [_pale("Delivered by Friday", "note")]}
+
+
+@pytest.mark.parametrize(
+    ("now", "origin"),
+    [
+        (SAID, "new"),  # the page shows nothing of what the checks did
+        ((*SAID, "Our new help page"), "new"),  # and what it says more is in the change
+        ((*SAID, "Milk"), "unclear"),  # a check put it into the cart
+        (("Your cart is empty", "Delivered by Friday"), "unclear"),  # a check emptied it
+        ((*SAID, *(f"row {n}" for n in range(MOST_TEXTS))), "unclear"),  # not all of its texts are known
+    ],
+)
+def test_what_a_page_shows_once_checks_changed_the_data_is_the_changes_only_while_it_says_the_same(now: tuple[str, ...], origin: str) -> None:
+    diff = _added("<a href='/help'>Our new help page</a>")
+    assert _said(findings(_says(*SAID), _says(*now, checks=True, **PALE), diff=diff)) == [("low-contrast", origin)]
+    assert _said(findings(_says(*SAID), _says(*now, **PALE), diff=diff)) == [("low-contrast", "new")]  # with the data as it was
+
+
+def test_what_the_change_names_is_its_own_whatever_the_checks_did() -> None:
+    after = _says("Your cart is empty", "Our new help page", checks=True, problems=[_pale("Our new help page")])
+    assert _said(findings(_says(*SAID), after, diff=_added("<a href='/help'>Our new help page</a>"))) == [("low-contrast", "new")]
 
 
 # silence
@@ -386,6 +426,25 @@ def test_a_page_cut_short_before_proves_nothing_about_what_is_new() -> None:
     assert _said(findings(before, _looks(_look(problems=[_pale("Hint")])))) == [("low-contrast", "unclear")]
 
 
+@pytest.mark.parametrize("then", [{"elements": 0}, {"unfinished": True}])
+def test_a_page_that_showed_nothing_or_not_all_of_it_before_proves_nothing_about_what_is_new(then: Any) -> None:
+    """A server that was not ready gives an empty page, and a part that waits to be scrolled to may never have come up."""
+    after = _looks(_look(problems=[_pale("Hint", "hint")]))
+    assert _said(findings(_looks(_look(**then)), after)) == [("low-contrast", "unclear")]
+    assert _said(findings(_looks(_look(**then)), after, diff=_added('<p className="hint">Hint</p>'))) == [("low-contrast", "new")]
+    # Another look at the same page that saw it all is enough.
+    assert _said(findings(_looks(_look(**then), _look()), after)) == [("low-contrast", "new")]
+
+
+@pytest.mark.parametrize(("path", "origin"), [("/orders/:id", "unclear"), ("/orders/:id/print", "unclear"), ("/posts/top-12", "unclear"), ("/export", "new")])
+def test_a_page_of_one_thing_that_was_not_there_may_have_been_there_for_another(path: str, origin: str) -> None:
+    """Order 7 gave a 404 because nobody had made it: that says nothing about how the page of an order looked."""
+    before = _looks(_look(), Look(path=path, missing=True, pages=[PageFacts(width=w, height=800, elements=2) for w in WIDTHS]))
+    after = _looks(_look(path, [_pale("Hint", "hint")]))
+    assert _said(findings(before, after)) == [("low-contrast", origin)]
+    assert _said(findings(before, after, diff=_added('<p className="hint">Hint</p>'))) == [("low-contrast", "new")]
+
+
 def test_a_page_with_more_problems_than_are_listed_proves_nothing_about_one_more() -> None:
     many = [_pale(f"Row {chr(97 + n % 26)}{chr(97 + n // 26)}") for n in range(MOST_PER_RULE)]
     after = _looks(_look(problems=[*many[1:], _pale("Hint")]))
@@ -635,6 +694,248 @@ def test_no_more_than_five_values_of_a_kind_are_listed_and_the_rest_are_counted(
     assert [f.count for f in found] == [41, 40, 39, 38, 37]  # most used first
     assert "7 more" in found[-1].said
     assert headline(found) == "12 values new to this app"
+
+
+
+# under the pointer and with the keyboard
+
+TRIED = ("hover", "focus", "dark")
+
+
+def _wide(problems: Any = (), decor: Any = (), used: Any = None, *, night: dict[str, Any] | None = None, tried: Any = TRIED, path: str = "/", **more: Any) -> Look:
+    """A page at the widest width, as it is measured with its states and its dark mode."""
+    elements = more.pop("elements", 30)
+    numbers = {"width": 1280, "height": 800, "elements": elements}
+    pages = [PageFacts(**numbers, problems=list(problems), decor=list(decor), used=GREY if used is None else used, tried=list(tried))]
+    if night is not None:
+        pages.append(PageFacts(**numbers, scheme="dark", **{"used": NIGHT, **night}))
+    return Look(path=path, pages=pages, **more)
+
+
+NIGHT = [_used("colour", "#e5e7eb", 20, "text"), _used("colour", "#0b1220", 8, "surface"), *GREY[3:7]]
+
+
+def _state(rule: Any, name: str, when: Any, found: str = "", **element: Any) -> Problem:
+    return Problem(rule=rule, element=_el(name, **element), found=found, when=when)
+
+
+def _whens(found: list[Finding]) -> list[tuple[str, str, str]]:
+    return [(f.rule, f.origin, f.when) for f in found]
+
+
+def test_what_is_so_under_the_pointer_or_with_the_keyboard_says_so_and_stands_alone() -> None:
+    after = _wide([_pale("Hint"), _state("low-contrast", "Save", "hover", "1.6:1"), _state("hidden-focus", "Save", "focus")])
+    found = findings(_looks(_wide()), _looks(after))
+    assert _whens(found) == [
+        ("low-contrast", "new", ""),
+        ("low-contrast", "new", "under the pointer"),
+        ("hidden-focus", "new", "with the keyboard on it"),
+    ]
+    assert [f.count for f in found] == [1, 1, 1] and "under the pointer" in explain(found[1])
+
+
+def test_a_text_that_is_pale_anyway_is_not_said_again_under_the_pointer() -> None:
+    both = [_state("low-contrast", "Save", "", "2.9:1"), _state("low-contrast", "Save", "hover", "2.5:1")]
+    assert _whens(findings(_looks(_wide()), _looks(_wide(both)))) == [("low-contrast", "new", "")]
+    gone = [both[0], _state("low-contrast", "Save", "hover", "1.1:1")]
+    assert _whens(findings(_looks(_wide()), _looks(_wide(gone)))) == [("low-contrast", "new", ""), ("low-contrast", "new", "under the pointer")]
+
+
+def test_a_text_that_was_pale_and_still_is_under_the_pointer_is_the_apps() -> None:
+    before = _looks(_wide([_state("low-contrast", "Save", "", "2.9:1")]))
+    assert findings(before, _looks(_wide([_state("low-contrast", "Save", "hover", "2.8:1")]))) == []
+
+
+def test_a_focus_nobody_sees_is_the_apps_when_its_other_buttons_have_none_either() -> None:
+    """`button { outline: none }`: whatever button comes next has it from there."""
+    before = _looks(_wide([_state("hidden-focus", "Save", "focus", classes="btn")]))
+    assert findings(before, _looks(_wide([_state("hidden-focus", name, "focus", classes="btn") for name in ("Save", "Export")]))) == []
+    assert findings(before, _looks(_wide([_state("hidden-focus", "Export", "focus", classes="export-panel")], path="/b"))) == []
+    link = _looks(_wide([_state("hidden-focus", "Read more", "focus", tag="a", role="link")]))
+    assert _whens(findings(before, link)) == [("hidden-focus", "new", "with the keyboard on it")]
+
+
+LIFTS = [_decor("hover-move", name, size=4, group=3, area=40_000, classes="card") for name in ("Run", "Read", "Drink")]
+
+
+@pytest.mark.parametrize("tried", [(), ("dark",), ("focus",)])
+def test_what_nobody_looked_for_before_is_unclear_unless_the_change_names_it(tried: Any) -> None:
+    before = _looks(_wide(tried=tried))
+    after = _looks(_wide([_state("low-contrast", "Save", "hover", "1.6:1"), _pale("Hint")], LIFTS))
+    assert _whens(findings(before, after)) == [
+        ("low-contrast", "new", ""),
+        ("low-contrast", "unclear", "under the pointer"),
+        ("hover-lift", "unclear", "under the pointer"),
+    ]
+    named = findings(before, after, diff=_added('<b>Save</b><div class="card">', "<h3>Run</h3><h3>Read</h3><h3>Drink</h3>"))
+    assert {f.origin for f in named if f.when} == {"new"}
+    assert {f.origin for f in findings(_looks(_wide(tried=TRIED)), after)} == {"new"}
+
+
+def test_a_page_that_was_not_there_was_not_tried_and_is_new() -> None:
+    lost = Look(path="/export", pages=[PageFacts(width=1280, height=800)], missing=True)
+    after = _looks(_wide(), _wide([_state("hidden-focus", "Export", "focus")], LIFTS, path="/export"))
+    assert [f.origin for f in findings(_looks(_wide(), lost), after)] == ["new", "new"]
+    assert [f.origin for f in findings(None, after, new_app=True)] == ["new", "new"]
+    assert [f.origin for f in findings(None, after)] == ["unclear", "unclear"]
+
+
+# in dark mode
+
+
+def test_an_unchanged_app_with_a_dark_mode_gives_none() -> None:
+    glow = Decor(kind="shadow", element=_el("Pro", tag="div"), area=9000, colour=(124, 58, 237, 0.5), blur=30)
+    messy = _looks(_wide([_pale("Hint"), _state("hidden-focus", "Save", "focus")], night={"problems": [_pale("Hint"), _pale("Total")], "decor": [glow]}))
+    assert findings(messy, messy.model_copy(deep=True)) == []
+
+
+def test_a_first_dark_mode_is_broken_where_it_is_and_no_list_of_new_colours() -> None:
+    night = {"problems": [_pale("Total", found="1.4:1")], "used": [*NIGHT, _used("colour", "#f97316", 9, "surface"), _used("size", "31px", 4)]}
+    found = findings(_looks(_wide()), _looks(_wide(night=night)))
+    assert _whens(found) == [("low-contrast", "new", "in dark mode")]
+    assert "in dark mode" in explain(found[0])
+
+
+def test_a_first_dark_mode_is_new_also_in_a_dialog_nobody_had_opened() -> None:
+    dialog = _wide(night={"problems": [_pale("Total")]}, after="a/b", as_opened=False)
+    assert _whens(findings(_looks(_wide()), _looks(_wide(night={}), dialog))) == [("low-contrast", "new", "in dark mode")]
+    # One page of the app was not asked for its dark mode: nobody can say that there was none.
+    before = _looks(_wide(), _wide(path="/b", tried=()))
+    assert _whens(findings(before, _looks(_wide(night={}), dialog))) == [("low-contrast", "unclear", "in dark mode")]
+
+
+def test_a_dark_mode_nobody_had_measured_is_unclear() -> None:
+    night = {"problems": [_pale("Total")], "used": [*NIGHT, _used("colour", "#f97316", 9, "surface")]}
+    before = _looks(_wide(tried=("hover", "focus")))
+    assert _whens(findings(before, _looks(_wide(night=night)))) == [("low-contrast", "unclear", "in dark mode")]
+    assert _whens(findings(before, _looks(_wide(night=night)), diff=_added("<p>Total</p>"))) == [("low-contrast", "new", "in dark mode")]
+
+
+def test_dark_is_compared_with_dark() -> None:
+    before = _looks(_wide(night={}))
+    # Dark on dark: the light page has that grey, and the dark one never had it.
+    night = {"used": [*NIGHT, _used("colour", "#9a3412", 4, "surface"), _used("colour", "#111827", 3, "text")]}
+    used = [*GREY, _used("colour", "#9a3412", 4, "surface")]
+    found = findings(before, _looks(_wide(used=used, night=night)))
+    assert [(f.rule, f.origin, f.when) for f in found] == [("new-colour", "new", "")]
+    found = findings(before, _looks(_wide(night=night)))
+    assert _whens(found) == [("new-colour", "new", "in dark mode")] and "#9a3412" in found[0].said
+    # A dark colour is no colour of the light page.
+    assert _whens(findings(_looks(_wide(night={"used": night["used"]})), _looks(_wide(used=used, night=night)))) == [("new-colour", "new", "")]
+
+
+def test_what_is_broken_by_day_and_by_night_is_said_once() -> None:
+    before = _looks(_wide(night={}))
+    wide = _bad("sideways-scroll", _el(tag="table"), "34 px past the edge")
+    other = _bad("sideways-scroll", _el(tag="pre"), "34 px past the edge")
+    found = findings(before, _looks(_wide([wide, _pale("Hint")], night={"problems": [other, _pale("Hint", found="2.4:1")]})))
+    assert _whens(found) == [("sideways-scroll", "new", ""), ("low-contrast", "new", "")] and [f.count for f in found] == [1, 1]
+    # A text in black that nobody thought of when the page went dark.
+    found = findings(before, _looks(_wide([_pale("Hint", found="4.1:1")], night={"problems": [_pale("Hint", found="1.2:1")]})))
+    assert _whens(found) == [("low-contrast", "new", ""), ("low-contrast", "new", "in dark mode")]
+
+
+def test_what_the_app_had_by_day_and_is_new_by_night_only_is_said_once() -> None:
+    pale = [_pale("Hint", "muted")]
+    assert findings(_looks(_wide(pale)), _looks(_wide(pale, night={"problems": pale}))) == []
+
+
+def test_a_generated_look_is_said_once_for_both_and_for_the_dark_when_only_that_has_it() -> None:
+    glow = Decor(kind="shadow", element=_el("Pro", tag="div", classes="pro"), area=9000, colour=(124, 58, 237, 0.5), blur=30)
+    before = _looks(_wide(night={}))
+    assert _whens(findings(before, _looks(_wide(decor=[glow], night={"decor": [glow]})))) == [("glow", "new", "")]
+    assert _whens(findings(before, _looks(_wide(night={"decor": [glow]})))) == [("glow", "new", "in dark mode")]
+    # The style of the light page is the app's by night too, and not the other way.
+    assert findings(_looks(_wide(decor=[glow])), _looks(_wide(decor=[glow], night={"decor": [glow, glow]}))) == []
+    assert _whens(findings(_looks(_wide(night={"decor": [glow]})), _looks(_wide(decor=[glow], night={"decor": [glow]})))) == [("glow", "new", "")]
+
+
+# in a frame
+
+
+def test_an_element_in_a_frame_is_not_the_one_outside() -> None:
+    def pale(framed: bool) -> Problem:
+        return Problem(rule="low-contrast", element=Element(tag="p", name="Total", classes=["sum"], framed=framed), found="2:1")
+
+    inside, outside = _looks(_wide([pale(True)])), _looks(_wide([pale(False)]))
+    assert findings(inside, inside.model_copy(deep=True)) == []
+    assert _said(findings(inside, outside)) == _said(findings(outside, inside)) == [("low-contrast", "new")]
+    [both] = findings(_looks(_wide()), _looks(_wide([pale(True), pale(False)])))
+    assert both.count == 2
+
+
+# the four looks added last
+
+
+def _filled(name: str = "Save", colour: Any = INDIGO, **element: Any) -> Decor:
+    return Decor(kind="filled-control", element=_el(name, **element), area=4000, colour=colour)
+
+
+CARDS = [_decor("feature-card", name, group=3, area=40_000, classes="card") for name in ("Fast", "Safe", "Smart")]
+PILL = Decor(kind="eyebrow", element=_el("New: ideas that write themselves", tag="span", classes="pill"), area=5000, size=48)
+
+
+@pytest.mark.parametrize(
+    ("decor", "rule", "one"),
+    [([_filled()], "purple-accent", [_filled("Buy")]), (CARDS, "feature-cards", CARDS[:1]), ([PILL], "eyebrow-pill", [PILL]), (LIFTS, "hover-lift", LIFTS[:1])],
+)
+def test_the_newer_looks_are_new_and_an_app_that_has_one_is_left_alone(decor: list[Decor], rule: str, one: list[Decor]) -> None:
+    after = _looks(_wide(decor=decor))
+    assert [(f.rule, f.origin) for f in findings(_looks(_wide()), after)] == [(rule, "new")]
+    assert findings(_looks(_wide(decor=one, path="/other"), _wide()), after) == []
+
+
+def test_an_indigo_button_is_no_news_to_an_app_with_that_colour() -> None:
+    button = _filled()
+    used = [*GREY, _used("colour", "#6366f1", 1, "surface", button.element)]
+    after = _looks(_wide(used=used, decor=[button]))
+    assert _said(findings(_looks(_wide()), after)) == [("purple-accent", "new")]  # and not its colour again
+    links = [*GREY, _used("colour", "#6366f1", 9, "text")]
+    assert findings(_looks(_wide(used=links)), after) == []
+    # Another indigo than the one of its links is a new colour, and no more than that.
+    links = [*GREY, _used("colour", "#4f46e5", 9, "text")]
+    assert _said(findings(_looks(_wide(used=links)), after)) == [("new-colour", "new")]
+    assert findings(_looks(_wide(decor=[_gradient()])), after) == []
+
+
+# with nothing to compare
+
+
+def test_all_of_one_look_is_listed_for_each_page_and_rule() -> None:
+    odd = [*GREY, _used("size", "14.4px", 1), _used("size", "14px", 20)]
+    looks = _looks(
+        _wide([_pale("Hint"), _pale("Total"), _state("hidden-focus", "Save", "focus")], [_gradient(), *LIFTS], odd),
+        _wide([_pale("Hint")], [_gradient("Buy")], path="/b"),
+    )
+    found = absolute(looks)
+    assert [(f.rule, f.path, f.when, f.count) for f in found] == [
+        ("low-contrast", "/", "", 2),
+        ("low-contrast", "/b", "", 1),
+        ("hidden-focus", "/", "with the keyboard on it", 1),
+        ("purple-gradient", "/", "", 1),
+        ("purple-gradient", "/b", "", 1),
+        ("hover-lift", "/", "under the pointer", 3),
+        ("new-size", "/", "", 1),
+    ]
+    assert {f.origin for f in found} == {"before"} and not any(f.asked_for for f in found)
+    assert [f.rule for f in absolute(looks, ["low-contrast", "hidden-focus", "new-size"])] == ["purple-gradient", "purple-gradient", "hover-lift"]
+    # `contexer look` says the same things as nobody knows since when.
+    assert {f.origin for f in findings(None, looks)} == {"unclear"}
+
+
+def test_a_tidy_app_and_a_page_that_is_not_there_have_nothing_to_remove() -> None:
+    lost = _wide([_pale("Not found")], [_gradient()], path="/lost", missing=True)
+    assert absolute(_looks(_wide(), lost)) == [] and absolute(Looks()) == []
+
+
+def test_two_of_a_kind_are_no_pattern_and_the_dark_is_said_only_where_it_differs() -> None:
+    glow = Decor(kind="shadow", element=_el("Pro", tag="div"), area=9000, colour=(124, 58, 237, 0.5), blur=30)
+    tiles = _alike("icon-tile", 2)
+    found = absolute(_looks(_wide([_pale("Hint")], [_gradient(), *tiles], night={"problems": [_pale("Hint")], "decor": [_gradient(), glow]})))
+    assert [(f.rule, f.when) for f in found] == [("low-contrast", ""), ("purple-gradient", ""), ("glow", "in dark mode")]
+
+
+# is it gone?
 
 
 # the goal and the settings

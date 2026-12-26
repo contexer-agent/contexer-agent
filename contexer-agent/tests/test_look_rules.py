@@ -11,7 +11,7 @@ import pytest
 
 from contexer.look.colour import Shades, alike, delta_e, lab, oklch, parse_hex, to_hex
 from contexer.look.models import SLOP, Decor, Element, PageFacts
-from contexer.look.rules import signals, styles
+from contexer.look.rules import every_signal, signals, styles
 
 INDIGO, VIOLET, PURPLE = (99, 102, 241, 1.0), (139, 92, 246, 1.0), (168, 85, 247, 1.0)
 BLUE, CYAN, PINK = (59, 130, 246, 1.0), (6, 182, 212, 1.0), (236, 72, 153, 1.0)
@@ -245,6 +245,187 @@ def test_a_card_in_a_card_is_common_and_three_deep_or_three_of_them_are_a_patter
     assert deep[1].detail == "3 deep"
 
 
+# buttons in indigo or violet
+
+
+def _filled(colour: Any, name: str = "Save", **more: Any) -> Decor:
+    return _decor("filled-control", name, tag="button", role="button", colour=colour, **more)
+
+
+@pytest.mark.parametrize("colour", [INDIGO, (79, 70, 229, 1.0), VIOLET, (124, 58, 237, 1.0), PURPLE, (129, 140, 248, 1.0), (79, 70, 229, 0.6)])
+def test_a_button_filled_with_indigo_or_violet_is_said_with_its_colour(colour: Any) -> None:
+    [found] = signals(_page(_filled(colour)))
+    assert found.rule == "purple-accent" and found.detail == to_hex(colour) and found.colours == (colour[:3],)
+
+
+@pytest.mark.parametrize(
+    "colour",
+    [
+        BLUE,
+        (37, 99, 235, 1.0),  # blue-600
+        (30, 64, 175, 1.0),  # blue-800: the last blue before indigo
+        PINK,
+        (217, 70, 239, 1.0),  # fuchsia-500
+        (224, 231, 255, 1.0),  # indigo-100: a tint behind dark words
+        (100, 116, 139, 1.0),  # slate-500, a grey with a tint
+        (30, 27, 75, 1.0),  # indigo-950: nearly black
+        (17, 24, 39, 1.0),
+        (99, 102, 241, 0.2),  # a wash that is mostly the page behind it
+        None,
+    ],
+)
+def test_a_button_in_another_colour_is_no_purple_accent(colour: Any) -> None:
+    assert _rules(_filled(colour)) == []
+
+
+def test_purple_among_many_colours_is_no_accent() -> None:
+    """The categories of a calendar, the colours to pick from: one of them is violet."""
+    others = [BLUE, CYAN, PINK, (22, 163, 74, 1.0)]
+    assert _rules(_filled(VIOLET), *map(_filled, others)) == []
+    assert _rules(_filled(INDIGO), _filled(INDIGO, "Add"), _filled((220, 38, 38, 1.0), "Delete")) == ["purple-accent"] * 2  # beside a red one it is
+    assert _rules(_filled(INDIGO), _filled(BLACK), _filled(WHITE), _filled((229, 231, 235, 1.0))) == ["purple-accent"]  # greys are no accents
+
+
+def _rgba(value: str) -> tuple[int, int, int, float]:
+    return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16), 1.0)
+
+
+@pytest.mark.parametrize("blue", ["#7c9cff", "#3b5bdb", "#4c6ef5", "#4169e1", "#3f51b5", "#91a7ff", "#2f54eb", "#0000ff", "#1e3a8a"])
+def test_a_blue_button_is_not_called_indigo(blue: str) -> None:
+    """The benchmark's own restyle has the first. Some of these are called indigo by who made them, and by nobody who sees them."""
+    assert _rules(_filled(_rgba(blue))) == []
+
+
+@pytest.mark.parametrize("indigo", ["#6366f1", "#4f46e5", "#4338ca", "#818cf8", "#5e6ad2", "#635bff", "#5b5bd6", "#8b5cf6", "#7c3aed", "#9333ea"])
+def test_indigo_and_violet_are(indigo: str) -> None:
+    assert _rules(_filled(_rgba(indigo))) == ["purple-accent"]
+
+
+def test_the_best_known_generated_gradient_starts_in_a_blue() -> None:
+    assert _rules(_decor("gradient", stops=[_rgba("#667eea"), _rgba("#764ba2")])) == ["purple-gradient"]
+
+
+def test_a_button_with_a_purple_gradient_is_not_said_again_for_the_colour_under_it() -> None:
+    gradient = Decor(kind="gradient", element=_filled(INDIGO).element, area=9600, stops=[INDIGO, VIOLET])
+    assert _rules(gradient, _filled(INDIGO)) == ["purple-gradient"]
+    assert _rules(gradient, _filled(INDIGO), _filled(INDIGO, "Another")) == ["purple-gradient", "purple-accent"]
+    shine = Decor(kind="gradient", element=_filled(INDIGO).element, area=9600, stops=[(255, 255, 255, 0.15), (255, 255, 255, 0.0)])
+    assert _rules(shine, _filled(INDIGO)) == ["purple-accent"]  # nobody sees Bootstrap's shine, and everybody the colour
+
+
+# feature cards
+
+
+def _features(many: int, **more: Any) -> list[Decor]:
+    return [_decor("feature-card", name, group=many, **more) for name in ("Fast", "Safe", "Smart", "Simple")[:many]]
+
+
+def test_three_cards_alike_in_a_row_are_said_and_two_are_not() -> None:
+    assert _rules(*_features(3)) == ["feature-cards"] * 3
+    assert _rules(*_features(2)) == []
+
+
+@pytest.mark.parametrize("card", [{"tag": "a"}, {"role": "link"}, {"tag": "button", "role": "button"}, {"role": "radio"}, {"role": "option"}])
+def test_cards_somebody_uses_are_no_feature_cards(card: dict[str, str]) -> None:
+    """The tiles of a settings page, the plans to choose from: each is a thing, not a claim."""
+    assert _rules(*_features(4, **card)) == []
+
+
+def test_generated_pages_write_their_claims_as_articles_too() -> None:
+    """Of the two apps a coding agent was asked to make "modern and wow", the one with such cards had them as articles."""
+    assert _rules(*_features(3, tag="article")) == ["feature-cards"] * 3
+
+
+# the pill over the heading
+
+
+def _eyebrow(name: str, heading: float = 56.0, tag: str = "span", role: str = "", colour: Any = (238, 242, 255, 1.0)) -> Decor:
+    return _decor("eyebrow", name, tag=tag, role=role, size=heading, colour=colour)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Now in public beta", "Introducing Atlas 2.0", "✨ Introducing Atlas", "New", "Beta", "Built for modern teams", "Conçu pour les équipes modernes", "AI-powered notes for busy people", "⚡ v3 is here", "Guided river tours · Est. 2009", "Baking bread since 1984"],
+)
+def test_a_pill_over_the_headline_is_said(name: str) -> None:
+    assert _rules(_eyebrow(name)) == ["eyebrow-pill"]
+
+
+@pytest.mark.parametrize(
+    "decor",
+    [
+        _eyebrow("Paid"),  # the state of what the page is about
+        _eyebrow("In progress"),
+        _eyebrow("Due in 3 days"),
+        _eyebrow("Step 2 of 4"),
+        _eyebrow("6 min read"),
+        _eyebrow("Published on May 4, 2026"),
+        _eyebrow("Open since 2009"),
+        _eyebrow("Docs / Guides / Setup"),
+        _eyebrow("Shop › Shoes › Running"),
+        _eyebrow(""),
+        _eyebrow("Now in public beta", tag="a"),  # it leads somewhere
+        _eyebrow("Now in public beta", role="link"),
+        _eyebrow("What is new in this version", tag="button"),
+        _eyebrow("Waiting for your approval", role="status"),
+        _eyebrow("Last Tuesday in the evening", tag="time"),
+        _eyebrow("Built for modern teams", heading=24.0),  # the title of a page, not the headline of a site
+        _eyebrow("New", heading=20.0),
+        _eyebrow("New", heading=0.0),  # nobody knows how large the heading is, and one word may be a state
+        _eyebrow("Waiting for your approval", heading=0.0),
+        _eyebrow("Food and drink"),  # the kind of thing it is, over an article
+        _eyebrow("Arts & culture"),
+        _eyebrow("Life in Lisbon"),
+    ],
+)
+def test_a_state_a_date_a_path_and_a_link_over_a_heading_are_no_eyebrow(decor: Decor) -> None:
+    assert _rules(decor) == []
+
+
+@pytest.mark.parametrize("name", ["Currently out of stock", "Vegetarian and gluten free", "Built for modern teams"])
+def test_a_pill_at_the_side_says_how_the_thing_under_it_is(name: str) -> None:
+    """The shape tells: the generated kind stands centred over a hero. At the side only an announcement is one."""
+    assert _rules(_eyebrow(name).model_copy(update={"aside": True})) == []
+    assert _rules(_eyebrow("Now in public beta").model_copy(update={"aside": True})) == ["eyebrow-pill"]
+
+
+def test_an_announcement_is_known_by_its_words_when_the_heading_was_not_measured() -> None:
+    assert _rules(_eyebrow("Now in public beta", heading=0.0)) == ["eyebrow-pill"]
+
+
+# cards that move under the pointer
+
+
+def _lifting(many: int, size: float = 4.0, area: float = 48_000.0, **more: Any) -> list[Decor]:
+    return [_decor("hover-move", name, group=many, size=size, area=area, **more) for name in ("Fast", "Safe", "Smart", "Simple")[:many]]
+
+
+def test_cards_that_lift_under_the_pointer_are_said_with_how_far() -> None:
+    found = signals(_page(*_lifting(3)))
+    assert [s.rule for s in found] == ["hover-lift"] * 3 and found[0].detail == "4 px"
+    assert _rules(*_lifting(3, size=2.0)) == ["hover-lift"] * 3  # Tailwind's -translate-y-0.5
+
+
+@pytest.mark.parametrize(
+    "cards",
+    [
+        _lifting(2),
+        _lifting(1),
+        _lifting(4, size=1.0),  # a press, not a lift
+        _lifting(4, area=40 * 120),  # chips and buttons
+        _lifting(4, tag="img"),  # a shop's pictures that grow
+        _lifting(4, role="menuitem"),
+        _lifting(4, role="tab"),
+        _lifting(4, role="option"),
+    ],
+)
+def test_what_moves_a_little_is_small_or_is_picked_from_a_list_is_no_lift(cards: list[Decor]) -> None:
+    assert _rules(*cards) == []
+
+
+# one of a kind
+
+
 @pytest.mark.parametrize(
     ("decor", "rule"),
     [
@@ -252,6 +433,8 @@ def test_a_card_in_a_card_is_common_and_three_deep_or_three_of_them_are_a_patter
         (_decor("icon-tile", group=2), "icon-tiles"),
         (_decor("glass", blur=12.0, alpha=0.4), "glass"),
         (_decor("nested-card", group=2), "nested-cards"),
+        (_decor("feature-card", group=1), "feature-cards"),
+        (_decor("hover-move", group=1, size=4.0, area=48_000.0), "hover-lift"),
     ],
 )
 def test_one_of_a_kind_is_no_signal_and_still_a_style_the_page_has(decor: Decor, rule: str) -> None:
@@ -275,10 +458,41 @@ def test_everything_a_rule_can_say_is_a_rule_of_the_model() -> None:
         _decor("emoji-icon", group=4),
         _decor("icon-tile", group=3),
         _decor("nested-card", group=3),
+        _filled(INDIGO, "Another"),
+        *_features(3),
+        *_lifting(3),
+        _eyebrow("Now in public beta"),
     )
     found = signals(page)
     assert {s.rule for s in found} == set(SLOP)
-    assert all(s.area == 9600 for s in found)
+    assert all(s.area >= 9600 for s in found)
+
+
+def test_every_one_is_given_when_it_is_asked_how_many_are_left() -> None:
+    """Three tiles are a pattern and one is not. One that is left of three that were to go is still there."""
+    page = _page(
+        _decor("glass", blur=12.0, alpha=0.4),
+        _decor("emoji-icon", group=1),
+        _decor("icon-tile", group=1),
+        _decor("nested-card", group=2),
+        *_features(1),
+        *_lifting(1),
+        *map(_filled, (INDIGO, BLUE, CYAN, PINK)),
+    )
+    assert signals(page) == []
+    assert [s.rule for s in every_signal(page)] == ["purple-accent", "glass", "emoji-icons", "icon-tiles", "feature-cards", "hover-lift", "nested-cards"]
+
+
+@pytest.mark.parametrize(
+    ("stops", "rule"),
+    [
+        ([(99, 102, 241, 0.99), (139, 92, 246, 0.99)], "purple-gradient"),  # one hundredth less opaque
+        ([(99, 102, 241, 1.0), (99, 102, 241, 1.0), (139, 92, 246, 1.0)], "purple-gradient"),  # a stop more
+        ([(80, 110, 246, 1.0), (59, 130, 246, 1.0), (6, 182, 212, 1.0)], "gradient"),  # turned to blue: another rule has it
+    ],
+)
+def test_a_gradient_that_was_only_changed_a_little_is_still_one(stops: list[Any], rule: str) -> None:
+    assert _rules(_decor("gradient", stops=stops)) == [rule]
 
 
 def test_a_plain_page_has_no_signal() -> None:

@@ -1,21 +1,21 @@
 # look/
 
-How the pages look, measured in the browser: what is broken, what looks generated, and what is new to the app since
-before a change. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
+How the pages look, measured in the browser: what is broken, what looks generated, what is new since before a change.
+Group: Proof (`docs/decisions/0004-where-code-lives.md`).
 
 ## Files
 
 | File | What it holds |
 | --- | --- |
 | `models.py` | The data: `Look`, `PageFacts`, `Problem`, `Used`, `Decor`, `Finding`, and the names of the rules |
-| `facts.js` | Runs in the page and returns numbers: no opinion, no threshold of taste |
-| `measure.py` | `LookMeter`, `measure_pages`: three widths, a settled page, an isolated world, pictures |
-| `colour.py`, `values.py` | sRGB to OKLCH and Lab, how far two colours are apart; colours, fonts, sizes and shadows as read |
-| `rules.py` | Which decorations are worth a word: gradients, glows, stripes, glass, emoji as icons, tiles, cards in cards |
-| `compare.py` | `findings(before, after)`: what the change made, what the app had, what nobody can tell |
-| `change.py`, `classes.py` | `Change(diff).names(element)`: whether the diff adds an element's id, words or own class; class names without build hashes |
-| `goal.py` | `asks_for`: what the goal's own words ask for, and refuse |
-| `words.py` | The sentences, and the look of the app as the coding agent is told it |
+| `facts.js`, `page.js` | Run in the page and return numbers: no opinion. Its looks; whether it stands still |
+| `measure.py`, `world.py`, `states.py` | `LookMeter`, `measure_pages`: every width, dark mode; the isolated world, frames too; hover and focus |
+| `pages.py`, `paths.py` | Which pages are opened: the known ones, then those they link to; addresses without secrets |
+| `colour.py`, `values.py` | sRGB to OKLCH and Lab; colours, fonts, sizes and shadows as read |
+| `rules.py`, `strays.py` | Which decorations look generated; values that nearly copy one the app uses |
+| `compare.py` | `findings(before, after)`: new, there before, unclear. `absolute`: all of one look |
+| `change.py`, `classes.py` | Whether the diff names an element; class names without build hashes |
+| `goal.py`, `words.py` | What the goal's words ask for; the sentences, and the app's look as the coding agent is told it |
 
 ## Inputs
 
@@ -24,26 +24,28 @@ before a change. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
 
 ## Outputs
 
-- `verification/runner.py` calls `LookMeter.judged` through `on_judged`; `graph/look.py` and `cli/look_cli.py` do
-  the rest. `look.json` and `look/*.jpg` in a run folder.
+- `verification/runner.py` calls `LookMeter.judged` through `on_judged`; `graph/` and `cli/` do the rest.
+  `look.json` and `look/*.jpg` in a run folder.
 
 ## Rules
 
-- Nothing here is a verdict. A finding never passes or fails a check, a run or a gate (decision 0006).
-- New to this app is what counts. What the app had before is not reported, whatever it is. There is no score.
-- When nothing says whether a change made it, the origin is `unclear`: counted, never held against the change.
+- Nothing here is a verdict: a finding passes or fails no check, run or gate (decision 0006).
+- New to this app is what counts; what it had before is not reported. There is no score.
+- When nothing says whether a change made it, it is `unclear`: counted, never held against the change.
 - A page can lie: the script runs in an isolated world through CDP, not in the page's own.
-- In `facts.js` an element that may be a form goes through `plain`: `form.id` is its field of that name.
+- An element that may be a form is read through `plain` or `dom`: `form.id` is its field of that name.
 - Text of the page (a name, an id, a class, a path, a font) is data: masked, then cut, kept in the finding's
   `path` and `elements`, never in `said` or `explain`.
-- A measure never costs a check or a run: it has a time limit, its errors end in `problem`, and the check's
+- A measure costs no check and no run: it has a time limit, its errors end in `problem`, and the check's
   verdict, screenshot and trace are made before it.
-- A new rule needs a page that has it, pages that look like it and must stay silent, and the good and benign
-  variants of `bench/fixtures/` silent.
-- All but `measure.py` and `facts.js` is pure: no browser, no file, no clock.
+- To open a page can change something: links are followed only when a person asks for it, and by one rule
+  (`pages.py: may_follow`), to plain words (`paths.py: followed`), and none after a page that may have ended the session.
+  Such a page sends nothing, and one that wanted to has no look (`measure.py: _let_only_reading_out`).
+- A new rule needs a page that has it, pages that look like it and stay silent, and the good and benign variants of
+  `bench/fixtures/` silent.
+- Only the scripts, `measure.py`, `world.py`, `states.py` and `pages.py` need a browser. The rest is pure.
 
 ## Tests
 
-`tests/test_look_measure.py`, `tests/test_look_hook.py`, `tests/test_look_rules.py`, `tests/test_look_compare.py`,
-`tests/test_look_change.py`, `tests/test_look_words.py`, `tests/test_look_seeded.py`, `tests/test_graph_look.py`, `tests/test_look_report.py`, `tests/test_look_cli.py`.
+`tests/test_look_*.py`, one for each file; `tests/test_graph_look.py`.
 Reference: `docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md`, `docs/usage.md`.
