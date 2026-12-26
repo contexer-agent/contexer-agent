@@ -22,7 +22,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `stays.py` | Whether a check says so: other rows stay |
 | `openform.py` | An open form: its row, its values |
 | `gone.py` | A control expected gone that stays |
-| `unused.py` | A form field no check changes: a note |
+| `unused.py` | A form field no check changes |
 | `otherfields.py` | The check code makes to change those fields |
 | `drafted.py` | `mended`: what code does to a draft |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
