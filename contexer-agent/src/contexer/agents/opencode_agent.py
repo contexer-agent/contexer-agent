@@ -62,6 +62,7 @@ class OpenCodeAgent(CodingAgentAdapter):
         # so there is no default to fall back to, and the command says what to set instead.
         chosen = choose_opencode_model(model, config, compiler)
         self.provider, self.model_id = chosen.provider, chosen.model_id
+        self.key_of = chosen.provider
         # Where the model came from; the run's header and `contexer doctor` say it (run_resources.model_origin).
         self.model_source = chosen.source
         # Never None here: OpenCode is always sent a model.
@@ -310,7 +311,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             if exe is None:
                 raise RuntimeError("the opencode CLI is not installed")
             port = self.base_url.rsplit(":", 1)[-1]
-            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model, self.lean))
+            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model, self.lean, Path(workdir)))
             self._server.ends_detached = True  # it starts a command in a process group of its own (1.4.3, tool/bash.ts)
             deadline = time.monotonic() + 60
             while not _healthy(self.base_url):
@@ -434,14 +435,28 @@ def _for_a_run(given: Any) -> dict[str, Any]:
     return permission
 
 
-def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str, str]:
+def names_in_the_config(folder: Path | None = None) -> frozenset[str]:
+    """The variables OpenCode's configuration refers to (``{env:NAME}``): the person's, and that of the project in ``folder``."""
+    home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    named = os.environ.get("OPENCODE_CONFIG", "").strip()
+    files = [*([Path(named)] if named else []), *(where / name for where in (home, folder) if where for name in ("opencode.json", "opencode.jsonc", "config.json"))]
+    texts = [os.environ.get("OPENCODE_CONFIG_CONTENT", "")]
+    for file in files:
+        try:
+            texts.append(file.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    return frozenset(name for text in texts for name in re.findall(r"\{env:([A-Za-z_]\w*)\}", text))
+
+
+def opencode_env(model: str | None = None, lean: Lean | None = None, folder: Path | None = None) -> dict[str, str]:
     """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/,
     reading the project's secret files and reading Contexer's own records (.contexer/runs, .contexer/shadow.git),
     and that refuse whatever OpenCode would ask a person.
     ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
     here (:func:`contexer.llm.catalog.opencode_azure`). ``lean`` names the tools and MCP servers the server goes without
     (agents/opencode_lean.py); the rules above are the same with it and without."""
-    env = agent_env()
+    env = agent_env((model or "").split("/")[0] or None, names_in_the_config(folder))
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
         config = json.loads(raw) if raw else {}

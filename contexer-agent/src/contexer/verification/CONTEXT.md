@@ -12,13 +12,14 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
 | `opened.py` | Of several, the one that came last |
+| `formfields.py` | The fields of the open form |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
-| `near.py` | The closest elements to a target not found; `why_not_visible` |
+| `near.py` | What is closest to a target not found; `why_not_visible` |
 | `pagecut.py` | The masked page around what a failed step names |
-| `shown_name.py` | A control the goal quotes, under other words |
-| `access.py` | Signed-in `GET`s asked again with no session |
+| `shown_name.py` | A control the goal quotes, in other words |
+| `access.py` | Signed-in `GET`s asked with no session |
 | `routes.py` | `[checks.routes]`: requests answered from files |
 | `uploads.py` | The file an `upload` step may set |
 
@@ -35,28 +36,30 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 ## Rules
 
-- The vocabulary is closed: a step or expectation outside it is refused.
+- The vocabulary is closed: what is outside it is refused.
 - A verdict comes from the running app. A step that could not run is "not found", never "broken".
 - A step looks its `within` up again while it waits, and acts once (#372).
+- `changed` compares with before the first acting step; if absent, each later one.
 - A replay the app's 429s or a lost session stopped is made once more (a wait or sign-in). Stopped again:
-  unverified, or failed when it had failed before (#295).
-- Of two replays that fail differently, the further one counts (`CheckResult.reached`).
+  unverified, or failed if it had failed.
+- Of two replays that fail differently, the further one counts.
 - Secrets are `${NAME}` values, expanded when a step runs, redacted from every result. A name must be
   allowed first (`allow_secret_names`).
-- A result is masked where it is made (`CheckRunner.masker`): `[auth]` values, known keys, key-shaped text.
+- A result is masked where it is made (`masker`): `[auth]` values, known keys, key-shaped text.
 - What `near.py` and `shown_name.py` read from a page is data: short, no field's value, masked, then cut.
 - A trace keeps typed values, cookies and request bodies: with a sign-in or a `${NAME}`, only on `--trace on`.
 - An `upload` value is a path inside the project: never a secret file (`secretfiles.py`),
-  local data or a file git ignores (`checkpoint/shadow.py: left_out`, `ignored_by_git`).
+  local data or a file git ignores.
 - A route's fixture is in the project and never a secret file; an unusable route refuses the replay; a check
-  a route answered says so (`CheckResult.stubbed`).
+  a route answered says so (`stubbed`).
 - The access probe sends `GET` only, to the app, keeps no answer body, changes no verdict.
 
 ## Tests
 
+`tests/test_changed_without_a_first_text.py`,
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_routes.py`, `tests/test_near_target.py`, `tests/test_shown_name.py`,
-`tests/test_item_under_a_heading.py`, `tests/test_page_around_the_check.py`,
+`tests/test_page_around_the_check.py`,
 `tests/test_the_form_that_just_opened.py`.
 Reference: `docs/architecture.md`.

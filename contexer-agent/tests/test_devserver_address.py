@@ -122,7 +122,7 @@ def someone_else() -> Iterator[int]:
 
 def _stand_in(tmp_path: Path, other: int, *flags: str, ready_timeout: float = 60.0) -> tuple[DevServer, list[str]]:
     (tmp_path / "dev.py").write_text(STAND_IN, encoding="utf-8")
-    port = free_port()
+    port = next(port for port in iter(free_port, None) if port != other)  # a port that was just let go can come again
     said: list[str] = []
     plan = StartPlan(
         argv=[sys.executable, "dev.py", str(port), str(other), *flags],

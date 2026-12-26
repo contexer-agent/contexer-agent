@@ -259,6 +259,7 @@ ready_path = "/"
 ready_timeout = 120
 install = true                           # npm ci (lockfile) / npm install when node_modules is missing,
                                          # and again when an agent changes dependencies
+pass_env = false                         # true: give the app the values of .env, for an app that reads no such file
 reset = "npm run db:reset"               # before every check (see below); {url} and {port} are filled in
 
 [app.data]                               # other starting data, by name, for a check that says "data": "no-reports"

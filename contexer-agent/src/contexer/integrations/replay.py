@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
+from contexer.config.project import for_an_agent
 from contexer.contract import Contract
 from contexer.contract.store import unread_readings
 from contexer.contract.unproven import note_passed
@@ -220,7 +221,7 @@ def verdict(result: RunResult, *, then: str) -> str:
     if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's
         lines.append(result.install_problem)
     if decision.outcome != "pass":
-        lines.extend(reason for reason in decision.reasons if reason not in lines)
+        lines.extend(reason for reason in map(for_an_agent, decision.reasons) if reason not in lines)
         if unclear:
             lines.append(leave_them(unclear))
         if failures:
