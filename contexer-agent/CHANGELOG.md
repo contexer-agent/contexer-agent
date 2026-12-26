@@ -81,6 +81,12 @@
   answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
   report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
   and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
+- **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
+  between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
+  app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
+  failed its first replay. A check now waits for the answer to what its steps made the page send, at most 10 seconds, and
+  does the same before it asks the server itself. A page that polls costs only a short pause. A request that never got its
+  answer is named in the evidence. Approved checks profit without a change.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

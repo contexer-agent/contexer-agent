@@ -762,6 +762,7 @@ into.
 | action timeout | 3 s |
 | expectation timeout | 2 s (polled every 0.1 s) |
 | settle after steps | 250 ms |
+| waiting for a save before a page is opened again | 10 s |
 | traces | `off` (`on`, `on-failure`) |
 
 - One Chromium per run; each check gets a new context (viewport 1280×800,
@@ -841,6 +842,15 @@ into.
     earlier step has the element fetched and the button is there before it. And
     it does when it leads back to the first page and that one draws its list
     late.
+- Before a `goto` or a `request` step that follows a step which did something,
+  the check waits until the page has saved (`_let_it_save`, #460): the settle
+  time, the page's own timers of at most a second, every request that writes
+  and was sent since the first of those steps, to any server, and what the
+  page asked right after the last of them. Without it a wrong app that stores
+  what it refuses passed, and a right one looked flaky. A poller, a request
+  that was open before the steps and a beacon are not waited for. After 10 s
+  the check goes on, and a write with no answer is named in the evidence
+  (`CheckResult.left_unanswered`): what the app made of it is not known.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
