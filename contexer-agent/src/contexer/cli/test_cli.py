@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -41,6 +41,7 @@ from contexer.browser.tools import BrowserSession, credential_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import is_local_target, refuse_two_hosts
 from contexer.cli.term import escape
 from contexer.contract import ContractStore
@@ -249,6 +250,7 @@ def test(
     ContractStore(project).list()
     from contexer.cli.run_cli import run_budget
 
+    live = settle_live_servers(console, project, url, ask=not yes and not json_output and is_interactive())
     # The same budget `contexer run` builds: the token limit, [agents] max_usd and the rates. The flag wins.
     budget = run_budget(config)
     if max_tokens:
@@ -322,6 +324,7 @@ def test(
                     use_skills=not no_skills,
                     agent_models=agent_models,
                     agent_steps=agent_steps,
+                    live_servers=live,
                 )
             )
     except RunLocked as exc:
@@ -374,6 +377,7 @@ async def run_test(
     use_skills: bool = True,
     agent_models: Callable[[], dict[str, BaseChatModel]] | None = None,
     agent_steps: dict[str, int] | None = None,
+    live_servers: Sequence[str] = (),
 ) -> ExplorationResult:
     """Start the app, sign in, and run one ``contexer test``; the evidence is written whatever happens.
 
@@ -394,6 +398,7 @@ async def run_test(
         run_dir=str(run.path),
         started_at=utc_now(),
         contexer_version=__version__,
+        live_servers=list(live_servers),
     )
     session = VerificationSession(project, run, verifier=Verifier(llm_provider=None, runner=CheckRunner()))
 

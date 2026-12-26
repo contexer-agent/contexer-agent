@@ -64,6 +64,8 @@ class RunSettings(BaseModel):
     # With a second coding agent given to the run: how many repair rounds in a row may fail to raise the
     # best score before the run switches to it ([agent] escalate_after).
     escalate_after: int = 2
+    # The servers outside this computer the app uses while the checks run, as sentences for the report (cli/live_server.py).
+    live_servers: list[str] = Field(default_factory=list)
 
 
 class Attempt(BaseModel):

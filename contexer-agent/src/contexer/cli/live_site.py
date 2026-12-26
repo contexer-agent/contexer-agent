@@ -9,24 +9,16 @@ it is said, not refused.
 
 from __future__ import annotations
 
-import ipaddress
-import re
-import socket
 from collections.abc import Sequence
 from urllib.parse import SplitResult, urlsplit
 
 import typer
 from rich.console import Console
 
-from contexer.addresses import without_credentials
+from contexer.addresses import is_local_host, without_credentials
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract
-
-_LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal", ".lan")
-_CARRIER_NETWORK = ipaddress.ip_network("100.64.0.0/10")  # shared address space (RFC 6598): Tailscale and the like
-_NUMBER = re.compile(r"\d+|0x[0-9a-f]*", re.ASCII)
-_ONE_NAME = re.compile(r"[a-z0-9_-]+", re.ASCII)  # nothing a browser would read as a dot: `%2e`, an ideographic full stop
 
 AllowRemoteOption = typer.Option(
     False,
@@ -56,28 +48,7 @@ def is_local_target(url: str) -> bool:
     parts = _parts(url)
     if parts is None or "\\" in url:
         return False
-    written = (parts.hostname or "").lower()
-    host = written.removesuffix(".")
-    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
-        return True
-    address = _address(host)
-    if address is not None:
-        return address.is_loopback or address.is_private or address.is_link_local or address in _CARRIER_NETWORK
-    return _ONE_NAME.fullmatch(written) is not None and not _NUMBER.fullmatch(written)
-
-
-def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """The IP address ``host`` is to a browser, which reads ``127.1``, ``0x7f.1`` and ``2130706433`` as one too."""
-    try:
-        if ":" in host:
-            six = ipaddress.IPv6Address(host)
-            return six.ipv4_mapped or six
-        parts = host.split(".")
-        if len(parts) <= 4 and all(_NUMBER.fullmatch(part) for part in parts):
-            return ipaddress.IPv4Address(socket.inet_aton(host))
-    except (ValueError, OSError):
-        pass
-    return None
+    return is_local_host(parts.hostname or "")
 
 
 def _live_host(url: str | None) -> str | None:

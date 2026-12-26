@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from contexer.appserver.liveserver import ON_A_LIVE_SERVER
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
 from contexer.checkpoint.outside import secret_files
 from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
@@ -263,9 +264,13 @@ def _passed(checks: int, result: RunResult) -> str:
     """
     which = "the 1 approved check" if checks == 1 else f"all {checks_said(checks)}"
     where = f" in {result.browser.describe()}" if result.browser is not None else ""
-    but = f" {result.install_problem}" if result.install_problem else ""
+    but = "".join(f" {problem}" for problem in (result.install_problem, *_live(result)) if problem)
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
     return f"Contexer: {which} passed{where}.{but}{evidence}"
+
+
+def _live(result: RunResult) -> list[str]:
+    return [caveat for caveat in result.decision.caveats if caveat.startswith(ON_A_LIVE_SERVER)]
 
 
 def _held(project: Path, store: ContractStore, contracts: list[Contract]) -> dict[str, str]:
@@ -340,10 +345,10 @@ def _decide(
     if result.decision.outcome == "pass":
         _write_state(project, session, 0, seen, "pass")
         # Who read that a replay began reads that it passed. A harness that is told nothing while the hook
-        # works (Claude Code, Codex) is told nothing now either, unless the app ran on an install that failed or no
-        # person approved the reading of the goal the checks are for.
+        # works (Claude Code, Codex) is told nothing now either, unless the app ran on an install that failed or uses a
+        # live server (#406), or no person approved the reading of the goal the checks are for.
         checks = told or sum(criterion.check is not None for contract in approved for criterion in contract.criteria)
-        passed = _passed(checks, result) if told or result.install_problem else ""
+        passed = _passed(checks, result) if told or result.install_problem or _live(result) else ""
         said = " ".join(part for part in (passed, unread_readings(approved)) if part)
         return StopAnswer(block=False, message=said) if said else _ALLOW
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""

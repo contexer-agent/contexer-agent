@@ -188,6 +188,15 @@ def project_findings(project: Path) -> list[Finding]:
     except ProjectConfigError as exc:
         return [Finding("contexer.toml", "fail", str(exc), "Fix the file or delete it to use detection")]
 
+    from contexer.appserver.liveserver import live_servers
+    from contexer.cli.live_server import remedy
+
+    load_project_env(project)  # a server, or a model key, kept in the project's .env, as a run reads it
+    live = live_servers(project, settings.app)
+    for server in live:
+        what_to_do = remedy([server])
+        findings.append(Finding("Live server", "warn", server.line(), what_to_do[0].upper() + what_to_do[1:]))
+
     context = RepositoryInspector().inspect(project)
     if context.is_static_site and not settings.app.start:
         findings.append(Finding("App", "ok", f"{project.name}: static site, served by Contexer"))
@@ -209,7 +218,6 @@ def project_findings(project: Path) -> list[Finding]:
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
-    load_project_env(project)  # a model key kept in the project's .env, as a run reads it
     chosen_agent = _chosen_agent_finding(settings)
     if chosen_agent is not None:
         findings.append(chosen_agent)

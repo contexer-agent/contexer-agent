@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import io
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -98,14 +98,23 @@ def file_values(content: bytes, environment: Mapping[str, str] | None = None) ->
     return FileValues(values, left_out)
 
 
-def env_files(folder: Path) -> Iterator[Path]:
-    """The environment files an app reads by itself in development, in ``folder`` and the folders below it."""
+def env_files(folder: Path, before_env: Sequence[str] = BEFORE_ENV) -> Iterator[Path]:
+    """The environment files an app reads by itself, in ``folder`` and the folders below it. In development, if not said."""
     for here, below, files in os.walk(folder):
         deep = len(Path(here).relative_to(folder).parts)
         below[:] = sorted(name for name in below if deep < _FOLDERS_DOWN and not name.startswith(".") and name not in _NOT_LOOKED_IN)
-        for name in (".env", *BEFORE_ENV):
+        for name in (".env", *before_env):
             if name in files and (Path(here) / name).is_file():
                 yield Path(here) / name
+
+
+def before_env(folder: Path, mode: str = "development") -> tuple[str, ...]:
+    """The files that count more than ``.env`` for the tool of the app in ``folder``, the strongest last.
+
+    In Next.js the person's own file counts more than the one of the mode; in Vite it is the other way round.
+    """
+    of_mode, own = f".env.{mode}", ".env.local"
+    return (*((own, of_mode) if any(folder.glob("vite.config.*")) else (of_mode, own)), f"{of_mode}.local")
 
 
 def names_before_env(folder: Path) -> dict[str, str]:

@@ -21,6 +21,7 @@ from rich.console import Console
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real, unapproved_refusal
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
@@ -189,6 +190,7 @@ def verify(
     console = Console(stderr=json_output)
     if goal:  # its checks are drafted here and run at once
         refuse_unapproved_steps(console, url, allow_remote)
+    live = _live_servers(console, project_dir, url, ask=not json_output)
     compared = base_comparison(project_dir)
     flaky = flaky_in_gate(project_dir)
     result = asyncio.run(
@@ -206,10 +208,17 @@ def verify(
             compared=compared,
             flaky=flaky,
             allow_remote=allow_remote,
+            live_servers=live,
         )
     )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
     _finish(result, console, json_output, open_report)
+
+
+def _live_servers(console: Console, project_dir: Path, url: str | None, *, ask: bool) -> list[str]:
+    from contexer.cli.test_cli import is_interactive  # it imports this module
+
+    return settle_live_servers(console, project_dir.resolve(), url, ask=ask and is_interactive())
 
 
 def id_for_a_goal(command: str, contract_id: str, project_dir: Path) -> tuple[str, str]:
@@ -334,12 +343,14 @@ async def run_verification(
     compared: BaseComparison | None = None,
     flaky: FlakyPolicy = "pass",
     allow_remote: bool = False,
+    live_servers: Sequence[str] = (),
 ) -> RunResult:
     """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window.
 
     ``compared``: what a pull request changed in what defines done; the decision is never a pass while it holds.
     ``flaky``: whether a check that passed only on its second replay passes (``gate/decision.py: flaky_policy``).
     ``allow_remote``: contracts that are not approved as they are now may act on a live ``url`` (``cli/live_site.py``).
+    ``live_servers``: what the report says of the servers outside this computer the app uses (``cli/live_server.py``).
     """
     access: AccessReport | None = None
     console = console or Console()
@@ -418,6 +429,7 @@ async def run_verification(
 
     unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
     result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
+    result.decision.caveats += live_servers
     if unrecorded:  # true of the result without deciding it
         result.decision.caveats.append(unrecorded)
     unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""
@@ -1001,6 +1013,7 @@ def contract_draft(
     """Compile a goal into a draft contract grounded in the running app's UI."""
     console = Console()
     refuse_unapproved_steps(console, url, allow_remote)  # the draft is tried on the app before anyone has read it
+    _live_servers(console, project_dir, url, ask=True)
     store = ContractStore(project_dir)
     cid = contract_id or store.unique_id(goal)
 

@@ -25,6 +25,12 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **You are told before your app uses its live server (#406).** Many front ends fall back to the hosted server when a
+  variable is not set (`process.env.API_URL || "https://..."`), and a run then changed data there without a word.
+  `init` and `doctor` name the variable, the host and the file. `run`, `verify`, `replay`, `test` and `contract draft`
+  ask before they start the app. With `--yes`, `--json` or no terminal it is a warning and stands in the report; a draft
+  for an issue says it on the issue. `[app] allow_hosts` names a host that is meant. An address in `.env.local` counts
+  too, when your code uses its variable, a database always, and so does a Supabase project written into the code.
 - **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
   a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
   used one, and the form that was built had the amount and nothing else. The drafting model is
