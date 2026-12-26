@@ -77,7 +77,7 @@ async def _stopped(project: Path) -> RunOutcome:
     agent = _Stuck([{"app.js": COUNT_BUG_JS}])
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(agent.started, task)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -227,12 +227,7 @@ async def _stop_in_the_first_turn(project: Path, run_id: str = "", *, ask: Any =
     controller = _graph(project, agent, ask=ask)
     run = controller.resume(run_id, **resume) if run_id else controller.run(contract(project))
     task = asyncio.create_task(run)
-    at_work = asyncio.create_task(agent.started.wait())
-    await asyncio.wait({task, at_work}, timeout=60, return_when=asyncio.FIRST_COMPLETED)
-    at_work.cancel()
-    if task.done():
-        return await task  # refused before the turn: the error is the test's to see
-    assert agent.started.is_set()
+    await wait_in_run(agent.started, task, project)  # refused before the turn: the error is the test's to see
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

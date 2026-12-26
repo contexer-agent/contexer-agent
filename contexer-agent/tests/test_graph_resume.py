@@ -23,12 +23,15 @@ from tests.loop_helpers import (
     COUNT_BUG_JS,
     GOAL,
     GOOD_JS,
+    HANGS_AFTER,
     RecordingAgent,
+    Replays,
     contract,
     contract_checks,
     copy_todo,
     fast_runner,
     wait_in_run,
+    what_a_run_did,
 )
 
 pytestmark = pytest.mark.anyio
@@ -75,7 +78,7 @@ async def _stop_in_turn(project: Path, turns: list[dict[str, str | None]], stuck
     agent = _StuckOnTurn(turns, stuck)
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(agent.started, task)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -163,10 +166,10 @@ async def test_a_killed_process_resumes_and_finishes_with_the_same_result(tmp_pa
     )
     tree = spawn_tree([sys.executable, str(script)], cwd=root)
     try:
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + HANGS_AFTER
         while not marker.exists():
-            assert tree.poll() is None, "the run ended before its second turn"
-            assert time.monotonic() < deadline, "the run never reached its second turn"
+            assert tree.poll() is None, f"the run ended before its second turn. {what_a_run_did(project)}"
+            assert time.monotonic() < deadline, f"the run never reached its second turn. {what_a_run_did(project)}"
             await asyncio.sleep(0.2)
     finally:
         tree.kill(grace=0)
@@ -245,7 +248,7 @@ async def test_stopping_during_a_turn_leaves_no_process_and_restores_the_files(p
     agent = _RealProcessAgent()
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(agent.started, task)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -526,7 +529,7 @@ async def test_what_the_agents_spent_before_the_stop_still_counts_after_a_resume
     first = Budget(max_tokens=10_000)
     controller = _graph(project, agent, model=AgentScript(), budget=first)  # Triage and the Diagnoser run before turn 2
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(agent.started, task)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -565,21 +568,26 @@ class _RunningTotal(ScriptedAgent):
         return turn.model_copy(update={"cost_usd": cost})
 
 
-async def test_a_resumed_run_is_charged_the_sessions_last_total_not_that_total_again(tmp_path: Path) -> None:
+async def test_a_resumed_run_is_charged_the_sessions_last_total_not_that_total_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Issue 209: turn 1 ($1.06) and a turn stopped by Ctrl+C ($0.15) before `--resume`, whose new process had
     nothing kept: its turn ($0.11 more) was charged the session's whole $1.32, a run of $2.38, and --budget
-    stopped early."""
+    stopped early. No browser: what is charged does not depend on how a check was replayed."""
     project = copy_todo(tmp_path)
+    replays = Replays(monkeypatch)
+    replays.failing = {f"{CONTRACT_ID}/complete-decrements"}
     spent: dict[str, float] = {}
     agent = _RunningTotal([{"app.js": COUNT_BUG_JS}], spent, [1.06, 0.15], stuck=2)
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(agent.started, task)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert controller.last_outcome is not None
 
+    replays.failing = set()
     resumed = await _graph(project, _RunningTotal([{"app.js": GOOD_JS}], spent, [0.11])).resume(controller.last_outcome.run_id)
 
     assert resumed.terminal == "succeeded"
@@ -614,7 +622,7 @@ async def test_a_run_stopped_while_proving_resumes_with_the_app_running(project:
 
     controller = GraphController(project, ScriptedAgent([{"app.js": GOOD_JS}]), RunSettings(max_repair_rounds=2), runner=_StuckRunner(action_timeout=1.5, expect_timeout=1.0))
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(replaying, task)
+    await wait_in_run(replaying, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

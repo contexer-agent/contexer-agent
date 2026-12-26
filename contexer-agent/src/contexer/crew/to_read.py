@@ -213,7 +213,8 @@ def to_read(notes: Sequence[ReviewNote]) -> list[str]:
     What code saw, a serious opinion, and a part of the goal that a model says is not done and quotes. Not a note
     that is answered: its own test or browser check did not support it, or the repair fixed it. Not a project
     command that did not finish: the run's reason says that. Not the note the first line already disputes the
-    success with. The others stand in the Review rows and in the report.
+    success with. Not how a page looks: it is measured, and never in place of "Succeeded" (decision 0006). The others
+    stand in the Review rows, the looks in rows of their own, and all of them in the report.
     """
     disputes = disputing_note(notes)
     standing = [n for n in notes if _for_the_first_line(n) and not _answered(n) and n is not disputes]
@@ -221,7 +222,7 @@ def to_read(notes: Sequence[ReviewNote]) -> list[str]:
 
 
 def _for_the_first_line(note: ReviewNote) -> bool:
-    if note.severity == "low" or note.unfinished:
+    if note.severity == "low" or note.unfinished or note.source == "browser":
         return False
     return note.severity == "high" or not _a_models(note) or (note.for_person and bool(note.goal_says))
 

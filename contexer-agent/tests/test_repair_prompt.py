@@ -178,7 +178,7 @@ def test_a_port_someone_else_holds_is_not_an_order_to_free_it(tmp_path: Path, mo
     clock = itertools.count(step=10)
     for module in (devserver, services):
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _s: None))
-        monkeypatch.setattr(module, "port_in_use", lambda _port: True)
+        monkeypatch.setattr(module, "port_taken", lambda _port: True)
     held = (
         devserver.DevServer(StartPlan(argv=["x"], display="npm run dev", port=5199, cwd=tmp_path))
         if what == "the app"

@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar
 from contexer.checkpoint.ignored import among, fold, left_out_now, untracked_now
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.checkpoint.there import is_junction
-from contexer.config.project import ProjectConfigError, load_project_config
+from contexer.config.project import ProjectConfigError, from_a_file, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.reading import DISPUTED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
@@ -1453,6 +1453,8 @@ def pull_request_body(
     if not_checked:
         # The same for what was never a check: no "proven" above covers these.
         lines += ["", f"⚠️ **{unobservable_line(len(not_checked))}**", "", *[f"- {_md(line)}" for line in not_checked]]
+    for line in contract.unused_lines():  # a note: the goal may not mean that field (#409)
+        lines += ["", f"ℹ️ {_md(line)}"]
     lines += ["", "### Goal", "", _quote(contract.goal), ""]
     assumed = smaller_choices(intent.assumptions, contract.narrowed) if intent is not None else []  # the readings are said above
     if intent is not None and (intent.behaviours or assumed or intent.corrections):
@@ -1755,6 +1757,23 @@ def _attempt_lines(outcome: RunOutcome) -> list[str]:
     return [*lines, ""]
 
 
+def _looks_line(outcome: RunOutcome) -> list[str]:
+    """What the notes named "look" are, and how many are not in the table. Nothing when there are none."""
+    shown = sum(1 for note in outcome.review if note.source == "browser")
+    if not shown:
+        return []
+    look = outcome.look
+    more = sum(1 for found in look.found if not found.asked_for) + look.more - shown if look is not None else 0
+    rest = f" {more} more {'is' if more == 1 else 'are'} in the run's report." if more > 0 else ""
+    if look is not None and look.new_app:
+        against = ". The project held no page before this change."
+    elif look is not None and look.why_before:
+        against = ". Not every page was measured before this change."
+    else:
+        against = ", compared with the app before this change."
+    return ["", f"A note about \"look\" was measured on the page in the browser{against}{rest}"]
+
+
 def _review_lines(outcome: RunOutcome) -> list[str]:
     if not outcome.review:
         return []
@@ -1764,6 +1783,7 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
         "What reading the diff found after the checks passed. A note does not change the verdict: the checks "
         "decide that. \"A program\" means code saw it in the diff or ran a command; \"a model\" is advice, unless a "
         "program ran a test the model wrote and says what it saw.",
+        *_looks_line(outcome),
         "",
         "| Severity | About | Where | Found by | Note |",
         "|---|---|---|---|---|",
@@ -1779,6 +1799,9 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
         if note.quote:
             quoted = _code(note.quote).replace("|", "\\|")
             said += f" **{'Line the change removed' if note.quote_removed else 'Line'}:** `{quoted}`"
+        # Which page and which elements: the page's own words, so nothing in them is live on GitHub.
+        if note.seen:
+            said += f" **Where:** {_md(note.seen, 300)}"
         lines.append(f"| {note.severity} | {note.category} | {where} | {by} | {said} |")
     return [*lines, ""]
 
@@ -2118,8 +2141,11 @@ def _git_env(tokens: bool) -> dict[str, str]:
     given on the command line when the remote is the repository (``_to_remote``); a remote elsewhere (ssh with a
     deploy key, a folder) has no use for it, and that call reads the job's global git settings, which the coding
     agent could have written: a program named there would have found the token in its environment.
+
+    Nothing else of a ``.env``: a commit runs the project's hooks, and one that runs the tests would do so with the live
+    keys of that file (#442).
     """
     keep = tokens and os.environ.get("GITHUB_ACTIONS") != "true"
-    env = {k: v for k, v in os.environ.items() if keep or k not in REPOSITORY_TOKENS}
+    env = {k: v for k, v in os.environ.items() if (keep if k in REPOSITORY_TOKENS else not from_a_file(k))}
     env["GIT_TERMINAL_PROMPT"] = "0"  # never wait on a password prompt nobody sees
     return env | AS_STORED  # what is read here is what a push sends

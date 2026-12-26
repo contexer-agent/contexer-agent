@@ -52,10 +52,11 @@ def create_llm_provider(config: ContexerConfig, provider: str | None = None, mod
     spec = provider_spec(name)  # ValueError for an unknown provider
     if spec.cli:
         from contexer.config.project import tell_not_given
-        from contexer.llm.agent_cli import ClaudeCodeProvider
+        from contexer.llm.agent_cli import login_of
 
-        tell_not_given("ANTHROPIC_")
-        return ClaudeCodeProvider(model=model or spec.default_model)
+        login = login_of(spec.cli)
+        tell_not_given(login.reads)
+        return login.provider(model or spec.default_model)
     base_url = normalize_endpoint(base_override) if base_override else spec.endpoint()
     if not base_url:
         where = f"{spec.base_url_env} or CONTEXER_LLM_BASE_URL" if spec.base_url_env else "CONTEXER_LLM_BASE_URL"

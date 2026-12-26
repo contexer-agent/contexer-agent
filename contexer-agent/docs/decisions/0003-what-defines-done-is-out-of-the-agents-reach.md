@@ -20,7 +20,11 @@ does can change it without that showing.
 - After every turn of the coding agent, the contracts, the intent, the
   skills and `contexer.toml` are compared byte for byte with what they were
   and put back if they differ; the run ends as tampered
-  (`controller/shared.py: ContractGuard`). The app's own code runs after
+  (`controller/shared.py: ContractGuard`). Only a repair that was asked for
+  because of how the pages look, and of nothing else, is undone whole instead,
+  and the run ends on the pass before it with the file named in its reason,
+  because a look may never cost a verdict (0006) and nothing of that turn is
+  kept (`graph/look.py: undo_look_repair`). The app's own code runs after
   that check (the dev server, an install), so `finalize` compares them once
   more, and a change found then ends the run as tampered too, with no
   hand-over. Every replay of a run reads `contexer.toml` from the bytes the

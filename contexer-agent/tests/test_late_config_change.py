@@ -31,7 +31,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>Hello</title><h1>Hello</h1
 # The app's server. Once package.json asks it to (the coding agent wrote that), it rewrites contexer.toml as
 # it starts: the replay would count no failed request, and run another reset.
 SERVER = '''
-import http.server, json, pathlib, sys
+import http.server, json, pathlib, socketserver, sys
 
 here = pathlib.Path(__file__).parent
 package = here / "package.json"
@@ -55,7 +55,14 @@ class App(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer also asks for this computer's name. On GitHub's macOS runners that took 35 s, before it listened.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
 '''
 
 # Writes which reset ran (its first argument) to the file named second.

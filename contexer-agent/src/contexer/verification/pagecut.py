@@ -325,6 +325,12 @@ def _bare(line: str) -> str:
     return _unquoted(line.strip().removeprefix("- "))
 
 
+def with_texts_cut(outline: str) -> str:
+    """A masked ``outline`` with the text of every test id at the length that is shown. The page's script cuts it too, at
+    2,000 characters and before anything is masked: what is left of a secret there is not shown."""
+    return "\n".join(_text_cut(line) if _bare(line).startswith(_FROM_THE_HTML[0]) else line for line in outline.split("\n"))
+
+
 def _text_cut(line: str) -> str:
     """A test id's line with the element's text at the length that is shown."""
     test_id, said, text = line.partition('] text="')

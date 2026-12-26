@@ -166,7 +166,7 @@ async def test_stopping_a_run_puts_the_project_back_and_keeps_the_unfinished_wor
     agent.started = asyncio.Event()
     controller = _controller(project, agent)
     task = asyncio.create_task(controller.run(_contract(project)))
-    await wait_in_run(agent.started, task, 30)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

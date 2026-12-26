@@ -50,7 +50,7 @@ from contexer.verification.checks import (
 )
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
-from contexer.workflow.criteria import CHECK_DSL_GUIDE, GoalAnalyzer
+from contexer.workflow.criteria import CHECK_DSL_GUIDE, GoalAnalyzer, page_data
 from tests.fakes import AgentScript, ScriptedChatModel, submit
 from tests.loop_helpers import RecordingAgent, copy_todo, fast_runner
 from tests.test_check_doubted import INDEX, star_js
@@ -638,7 +638,7 @@ def test_the_order_check_goes_back_and_one_that_acts_on_the_first_is_kept() -> N
 
     first = _drafts({"first": pins("q7 Beta")})
     [note] = [n for n in notes(PIN_GOAL, first) if ORDER_AGAINST_GOAL in n.flag]
-    assert note.rewrite and "sorts first in the alphabet" in ask_text([note], first)
+    assert note.rewrite and "sorts first in the alphabet" in ask_text([note], first, page_data)
     assert settle(PIN_GOAL, first, _drafts({"first": pins("q7 Alpha")}))[0][2] == pins("q7 Alpha")
     listed = {"kind": "visible", "target": {"role": "list"}}
     order = {"kind": "order", "target": {"role": "listitem"}}
@@ -787,4 +787,4 @@ def test_the_round_no_longer_speaks_of_names() -> None:
     held = _starred("starred-x-one alpha", {"kind": "value", "target": {"label": "Task"}, "equals": "starred-x-one alpha"})
     drafts: list[Drafted] = [("c", "what c says", held)]
     asked = notes(GOAL, drafts)
-    assert HELD_BY_NAME not in ask_text(asked, drafts) and "other names" not in ask_text(asked, drafts)
+    assert HELD_BY_NAME not in ask_text(asked, drafts, page_data) and "other names" not in ask_text(asked, drafts, page_data)

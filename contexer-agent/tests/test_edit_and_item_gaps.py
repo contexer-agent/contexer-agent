@@ -307,6 +307,14 @@ def test_every_time_is_not_every_item_and_one_known_item_is_not_two() -> None:
     assert any(NOT_OWN_VALUE in gap.flag for gap in coverage_gaps("Keep a note on each card", _checks(alone), seen))
 
 
+@pytest.mark.parametrize("values", [("1,200", "1,500"), ("1200", "1500"), ("900", "750")])
+def test_two_items_may_each_be_given_a_number_with_commas(values: tuple[str, str]) -> None:
+    """Found in review: what was shown was read without its commas, and what was typed with them."""
+    steps = [*_add(values[0]), *_add(values[1], "Card 2")]
+    assert "own" not in _kinds({**DRAFT, "own": {"steps": steps, "expect": [_shows(values[0], "Card 1"), _shows(values[1], "Card 2")]}})
+    assert "own" in _kinds({**DRAFT, "own": {"steps": steps, "expect": [_shows(values[0], "Card 1"), _shows(values[1])]}})
+
+
 ONLY = {"action": "click", "target": {"role": "checkbox", "name": "With notes only"}}
 FILTER_GOAL = "Let me keep a note on a card. A 'With notes only' toggle shows just the cards that have a note."
 

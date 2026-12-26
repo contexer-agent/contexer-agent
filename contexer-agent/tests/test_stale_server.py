@@ -317,16 +317,21 @@ async def test_a_name_added_to_env_reaches_the_app(tmp_path: Path) -> None:
     assert ran.starts == 2
 
 
-async def test_a_changed_value_in_env_does_not_reach_an_app_that_lets_the_environment_win(tmp_path: Path) -> None:
-    """A limit, written down in docs/usage.md: the app is given the values Contexer read when it started."""
+@pytest.mark.parametrize("given", [False, True])
+async def test_a_changed_value_in_env_reaches_the_restarted_app_that_reads_the_file(tmp_path: Path, given: bool) -> None:
+    """#361. With `pass_env` it does not, a limit written down in docs/usage.md: the app then has the values of the start."""
     project, *contracts = _project(tmp_path)
+    config = project / "contexer.toml"
+    if given:
+        config.write_text(config.read_text(encoding="utf-8").replace("[app]\n", "[app]\npass_env = true\n"), encoding="utf-8")
+        assert "pass_env" in config.read_text(encoding="utf-8")
     (project / "server.py").write_text(READS_ENV, encoding="utf-8")
     (project / ".env").write_text("STALE_GREETS=before\n", encoding="utf-8")
     (project / ".gitignore").write_text(".env\n", encoding="utf-8")
     ran = await _run(project, tuple(contracts), [{".env": "STALE_GREETS=new\n"}], rounds=0)
 
-    assert ran.starts == 2  # it was restarted, and it still has the value from before
-    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == "before"
+    assert ran.starts == 2
+    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == ("before" if given else "new")
 
 
 async def test_a_fix_made_only_outside_the_snapshots_is_not_called_flaky(tmp_path: Path) -> None:
@@ -593,7 +598,27 @@ async def test_an_app_that_does_not_answer_in_time_is_not_waited_for_twice(tmp_p
 # Never answers on its third start, and says at every request that one failed: the log a restart is asked for by.
 STALLS_ON_ITS_THIRD_START = SERVER.replace(
     'SAID = {', 'if (root.parent / "starts.log").read_text().count("start") == 3:\n    time.sleep(120)\nSAID = {'
-).replace("    def do_GET(self):\n", "    def do_GET(self):\n        print('GET /api 500', flush=True)\n")
+).replace("    def do_GET(self):\n", "    def do_GET(self):\n        print(f'GET /api{self.path} 500', flush=True)\n")
+
+
+def _fails_after_the_log(monkeypatch: pytest.MonkeyPatch, project: Path) -> None:
+    """A check that fails by script fails once the log says what was asked for the others so far.
+
+    A thread writes that log. A real check waits for its expectation before it fails, and by then the thread is
+    done; one that fails at once was at times looked at first, and no restart was asked for (#424).
+    """
+    ask = _HttpRunner._ask
+
+    def later(self: _HttpRunner, url: str, cid: str) -> CheckResult:
+        result, until = ask(self, url, cid), time.monotonic() + 30
+        while not result.passed and time.monotonic() < until:
+            logs = [log.read_text(encoding="utf-8") for log in project.glob(".contexer/runs/*/server.log")]
+            if sum(log.count("GET /api/greets 500") for log in logs) >= type(self).asked.count("greets"):
+                break
+            time.sleep(0.01)
+        return result
+
+    monkeypatch.setattr(_HttpRunner, "_ask", later)
 
 
 @pytest.mark.parametrize(
@@ -606,12 +631,13 @@ STALLS_ON_ITS_THIRD_START = SERVER.replace(
     ],
 )
 async def test_the_attempt_after_a_restart_that_timed_out_starts_the_app_again_though_its_turn_changed_nothing(
-    tmp_path: Path, also: dict[str, str | None], starts: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, also: dict[str, str | None], starts: int
 ) -> None:
     """The server of that restart runs and answers nothing. Taken for running, it was what the next attempt was judged on."""
     project, *contracts = _project(tmp_path)
     (project / "server.py").write_text(STALLS_ON_ITS_THIRD_START, encoding="utf-8")
     _waits(project, 8)
+    _fails_after_the_log(monkeypatch, project)
     # The earlier check fails in attempt 1, twice and again alone, so the server is restarted for it: its third start.
     ran = await _run(project, tuple(contracts), [{"greets.txt": "new", **also}, {}], rounds=1, failing={"keeps:2", "keeps:3", "keeps:4"})
 

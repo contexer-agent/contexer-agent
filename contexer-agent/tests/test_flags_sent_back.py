@@ -26,6 +26,7 @@ from contexer.contract.lint import HELD_BEFORE, contract_flags, flagged_lines
 from contexer.contract.sendback import notes, settle
 from contexer.crew.intent import run_intent
 from contexer.gate.redraft import MAX_REDRAFTS, redraft_once
+from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import Check
 from contexer.workflow.criteria import GoalAnalyzer
 from tests.fakes import ScriptedChatModel, submit
@@ -85,6 +86,26 @@ def test_an_answer_that_weakens_a_check_or_adds_one_that_closes_nothing_changes_
     # A useful check beside useless ones: only the useful one is taken.
     kept = settle(GOAL, first, _drafts({"other": {"steps": [OPEN], "expect": [_sees("Hide Card A")]}, "toggle-off": ADDED["toggle-off"]}), PAGE)
     assert [name for name, _d, _c in kept] == [*LIVE, "toggle-off"]
+
+
+def test_that_another_row_is_still_there_is_not_the_models_to_leave_out() -> None:
+    """Found in review: the name of a row is flagged for being on a button too, and an answer about something else dropped it.
+
+    It is all that catches an app that deletes both.
+    """
+    rows = [PageRow(heading="Loans", name=name, texts=[name], controls=[f'button "Delete {name}"']) for name in ("Car loan", "Student loan")]
+    goal = 'Each loan has a "Delete" button that takes that loan away and leaves the others, such as the Car loan.'
+    seen = "\n".join(["- main", *fact_lines(rows, [], goal)])
+    search = {"label": "Search"}
+    steps = [{"action": "fill", "target": search, "value": "loan"}, {"action": "click", "target": {"role": "button", "name": "Delete Student loan"}}]
+    gone, reads_back = {"kind": "hidden", "target": {"text": "Student loan"}}, {"kind": "value", "target": search, "equals": "loan"}
+    still_there = {"kind": "visible", "target": {"text": "Car loan"}}
+    edits = {"steps": [{"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}], "expect": [_sees("Amount")]}
+    first = _drafts({"deletes": {"steps": steps, "expect": [gone, still_there, reads_back]}, "edits": edits})
+    assert "deletes" in [note.check_id for note in notes(goal, first, seen)]
+    assert settle(goal, first, _drafts({"deletes": {"steps": steps, "expect": [gone]}}), seen) == first
+    good = _drafts({"deletes": {"steps": steps, "expect": [gone, still_there]}})
+    assert settle(goal, first, good, seen) == [*good, first[1]]
 
 
 def _draft(name: str, check: dict[str, Any]) -> dict[str, Any]:

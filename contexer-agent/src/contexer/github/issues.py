@@ -36,6 +36,7 @@ from pydantic import ValidationError
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING
 from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, smaller_choices
+from contexer.contract.store import not_read
 from contexer.gate.models import RunResult
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.oneline import drawn
@@ -281,6 +282,8 @@ def draft_comment(
     closed = [reading.closed_line() for reading in contract.narrowed if reading.settled]
     if closed:
         lines += ["", CLOSED_HEADING, "", *[f"- {_md(line)}" for line in closed]]
+    for line in contract.unused_lines():  # the page's words: GitHub shows them and does nothing with them
+        lines += ["", f"ℹ️ {_inert_line(line)}"]
     left_out = contract.unchecked_lines()
     if left_out:  # what approving these checks leaves out of the goal
         lines += ["", UNCHECKED_HEADING, "", *[f"- {_md(line)}" for line in left_out]]
@@ -310,10 +313,11 @@ def draft_comment(
 
 
 def _as_data(contract: Contract) -> dict[str, Any]:
-    """The contract for the comment. ``narrowed`` only when there is a reading in it: an older Contexer refuses a key it does not know."""
+    """The contract for the comment. ``narrowed`` and ``unused_fields`` only with something in them: an older Contexer refuses a key it does not know."""
     data = contract.model_dump(mode="json", exclude={"approval"})
-    if not data["narrowed"]:
-        del data["narrowed"]
+    for key in ("narrowed", "unused_fields"):
+        if not data[key]:
+            del data[key]
     return data
 
 
@@ -337,10 +341,12 @@ def find_draft(comments: list[dict[str, Any]], own: str = "") -> tuple[dict[str,
         try:
             contract = Contract.model_validate(json.loads(block.group("json")))
         except (json.JSONDecodeError, ValidationError) as exc:
-            first = str(exc).splitlines()[0][:200]
+            first = (exc.errors()[0]["msg"].removeprefix("Value error, ") if isinstance(exc, ValidationError) else str(exc)).splitlines()[0][:200]
             raise IssueFlowError(f"The contract JSON in the draft comment is not valid ({first}). Fix it, or reply `/contexer draft`.") from exc
         if not contract.criteria:
             raise IssueFlowError("The contract in the draft comment has no checks.")
+        if why := not_read(contract):
+            raise IssueFlowError(f"The contract JSON in the draft comment cannot be approved: {why}. Fix it, or reply `/contexer draft`.")
         return comment, contract.model_copy(update={"approval": None}), contract.content_hash() != marker.group("sha")
     raise IssueFlowError("There is no Contexer draft on this issue yet. Reply `/contexer draft` first.")
 
@@ -376,6 +382,13 @@ def _preview_marks(preview: RunResult | None) -> dict[str, str]:
                 "unverified": "❔ cannot run yet",
             }[r.verdict]
     return marks
+
+
+def _inert_line(text: str) -> str:
+    # Imported here: see status_comment.
+    from contexer.github.handoff import _md as inert
+
+    return inert(text)
 
 
 def _md(text: str) -> str:

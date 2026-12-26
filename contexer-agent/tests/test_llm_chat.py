@@ -14,7 +14,7 @@ from langchain_openai import ChatOpenAI
 
 from contexer.cli.doctor_cli import _tool_calling_finding
 from contexer.config.settings import DEFAULT_OPENROUTER_MODEL, ContexerConfig
-from contexer.llm.agent_cli import ClaudeCodeChatModel
+from contexer.llm.agent_cli import LoginChatModel
 from contexer.llm.base import LLMAuthenticationError, LLMError
 from contexer.llm.catalog import PROVIDERS, provider_spec
 from contexer.llm.chat import (
@@ -71,9 +71,9 @@ def test_a_model_is_built_for_every_catalog_provider_without_a_network_call(
     model = chat_model(provider, "some-model", config=_config(monkeypatch, **_custom(provider)))
 
     spec = provider_spec(provider)
-    if spec.cli:  # no key and no address: the person's own CLI answers (MOD-9)
-        assert isinstance(model, ClaudeCodeChatModel)
-        assert model.model_name == "some-model"
+    if spec.cli:  # no key and no address: the login of the coding agent the provider is named after answers (MOD-9)
+        assert isinstance(model, LoginChatModel)
+        assert (model._llm_type, model.model_name) == (provider, "some-model")
     elif spec.protocol == "anthropic":
         assert isinstance(model, ChatAnthropic)
         assert model.model == "some-model"

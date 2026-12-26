@@ -683,6 +683,7 @@ def fix_prompt(
             seen += [f"- Where they are: {result.several}"]
         if result.other_line():
             seen += [f"- {result.other_line()}"]
+        seen += [f"- {said}" for said in result.which_was_used()]
         for error in result.page_errors[:3]:
             seen += [f"- Uncaught exception: {error}"]
         for error in result.request_lines()[:3]:

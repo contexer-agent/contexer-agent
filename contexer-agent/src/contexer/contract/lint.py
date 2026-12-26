@@ -53,7 +53,8 @@ item. A text the goal does not use is left alone: "Card B is still there" is exp
 
 Three flags are for a check no correct app can pass: a step inside an item while a filter the check turned on
 hides it (#312, ``filters.py``), a word of the check's own data counted as the mark it looks for (#321), and an
-order that puts what the goal lists first after the rest (#322; both ``owndata.py``). What all the checks of a goal leave out together, and two checks that cannot
+order that puts what the goal lists first after the rest (#322; both ``owndata.py``). So is a value of a row that no
+step touches, where the page the draft read says another one (#404, ``contract/untouched.py``). What all the checks of a goal leave out together, and two checks that cannot
 both pass, are read in ``gaps.py`` and listed here after the last check.
 """
 
@@ -65,9 +66,13 @@ from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
-from contexer.contract.gaps import gap_flags, opened_after_a_save
+from contexer.contract.gaps import gap_flags, opened_after_a_save, saves_nothing
+from contexer.contract.gone import held_all_the_time
 from contexer.contract.models import Contract
+from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
+from contexer.contract.untouched import OtherValue, value_nobody_changes
+from contexer.pagefacts import rows_in
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
@@ -87,6 +92,8 @@ NAME_IN_ANOTHER = "which these checks name too: on a page where nothing is calle
 HELD_BEFORE = "needs that on the page and its name holds this text, so this held before the steps ran: it passes unless the steps take the text away"
 ADDS_NOTHING = "which this check also expects, holds this text in its name: this passes whenever that one does"
 HELD_ELSEWHERE = "holds this text too, so this passes wherever that is shown, with or without the mark the goal means"
+SAVES_NOTHING = "in a form this check opened and puts nothing into, and all it expects then was on the page before: it passes also when that does nothing"
+NOBODY_CHANGES = "and no step of this check changes it, so this cannot pass while that row stays as it is"
 OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until the list is open, and then this cannot pass; count the option instead"
 
 # A value that says how it went instead of what is there. A compound is one when any of its words is:
@@ -94,8 +101,8 @@ OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until 
 _VERDICTS = frozenset("true false valid invalid sorted unsorted ascending descending asc desc ok yes no pass passed correct".split())
 _VALUE_WORD = re.compile(r"[a-z0-9]+")
 _TEST_ID_IN_CSS = re.compile(r"""data-testid\s*=\s*["']?([^"'\]\s]+)""")
-# Where a page's text was cut at its size limit (observer/playwright.py): what is not in it may be on the page.
-_CUT_SHORT = "(truncated)"
+# Where a page's text was cut at its size limit (observer/playwright.py, gate/grounding.py): what is not in it may be on the page.
+_CUT_SHORT = re.compile(r"\(truncated\)|- \.\.\. \(\d+ lines? left out\)")
 # One line of the ARIA tree a page is read as (observer/playwright.py): its indent, its role and its name.
 _TREE_LINE = re.compile(r'^(\s*)- (\w+)(?: "((?:[^"\\]|\\.)*)")?')
 _QUOTE = r"""["'`“”‘’]?"""
@@ -142,6 +149,10 @@ def check_flags(
     flags += [flag for flag in (_states_its_verdict(e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
+    flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)] + form_flags(goal, check, seen)
+    flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
+    if (saved := saves_nothing(check, seen)) is not None:
+        flags.append(f"{saved.describe()} is pressed {SAVES_NOTHING}")
     flags += [flag for flag in (_held_before(check, e) or _held_elsewhere(check, e, seen, goal, others) for e in reads) if flag]
     return list(dict.fromkeys(flags + absent))
 
@@ -166,6 +177,18 @@ def cannot_fail(
         flag = _held_before(check, expectation) or _held_elsewhere(check, expectation, seen, goal, others)
         if flag:
             found.append((expectation, flag))
+    return found
+
+
+def values_nobody_changes(check: Check, seen: str | None, goal: str = "") -> list[tuple[Expectation, OtherValue, str]]:
+    """The expectations on a row no step touches that say another value than the page the draft read, each with its flag (#404)."""
+    rows = rows_in(seen or "")
+    found: list[tuple[Expectation, OtherValue, str]] = []
+    for expectation in check.expect if rows else ():
+        other = value_nobody_changes(check, expectation, rows, goal)
+        if other is not None:
+            flag = f'"{expectation.describe()}": the page says "{other.shown}" now, in the row "{other.name}", {NOBODY_CHANGES}'
+            found.append((expectation, other, flag))
     return found
 
 
@@ -278,7 +301,7 @@ def _order_over_one(expectation: Expectation, seen: str | None) -> str:
     if target.text:
         return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
     pages = (seen or "").strip().lower()
-    if not target.test_id or not pages or _CUT_SHORT in pages:
+    if not target.test_id or not pages or _CUT_SHORT.search(pages):
         return ""
     once = pages.count(f'data-testid="{target.test_id}"'.lower()) == 1
     return f'"{expectation.describe()}": {ORDER_OVER_ONE_SEEN}' if once else ""
@@ -298,7 +321,7 @@ def _steps_not_seen(steps: list[Step], seen: str | None, goal: str) -> list[str]
     Each target once: three steps on one missing field are one flag.
     """
     pages = _folded((seen or "").strip())
-    if not pages or _CUT_SHORT in pages:
+    if not pages or _CUT_SHORT.search(pages):
         return []
     said = _folded(goal)
     flags: list[str] = []
@@ -374,7 +397,7 @@ def _option_not_seen(steps: list[Step], expectation: Expectation, seen: str | No
     certain = f'"{expectation.describe()}": {OPTION_CANNOT_PASS}: {count_option(" ".join(said.split()))}'
     if listed:
         return "" if (drawn if by_role else shown) else certain
-    if drawn or shown or (pages and _CUT_SHORT not in pages and not of_select):
+    if drawn or shown or (pages and not _CUT_SHORT.search(pages) and not of_select):
         return ""
     likely = certain.replace(OPTION_CANNOT_PASS, OPTION_MAY_NOT_PASS, 1)
     if by_role:
@@ -409,7 +432,7 @@ def _states_its_verdict(expectation: Expectation, seen: str | None, goal: str) -
         return ""
     subject = f'attribute "{expectation.attribute}" expected to say "{said}"'
     pages = (seen or "").strip()
-    if not pages or _CUT_SHORT in pages:
+    if not pages or _CUT_SHORT.search(pages):
         return "" if _named(attribute, pages) else f"{subject}: {MAY_BE_WRITTEN}"
     test_id = _test_id(expectation)
     missing = [] if _named(attribute, pages) else ["the attribute"]

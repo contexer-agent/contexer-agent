@@ -23,7 +23,7 @@ from datetime import datetime
 from functools import lru_cache, wraps
 from typing import Any, Literal, ParamSpec, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, model_validator
 
 from contexer.observer.network import answered_late, stalled
 from contexer.verification.under import ITEM_ROLES
@@ -279,6 +279,30 @@ _TRUTHY = {"", "true", "checked", "on", "1", "yes"}
 _NEEDS_COMPARATOR = {"text", "value", "attribute", "css", "url", "title", "status", "body"}
 # What the last `request` step was answered with. There is no "before" to compare it with.
 RESPONSE_KINDS = {"status", "body"}
+# The fields each kind reads. What else is written in one is not looked at: refused in a new check, named in an old one (#427).
+_COMPARATORS = ("equals", "contains", "matches", "changed")
+_READ_BY: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(("visible", "hidden", "checked", "unchecked"), ("target",)),
+    "count": ("target", "min", "max"),
+    **dict.fromkeys(("text", "value"), ("target", *_COMPARATORS)),
+    "attribute": ("target", "attribute", *_COMPARATORS),
+    "css": ("target", "css_property", *_COMPARATORS),
+    "order": ("target", "attribute"),
+    **dict.fromkeys(("url", "title", "status", "body"), _COMPARATORS),
+    "no_errors": (),
+}
+# The kind that does read a field, for whoever wrote it in another.
+_READ_IN = {
+    **dict.fromkeys(_COMPARATORS, "use 'text' for what an element shows"), "min": "it belongs to 'count'", "max": "it belongs to 'count'",
+    "attribute": "it belongs to 'attribute'", "css_property": "it belongs to 'css'", "target": "use 'text' for what an element shows",
+}  # fmt: skip
+_WRITTEN_AS = {"css_property": "property"}
+_INSTEAD = {
+    **dict.fromkeys(("checked", "unchecked"), "'checked' says that the box is ticked and 'unchecked' that it is not"),
+    "count": "min and max say how many there are, and 'text' says what one of them shows",
+}
+# The ``context`` to validate a check with that nobody has approved: such a field is refused then.
+DRAFTED = {"drafted": True}
 
 
 class Expectation(BaseModel):
@@ -287,7 +311,7 @@ class Expectation(BaseModel):
     Comparators combine with AND. ``contains`` is case-insensitive and
     whitespace-normalised; ``equals`` is exact after whitespace normalisation;
     ``matches`` is a regular expression; ``changed`` compares against the value
-    captured before any step ran.
+    read on the page the steps begin on, before the first that does something.
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True, populate_by_name=True)
@@ -311,6 +335,9 @@ class Expectation(BaseModel):
     # in), and a `within` written here is moved there. A count's is kept here and nowhere else: one written in
     # its target is moved here (#308).
     within: Locator | None = None
+    # `hidden` of a role and a name only: the one called exactly that is meant, and an older element whose longer name
+    # holds it is not in the way (runner.py: _held_before, #346). Never False: a contract without it keeps its hash.
+    exactly: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -341,6 +368,11 @@ class Expectation(BaseModel):
             return {**state, "within": data["within"]} if data.get("within") is not None else state
         return data
 
+    def _not_read(self) -> list[str]:
+        """The fields that are written here and that nothing reads: the check passes whatever they say."""
+        read = _READ_BY[self.kind]
+        return [name for name in _READ_IN if name not in read and getattr(self, name) is not None]
+
     @model_validator(mode="after")
     def _validate_shape(self) -> Expectation:
         if self.kind in _NEEDS_TARGET and self.target is None:
@@ -370,11 +402,24 @@ class Expectation(BaseModel):
             self.direction = self.direction or "ascending"
         elif self.by is not None or self.direction is not None:
             raise ValueError(f"'by' and 'direction' belong to 'order': a '{self.kind}' expectation has no use for them")
+        self.exactly = self.exactly or None
+        if self.exactly and not (self.kind == "hidden" and self.target is not None and self.target.role and self.target.name and self.target.within is None):
+            raise ValueError("'exactly' belongs to a 'hidden' expectation of a role and a name on the whole page")
         if self.matches is not None:
             try:
                 re.compile(self.matches)
             except re.error as exc:
                 raise ValueError(f"invalid regex {self.matches!r}: {exc}") from exc
+        return self
+
+    @model_validator(mode="after")
+    def _refuse_what_is_not_read(self, info: ValidationInfo) -> Expectation:
+        """In a check that is drafted or approved now. One that was approved before loads, and its line says what is not checked."""
+        unread = self._not_read()
+        if unread and (info.context or {}).get("drafted"):
+            hint = (_INSTEAD.get(self.kind) if unread[0] in _COMPARATORS else None) or _READ_IN[unread[0]]
+            named = " and ".join(_WRITTEN_AS.get(name, name) for name in unread)
+            raise ValueError(f"a '{self.kind}' expectation has no use for {named}, so that would not be checked: {hint}")
         return self
 
     def _one_place_for_within(self) -> None:
@@ -415,11 +460,23 @@ class Expectation(BaseModel):
         return True
 
     def describe(self) -> str:
+        unread = self._not_read()
+        if not unread:
+            return self._what_is_checked()
+        parts = [self._describe_comparators()] if unread[0] in _COMPARATORS else []  # a kind reads all four or none
+        for name in unread:
+            if name == "target" and self.target is not None:
+                parts.append(self.target.describe())
+            elif name not in _COMPARATORS:
+                parts.append(f"{_WRITTEN_AS.get(name, name)} {getattr(self, name)}")
+        return f"{self._what_is_checked()} (not checked: {' and '.join(parts)})"
+
+    def _what_is_checked(self) -> str:
         target = self.target.describe() if self.target else ""
         if self.kind == "visible":
             return f"{target} is visible"
         if self.kind == "hidden":
-            return f"{target} is hidden or absent"
+            return f"{target} is hidden or absent{' (the one called exactly that)' if self.exactly else ''}"
         if self.kind == "checked":
             return f"{target} is checked"
         if self.kind == "unchecked":
@@ -873,6 +930,13 @@ def _and(names: list[str]) -> str:
 _MAX_OTHER_CHARS = 240
 
 
+# How the evidence of a `changed` ends that nobody can judge by its first text (runner.py: _compare, #420).
+NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
+SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
+SAME_AT_FIRST = "the page the check came from said the same before the steps"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -886,7 +950,8 @@ class ExpectationOutcome(BaseModel):
     # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
     held_before: bool = False
     # A failed one only: its item is named ``under`` a heading the page has, and the page does not tell which item that
-    # is (runner.py: _not_told, #350). Such a check is doubted too: the page may be right.
+    # is (runner.py: _not_told, #350), or ``actual`` ends with one of ``UNTOLD``. Such a check is doubted
+    # too: the page may be right.
     not_told: bool = False
 
 
@@ -909,6 +974,8 @@ class CheckResult(BaseModel):
     # A step could not act on its target. Either the feature is missing or the
     # check named it differently, so this is not proof of broken behaviour.
     blocked: bool = False
+    # Why no browser could be started for the check, '' when one was: nothing is known of the app then (#429).
+    no_browser: str = ""
     # Locator vocabulary of the page at the moment a step was blocked: on a long page, what is around the names in
     # ``looked_for`` (the element the step's target is inside, then the target), with lines that say what is left out.
     ui_at_failure: str = ""
@@ -963,6 +1030,11 @@ class CheckResult(BaseModel):
     near: str = ""
     # As `ExpectationOutcome.not_told`, for the step that could not act.
     not_told: bool = False
+    # A failed check only: an expectation of a value in a row no step touches, as it is described -> what the page says in
+    # its place when the check ended (contract/untouched.py, #404). `page_said_as_found`: it said the same before the
+    # change, for every expectation that failed. Such a check is doubted (crew/checkfacts.py).
+    page_says: dict[str, str] = Field(default_factory=dict)
+    page_said_as_found: bool = False
     # The item, named with the heading it is ``under``, that a step was refused for; `near` then says why (#350). Not
     # `missing_target`: a step with that goes back to the drafting model (gate/redraft.py), which would guess again.
     refused_item: str = ""
@@ -1053,10 +1125,15 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         failed = [o for o in self.outcomes if not o.passed]
-        if self.not_told or any(o.not_told for o in failed):
+        whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
+        if self.not_told or "" in whys:
             return "the page does not tell which item the check means"
+        if whys and len(whys) == len(failed):  # one that plainly fails is the code's to repair
+            return whys[0]
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
+        if failed and not self.failed_step and self.page_said_as_found:
+            return "the page said the same before the change, in a row none of its steps touches"
         return ""
 
     def quote(self, said: str) -> None:
@@ -1279,12 +1356,18 @@ class CheckResult(BaseModel):
                 "unanswered": [mask(r) for r in self.unanswered],
                 "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
+                "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
                 "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown), spaced=mask(t.spaced)) for t in self.two_names],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
             }
         )
+
+    def which_was_used(self) -> list[str]:
+        """What is said to who repairs a failure of steps that several elements matched: the app may be right (#445)."""
+        said = self.ambiguous[:3]
+        return [*said, "the check may have used the wrong one: leave the app as it is when the other one does what the goal says"] if said else []
 
     def failure_report(self) -> str:
         """Multi-line expected-vs-actual report used in repair prompts."""
@@ -1315,7 +1398,7 @@ class CheckResult(BaseModel):
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
             lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
-        for said in self.ambiguous[:3]:
+        for said in self.which_was_used():
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")
         if self.stubbed:

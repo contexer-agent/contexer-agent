@@ -12,21 +12,24 @@ ends. The rest is as in `tests/test_stale_server.py`: a real app and real restar
 from __future__ import annotations
 
 import http.server
+import socket
 import socketserver
 import sys
 import threading
 import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
 from contexer.agents import ScriptedAgent
-from contexer.appserver import ServiceStartError, open_app
+from contexer.appserver import ServiceStartError, devserver, open_app
 from contexer.appserver.detect import free_port
 from contexer.appserver.devserver import DevServer, DevServerError, port_in_use
+from contexer.appserver.services import StartedServices
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
 from contexer.verification.checks import CheckResult
@@ -235,18 +238,100 @@ def test_a_kept_service_does_not_hide_that_the_others_were_stopped_for_an_instal
 
 
 def test_a_kept_service_with_a_ready_url_has_to_answer_there(tmp_path: Path, docker: _Docker) -> None:
-    project, port, _ = _with_db(tmp_path, docker, more='ready_url = "http://127.0.0.1:PORT/health"\nready_timeout = 3\n')
+    project, port, _ = _with_db(tmp_path, docker, more='ready_url = "http://127.0.0.1:PORT/health"\nready_timeout = 60\n')
     with open_app(project) as app:
         docker.health = [503, 503]
         app.restart()
         assert docker.health == [] and app.kept_services == ["db"]
 
         docker.health = [503] * 100
+        assert app.services is not None
+        [db] = app.services.services
+        db.settings = db.settings.model_copy(update={"ready_timeout": 1.0})  # only now: a busy computer needs seconds for one answer (#424)
         with pytest.raises(ServiceStartError, match="did not get ready") as info:
             app.restart()
         # A wait that ran out, and not a port nobody can free: it is not tried twice, and a repair may help.
         assert not info.value.quick and "already in use" not in str(info.value) and "left running" in str(info.value)
     assert port_in_use(port)
+
+
+# -- a port that is slow to answer is not free (#432) -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def slow(monkeypatch: pytest.MonkeyPatch) -> set[int]:
+    """The ports of a program too busy to take a connection within a short look. Seen on a macOS runner."""
+    ports: set[int] = set()
+
+    def connect(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address[1] in ports and timeout < 1:
+            raise TimeoutError("timed out")
+        return socket.create_connection(address, timeout=timeout)
+
+    monkeypatch.setattr(devserver, "socket", SimpleNamespace(create_connection=connect))
+    return ports
+
+
+def test_a_kept_service_that_is_slow_to_answer_is_not_started_beside_itself(tmp_path: Path, docker: _Docker, slow: set[int]) -> None:
+    project, port, _ = _with_db(tmp_path, docker, more='ready_url = "http://127.0.0.1:PORT/health"\nready_timeout = 30\n')
+    with open_app(project) as app:
+        slow.add(port)
+        app.restart()
+        assert app.kept_services == ["db"] and docker.asked == [port]
+        app.restart()
+        assert app.kept_services == ["db"] and docker.asked == [port]
+
+
+async def test_an_app_that_outlives_its_command_and_is_slow_to_answer_is_not_judged_by_its_old_code(tmp_path: Path, docker: _Docker, slow: set[int]) -> None:
+    port = free_port()
+    project, contracts = _in_a_container(tmp_path, docker, more=f"port = {port}\n")
+    slow.add(port)
+    ran = await _run(project, contracts, [{"greets.txt": "new"}, {"notes.txt": "2"}, {"notes.txt": "3"}], rounds=2)
+
+    assert "is already in use" in ran.outcome.reason and "from before the change" in ran.outcome.reason, ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and len(ran.agent.prompts) == 1 and docker.asked == [port]
+    assert (project / "greets.txt").read_text(encoding="utf-8") == "new"
+
+
+def test_a_free_port_is_free_at_the_first_look(slow: set[int]) -> None:
+    port = free_port()
+    assert not devserver.still_held(port)
+    slow.add(port)  # as Windows has it: nobody is there, and nobody says so in time
+    assert not devserver.still_held(port)
+
+
+def test_a_system_that_cannot_say_who_listens_gives_a_slow_port_longer(docker: _Docker, slow: set[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS: a free port is refused at once there, so only a program that is busy is late."""
+    monkeypatch.setattr(devserver, "listens_here", lambda _port: None)
+    taken, free = free_port(), free_port()
+    docker.up(taken, Path("."))
+    slow |= {taken, free}
+    assert devserver.port_taken(taken) and not devserver.port_in_use(taken)
+    assert not devserver.port_taken(free)
+    monkeypatch.setattr(devserver, "_accepts", lambda _port, _seconds=0.5: None)
+    assert devserver.port_taken(free)  # silent for longer too: nobody refused it
+
+
+def test_a_firewall_that_drops_ipv6_does_not_take_every_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """127.0.0.1 refuses a free port, and ::1 says nothing however long it is asked, where the system cannot say (#430)."""
+
+    def connect(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address[0] == "::1":
+            raise TimeoutError("timed out")
+        return socket.create_connection(address, timeout=timeout)
+
+    monkeypatch.setattr(devserver, "socket", SimpleNamespace(create_connection=connect))
+    monkeypatch.setattr(devserver, "listens_here", lambda _port: None)
+    assert not devserver.port_taken(free_port())
+
+
+def test_a_kept_service_that_is_slow_at_the_end_of_the_run_is_named(tmp_path: Path, docker: _Docker, slow: set[int]) -> None:
+    port = free_port()
+    docker.up(port, tmp_path)
+    slow.add(port)
+    started = StartedServices(ready={"db": port}, kept={"db"})
+    [left] = started.left_running()
+    assert f'"db" still runs on port {port}' in left
 
 
 # -- the app's own port is not kept: it would answer with the old code ------------------------------------------------------

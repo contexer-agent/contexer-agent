@@ -15,3 +15,5 @@ lives. Copy the headings of an existing record and take the next number.
 | [0003](0003-what-defines-done-is-out-of-the-agents-reach.md) | What defines done is out of the agent's reach |
 | [0004](0004-where-code-lives.md) | Where code lives |
 | [0005](0005-an-earlier-check-that-was-already-failing.md) | An earlier check that was already failing warns and does not fail a run |
+| [0006](0006-how-a-page-looks-is-measured-and-never-a-verdict.md) | How a page looks is measured, compared with the app before, and never a verdict |
+| [0007](0007-one-rule-finds-the-row-a-check-means.md) | One rule finds the row a check means, and "the page does not tell" is an answer |

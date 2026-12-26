@@ -24,8 +24,8 @@ You make two decisions per task: **what "done" means**, and **whether to
 merge**.
 
 ```bash
-pip install contexer-agent     # or: uv tool install contexer-agent, pipx install contexer-agent
-contexer demo                  # no key needed: a todo app with a bug, caught in about ten seconds
+uv tool install contexer-agent   # or: pipx install contexer-agent, or: pip install contexer-agent
+contexer demo                    # no key needed: a todo app with a bug, caught in about ten seconds
 ```
 
 The package is `contexer-agent`; the command is `contexer`. Python 3.11 or
@@ -54,7 +54,8 @@ you, in a terminal.
 
 ```bash
 contexer setup                 # your own model key, tested with one real request;
-                               # or no key at all: --provider claude-code uses your Claude Code login
+                               # or no second key: --provider opencode uses a model your OpenCode
+                               # is signed in to, --provider claude-code your Claude Code login
 contexer run "Users can add a task and complete it, and the count updates"
 ```
 
@@ -205,7 +206,7 @@ Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
   with a stand-in program; it has not been run against a real account.
 - **Contexer's own agents:** Intent, Planner, Tester, Challenger, Triage,
   Diagnoser and Reviewer, and after a review that left notes the Prover and
-  the Referee, on any of 16 model providers with your key. All
+  the Referee, on any of 17 model providers with your key, or on your coding agent's login. All
   are read-only, and none decides whether the work is done. With no model
   configured, fixed rules decide each next step and a run still works.
 - **Your app:** static files, Vite, Next.js, or a start command in
@@ -219,7 +220,7 @@ Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
 
 What is not proven yet:
 
-- **Web apps only**, in Chromium. No visual-design checks.
+- **Web apps only**, in Chromium. How pages look is measured and reported, never judged.
 - **Set up inside an agent was run in Claude Code, and once in OpenCode**
   (1.4.3, one model, one fixture); not in Codex.
 - **The two-job issue workflow has not been run on GitHub.**

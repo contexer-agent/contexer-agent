@@ -58,26 +58,34 @@ def read(path: Path, to: Path) -> dict[str, Path] | None:
     """Copy the database ``path`` with its logs, as they are at one moment, into the folder ``to``.
 
     Returns the copies by what stands behind the name (``""``, ``"-wal"``); a log without a byte is not one of
-    them. None when there is no database. ``TimeoutError`` when the app writes to it without a pause.
+    them. None when there is no database. ``TimeoutError`` when the app writes to it without a pause, and
+    ``PermissionError`` when a file stays closed to us. Windows says that for a moment of a log SQLite is deleting (#431).
 
     SQLite is not asked for a lock, which the app would run into. A file that was the same before and after its
     log was read did not change while it was, and a log that still starts with what was read was not begun anew
     meanwhile. What the app adds to a log during the reading is no fault: SQLite stops at the last whole transaction.
+    It is looked at twice at least: a machine that stalled may have spent all of the time on the first look.
     """
     until = time.monotonic() + _PATIENCE
     pause = 0.0
+    looks = 0
     while True:
-        copies = {end: to / f"database{end}" for end in ("", *LOGS)}
-        digests = {"": copy(path, copies[""])}
-        digests |= {log: copy(there, copies[log]) if is_plain(there := beside(path, log)) else None for log in LOGS}
-        if digests[""] is None:
-            return None
-        held = {end: digest for end, digest in digests.items() if digest and (not end or copies[end].stat().st_size)}
-        whole = path.stat().st_size == copies[""].stat().st_size if path.is_file() else False
-        if whole and all(_starts_as(beside(path, end), digest, copies[end].stat().st_size) for end, digest in held.items()):
-            return {end: copies[end] for end in held}
-        if time.monotonic() >= until:
-            raise TimeoutError(f"a program writes to {path.name} without a pause")
+        looks += 1
+        refused: PermissionError | None = None
+        try:
+            copies = {end: to / f"database{end}" for end in ("", *LOGS)}
+            digests = {"": copy(path, copies[""])}
+            digests |= {log: copy(there, copies[log]) if is_plain(there := beside(path, log)) else None for log in LOGS}
+            if digests[""] is None:
+                return None
+            held = {end: digest for end, digest in digests.items() if digest and (not end or copies[end].stat().st_size)}
+            whole = path.stat().st_size == copies[""].stat().st_size if path.is_file() else False
+            if whole and all(_starts_as(beside(path, end), digest, copies[end].stat().st_size) for end, digest in held.items()):
+                return {end: copies[end] for end in held}
+        except PermissionError as exc:
+            refused = exc
+        if looks > 1 and time.monotonic() >= until:
+            raise refused or TimeoutError(f"a program writes to {path.name} without a pause")
         time.sleep(pause)
         pause = min(0.05, pause + 0.003)
 

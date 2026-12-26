@@ -262,6 +262,8 @@ class CodingAgentAdapter(ABC):
     reports_cost: bool = True
     # The model the adapter tells its agent to use. None: the agent's own default, which Contexer does not know.
     model: str | None = None
+    # The provider whose key the agent needs, as OpenCode names it (``config/project.py: for_a_coding_agent``). None: not known.
+    key_of: str | None = None
     # Whether Contexer chooses the agent's model (it passes one on each turn). Only then can a run switch
     # to a second model; an adapter that does not say so is taken not to.
     sets_model: bool = False
@@ -292,6 +294,12 @@ class CodingAgentAdapter(ABC):
 
     def describe(self) -> str:
         return self.name
+
+    def lacks(self, said: str) -> str:
+        """For a turn that failed and ``said`` why: the names of ``.env`` the agent was not given, as a sentence, or ''."""
+        from contexer.config.project import keys_hint
+
+        return keys_hint(said, self.key_of)
 
     def session_totals(self) -> SessionTotals | None:
         """What each session had used by its last turn, where the agent reports a session's running total.

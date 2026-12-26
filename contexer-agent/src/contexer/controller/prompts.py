@@ -11,6 +11,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 
 from contexer.addresses import without_credentials_in
+from contexer.config.project import for_an_agent
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import KEEP_THE_GOAL, quoted_goal, untrusted
@@ -180,7 +181,7 @@ def repair_prompt(
     parts.append(OBSERVED_RULE)
 
     nothing_ran = bool(app_error) or result.decision.outcome == "error"
-    why = app_error or ("\n".join(result.decision.reasons) if nothing_ran else "")
+    why = app_error or (for_an_agent("\n".join(result.decision.reasons)) if nothing_ran else "")
     held = port_held(why)
     if held:  # a run ends on this with no further turn (graph/nodes.py: score); no prompt may ask for it either
         parts.append(
@@ -389,6 +390,7 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
         lines.append(f"  where they are: {check.several}")
     if check.other_line():  # its two replays failed for different reasons (#353)
         lines.append(f"  {check.other_line()}")
+    lines += [f"  {said}" for said in check.which_was_used()]
     errors = [f"  uncaught exception: {_cut(err)}" for err in check.page_errors[:3]]
     errors += [f"  request: {_cut(err)}" for err in check.request_lines()[:3]]
     errors += [f"  console: {_cut(err)}" for err in check.console_errors[:3]]

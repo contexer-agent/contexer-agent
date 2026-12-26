@@ -42,6 +42,7 @@ from contexer.config.project import ProjectConfigError, load_project_config, wit
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
+    DRAFTED,
     MASK,
     Check,
     Expectation,
@@ -335,7 +336,7 @@ class BrowserSession:
             except ValueError:
                 return "Error: a count needs a whole number: use min and max, or equals with a number."
         try:
-            expectation = Expectation.model_validate({k: v for k, v in fields.items() if v is not None})
+            expectation = Expectation.model_validate({k: v for k, v in fields.items() if v is not None}, context=DRAFTED)
         except ValidationError as exc:
             return f"Error: {_problem(exc)}"
         if expectation.kind == "no_errors":

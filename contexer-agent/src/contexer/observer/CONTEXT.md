@@ -10,7 +10,7 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 | `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence (it lists test ids and `data-*` attribute names) |
 | `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). What it did not answer in time and what it was sent (`RequestLog`). `page_address`, `without_tokens`: an address without what it can carry |
 | `models.py` | `BrowserObservation`: what one visit saw, and where the browser ended (`landed_url`) |
-| `browser.py` | `browser_problem`, `chromium_status`: tells a missing Chromium, one that does not start and missing libraries apart, so the fix is shown |
+| `browser.py` | `browser_problem`, `did_not_start`, `chromium_status`: tells a missing Chromium, one that does not start and missing libraries apart, so the fix is shown |
 
 ## Inputs
 
@@ -29,7 +29,7 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 - A 429 from the app's own server is the app limiting the replay: noted under every mode, path only, at most 5.
 - What `RequestLog` notes is evidence and fails no check: no query, no body, at most 5 of each kind. A request
   that hangs while others are answered is said apart (`unanswered`): it may be a long poll.
-- A missing Chromium is reported as a missing browser, never as "application unreachable".
+- A Chromium that is missing or does not start is reported as that (`no_browser`), never as "application unreachable".
 - The page snapshot has password field values masked before it is kept.
 - The observer reads the page and changes nothing in it.
 

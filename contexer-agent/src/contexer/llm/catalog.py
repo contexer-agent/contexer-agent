@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from contexer.config.settings import DEFAULT_OPENROUTER_MODEL
 
@@ -38,7 +39,7 @@ class ProviderSpec:
     note: str = ""
     # Variable that holds the endpoint, for providers where every user has their own (Azure).
     base_url_env: str = ""
-    # The coding agent CLI whose own login answers, for a provider with no key and no endpoint (`llm/agent_cli.py`).
+    # The coding agent CLI whose own login answers, for a provider with no key and no endpoint (`agent_cli.login_of`).
     cli: str = ""
 
     def key(self) -> str | None:
@@ -52,6 +53,8 @@ class ProviderSpec:
 
     def opencode_model(self, model: str) -> str | None:
         """``provider/model`` for OpenCode, or None if OpenCode does not know this provider."""
+        if self.cli == "opencode":
+            return model if "/" in model else None  # OpenCode's own name for it already
         return f"{self.opencode_id}/{model}" if self.opencode_id and model else None
 
 
@@ -135,6 +138,16 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         note="no API key: Contexer's own calls go through your `claude` CLI",
     ),
     ProviderSpec(
+        "opencode",
+        "OpenCode (your login)",
+        "CONTEXER_OPENCODE_API_KEY",  # never read: OpenCode has its own logins and keys
+        "",
+        native_agent="opencode",
+        local=True,
+        cli="opencode",
+        note="no second API key: Contexer's own calls go through your OpenCode, on a model it is signed in to",
+    ),
+    ProviderSpec(
         "custom",
         "Any OpenAI-compatible API",
         "CONTEXER_CUSTOM_API_KEY",
@@ -193,6 +206,33 @@ def normalize_endpoint(url: str) -> str:
         return url.rstrip("/") if url.count("/") > 2 else url
     root = _API_PATH.sub("", url).rstrip("/")
     return root if root.lower().endswith("/openai/v1") else f"{root.split('/openai')[0]}/openai/v1"
+
+
+def opencode_azure(model: str | None, env: Mapping[str, str]) -> dict[str, Any] | None:
+    """OpenCode's `azure` provider for the deployment in ``model`` (``azure/<deployment>``), or None.
+
+    OpenCode knows the provider and not the resource: it needs the address and, for a deployment whose
+    name is not a model it lists, the name. The address is the one Contexer itself calls, without `/v1`
+    (tried on OpenCode 1.4.3). The key is named, not copied: OpenCode reads `AZURE_OPENAI_API_KEY` from
+    its own environment. The name has to be there: the address can be one from a project's .env, and
+    without a name OpenCode chooses the credential itself.
+
+    OpenCode calls an azure model through the Responses API. A DeepSeek deployment stops at 4,096 output tokens there,
+    whatever limit is asked for, and the file it was writing is lost (#425): it is called through the chat API, whose
+    address ends in `/v1`. The provider's own switch for that (`useCompletionUrls`) does nothing in 1.4.3.
+    """
+    provider, _, deployment = (model or "").partition("/")
+    if provider != "azure" or not deployment or not env.get("AZURE_OPENAI_API_KEY", "").strip():
+        return None
+    saved = env.get("CONTEXER_LLM_BASE_URL", "") if env.get("CONTEXER_LLM_PROVIDER", "").lower() == "azure" else ""
+    endpoint = normalize_endpoint(saved.strip() or env.get("AZURE_OPENAI_ENDPOINT", "").strip())
+    if not endpoint.lower().endswith("/openai/v1"):
+        return None
+    chat = deployment.lower().startswith("deepseek")
+    return {
+        "options": {"baseURL": endpoint if chat else endpoint[: -len("/v1")], "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
+        "models": {deployment: {"provider": {"npm": "@ai-sdk/openai-compatible"}} if chat else {}},
+    }
 
 
 def provider_ids() -> list[str]:

@@ -23,7 +23,12 @@ So is a sixth (``not_told``, #350): the check names an item ``under`` a heading,
 not tell which item is meant: another heading says the same, a text stands between them, or the item is hidden. A
 page that is right can be like that, and a coding agent asked to repair it would rearrange it. An item that is nowhere
 on the page, or told by the same rules to be under other headings, is not in doubt: the app did not move it, or lost
-it, and that is repaired.
+it, and that is repaired. The same fact is a text that should change and was not read on that page before the steps,
+or was brought up by one of them and left alone by the others (#420): nobody can say that the app did what was asked.
+
+And a seventh (``never_said``, #404): the check expects a value of a row none of its steps acts on, and the page has
+always said another one there, before the change too (``graph/untouched_rows.py``). "Rate 0%" was expected of a loan that
+says 6%, and a coding agent asked to repair that changes a loan nobody asked it to touch.
 
 A fact is about the check as written. :func:`suspected` says when a failure the browser saw is that fact
 (the step is the one that failed, and the page did not have the item): only then does a run stop repairing
@@ -41,7 +46,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from contexer.contract.owndata import held_by_own_name
-from contexer.verification.checks import Check, CheckResult, Expectation, Locator, Step
+from contexer.verification.checks import UNTOLD, Check, CheckResult, Expectation, Locator, Step
 
 # Siblings shown for one failing check, the lines of each, and the length of a line.
 MAX_SIBLINGS = 3
@@ -56,9 +61,9 @@ _OWN = "\N{WHITE SQUARE}"  # stands for a check's own id inside its names
 # An id shorter than this is not taken out of a name: "a" or "add" is in too many words.
 _MIN_ID_CHARS = 4
 
-FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told"]
+FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told", "never_said"]
 # The facts a replay saw and no comparison of steps shows: an app that is wrong can look the same.
-SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told"})
+SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told", "never_said"})
 
 
 @dataclass(frozen=True)
@@ -286,11 +291,17 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     when nothing else of the check failed, because anything else is the code's to repair first. Its line has no
     text of the page: it goes into a prompt outside what is quoted.
 
+    ``never_said`` is settled before this is asked (``CheckResult.page_said_as_found``), for all that failed.
+
     ``not_told`` is seen by the runner too (``CheckResult.not_told``, ``ExpectationOutcome.not_told``), and one is
-    enough whatever else failed: nothing of such a check is shown to the coding agent.
+    enough whatever else failed: nothing of such a check is shown to the coding agent. Of what only ``changed`` cannot
+    tell (``UNTOLD``), nothing else may have failed (``CheckResult.in_doubt``).
     """
     failed = [o for o in result.outcomes if not o.passed]
-    not_told = next((f"it expects {o.description}" for o in failed if o.not_told), "")
+    why = result.in_doubt()
+    not_told = next((f"it expects {o.description}" for o in failed if o.not_told and (why in UNTOLD or not o.actual.endswith(UNTOLD))), "")
+    if why in UNTOLD:
+        return CheckFact("not_told", f"{not_told}, and {why}. The page may be right: let the check say what it has to show.")
     if result.not_told:
         not_told = "one of its steps acts in an item under a heading"
     if not_told:
@@ -303,7 +314,15 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
         return CheckFact(
             "held_before",
             f"it expects {failed[0].description}, and all that holds that name is an element with a longer one, which was there "
-            "before the check's steps, and no step of the check acted on it. What the check is about may be gone.",
+            "before the check's steps, and no step of the check acted on it. What the check is about may be gone. When it means only "
+            'the one called exactly that, `"exactly": true` on that expectation says so.',
+            expectation=failed[0].description,
+        )
+    if failed and not result.failed_step and result.page_said_as_found:
+        return CheckFact(
+            "never_said",
+            f"it expects {failed[0].description}, a value in a row that none of its steps acts on. The page has another value there, "
+            "and said the same before the change (the evidence of the check has both texts).",
             expectation=failed[0].description,
         )
     at = _FAILED_STEP.match(result.failed_step or "")

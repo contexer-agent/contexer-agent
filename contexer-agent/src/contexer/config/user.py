@@ -39,6 +39,8 @@ class UserSettings(BaseModel):
     provider: str | None = None
     model: str | None = None
     base_url: str | None = None
+    # Where the Azure resource is, kept when Contexer's own provider is another one (OpenCode can still use it).
+    azure_endpoint: str | None = None
     agent: str | None = None
     agent_model: str | None = None
 
@@ -88,6 +90,7 @@ def load_user_settings() -> UserSettings:
         provider=drafting.get("provider"),
         model=drafting.get("model"),
         base_url=drafting.get("base_url"),
+        azure_endpoint=drafting.get("azure_endpoint"),
         agent=agent.get("name"),
         agent_model=agent.get("model"),
     )
@@ -95,7 +98,9 @@ def load_user_settings() -> UserSettings:
 
 def save_user_settings(settings: UserSettings) -> Path:
     lines = ["# Written by `contexer setup`. Keys are in credentials.toml next to this file.", "", "[model]"]
-    lines += _toml_pairs({"provider": settings.provider, "model": settings.model, "base_url": settings.base_url})
+    lines += _toml_pairs(
+        {"provider": settings.provider, "model": settings.model, "base_url": settings.base_url, "azure_endpoint": settings.azure_endpoint}
+    )
     lines += ["", "[agent]"]
     lines += _toml_pairs({"name": settings.agent, "model": settings.agent_model})
     path = home_dir() / CONFIG_FILE
@@ -151,6 +156,7 @@ def _saved() -> dict[str, str]:
         "CONTEXER_LLM_PROVIDER": settings.provider,
         "CONTEXER_LLM_MODEL": settings.model,
         "CONTEXER_LLM_BASE_URL": settings.base_url,
+        "AZURE_OPENAI_ENDPOINT": settings.azure_endpoint,
         "CONTEXER_AGENT": settings.agent,
         "CONTEXER_AGENT_MODEL": settings.agent_model,
     }
@@ -170,24 +176,24 @@ def saved_names() -> set[str]:
     return set(_saved())
 
 
-def _as_the_system_reads(name: str) -> str:
+def as_the_system_reads(name: str) -> str:
     """On Windows a variable's name has no case: ``openai_api_key`` in a file is the key that was saved."""
     return name.upper() if os.name == "nt" else name
 
 
 def from_user_settings(name: str) -> bool:
     """True while ``name`` still holds the value apply_user_settings gave it."""
-    name = _as_the_system_reads(name)
+    name = as_the_system_reads(name)
     return name in _APPLIED and os.environ.get(name) == _APPLIED[name]
 
 
 def given_by_project(name: str) -> None:
     """A project's ``.env`` set ``name`` itself, so it is no longer only what ``contexer setup`` saved.
 
-    Matters when the file holds the same value setup saved: the app's processes get what the project gave
-    (``procutil.child_env``), and comparing values alone could not tell the two apart.
+    Matters when the file holds the same value setup saved: ``[app] pass_env`` gives the app what the project gave,
+    and comparing values alone could not tell the two apart.
     """
-    _APPLIED.pop(_as_the_system_reads(name), None)
+    _APPLIED.pop(as_the_system_reads(name), None)
 
 
 def mask(secret: str) -> str:

@@ -108,6 +108,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
+| `look/` | How a page looks: measured at three widths (`measure.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
@@ -179,7 +180,7 @@ there only because `langchain-anthropic` needs it.
   separators, `ensure_ascii=False`) over `goal` and each criterion's `id`,
   `description`, `verification_method` and `check` (by alias, nulls
   excluded), and over what the checks leave out (`unchecked`,
-  `unobservable`, `narrowed`) when there is any. `summary`, `source` and dates are not hashed.
+  `unobservable`, `narrowed`, `unused_fields`) when there is any. `summary`, `source` and dates are not hashed.
 - **Status**: `draft` (no approval), `approved` (hash matches), `modified`
   (approved, but the content changed since). A modified contract never runs
   as approved.
@@ -247,11 +248,22 @@ is gone; what holds the name now was in sight before the first step, called
 the same, though the page may have drawn it anew; and no step acted on one of
 them, in it or around it. For a `count` no step may have acted on the one
 called exactly that either: after "Clear list" and "Delete", a "Delete Milk"
-is a row that was not deleted. The evidence then says "button "Save profile and
+is a row that was not deleted. A `goto` to another address starts over. One to
+the same address does not, but what was gone just before it and is back after
+it is no older element: that list was never saved. The evidence then says "button "Save profile and
 spending" holds that name, and it was there before the check's steps", and
 the check is one in doubt (section 9). Without the first condition a search
 that hides nothing would be doubted: an item's text is always longer than the
 part of it a check names.
+
+A check can say which one it means: `{"kind": "hidden", "target": {"role":
+"button", "name": "Save"}, "exactly": true}`. It then passes where the failure
+would have been marked, and in no other case: a "Save" that is still there, one
+that was renamed, one that was never there and one that is back after the page
+is opened again fail as before. The evidence says that nothing is called
+exactly that any more, and what still holds the name. It belongs to `hidden`
+with a role and a name on the whole page, and to nothing else. It is part of
+what a person approves; a contract without it keeps its hash.
 
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
@@ -335,8 +347,8 @@ one that was gone until its time was over, and a correct page failed.
   A page that hides the covered row and shows another in its place, or uses
   its element for another item, is still read wrongly in that wait.
 - An expectation looks its element up at every read (every 0.1 s). The value
-  `changed` compares with is read once, before the steps; when the element is
-  replaced during that read, it is read again.
+  `changed` compares with is looked up in the same way before the first step
+  that acts, until it is there (section 6).
 
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
@@ -463,15 +475,24 @@ with `"login": false`. The value takes a path and nothing else: no host, so
 it cannot leave the app under test, and no `${NAME}`. No body or header can
 be set. A redirect is reported as the status it is, and not followed.
 
-**Expectations**: `visible`, `hidden`, `checked`, `unchecked`, `count`
+**Expectations**: `visible`, `hidden` (with `exactly`, above), `checked`, `unchecked`, `count`
 (`min`/`max`, and `within`), `order` (`by`, `direction`), `text`, `value`,
 `attribute`, `css` (`property`), `url`,
 `title`, `no_errors`, and for the answer to the last `request` step
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
 `matches` only). Comparators, ANDed: `equals` (exact after whitespace
 normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
-(differs from the value read before the steps ran). `attribute "checked"` is
-rewritten to `checked`/`unchecked`.
+(differs from the value read before the first step that acts, section 6).
+`attribute "checked"` is rewritten to `checked`/`unchecked`.
+
+A field that a kind does not read, such as `contains` on `visible` or on
+`count`, is refused by name in a check nobody has approved (#427): the check
+would pass whatever it says. The message names the kind that reads it. A draft
+goes back to the drafting model with it, the Tester gets it as an error, and
+`contract approve` refuses the contract. A contract that was approved with one
+before still loads and runs, so no run and no merge gate stops; each line of
+that expectation, in the report too, ends `(not checked: contains "Bread")`
+(`verification/checks.py: DRAFTED`).
 
 An option of a select is never `visible`: while the list is closed the
 browser draws no option, and it draws an open list outside the page. To
@@ -578,6 +599,22 @@ said there: `near` has why it is not one item, and the others of its name are
 not meant. A page that may be right (`CheckResult.in_doubt`) is not shown in
 `verdict`; of such a check a repair prompt has only the name (`graph/doubt.py`).
 
+**The form a check has just opened** (#445, `verification/opened.py`). Of several
+elements with the name a step uses, the first was always taken. On a page with
+"Quick Add Loan" and an edit form, both with a field "Loan amount", a check that
+pressed "Edit" typed into the first, and a right app was repaired. A script in
+every page now notes, before each press of a pointer or a key, which controls
+can be seen that could not be before. The one that came last, alone, is taken by
+a step, and by a `value` expectation, when a field to type into came with it. So
+"Save" and "Cancel" of that form count too, and a "Delete" in a new row does
+not. When all came at once (a list drawn anew), or in a shadow tree, the first is
+taken as before. So it is while the check is at work in the older form: it typed
+into the older field right before the press that brought the new one (that press
+added a row with a field of the same name), or typed there since the last press. The evidence says which one was used, and so do the repair
+prompt and the Diagnoser's when the check fails: the app may be right.
+Limits: a form that comes later than the next step looks is not waited for, and
+nothing is told inside a `within`, which names its item.
+
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
 and then says how long the whole text is: `"... Frontend Developer Globex…"
@@ -588,6 +625,133 @@ masked like every other. An expectation with `changed` shows the value
 before and after at 120 characters each.
 
 ## 6. Proving checks in a browser
+
+### The row a check means (`verification/rows.js`, `rows.py`)
+
+"The row named Car loan, under Saved loans" is how a person says which of
+several buttons is meant. One script finds it (#350, #351, decision
+[0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
+language and `CheckRunner` do not ask it yet.
+
+| Python (`rows.py`) | Answer |
+| --- | --- |
+| `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
+| `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
+| `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
+| `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |
+
+`untold` means that the page can be read in two ways. It is no "no": a
+caller must not pass a check on it, nor start a repair.
+
+1. **Heading.** Exactly one heading in sight says Y (a count behind it is
+   allowed, and in brackets only when Y ends in a number: "Order 100" is not
+   "Order 1001"), and it is the last one before the row, headings inside other
+   rows aside. A list that is empty is often not drawn, so nothing between them
+   may begin another list: a short text or one that ends in a colon, an empty
+   list, a label on a block around the row, a list of another template, a row
+   of column titles that says other ones than the first. A
+   sentence is a description, but no second one may follow it. A row above X
+   is none of this when it has a button of X's row, or says a text in the same
+   cells of the table; a row in another state is refused, because a title with
+   a count and a button looks like one. A heading that has a list or boxes to
+   tick in its own block, as in a sidebar, is not the heading of what stands
+   beside that block.
+2. **Name.** A whole line of the page says X: one text, or neighbouring texts
+   in one line read together. "Car loan B" does not say "Car loan", and "Anna"
+   with "Maria" below it does not say "Anna Maria". Signs that look alike are
+   one: an accent of its own, any dash, a space or a hyphen that does not break
+   the line, marks that nobody sees.
+
+   X has to be the first thing the row says: a manager in the third column
+   names no row, and behind "Day 1" the block is a group that has only this
+   row, with a button of its own. So a text, a button or the value of a field
+   before X refuses the row, unless each row beside it says exactly the same
+   there ("Name:"), or its own initials. A list that begins with a time or a
+   number is refused for that, and is found by both together ("08:00 Aspirin")
+   when they stand in one line.
+
+   A second row that says X behind a badge ("New") makes X two rows, and so
+   does a row in a row: neither is told. In a table another column is no second
+   row. A button, a link or a tab that says X and nothing else is a row in a
+   list of its own ("<li><a>X</a></li>"), and never beside other buttons or
+   when a text follows that list: over a list it is a filter, and it stays when
+   the row goes. What a toast, a menu or an option says does not count, nor
+   what is folded, also by `max-height: 0` alone.
+
+   When no heading is asked for, every other place that says X counts against
+   the row, and the reason names them: `"Monstera 40 cm Water" under "Plants",
+   "Monstera 40 cm 08:00" under "Due today"`.
+3. **Row.** The blocks around the name that have another beside them: an item
+   (`<li>`, `<tr>`, `<article>`, an item's role) or a block with a twin, the
+   same class, the same fixed words and controls, names and numbers left out.
+   The smallest one bounds what is the row's. The list ends at the next
+   heading, and the title of a card with another such card beside it is none.
+4. **A second name** in that block (a text that looks like the name, or one in
+   a block with a control of its own) may begin another thing, such as a reply.
+   Then only the part without it is told. The label of a field to type in is
+   no name, and a block with a button that says the row's name is the row's. Two
+   names drawn alike in a plain block without a button may be two people.
+5. **"Not in the row"** is told only of what stands in another row, when the
+   list holds nothing but rows. A plain block is one only when it shares a
+   button with X's row: a panel that opened below the row may be drawn like one.
+6. **"No such row"** needs a heading, a list with a row like the others in it
+   and nothing else, no group of rows among them (nobody looked into those),
+   no line and no label of a picture that says the name, alone or with more, and
+   nothing empty in the list or beside it (a wheel, a row that is not filled
+   yet). Nothing may be folded, cut or drawn only while in view, and no control
+   may bring more rows: in the line of the heading, over the list or behind it,
+   or a tab that is not open. An empty field to type in and the footer of the
+   page itself are none. An "Add" button looks like "Next", so most pages are
+   refused here until the row was found once (rule 8). One row alone is not
+   enough: it may be the one asked for, in another state.
+7. **One row only.** It has to come right below the heading. Its texts are
+   told. A button beside them may be the row's ("Edit") or the list's ("Add
+   one"), in the same markup, so it is told only when it says the name.
+
+8. **After a step.** A row that was found before (`row.after`) is `missing`
+   when all the other names of its list are there, in their order, and nothing
+   else is. The controls beside the list have to be set as they were: after
+   "Show less", in another filter or with fewer rows on a page the others are
+   there too. It is `one`, and a form, when fields stand between the same rows
+   and one shows the whole name of the row, or a number of two digits or more
+   that the row said while no field is empty. A form to add a row stands there
+   too, and begins with "Member" or 1.
+   A name is compared with all its pieces ("Report" and "2"). Another name,
+   several rows gone at once, a wheel, a question or an error in its place:
+   untold. So is a list whose only row was deleted.
+
+9. **The outline** (`inventory`) offers less than the other rules would tell,
+   because a check is drafted from it. A row in it has another like it beside
+   it, or is an item that stands alone. A block that holds rows itself, a title
+   ("To do:", "Day 1" over an exercise, a ribbon over the heading of a card), a
+   header line that the table does not mark, a menu and a filter are none. The
+   columns of a board are headings and not rows. A row has a name only when
+   rules 1 and 2 find it by that name.
+
+What is told falsely all the same is listed as `KNOWN` in
+`tests/row_attacks.py`: two pages with the same markup and another meaning. Each
+says what a check that is drafted on such a page would do.
+
+The script keeps nothing between two questions. What was told before is in the
+question, so it outlives a reload, and a Playwright error that quotes the
+selector quotes those names and what stood in the fields beside the list, a
+search for example. What is in a password field is not read.
+
+The script is a selector engine that `browser/launch.py` registers with each
+Playwright it starts, as a content script: it runs in Playwright's own world
+of the page. What the page did to `Array.prototype` or
+`document.querySelector` does not reach it, it leaves no trace the page can
+see, and an answer in words comes back as the text of an element that is in no
+document. A form field named `children` or an image named `body` would reach
+it (they replace `form.children` and `document.body` in every world), so
+elements are read through their prototypes. What a page can still do is show a
+person something false, and then the rule reads the same.
+
+Limits: a component's own tree (shadow DOM) and a frame are not read. When
+the name is in an open one or in a frame of the same origin, "no such row"
+becomes `untold`; a closed one and a frame of another site cannot be looked
+into.
 
 ### CheckRunner (`verification/runner.py`)
 
@@ -607,11 +771,67 @@ before and after at 120 characters each.
   (not the settle time).
 - `before_each` (the `[app] reset`) runs before every check; a failure blocks
   that check as unverified, never refuted.
-- Execution (`_exercise`): `goto` with `wait_until="load"`, read baselines for
-  `changed` comparators, run the steps, settle, then evaluate expectations.
-  A missing or hidden target makes the check `blocked` with an ARIA snapshot
-  of what the page offered; a target that was there but did not respond is
-  a refutation.
+- Execution (`_exercise`): `goto` with `wait_until="load"`, run the steps,
+  settle, then evaluate expectations. A missing or hidden target makes the
+  check `blocked` with an ARIA snapshot of what the page offered; a target
+  that was there but did not respond is a refutation.
+- What `changed` compares with (`_first_texts`, #420) is read right before the
+  first step that is no `goto`, `wait` or answer to a dialog; when a check has
+  no such step, after its last `goto`. Only a check with a `changed` waits for
+  it: until the page has made no request for half a second, and then for an
+  element that is not there, both within one expectation timeout. A button
+  that did nothing passed when the text was read as soon as the first page had
+  loaded: the list was not drawn yet, or the check was not on its page yet. A
+  replay whose page is never quiet waits for quiet once, and not again on the
+  pages after it: what a click shows for a second or two would be gone. Its
+  element is then looked for during half a second more.
+  - An element that was not there and is there after the steps has changed,
+    also on a page the app went to (a link, a form, a new address): that is its
+    answer. A text that was there is compared on such a page too.
+  - When a check leaves its first page with a `goto`, that page is read first,
+    once and without waiting. An element that was not there before the steps has
+    not changed when the app is back at that address and it says what it said
+    there: a Save that stores nothing leads back to the list too. When only the
+    query or the `#` of the address differs (`/?saved=1`, or a search at
+    `/?q=Milk`), or the page with the button had an element of that name too (a
+    breadcrumb), code cannot tell, and the check is in doubt.
+  - One that is gone has changed when six looks in a row do not find it, and
+    none does within the expectation timeout: after a reload, or in a list that
+    is fetched again and again, it is only not drawn again yet.
+  - While the element is not there it gets one more look before each later
+    step that acts, once that step's target is there, and `changed` compares
+    with what it says then. The look waits for the target as long as the step
+    would, and the step does not wait for it again. A text that is still the
+    same at the end came up by an earlier step, and the last ones did nothing to
+    it: "add, then close the drawer" is right, "open the tab, then press a
+    button that does nothing" is not, and code cannot tell them apart. One that
+    is gone again is as before the steps, so nothing changed.
+  - After a `goto` to another address that comes later than that, a text that
+    differs says nothing of the steps. Nor does one that could not be read
+    before them: its `within` matched several elements, or it was no field yet.
+    A `goto` back keeps the comparison.
+  - What code cannot tell fails in doubt (`not_told`, section 9), also when its
+    `equals`, `contains` or `matches` holds. The evidence ends with `nothing to
+    compare with was read on this page before the steps`, with `an earlier step
+    brought it up, and the steps after that changed nothing in it`, or with `the
+    page the check came from said the same before the steps`. The failure is an
+    ordinary one when `equals`, `contains` or `matches` does not hold, when the
+    text should stay the same and the later page does not have it, and when
+    another expectation of the check plainly fails.
+  - A right app ends in doubt too when the text comes or changes before the last
+    step of the check, or a step that acts comes before its last `goto`: "add,
+    then the Cart link", an error shown on leaving a field and then "Create",
+    "accept the cookies, `goto` the product, add". So does an item `under` a
+    heading that was not there before the steps, and a sign-in that leads back
+    to the first page, checked on the heading. Naming the text (`contains`,
+    without `changed`) settles it.
+  - A button that does nothing still passes beside a text that changes by
+    itself: a clock, a list drawn later than the time above, a value that
+    comes over an open connection, by a timer after half a second, or after a
+    `goto` that changes only what is behind the `#`. It also does when an
+    earlier step has the element fetched and the button is there before it. And
+    it does when it leads back to the first page and that one draws its list
+    late.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
@@ -918,12 +1138,41 @@ cut at 4,000 characters (a check that failed reads more and cuts it around
 what it looked for, above). Password input values in the snapshot are replaced
 with `••••••` before the snapshot goes anywhere.
 
-A page that checks are drafted from (`patient`) is waited for longer, 30 s at
-most: while a request to the app for a page, code or data is open (`Answers`).
+A page that checks are drafted from (`patient`) is waited for longer, 15 s at
+most from the start, 30 s for a dev server Contexer started, and never less than
+10 s after the page was opened: while a request to the app for a page, code or data is open (`Answers`).
 Once the page shows something, that ends 10 s after the first 6 s, and an address
 that keeps answering is taken for a poll and not waited for (never a `POST`: a
 GraphQL server has one address for every question). When the app goes on to
 another page while this one is read, that page is read instead.
+No open request does not say that a page is there: it may run its own script
+first (#419). So it is looked at once the browser is idle, twice in a row
+(`_LOADING_JS`). What stands around the page is left out: menus, headers and
+buttons come first.
+
+- It says that it loads and little else ("Loading...", or nothing but an
+  `aria-busy` part or a progress mark without a value; "Analyzing your data..."
+  or one word with three dots only when there is nothing to press): it is waited
+  for until that time is up. If that is still all it shows,
+  `BrowserObservation.loading` says so to the draft.
+- It may be loading: one part says so, a wheel turns beside other texts, nothing
+  at all is shown, or "Analyzing your data" stands there without dots. It is
+  waited for as long as a page that asks for things, and nothing is said of it.
+- "Nothing here yet...", "Pending approval..." and "Coming soon..." are pages.
+
+Not recognised is a sentence without dots in another language, and a script that
+holds the page for longer than that.
+
+A Chromium that does not start says nothing about the app (#429). `browser/launch.py:
+chromium` makes the start once more, with a new driver, and raises
+`BrowserStartError` when that fails too. Whichever step needed the browser (the
+sign-in, the page load, the checks of a contract), the session then stops, keeps
+no verdict, and the result is an error that names the browser
+(`RunResult.no_browser`, `observer/browser.py: did_not_start`). A run makes
+"needs action" of it and ends as "needs human", as on a port that is taken
+(`graph/facts.py: no_browser_line`): before the first turn when the earlier
+checks or the sign-in met it, else after the attempt, with no repair turn. That
+attempt is compared with none before it, and its files stay.
 
 ### Verifier and session
 
@@ -1003,8 +1252,17 @@ always stopped on exit.
   without repository tokens, without the Actions runner's files
   (`RUNNER_FILES`), without `LANGFUSE_*`, and without the keys and
   choices `contexer setup` saved (those are Contexer's). A variable that is
-  exported, or set in the project's `.env`, still reaches them, model keys
-  and `[auth]` credentials included. `[app] env` is applied last.
+  exported still reaches them, model keys and `[auth]` credentials included.
+  Nothing a `.env` gave Contexer does: the app reads its files itself, and a
+  variable that is set would win over `.env.local` and `.env.test` (#442).
+  `[app] env` is applied last, and with `[app] pass_env` the values of `.env`
+  under it (`config/project.py: given_to_the_app`). When such a process fails, or a
+  check does, and what was printed names a variable of `.env`, the person is told
+  (`pass_env_hint`, `RunningApp.lacks_of_env`). A coding agent is not
+  (`for_an_agent`): contexer.toml is closed to it. Where `.env` holds a name the
+  app is not given, a run starts the app before the first turn is paid for and
+  stops when that is why it does not start (`graph/nodes.py: _env_problem`).
+  The review's project commands and the hooks of a hand-over's commit never get them.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
@@ -1123,6 +1381,15 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A port is held (`port_taken`, the app's own port too) when a connection is
+  taken, and free when it is refused. Windows refuses only after two seconds,
+  and a program that is busy is late as well (#432). So when 127.0.0.1 and
+  ::1 did not answer within half a second each, the system is asked whether
+  somebody listens at one of them (`listener.py: listens_here`). macOS cannot
+  say: there each gets three seconds more, and one that stays silent is held,
+  but for ::1 alone: a firewall that drops IPv6 is silent on every port (#430).
+  An app in a container that was busy at the restart was taken for stopped
+  before, and its old code was judged.
 - A service that exits, or is not ready in time, raises `ServiceStartError`
   (an `AppStartError`) with its name and its last log lines. Nothing is
   started after it and the ones before it are stopped. `contexer run` asks
@@ -1161,8 +1428,19 @@ it. A contract that names data the project does not define is an error before
 any check runs (`VerificationSession.undefined_data`; `verify`, `replay` and
 the MCP replay say it before the app is started). The approval hash covers the
 field when it is set and is unchanged for a check without it.
+The page a draft is made from is read after a reset too, by
+`VerificationSession.observe_to_draft` (`put_data_back`): seen live, a check of
+an earlier run had saved 8,111, and the next draft expected it although every
+check starts from 8,000 (#351). It runs before the sign-in, which it may end.
+When it fails the page is read all the same and the draft says so. For a goal
+that came from an issue nothing is run on an app a person runs (`--url`): the
+checks are not tried there before an approval either. A run with a crew model
+has just tried the reset when it drafts, so it runs it again only for a later
+correction. What the page says before the change (`graph/untouched_rows.py`) is
+read after a reset as well: a row an earlier wrong change spoiled is not what
+the page has always said.
 `starting_data` lists each name, its command and the files it names for the
-Intent agent, with at most 12,000 characters of file text over all of them,
+agent that drafts, with at most 12,000 characters of file text over all of them,
 and a drafted check that names data the project lacks is sent back once.
 
 ### Process trees (`procutil.py`)
@@ -1407,8 +1685,12 @@ the attempt (`ask_the_found_code`):
   by (`facts.py: failure_words`): a failure in doubt here and a plain one
   there, or the other way round, are two. One in doubt on both codes is not
   judged, with the doubt beside what it saw. One that stays a regression is
-  repaired as any other: a check that passed before the change is never
-  doubted (`facts.py: _failures`), for a page did pass it.
+  repaired as any other (`facts.py: _failures`), for a page did pass it, but
+  for one: the page does not tell the item it is about any more (`not_told`,
+  section 5). A line of explanation between a heading and its list does that,
+  and a coding agent asked for a repair would take the line away again. No turn
+  is spent on it. It is still a regression, so the run does not succeed, and a
+  person decides.
 - **A later attempt** is compared with what the check showed then, on the
   attempt and on the code as it was found (`facts.py: _fails_as_found`): one
   that repaired what the attempt before it broke, and fails now only as that
@@ -1568,9 +1850,11 @@ Per attempt *n*:
    and `turn_timeout`. The session is resumed unless a fresh one is needed.
 2. **Tamper guard** (`_ContractGuard`): the contract files are compared with
    the bytes saved at the start; any change is put back and the run ends
-   `tampered`. `finalize` compares them once more, after the app's code ran,
-   with the same ending; every replay reads `contexer.toml` from the saved
-   bytes (`RunContext.config`).
+   `tampered` (a repair of the looks alone is undone instead, and the pass
+   before it stands: `look.py: undo_look_repair`). `finalize` compares them
+   once more, after the app's code ran, and a change always ends the run
+   `tampered` there; every replay reads `contexer.toml` from the saved bytes
+   (`RunContext.config`).
 3. **Snapshot** `refs/contexer/<run>/<n>`; changed files are the diff against
    the previous state the agent started from.
 4. **Agent failure**: a failed turn with no changes ends the run
@@ -1607,8 +1891,8 @@ Per attempt *n*:
    it in the other attempt does not count for that one. A worse
    attempt is reverted to the kept one (`shadow.restore`), reinstalling if
    the revert changes dependencies. An app that did not run is never kept,
-   but for a port that was taken: that says nothing of the change, and the run
-   ends with its files in place. When an attempt proved more of the goal than
+   but for a port that was taken or a browser that did not start: that says
+   nothing of the change, and the run ends with its files in place. When an attempt proved more of the goal than
    the one that is kept, the note on it and the run's last line say so, with
    what was held against it and the `contexer restore` that brings it back
    (`facts.py: proved_more_line`).
@@ -1752,15 +2036,19 @@ A further fact is what the replay saw: all that failed is a name expected to
 be gone that only an older element with a longer name still holds
 (`held_before`, #346, section 5). Another is that the page has the heading an
 item is `under` and does not tell where the item is (`not_told`, #350,
-section 5); it counts whatever else of the check failed. A fact is the failure
+section 5); it counts whatever else of the check failed. And a third is a
+value of a row that no step of the check touches, where the page has always
+said another one (`never_said`, #404, below). A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
-before the change is never doubted. Such a failure is set aside: the
-repair prompt names it and does not show it, the Diagnoser is told of it
-and not asked to explain it, and a lead that names the check, its item or
+before the change is doubted for `not_told` only. Such a failure is set
+aside: the repair prompt names it and does not show it, the Diagnoser is told
+of it and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
-The other failures get their repair turns as before. When every failure
+The other failures get their repair turns as before. A `changed` that cannot
+be told (#420, section 6) is set aside only when nothing else of its check
+plainly failed. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
 "the check may be one no correct page can pass" (with "or the app did not do
 it" for a fact the replay saw), the fact, and what to do
@@ -1772,6 +2060,51 @@ doubted it and that the change is to be read. Limits: a filter named
 hides it stops the run for a person instead of a repair; a lead that says
 the same in other words is not caught; nothing compares a diff with the
 goal's sentences.
+
+**A value nobody changes** (#404, `contract/untouched.py`). Seen live: a
+check edited one loan and expected "Balance $20,000 | Rate 0%" of the other,
+which has always said 6%; the app was right and was repaired for it. The rule
+compares an expected text with the rows of the page (below). It speaks only
+when one row has the same text with other numbers, shares at least one of them
+and more than any other row does; no step names that row, and a step names
+another row of the same list; and the numbers that differ are typed by no step,
+are not given by the goal in a sentence with the same word, are not a count
+that goes on by one, and are not the number of another row in that place. A
+value in words ("Paused") is not compared.
+
+- In a draft it is a flag. It goes back once when the check says that the other
+  rows stay as they are, and `settle` takes the page's own text there and nothing
+  else. That is read by `contract/stays.py`, from whole statements about what the
+  list holds: "the other loans stay unchanged", "changes only that loan", "is not
+  saved". "The other loans keep their balance and get the new interest" and
+  "changes only the selected currency" say no such thing, nor does a statement
+  with "not", "until" or "except" about it. A share or a total has to change, and
+  so has a row that gets something from another: when the goal or the check says
+  that, nothing is asked and no check is doubted. A sentence it does not know is
+  taken for one that says nothing: the flag stays, and a person reads it.
+- A replay that fails keeps what the page says instead
+  (`CheckResult.page_says`), and says it beside the expectation. That alone
+  is no doubt: the change may have broken the row. `score` compares it with
+  the page before the change (`graph/untouched_rows.py`): the rows the checks
+  were drafted from in this run, or else what was read in `baseline`, before the
+  first turn, of at most three pages of the app that the approved checks open
+  (`runner.py: app_address`, as for a `goto`). That reads and
+  presses nothing. The same text on both, for all that failed, is a doubt. What
+  was not read is no doubt, and the check is repaired.
+
+**What code reads of a page** (`verification/readfacts.py`). The rows of its
+lists are those of `rows.js` (decision 0007), and its fields are grouped by form
+and by the heading above them, without a sign-in, a search box or a single
+field. They are read for a draft and for a failed check, and are never a reason
+for a check to pass. The script stops after 8 s and gives no rows then: half a
+list would read like all of it. A draft gets them as lines after the outline of the page,
+at most 4,000 characters, the lists the goal names first
+(`pagefacts.py: fact_lines`): masked, each text as JSON on one line. Whoever has
+that text has the facts (`rows_in`, `fields_in`). They are read back only from
+right under the heading Contexer writes, so a line like them anywhere else is
+the page's text and no fact. What is not sure is left out: a page of more than
+10,000 elements has no rows here, no more than 400 fields are read, each reading
+has 15 seconds, and a row that has a secret in two of its texts is dropped.
 
 **The coding agent's own doubt** (`doubt.py: doubt_sentences`). What the
 coding agent says while it works and in its last message is searched for a
@@ -2010,6 +2343,22 @@ changed nothing (`go_on_after`), while a repair round is left.
   run`: "Drafted from: /dashboard (after sign-in),
   /dashboard/opportunities", or that the checks were drafted from the
   goal alone. `contexer verify "GOAL"` reads and says them the same way.
+- **What a draft is given of a page** (#351, `grounding.py: page_for_goal`).
+  The whole outline when it has at most 12,000 characters. Of a longer page
+  first a menu or header that a page before it has in the same words is one
+  line, then an option list of more than 12 is its first six options, the chosen
+  one and those the goal names, and then the page is cut around the names the
+  goal uses, as for a failed check (section 5, `pagecut.py`): headings whose
+  words stand in the goal in one piece ("saved loan" is "Saved loans"), what the
+  goal quotes, then other names. A line says how many lines are left out, and
+  the flags that say "on no page the draft read" are not given for a page that
+  was cut. The outline is masked first and is never written to a run's folder;
+  `result.json` keeps the first 4,000 characters, as before.
+- **The app's starting data goes to both drafters** (#351): the reset command
+  and the files it names (`appserver/reset.py: starting_data`), as untrusted
+  data. `VerificationSession.compile` gives it to the drafter of `contract
+  draft`, `verify "GOAL"` and of `run` without a crew model; the Intent agent had
+  it before.
 - **A redirect is said** (#342): "/dashboard/profile (the app sent the
   browser to /onboarding)". `gate/landing.py` decides from the two addresses
   and the goal's words. `Grounding.held`: it is a step somebody has to finish
@@ -2155,7 +2504,8 @@ changed nothing (`go_on_after`), while a repair round is left.
   steps or for its flags, never both, so it stays one more model call).
   The model proposes and code decides (`settle`). A check that had such
   an expectation is taken back under the same id only with the same
-  steps, with every expectation that could fail still in it, and with
+  steps, with every expectation that could fail still in it (that a row is
+  there is one, though a button of the page holds its name), and with
   fewer flags. A check nothing was said about is never replaced. A new
   check is taken only when it closes a gap (one that only its new
   names reveal does not count against it, #326; and never more new
@@ -2170,6 +2520,75 @@ changed nothing (`go_on_after`), while a repair round is left.
   said what the checks cannot see. The redraft is kept: no flag is
   left.` What is still flagged is printed as before, and nothing is
   refused: `--yes` approves a flagged contract as it did.
+- **A check does not ask for a row beside its own open form** (#405,
+  `contract/openform.py`). "Not saved" is not seen next to the form: an app
+  that shows the form in place of the row is right too. When a check names a
+  row in its steps, expects something of the open form (a field or a "Save" the
+  page did not have, or the message of a refusal the goal quotes), and also
+  expects a text the list had before, code takes the check apart, whatever the
+  model is told. The texts are expected after the same steps and the form's own
+  "Cancel" (`ID-kept`), where an app that changed the row in the page fails, and,
+  when something was typed or emptied, after the same steps and the page opened
+  again (`ID-reopened`), where an app that stored the refused value fails. The
+  second only when the check itself opens the page the list is on. What the list
+  shows while the form is open is then not looked at, and `ID-kept` says so. The
+  control has to be called "Cancel", "Close", "Discard" or the like and nothing
+  more ("Cancel subscription" ends something else, "Dismiss" takes a message
+  away), and to be in this check, in one that presses the same button in the same
+  row, or quoted in the goal. "Cancel" goes first; of two others none is taken.
+  An address with a "#" is opened without it first, or nothing is loaded. With none
+  the check is left as it is and flagged. Not when the goal says
+  where the form opens or that the row stays in sight. Both drafters do it,
+  before the draft is tried or flagged (`contract/drafted.py: mended`).
+- **What a form's fields hold is not expected as text** (same module,
+  `values_of_the_open_form`). Seen live: a check pressed "Edit" and expected the
+  texts "8000", "4.5" and "150". A field holds no text, so no right app passes, and
+  the coding agent wrote a line into the app for it. It is told by a number the
+  row writes with a sign or commas ("$8,000", "4.5%"), right after a control
+  opened the form and before anything is typed. The check goes back to the model
+  once. Its answer is taken when each value is read from a field of its own by a
+  `value` expectation that `equals` it, all else is as it was, and no other flag
+  is new. The field has to have a name: nobody can tell which one a selector
+  finds. And it must not have held that value on the page the draft read, or the
+  check would pass with a button that opens nothing. "8,000" is not taken for
+  8000: a field is compared letter by letter. A number is known however a country
+  writes it ("8.000 €", "49,90 €"). What is left is flagged.
+- **A control that is always there and is expected to be gone is flagged** (#346,
+  `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
+  button "Save profile and spending", because the longer name is used where
+  nothing is called exactly "Save". Code does not take the expectation out and
+  puts no other in its place: with "Archive" and "Archive all" the page looks
+  the same, and there it is all that catches an app that archives nothing. In a
+  run the check is doubted (section 5). The model is asked once whether it means
+  the one called exactly that, and nothing but `"exactly": true` is taken from
+  its answer. It is asked only where that lets no wrong app pass: the last step
+  closes the form ("Cancel", "Close", Escape), or the check sees a text or a
+  value the page did not have before. "Upgrade" closes its dialog also when
+  nobody was upgraded, so there the flag stays. When the check opens the page
+  again after "Cancel", every form is closed whatever "Cancel" did: a check that
+  looks right after the press is added beside it (`-closed`). Nothing is said
+  when a step acts on the longer name
+  or the goal says it: a "Delete Milk" that is still there is what the check is
+  about. Nor for a count of none, which means the rows' buttons too.
+- **A field no check changes is named** (#409, `contract/unused.py`). The fields
+  of a form on the pages the draft read are compared with the names the checks
+  use. A check changes a field when a step puts something into it, by the closest
+  of its names (label, placeholder, test id): "Email address" is not "Address".
+  A label that is there is no change, nor is a value that is read: an app may show
+  a field and not save it. Nothing is said when a step types by a CSS selector or
+  an unknown test id. It is said of a form the checks are about: they use at least
+  two of its fields and more than half, or they press "Edit" of a row and type into
+  one field that is called as in the form for such a row. When all that the goal
+  orders to change are fields it names ("change the rate of a loan"), only those
+  count. One order that names none ("edit a loan") means them all, and a sentence
+  that is no order ("changing the amount updates the total") says nothing here.
+  The others go back to the model once, in one line for a form, so that one
+  check can change them all. What is left is kept in the contract
+  (`unused_fields`, under its hash, only when there is one) and said beside the
+  checks, in the result (`run.json`, `result.json`, the last `--json` event,
+  the report) and in the pull request: `The form "Quick add loan" on the page
+  also has a date field without a name. No check changes it.` It changes no
+  verdict and adds no check: the goal may not mean that field.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
   of drafted checks missed, read from the names the checks press and
@@ -2241,6 +2660,20 @@ changed nothing (`go_on_after`), while a repair round is left.
   were. And a gap can close because a check made its rule unsure: a
   check that presses "Edit applied" beside "Mark applied" and "Undo
   applied" ends the pair, as it did before.
+- **A change that is to survive a reload, and every value that is refused**
+  (#443, #444, `contract/gaps.py`). Seen in one live draft. The goal said "still
+  there after reloading the page"; one check typed 9500, saved and saw "$9,500",
+  and none opened the page again. *Kept*: the goal says it (`after a reload`,
+  `survives a refresh`, `persist`, `remember`; not `without reloading`, not a
+  "Refresh" button), a check saves a value and sees it, and none has a `goto` or
+  a `request` between the save and an expectation that names the value it saved.
+  A refusal is no save, nor is a search. *Refused*: a sentence that refuses
+  names two or more of `empty`/`blank`/`missing`, `zero` and `negative` next to
+  each other; each that no check types and saves is a gap of its own. Numbers
+  ("longer than 80") are not read. Both go back to the model once, like the
+  others. And a check that opens an edit, puts nothing into it, presses "Save"
+  and expects only what the page said before is flagged (`saves_nothing`): it
+  passes also when "Save" does nothing.
 - **A claim of the goal no check can show is named**
   (#327, `contract/claims.py: unshown_claims`). A live run's "private
   note" was kept under one `localStorage` key for every user of the
@@ -2995,7 +3428,9 @@ grow until a person prunes.
 - **What goes.** Direct children of `.contexer/runs` that are plain folders
   named like a run id (`YYYYMMDD-HHMMSS-xxxx`), sorted by name, newest first
   as `contexer runs` lists them; the first `--keep N` (default 20, 0 allowed)
-  stay. A symlink or a Windows junction is never entered and is left where it
+  stay. The folders of `contexer look` are counted apart, so that many looks do
+  not push out a run.
+  A symlink or a Windows junction is never entered and is left where it
   is, also when it is named like a run; a `runs` folder or a `.contexer` that
   is itself a link is refused. Other folders and files are left and named.
   Outside `runs/` and `shadow.git`, only the run's record and its copy of
@@ -3427,6 +3862,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `nvidia` | `NVIDIA_API_KEY` | integrate.api.nvidia.com/v1 | — | — |
 | `ollama` | `OLLAMA_API_KEY` | localhost:11434/v1 (local, no key needed) | — | — |
 | `claude-code` | none: the `claude` CLI's own login | none: one `claude -p` per call, tools off (`llm/agent_cli.py`) | `default` (the model Claude Code is set to) | Claude Code |
+| `opencode` | none: OpenCode's own logins and keys | none: one message per call to an `opencode serve` of Contexer's own, tools off (`llm/opencode_cli.py`) | the model OpenCode is set to, else you name one | OpenCode |
 | `custom` | `CONTEXER_CUSTOM_API_KEY` | `--base-url` | — | — |
 
 Providers without a native agent build through OpenCode as
@@ -3434,6 +3870,51 @@ Providers without a native agent build through OpenCode as
 saves that id for OpenCode, and a run with no coding model saved or named
 works it out by the same rule from Contexer's own provider and model
 (`agents/opencode_model.py`), so the two cannot disagree.
+
+### A coding agent's login as the model
+
+With `claude-code` and `opencode` Contexer has no key of its own: the coding
+agent a person already uses answers Contexer's calls too (drafting checks,
+every step of its agents). `agent_cli.login_of` says which one answers.
+
+MCP is not the way to this. Contexer's MCP server lets a coding agent call
+Contexer; the part of MCP that goes the other way (sampling: a server borrows
+the client's model) is not offered by Claude Code. So Contexer starts the
+agent itself, as it does for a coding turn.
+
+- **No tools.** The model answers in text. An agent's tools are described in
+  the message, the model replies with one JSON object naming its calls, and
+  `crew/base.py` runs those as it does for any model. For OpenCode every
+  tool is off and every permission denied for the agent the message is sent
+  to, and again with each message; what the person allowed their own agents
+  does not apply to it. A `tool` part in a reply is ignored.
+- **At most three requests for one answer.** OpenCode refuses a model that
+  calls a tool all the same, and asks it again, with no limit of its own (98
+  requests in 15 seconds were seen). The call is then stopped. The tokens of
+  every request it became are counted.
+- **Nothing of the project.** The server starts in an empty folder with the
+  project's settings off. OpenCode has no switch for the `AGENTS.md` in its
+  own settings folder, so that one still reaches the model, and so do the
+  files their `instructions` name.
+- **No MCP servers of the person's.** They are turned off by name. OpenCode is
+  asked for the names, and started a second time when there are any. Their
+  plugins do run, because a login can come from one: a plugin sees what
+  Contexer asks and can start servers of its own. Their tools stay off.
+- **One server per process,** on this machine only and behind a password made
+  for it, ended with the process. Only the first call waits for a start (13 to 40 seconds on the
+  Windows machine this was tried on); a call then took 1 to 3 seconds. Two Azure
+  deployments that Contexer describes to OpenCode need a server each.
+- **A refusal ends.** OpenCode tries a refused request again without end, and
+  waits for as long as the provider asks. After the third refusal, or when the
+  next try would come after the call's own time limit, the call is stopped and
+  says what the provider said.
+- **A stop ends it at every point.** Ctrl+C or an agent's time limit can come
+  while the server is still starting: nothing is sent to a model after that.
+- **What OpenCode prints is not repeated.** With a mistake in its settings it
+  prints them whole, with the keys filled in. Contexer says to run `opencode
+  serve` to see why it did not start.
+- **Cost.** A login reports no price Contexer can hold a run to: set
+  `input_usd_per_mtok` and `output_usd_per_mtok` under `[agents]`.
 
 ### Clients
 
@@ -3920,10 +4401,9 @@ flowchart LR
   with everything stopped; one that ran out of time is not, since the second wait would be
   as long. That failure is the attempt's result, as for any app that does not start (a port
   that is taken ends the run: "Dev server" above; a service that outlived its command does
-  not: "Services"), and the mark stays, so a service that came back does not hide that the app did not. The app
-  gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
-  restart brings it a new name and not the new value of an old one, unless it reads the
-  file itself. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
+  not: "Services"), and the mark stays, so a service that came back does not hide that the app did not. An app
+  that reads `.env` itself finds a new value there at a restart (#361); with `[app] pass_env` it
+  keeps what Contexer read when it started. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
   pass after a turn that changed `.env` or a package is a fix and not flaky
   (`_flaky_on_the_same_files`). A local database alone (`outside.py: is_database`) does not
   count as one, since the running app writes it by itself: the check is flaky, and the reason
@@ -4145,7 +4625,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, key and token shapes) are masked in the task, in tool results and in transcripts |
 | Steer the coding agent through the fix prompt | `validated_brief`: files must exist inside the project, the cause and instruction are capped, and the prompt tells the coding agent what a model-written section may not ask for |
 | Plant instructions for later runs | Skills are capped (160 and 800 characters, 30 in the store) and `--no-skills` ignores them; the Intent agent cannot change the goal, writes at most 25 behaviours, and what it adds or rewrites is printed |
-| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/`, `contexer.toml` and the fixture files its `[checks.routes]` names, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over. Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
+| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/`, `contexer.toml` and the fixture files its `[checks.routes]` names, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over (after a turn that was a repair of the looks alone, that turn is undone whole instead). Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
 | Declare the work done | `graph/routing.py: settle`: a run ends `succeeded` only when the gate's decision, computed again from the replayed checks, is `pass`. Triage's moves do not include one that passes a run, and a move outside the legal list is replaced by the rules |
 
 Text from the app (page snapshots, project summaries, diffs, server logs,
@@ -4914,6 +5394,7 @@ provider's bare error.
 | `[app] ready_timeout` | 120 | Seconds to wait for readiness |
 | `[app] install` | `true` | Install dependencies from the lockfile when missing or changed |
 | `[app] env` | `{}` | Extra environment for the app |
+| `[app] pass_env` | `false` | Give the app, its services, the install and the reset the values of `.env` as variables, for an app that reads no such file. The project's own test commands never get them |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
 | `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
 | `[[app.services]] name`, `start` | — | Another process the app needs, started before the app and stopped after it. `name`: lower case letters, digits, `-`, `_` (its log is `service-<name>.log`). `start`: the command; `{port}` is its `port` |
@@ -4949,6 +5430,9 @@ provider's bare error.
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
+| `[look] mode` | `report` | How the pages look, measured in a run: `report` tells a person, `repair` also lets what is broken or looks generated start the one repair turn a review may start, `off` measures nothing. Never changes a verdict or an exit code |
+| `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |
+| `[look] allow` | `[]` | Rules not reported in this project, by name (`look/models.py`); an unknown name is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
 | `[hook] max_blocks` | 3 | Times in a row the stop hook (`contexer hook stop`) keeps a coding agent working while an approved check fails, before the stop goes through and the person is told the work is not proven. A whole number, 0 or more; 0 never keeps the agent working. `--max-blocks` wins ([adapters](#11-coding-agent-adapters)) |
@@ -4975,21 +5459,24 @@ provider's bare error.
 A `.env` file sets in Contexer's environment only the provider keys and their endpoints, `CONTEXER_*`
 (`CONTEXER_TEST_*` too), `OPENROUTER_*`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `CODEX_API_KEY`,
 `OPENCODE_MODEL_PROVIDER`, `OPENCODE_MODEL_ID`, `GITHUB_TOKEN` and `GH_TOKEN`, and
-what the coding agent reads for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
-(`config/project.py: file_may_set`). A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
+what a coding agent may read for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
+(`config/project.py: file_may_set`). Of the names a file set, the agent is passed the key of its model's provider, found by name (`NOVITA_API_KEY` for
+`novita-ai`, `_a_key_of`), the `AWS_` names for Bedrock, what OpenCode's configuration refers to
+(`names_in_the_config`) and Contexer's own settings (`for_a_coding_agent`). `CONTEXER_NAMES_FROM_A_FILE` in its
+environment lists them with a mark of each value, so a Contexer it starts does not take them for exported. A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
 `LANGSMITH_` or `LANGCHAIN_` is not taken by its ending, and no endpoint of a provider outside the catalog
 is taken (`ZHIPU_BASE_URL`, `AWS_ENDPOINT_URL`): export those. It never sets `CONTEXER_HOME`, `OPENCODE_SERVER_URL`, `LANGFUSE_*`,
-`OTEL_*` or the Actions variables: export those. Every other name in the file reaches the app's own
-processes and nothing else, and a name `[auth]` uses is read from there by the sign-in.
+`OTEL_*` or the Actions variables: export those. Every other name in the file is only kept, for a sign-in whose
+`[auth]` names it and for `[app] pass_env`. No process is given anything of the file otherwise ("Dev server", §6).
 
 A `${NAME}` or `${NAME:-default}` in a value is filled in by `config/envfile.py: file_values`, and python-dotenv only
 splits the file into names and values. It looks in the lines above, then in the environment, then takes the default or
-nothing. A name is left out (`FileValues.left_out`) when its value refers to a variable `procutil.child_env` withholds,
+nothing. A name is left out (`FileValues.left_out`) when its value refers to a variable `procutil.child_env(files=True)` withholds,
 to one `contexer setup` saved, to a credential Contexer or the coding agent reads, or to a name that was left out. A name
 Contexer reads for itself (`file_may_set`, but not `CONTEXER_TEST_*`) is also left out when its value took anything from
 the environment, directly or through another name of the file. So a key filled in from outside is not one the file
 brought, and an address, a model or an organisation's id that is sent to an endpoint holds nothing the file did not say.
-A name is left out and not set empty: a variable that is set wins over the file in the app's own reader, and an empty
+A name is left out and not set empty: with `[app] pass_env` a variable that is set wins over the file in the app's own reader, and an empty
 one would switch a feature off without a word. The command line says each such name once, on stderr
 (`config/project.py: tell_left_out`).
 
@@ -5013,8 +5500,8 @@ and asks before it sends a key there or saves it; with `--yes`, or with no termi
 A project's `.env`, and the one nearest the working folder, are each read once per process, before a coding agent
 runs. What is written there later does not change Contexer's environment.
 
-`AWS_REGION` is a part of a host's name, so only a region's name is taken (`eu-west-1`, `eusc-de-east-1`); another value is the app's
-alone. What is not taken for these reasons is said on stderr too, with the name of the credential and no value.
+`AWS_REGION` is a part of a host's name, so only a region's name is taken (`eu-west-1`, `eusc-de-east-1`); another value is
+not taken. What is not taken for these reasons is said on stderr too, with the name of the credential and no value.
 
 ## 17. Security model
 
@@ -5030,7 +5517,7 @@ alone. What is not taken for these reasons is said on stderr too, with the name 
 | The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads every commit the push sends, its own with what a hook added and each the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
-| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name goes to the app's own processes alone (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
+| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name stays in the file, which the app reads itself (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more, and a change it finds ends the run `tampered`; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A stopped run's folder is rewritten before `--resume` | The run folder is in the project, so the contract, its approval, the checkpoint and `run.json` can all be rewritten while a run is stopped. Each run keeps the hashes a person approved and the digest of the files that define done in `~/.contexer/runs/<project hash>/<run id>.json` (`contract/runrecord.py`); a resume whose project copies disagree with it is refused, naming the contract, and so is one with no record (a run started by an earlier version). `--resume --pr` shows the checks and asks for them to be approved again. A finished run is never resumed, so a `run.json` is never handed off as written. Defence in depth: the agent's code runs as the same user and could write that folder too |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
@@ -5248,7 +5735,9 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
   and Codex are tested against their real protocols with fake binaries.
 - No GitHub App (check runs, an approve button) and no run database yet:
   `contexer runs` reads each run's `run.json`.
-- No visual-design checks; `sessionStorage` sign-ins are not carried over.
+- How a page looks is measured where a check ends or a page opens, and never
+  decides (decision 0006): no hover, no menu no check opened, no dark mode.
+- `sessionStorage` sign-ins are not carried over.
 - Draft quality depends on the model (33/40 seeded bugs from one-line goals on
   the pinned free model on 2026-10-26; 46/46 with hand-written contracts on
   0.11.0, 2026-12-22).

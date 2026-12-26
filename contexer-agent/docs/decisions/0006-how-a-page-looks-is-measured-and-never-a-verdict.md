@@ -1,0 +1,80 @@
+# 0006: How a page looks is measured, compared with the app before, and never a verdict
+
+## Status
+
+Accepted on 2026-12-25. Chosen by the maintainer's assistant; the default mode
+(`report`) is the one that is easy to reverse, and the owner has not confirmed it.
+
+## Context
+
+A coding agent can pass every approved check and still hand over a page that
+scrolls sideways on a phone, hides the Save button, or wears a purple gradient
+in an app that has none. People call the last kind "AI slop". The checks say
+nothing about it: they run at 1280×800 and look for text and roles.
+
+Three ways of judging it were tried by others and fail here:
+
+- **A fixed list of bad looks** (no purple, no Inter, no rounded cards) is wrong
+  in an app whose own style is purple with rounded cards.
+- **A model that looks at a screenshot** gives another answer the next time, and
+  its opinion is no proof (0001).
+- **A comparison with a stored picture** fails on every change that was asked for.
+
+## Decision
+
+Contexer measures the pages in the browser and compares the numbers with the
+same app before the change (`look/`).
+
+- **What is measured.** The states the passed checks already end in, and the
+  pages they open, at 375, 768 and 1280 px (`[look] widths`): what a person could
+  not use (sideways scroll, controls cut off or covered, clipped or pale text,
+  targets under 24 px, broken images), which colours, fonts, sizes, corners and
+  shadows are used, and raw facts about decoration.
+- **What is reported.** Only what is new to this app. A pattern that generated
+  pages are known for has a name and a sentence of its own, but only if the app
+  had none of it before. There is no score.
+- **What nobody can tell is said so.** A state that was never measured before
+  the change is held against it only when the diff names the element. Otherwise
+  the origin is `unclear`: counted, not held.
+- **It never decides.** No finding changes a verdict, an exit code, a pull
+  request's draft state or the gate. `[look] mode = "report"`, the default, tells
+  a person. `"repair"` also lets it start the one repair turn a review may start.
+  That turn is undone when a check breaks, when more is broken after it than
+  before, or when it changes a protected file, and the pass before it stands.
+  `"off"` measures nothing.
+- **The coding agent is told the look first.** Its instruction names the app's own
+  colours, fonts, sizes and corners as measured. Preventing is cheaper than a repair.
+- **Measuring asks nothing of the app.** A page that fetches again when it is resized
+  would use up the request limit the next check needs, and could change data. While
+  a page is measured its own data requests are held and never sent. A page that
+  shows something else until such an answer comes is measured in that state, before
+  the change and after it alike.
+- **Page text stays data.** Sentences for the coding agent hold Contexer's words
+  and numbers. A control's name goes only inside the untrusted block.
+
+## Alternatives considered
+
+- **Make a broken page fail the run.** Not now. It would add checks nobody
+  approved (0003), and false alarms on real projects are not yet counted.
+- **axe-core for contrast, names and focus.** Larger coverage for 654 KB and an
+  MPL-2.0 file in the wheel. Not chosen yet; the rules here are few and their
+  exceptions are ours to test.
+- **Replay every check at every width.** A layout that hides a control on a phone
+  would fail a check for a reason nobody approved, and each run would take three
+  times as long. Resizing the page that is already open takes under a second.
+- **Ask a model for taste, as advice.** Possible later, as a note without backing.
+  It would be the first time a screenshot is sent to a model by a run.
+
+## Consequences
+
+- A run costs a little more time: each passed check's page is measured before its
+  context closes (a minute at most in one replay), and the untouched project is
+  started and opened once before the first turn.
+- Hover states, open menus no check opened, dark mode, frames, closed shadow roots
+  and pages no check visits are not looked at. The report says which pages were.
+- The page is the coding agent's, and one that wants to look well while it is
+  measured can. The measure catches carelessness; it is no guard against a liar.
+- Moving to `repair` as the default needs a count of false alarms on real
+  projects first.
+- A place that shows review notes has to show these as measured in the browser,
+  not as an opinion.

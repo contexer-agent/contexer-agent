@@ -167,6 +167,8 @@ def _catalogue_row(
     provider: str, model: str, api_key: str | None, base_url: str, transport: httpx.BaseTransport | None = None
 ) -> discovery.ModelInfo | None:
     """The provider's own row for ``model``, or None. The one place a record reads from the network."""
+    if provider_spec(provider).cli:
+        return None  # a coding agent's login lists names and no facts, and asking OpenCode starts it
     try:
         listed = discovery.list_models(provider_spec(provider), api_key, base_url or None, transport)
     except discovery.DiscoveryError:

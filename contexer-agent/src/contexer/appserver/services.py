@@ -24,7 +24,7 @@ import collections
 import re
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -34,7 +34,7 @@ import httpx
 
 from contexer.addresses import without_credentials
 from contexer.appserver.detect import shell_argv
-from contexer.appserver.devserver import port_in_use, still_held
+from contexer.appserver.devserver import port_in_use, port_taken, still_held
 from contexer.config.project import ServiceSettings
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, spawn_tree
@@ -77,7 +77,7 @@ class StartedServices:
             "as a container does. Contexer ends no program by its port. Stop it yourself, or the next run is refused the port."
             for name, port in ready.items()
             # Asked while the run ends: Ctrl+C must not cut it short, and what was kept has nothing left to wait for.
-            if (port_in_use(port) if name in self.kept else still_held(port, while_waiting=lambda: None))
+            if (port_taken(port) if name in self.kept else still_held(port, while_waiting=lambda: None))
         ]
 
 
@@ -127,8 +127,10 @@ class Service:
         on_status: Callable[[str], None] | None = None,
         secrets: Sequence[str] = (),
         started: StartedServices | None = None,
+        given: Mapping[str, str] | None = None,
     ) -> None:
         self.project = project
+        self.given = dict(given or {})
         self.settings = settings
         self.started = started if started is not None else StartedServices()
         self.name = settings.name
@@ -170,7 +172,7 @@ class Service:
         self.started.kept.discard(self.name)
         self.on_status(f"Starting the service \"{self.name}\" (`{self.display}`)")
         self._record(f"$ {self.display}")
-        env = child_env({**({"PORT": str(self.settings.port)} if self.settings.port is not None else {}), **self.settings.env})
+        env = child_env({**self.given, **({"PORT": str(self.settings.port)} if self.settings.port is not None else {}), **self.settings.env})
         env.setdefault("FORCE_COLOR", "0")
         env.setdefault("CI", "1")  # no interactive prompts from dev tooling
         try:
@@ -202,7 +204,7 @@ class Service:
     def is_kept(self) -> bool:
         """Whether it outlived its command, is used as it is, and still answers."""
         port = self._port()
-        return self.name in self.started.kept and port is not None and port_in_use(port)
+        return self.name in self.started.kept and port is not None and port_taken(port)
 
     def log_tail(self, lines: int = 40) -> str:
         with self._lock:
@@ -330,14 +332,16 @@ def services_of(
     on_status: Callable[[str], None] | None = None,
     secrets: Sequence[str] = (),
     started: StartedServices | None = None,
+    given: Mapping[str, str] | None = None,
 ) -> Services:
     """The services ``settings`` name, not started yet.
 
-    ``started`` is what the caller's run knows of services it started before, and is told of these.
+    ``started`` is what the caller's run knows of services it started before, and is told of these. ``given``: what the
+    project gives each of them, under its own ``env`` (``[app] pass_env``).
     """
     return Services(
         [
-            Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started)
+            Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started, given)
             for each in settings
         ]
     )

@@ -7,6 +7,7 @@ the install the guide recommends, `python` is another Python that has no Playwri
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,6 +185,18 @@ def test_a_start_that_ran_out_of_time_is_no_reason_for_a_download(monkeypatch: p
     slow = BrowserStartError("the browser did not start within 90 s; or `contexer setup --browser` may be needed")
     code, said, calls = _setup_browser(monkeypatch, slow, slow)
     assert code == 1 and calls == [INSTALL] and "within 90 s" in said and WORKS_ANYWHERE not in said
+
+
+def test_a_start_that_playwright_gave_up_on_is_said_in_its_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.browser.launch import BrowserStartError
+    from contexer.observer.browser import chromium_status
+
+    def start(headless: bool = True):
+        raise BrowserStartError("BrowserType.launch: Target closed") from Exception("BrowserType.launch: Target closed")
+
+    monkeypatch.setattr("contexer.observer.browser.chromium", start)
+    ok, said = asyncio.run(chromium_status())
+    assert not ok and "Target closed" in said and "within" not in said  # only a start that ran out of time was too slow
 
 
 def test_a_download_again_that_fails_says_what_to_look_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
