@@ -14,11 +14,11 @@ The `contexer` command: parses, calls the packages below, prints, exits. Group: 
 | `issue_cli.py` | `contexer issue`: from an issue to a pull request |
 | `look_cli.py` | `contexer look`: how pages look. Never a gate |
 | `runview.py`, `term.py` | The live view of a run; terminal style |
-| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block: a lane per actor; the mascot; tokens in words |
+| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block, the mascot, tokens in words |
 | `runs_cli.py`, `measure_cli.py` | `contexer runs`, `show`, `prune`, `restore`, `row`, `compare` |
-| `live_site.py` | `--allow-remote`: unapproved steps on a public `--url` need it |
+| `live_site.py`, `live_server.py` | `--allow-remote` for a public `--url`; the question about an app's live server |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup`, `models`; `doctor` |
-| `update_cli.py` | `contexer update`: the newest release on PyPI |
+| `update_cli.py` | `contexer update` |
 | `mcp_cli.py`, `hook_cli.py` | `contexer mcp`, `contexer hook stop`: entries to `integrations/` |
 | `bench_cli.py`, `demo_cli.py` | `contexer bench` over `bench/`; `contexer demo` over `demo/` |
 

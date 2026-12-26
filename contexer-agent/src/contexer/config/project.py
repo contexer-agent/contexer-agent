@@ -56,7 +56,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from contexer.addresses import without_credentials
+from contexer.addresses import without_credentials, without_credentials_in
 from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
@@ -189,6 +189,8 @@ class AppSettings(BaseModel):
     # More starting data, by name: `[app.data] no-reports = "npm run db:empty"`. A check that says
     # `"data": "no-reports"` starts from that command instead of `reset`. {url} and {port} are filled in.
     data: dict[str, str] = Field(default_factory=dict)
+    # Hosts outside this computer that the app may use while checks run, such as a staging server: nothing is asked then.
+    allow_hosts: list[str] = Field(default_factory=list)
     # `[[app.services]]`: the other processes the app needs, started before it and stopped after it.
     services: list[ServiceSettings] = Field(default_factory=list)
 
@@ -199,6 +201,17 @@ class AppSettings(BaseModel):
         twice = sorted({name for name in names if names.count(name) > 1})
         if twice:
             raise ValueError(f"two services are named \"{twice[0]}\": each [[app.services]] needs its own name")
+        return value
+
+    @field_validator("allow_hosts")
+    @classmethod
+    def _hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"(?:\*\.)?\w[\w.-]*|[0-9a-f]*:[0-9a-f:.]*", host, re.IGNORECASE) or host.count(":") == 1:
+                raise ValueError(
+                    f'"{without_credentials_in(host)}" is not a host: write only the host, such as "staging.acme.dev", '
+                    'or "*.preview.acme.dev" for every host below it'
+                )
         return value
 
     @field_validator("data")
@@ -713,7 +726,7 @@ _AWS_REGION = re.compile(r"[a-z]{2,4}(-[a-z]+)+-\d+")
 _env_loaded: set[str] = set()
 # Every other name of the .env files read so far: the project's own file first, then the first to name each.
 _APP_VALUES: dict[str, str] = {}
-# For a sign-in alone (#449): what the project's `.env` and the files beside it (envfile.py: BEFORE_ENV) hold, by file.
+# For a sign-in alone (#449): what the project's `.env` and the files beside it hold, by file, the one the app goes by last.
 _BY_FILE: dict[str, dict[str, str]] = {}
 # Of the files beside `.env`: the value the app would take, and no name whose value may not be filled in.
 _BESIDE_ENV: dict[str, str] = {}
@@ -969,12 +982,11 @@ def every_reading_of_a_sign_in() -> list[dict[str, str]]:
 
 def where_values_differ(names: Iterable[str]) -> str:
     """Which of ``names`` have another value in another place than the one that was used. Names and files, never a value."""
-    from contexer.config.envfile import BEFORE_ENV
-
     known, found = for_a_sign_in(), []
+    files = sorted(reversed(_BY_FILE), key=lambda file: file != ".env")
     for name in names:
         places = {} if name not in os.environ or from_a_file(name) else {"the environment": os.environ[name]}
-        places |= {file: _BY_FILE[file][name] for file in (".env", *reversed(BEFORE_ENV)) if name in _BY_FILE.get(file, {})}
+        places |= {file: _BY_FILE[file][name] for file in files if name in _BY_FILE[file]}
         others = [place for place, value in places.items() if value != known.get(name)]
         if others:
             used = next((place for place, value in places.items() if value == known[name]), "a .env above the project")
@@ -1171,7 +1183,7 @@ def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] 
 
 def _read_for_a_sign_in(project: Path) -> None:
     """Note what ``project``'s environment files hold, for :func:`for_a_sign_in` and what goes with it. Nothing else reads it."""
-    from contexer.config.envfile import BEFORE_ENV, file_values  # it imports this module
+    from contexer.config.envfile import before_env, file_values  # it imports this module
 
     _BY_FILE.clear()  # another project's
     _BESIDE_ENV.clear()
@@ -1181,7 +1193,7 @@ def _read_for_a_sign_in(project: Path) -> None:
         auth = None  # whoever uses the file says what is wrong with it
     signs_in_with = auth.as_check().secrets() if auth is not None else []
     known = with_app_values()  # what a file here may refer to
-    for file in (".env", *BEFORE_ENV):
+    for file in (".env", *before_env(project)):
         path = project / file
         try:
             if not path.is_file():

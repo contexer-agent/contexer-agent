@@ -23,7 +23,7 @@ from datetime import datetime
 from functools import lru_cache, wraps
 from typing import Any, Literal, ParamSpec, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, model_validator
 
 from contexer.observer.network import answered_late, stalled
 from contexer.verification.under import ITEM_ROLES
@@ -279,6 +279,30 @@ _TRUTHY = {"", "true", "checked", "on", "1", "yes"}
 _NEEDS_COMPARATOR = {"text", "value", "attribute", "css", "url", "title", "status", "body"}
 # What the last `request` step was answered with. There is no "before" to compare it with.
 RESPONSE_KINDS = {"status", "body"}
+# The fields each kind reads. What else is written in one is not looked at: refused in a new check, named in an old one (#427).
+_COMPARATORS = ("equals", "contains", "matches", "changed")
+_READ_BY: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(("visible", "hidden", "checked", "unchecked"), ("target",)),
+    "count": ("target", "min", "max"),
+    **dict.fromkeys(("text", "value"), ("target", *_COMPARATORS)),
+    "attribute": ("target", "attribute", *_COMPARATORS),
+    "css": ("target", "css_property", *_COMPARATORS),
+    "order": ("target", "attribute"),
+    **dict.fromkeys(("url", "title", "status", "body"), _COMPARATORS),
+    "no_errors": (),
+}
+# The kind that does read a field, for whoever wrote it in another.
+_READ_IN = {
+    **dict.fromkeys(_COMPARATORS, "use 'text' for what an element shows"), "min": "it belongs to 'count'", "max": "it belongs to 'count'",
+    "attribute": "it belongs to 'attribute'", "css_property": "it belongs to 'css'", "target": "use 'text' for what an element shows",
+}  # fmt: skip
+_WRITTEN_AS = {"css_property": "property"}
+_INSTEAD = {
+    **dict.fromkeys(("checked", "unchecked"), "'checked' says that the box is ticked and 'unchecked' that it is not"),
+    "count": "min and max say how many there are, and 'text' says what one of them shows",
+}
+# The ``context`` to validate a check with that nobody has approved: such a field is refused then.
+DRAFTED = {"drafted": True}
 
 
 class Expectation(BaseModel):
@@ -344,6 +368,11 @@ class Expectation(BaseModel):
             return {**state, "within": data["within"]} if data.get("within") is not None else state
         return data
 
+    def _not_read(self) -> list[str]:
+        """The fields that are written here and that nothing reads: the check passes whatever they say."""
+        read = _READ_BY[self.kind]
+        return [name for name in _READ_IN if name not in read and getattr(self, name) is not None]
+
     @model_validator(mode="after")
     def _validate_shape(self) -> Expectation:
         if self.kind in _NEEDS_TARGET and self.target is None:
@@ -381,6 +410,16 @@ class Expectation(BaseModel):
                 re.compile(self.matches)
             except re.error as exc:
                 raise ValueError(f"invalid regex {self.matches!r}: {exc}") from exc
+        return self
+
+    @model_validator(mode="after")
+    def _refuse_what_is_not_read(self, info: ValidationInfo) -> Expectation:
+        """In a check that is drafted or approved now. One that was approved before loads, and its line says what is not checked."""
+        unread = self._not_read()
+        if unread and (info.context or {}).get("drafted"):
+            hint = (_INSTEAD.get(self.kind) if unread[0] in _COMPARATORS else None) or _READ_IN[unread[0]]
+            named = " and ".join(_WRITTEN_AS.get(name, name) for name in unread)
+            raise ValueError(f"a '{self.kind}' expectation has no use for {named}, so that would not be checked: {hint}")
         return self
 
     def _one_place_for_within(self) -> None:
@@ -421,6 +460,18 @@ class Expectation(BaseModel):
         return True
 
     def describe(self) -> str:
+        unread = self._not_read()
+        if not unread:
+            return self._what_is_checked()
+        parts = [self._describe_comparators()] if unread[0] in _COMPARATORS else []  # a kind reads all four or none
+        for name in unread:
+            if name == "target" and self.target is not None:
+                parts.append(self.target.describe())
+            elif name not in _COMPARATORS:
+                parts.append(f"{_WRITTEN_AS.get(name, name)} {getattr(self, name)}")
+        return f"{self._what_is_checked()} (not checked: {' and '.join(parts)})"
+
+    def _what_is_checked(self) -> str:
         target = self.target.describe() if self.target else ""
         if self.kind == "visible":
             return f"{target} is visible"

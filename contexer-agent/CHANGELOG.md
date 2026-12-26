@@ -30,6 +30,12 @@
   `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
   from there. When the files hold different values, a failed sign-in and `contexer doctor` say which files disagree, and
   all of the values are masked.
+- **You are told before your app uses its live server (#406).** Many front ends fall back to the hosted server when a
+  variable is not set (`process.env.API_URL || "https://..."`), and a run then changed data there without a word.
+  `init` and `doctor` name the variable, the host and the file. `run`, `verify`, `replay`, `test` and `contract draft`
+  ask before they start the app. With `--yes`, `--json` or no terminal it is a warning and stands in the report; a draft
+  for an issue says it on the issue. `[app] allow_hosts` names a host that is meant. An address in `.env.local` counts
+  too, when your code uses its variable, a database always, and so does a Supabase project written into the code.
 - **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
   a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
   used one, and the form that was built had the amount and nothing else. The drafting model is
@@ -64,6 +70,10 @@
   needs another one, for example for an MCP server, export it. When a turn fails and names such a variable, or its model is
   not found, the message says what was not given. An app that uses the same provider as your agent still gets that key in
   what the agent types.
+- **A text on `visible` or `count` is not dropped without a word any more (#427).** `{"kind": "visible", "target": ...,
+  "contains": "Bread"}` passed on a page without "Bread": only `text` and a few others compare. Such a field is now
+  refused when a check is drafted, edited or approved, with the kind to use. If you have approved one before, it runs
+  as it did, and its line says `not checked: contains "Bread"`: write it with `text`, then approve again.
 - **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
   worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with

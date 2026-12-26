@@ -23,6 +23,7 @@ from contexer.appserver import AppStartError, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import refuse_two_hosts
 from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config
@@ -71,6 +72,7 @@ def look(
     widths = list(dict.fromkeys(width)) or (before.widths if before else list(settings.widths))
 
     term.header(console, "look", project.name)
+    settle_live_servers(console, project, url, ask=False)  # it only opens pages
     run, after, address = asyncio.run(_measure(project, url, asked or _known_pages(project), widths, console))
     write_whole(run.path / "look.json", after.model_dump_json(indent=1))
     if not any(seen_as.pages and not seen_as.missing for seen_as in after.looks):

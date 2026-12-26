@@ -72,6 +72,12 @@ def test_of_several_files_the_one_the_app_goes_by_counts(tmp_path: Path, last: i
     assert expand_secrets("${MEMBERS_PASSWORD} ${CONTEXER_TEST_PASSWORD}") == f"of{BESIDE[last]} of{BESIDE[last]}"
 
 
+def test_an_app_with_vite_goes_by_the_file_of_the_mode(tmp_path: Path) -> None:
+    (tmp_path / "vite.config.ts").write_text("", encoding="utf-8")
+    _project(tmp_path, **{name: f"MEMBERS_PASSWORD=of{name}\n" for name in BESIDE[:2]})
+    assert expand_secrets("${MEMBERS_PASSWORD}") == "of.env.development"
+
+
 @pytest.mark.parametrize("pass_env", ["", "[app]\npass_env = true\n"], ids=["the app reads it", "pass_env"])
 def test_what_env_says_is_typed_as_before(tmp_path: Path, pass_env: str) -> None:
     """`next start` and `node --env-file=.env` go by `.env`. And a file that is added must not change whose account is used."""
