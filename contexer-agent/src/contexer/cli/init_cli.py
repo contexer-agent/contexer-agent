@@ -11,6 +11,7 @@ from rich.console import Console
 from contexer import __version__
 from contexer.appserver.detect import StartPlanError, node_install, plan_start, start_port_hint
 from contexer.cli import term
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.term import escape
 from contexer.config.ci_secrets import ci_secret_names
 from contexer.config.project import CONFIG_FILE, AppSettings, ProjectConfigError, load_project_config
@@ -285,6 +286,8 @@ def init(
             startable = False
             term.note(console, "warn", escape(str(exc)))
             _write_config_template(project, console)
+
+    settle_live_servers(console, project, None, ask=False)
 
     node = node_install(project)
     if node is not None and node[2] != project and config.app.install:

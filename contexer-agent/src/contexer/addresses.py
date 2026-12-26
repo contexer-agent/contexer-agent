@@ -12,7 +12,9 @@ It lives here, at the bottom of the package, because every group shows addresses
 from __future__ import annotations
 
 import base64
+import ipaddress
 import re
+import socket
 from typing import Annotated
 from urllib.parse import unquote, urlsplit
 
@@ -42,6 +44,13 @@ _ENCODED_IN_TEXT = re.compile(
 
 _SHORTEST_SECRET = 6
 
+_LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal", ".lan")
+_CARRIER_NETWORK = ipaddress.ip_network("100.64.0.0/10")  # shared address space (RFC 6598): Tailscale and the like
+_NUMBER = re.compile(r"\d+|0x[0-9a-f]*", re.ASCII)
+_ONE_NAME = re.compile(r"[a-z0-9_-]+", re.ASCII)  # nothing a browser would read as a dot: `%2e`, an ideographic full stop
+# A host that is written to be replaced, or that no address leads to (RFC 2606): `your-project.supabase.co`, `api.example.com`.
+_STANDS_FOR_ONE = re.compile(r"(?:^|\.)example\.(?:com|net|org)$|\.(?:example|invalid)$|(?:^|[.-])your(?:[.-]|[a-z]*(?:domain|project|app|api|server))|^(?:placeholder|dummy|change-?me|x{3,})\.")
+
 
 def without_credentials(address: str) -> str:
     """``address`` without its user name and password; the same text when it has none.
@@ -65,6 +74,53 @@ def without_credentials(address: str) -> str:
         else:
             rest = rest[rest.rindex("@") + 1 :]
     return head + rest
+
+
+def is_local_host(written: str) -> bool:
+    """Whether a host is on this machine or a private network, by its name or number alone: nothing is looked up.
+
+    A name of one word is local (a Compose service, a machine on the network).
+    """
+    written = written.lower()
+    host = written.removesuffix(".")
+    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
+        return True
+    address = _address(host)
+    if address is not None:
+        return address.is_loopback or address.is_private or address.is_link_local or address in _CARRIER_NETWORK
+    return _ONE_NAME.fullmatch(written) is not None and not _NUMBER.fullmatch(written)
+
+
+def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The IP address ``host`` is to a browser, which reads ``127.1``, ``0x7f.1`` and ``2130706433`` as one too."""
+    try:
+        if ":" in host:
+            six = ipaddress.IPv6Address(host)
+            return six.ipv4_mapped or six
+        parts = host.split(".")
+        if len(parts) <= 4 and all(_NUMBER.fullmatch(part) for part in parts):
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def remote_host(address: str) -> str | None:
+    """The host of ``address`` when it is a server outside this computer and its network, whatever the scheme.
+
+    None for a local one, for a text that is no address, and for a host that only stands for one (``api.example.com``,
+    ``https://${HOST}``). A database's address can name several: the first that is outside.
+    """
+    _, slashes, rest = without_credentials(address.strip()).partition("://")
+    if not slashes:
+        return None
+    for host in re.split(r"[/?#]", rest, maxsplit=1)[0].split(","):
+        host = (host[1:].partition("]")[0] if host.startswith("[") else host.partition(":")[0]).lower()
+        # Not the `...` of a comment, nor `${HOST}`, nor any other text in brackets.
+        is_one = re.fullmatch(r"(?:[\w-]+\.)+[\w-]+\.?", host) or (":" in host and _address(host) is not None)
+        if is_one and not is_local_host(host) and not _STANDS_FOR_ONE.search(host):
+            return host.removesuffix(".")
+    return None
 
 
 def has_credentials(address: str) -> bool:

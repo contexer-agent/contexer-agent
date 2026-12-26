@@ -125,6 +125,8 @@ class ExplorationResult(BaseModel):
     dropped_checks: list[str] = Field(default_factory=list)
     # Parts of the goal no draft check tests, because nothing in the app shows them (contract/coverage.py: hollow_checks).
     unobservable: list[str] = Field(default_factory=list)
+    # The servers outside this computer the app uses, as sentences (cli/live_server.py).
+    live_servers: list[str] = Field(default_factory=list)
     # What the Tester proposed to remember about operating the app: saved, and refused (a secret in it).
     skills_saved: list[str] = Field(default_factory=list)
     skills_rejected: list[str] = Field(default_factory=list)
@@ -167,7 +169,7 @@ def render_test_report(result: ExplorationResult) -> str:
         ("Run", f"<code>{_e(result.run_id)}</code>"),
     ]
     meta_html = "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in meta)
-    notes = [n for n in (result.error, result.tester_error) if n]
+    notes = [n for n in (result.error, result.tester_error, *result.live_servers) if n]
     if result.tester_status and result.tester_status not in ("ok", "model_error"):
         notes.append(f"The tester stopped early ({result.tester_status}); what it had found was still replayed.")
     notes_html = (

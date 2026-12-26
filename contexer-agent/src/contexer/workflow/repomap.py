@@ -112,7 +112,7 @@ def repository_map(project_dir: str | Path, about: str = "", max_chars: int = MA
     root = Path(project_dir).resolve()
     if not root.is_dir():
         return ""
-    listed = [path for path in dict.fromkeys(_listed(root)) if _shown(path)]
+    listed = own_files(root)
     capped = len(listed) > _MAX_LISTED
     files = [_File(path, size) for path in listed[:_MAX_LISTED] if (size := _size(root, path)) is not None]
     if not files:
@@ -178,6 +178,11 @@ def _row(file: _File, *, with_names: bool) -> str:
 
 
 # -- which files ---------------------------------------------------------------------
+
+
+def own_files(root: Path) -> list[str]:
+    """The project's own files: no dependency, output, lock file, binary or secret."""
+    return [path for path in dict.fromkeys(_listed(root)) if _shown(path)]
 
 
 def _listed(root: Path) -> list[str]:

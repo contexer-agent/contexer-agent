@@ -1645,6 +1645,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(secrets_said)
         elif secrets_said:
             reason = f"{reason} {secrets_said}".strip()
+        if ctx.settings.live_servers and terminal == "succeeded":
+            caveats += ctx.settings.live_servers
+        elif ctx.settings.live_servers:
+            reason = f"{reason} {' '.join(ctx.settings.live_servers)}".strip()
         # A service that outlived its command ran as it was: a pass, or a failure, may be about its old code.
         kept = kept_services_line(attempts, best) if terminal != "tampered" else ""
         if kept and terminal == "succeeded":

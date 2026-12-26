@@ -56,7 +56,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from contexer.addresses import without_credentials
+from contexer.addresses import without_credentials, without_credentials_in
 from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
@@ -189,6 +189,8 @@ class AppSettings(BaseModel):
     # More starting data, by name: `[app.data] no-reports = "npm run db:empty"`. A check that says
     # `"data": "no-reports"` starts from that command instead of `reset`. {url} and {port} are filled in.
     data: dict[str, str] = Field(default_factory=dict)
+    # Hosts outside this computer that the app may use while checks run, such as a staging server: nothing is asked then.
+    allow_hosts: list[str] = Field(default_factory=list)
     # `[[app.services]]`: the other processes the app needs, started before it and stopped after it.
     services: list[ServiceSettings] = Field(default_factory=list)
 
@@ -199,6 +201,17 @@ class AppSettings(BaseModel):
         twice = sorted({name for name in names if names.count(name) > 1})
         if twice:
             raise ValueError(f"two services are named \"{twice[0]}\": each [[app.services]] needs its own name")
+        return value
+
+    @field_validator("allow_hosts")
+    @classmethod
+    def _hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"(?:\*\.)?\w[\w.-]*|[0-9a-f]*:[0-9a-f:.]*", host, re.IGNORECASE) or host.count(":") == 1:
+                raise ValueError(
+                    f'"{without_credentials_in(host)}" is not a host: write only the host, such as "staging.acme.dev", '
+                    'or "*.preview.acme.dev" for every host below it'
+                )
         return value
 
     @field_validator("data")
