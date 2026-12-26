@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from functools import lru_cache
 
 from contexer.look.goal import asks_for
-from contexer.look.models import DEFAULT_WIDTHS, Finding, Looks, family_of
+from contexer.look.models import DEFAULT_WIDTHS, MOST_PER_RULE, Finding, Looks, family_of
 from contexer.look.values import ANOTHER_FONT, font_key, number_said, readable
 
 # What the brief may cost: it is part of every first prompt, and of each one that carries it on.
 MAX_BRIEF_CHARS = 1_400
 # Values of a kind the brief lists.
 BRIEF_LIMITS = {"colour": 8, "font": 3, "size": 8, "radius": 4, "shadow": 3}
+MAX_ELEMENTS = 3  # that a finding names; the rest are counted
 _MAX_SEEN_CHARS = 120
 _MAX_WIDTHS_NAMED = 6
 _FONT_OF_ITS_OWN = "a font of its own"  # in the brief, for one whose name is not passed on
@@ -35,7 +36,12 @@ _DECORATION = {
     "emoji-icons": ("an emoji used as an icon", "{n} emoji used as icons"),
     "icon-tiles": ("an icon in a tile", "{n} icons in tiles that look alike"),
     "nested-cards": ("a card inside a card", "{n} cards inside cards"),
+    "purple-accent": ("an indigo or violet button", "{n} indigo or violet buttons"),
+    "feature-cards": ("a card with an icon, a heading and a sentence", "{n} cards alike in a row, each an icon, a heading and a sentence"),
+    "eyebrow-pill": ("a small pill of text over the main heading", "{n} small pills of text over a main heading"),
+    "hover-lift": ("a card that moves or grows under the pointer", "{n} cards that move or grow under the pointer"),
 }
+_UP_TO = frozenset({"nested-cards", "hover-lift"})  # the number behind them is the most of any
 _GENERATED = "Generated pages are known for this:"
 _NEEDED = {
     "sideways-scroll": "Nothing may be wider than the screen: let it wrap, shrink or scroll inside its own box. "
@@ -46,6 +52,7 @@ _NEEDED = {
     "broken-image": "Correct its address or add the file.",
     "low-contrast": "Text needs 4.5:1, or 3:1 when it is large.",
     "small-target": "It needs 24 x 24 px, or that much room around it.",
+    "hidden-focus": "Somebody who uses the keyboard has to see where they are: give it an outline with :focus-visible.",
     "purple-gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient-text": f"{_GENERATED} use the app's text colour instead.",
@@ -55,6 +62,10 @@ _NEEDED = {
     "emoji-icons": f"{_GENERATED} use the app's own icons, or words.",
     "icon-tiles": f"{_GENERATED} leave the tiles out, or use the app's own icons.",
     "nested-cards": f"{_GENERATED} use one card and space inside it.",
+    "purple-accent": f"{_GENERATED} use the app's own accent colour instead.",
+    "feature-cards": f"{_GENERATED} show what the app does, or write it as a plain list.",
+    "eyebrow-pill": f"{_GENERATED} leave it out, or say it in the text under the heading.",
+    "hover-lift": f"{_GENERATED} let the card stay where it is and change its border or its colour.",
     "new-colour": "Use a colour the app already has.",
     "new-font": "Use a font the app already has.",
     "new-size": "Use a text size the app already has.",
@@ -68,6 +79,16 @@ _VALUE = {
     "new-radius": ("a new corner radius", "corner radii"),
     "new-shadow": ("a new shadow", "shadows"),
 }
+# The same rules, said of a value that strays from the app's own (`strays.py`): the app has it, a few times.
+_STRAY = {
+    "new-colour": ("a near-copy of a colour the app uses", "near-copies of colours the app uses"),
+    "new-size": ("a near-copy of a text size the app uses", "near-copies of text sizes the app uses"),
+    "new-radius": ("a near-copy of a corner radius the app uses", "near-copies of corner radii the app uses"),
+    "new-shadow": ("a near-copy of a shadow the app uses", "near-copies of shadows the app uses"),
+    "new-font": ("a font used in one place only", "fonts used in one place only"),
+}
+_STRAY_NEEDED = {"new-font": "Use the app's own font there."}
+_SO_MANY = re.compile(r"(\d+) (?:near-copies|fonts) ")
 _NOT_LISTED = re.compile(r" \(and (\d+) more new [a-z ]+\)$")
 _NUMBER = re.compile(r"\d{1,9}(?:\.\d+)?")
 
@@ -78,9 +99,18 @@ _NUMBER = re.compile(r"\d{1,9}(?:\.\d+)?")
 def explain(finding: Finding) -> str:
     """What was measured, where, and what is needed. No text of the page: it may go into a prompt as it is."""
     said = finding.said or finding.rule.replace("-", " ")
-    where = f"{',' if ',' in said else ''} at {widths_said(finding.widths)}" if finding.widths else ""
-    needed = "The goal asks for it." if finding.asked_for else _NEEDED[finding.rule]
-    return f"{said[:1].upper()}{said[1:]}{where}. {needed}"
+    when = finding.when.removeprefix(_WHEN["focus"]).lstrip(", ") if finding.rule == "hidden-focus" else finding.when  # it says so itself
+    if finding.count > 1:
+        when = when.replace(_WHEN["focus"], "with the keyboard on them")
+    for part in (when, f"at {widths_said(finding.widths)}" if finding.widths else ""):
+        said += f"{',' if ',' in said else ''} {part}" if part else ""
+    needed = _STRAY_NEEDED.get(finding.rule, "Use the one the app uses everywhere else.") if is_stray(finding) else _NEEDED[finding.rule]
+    return f"{said[:1].upper()}{said[1:]}. {'The goal asks for it.' if finding.asked_for else needed}"
+
+
+def is_stray(finding: Finding) -> bool:
+    """A value the app has already, a few times, beside the one it uses everywhere: what is new to an app is never that."""
+    return finding.origin == "before" and family_of(finding.rule) == "drift"
 
 
 def seen(finding: Finding) -> str:
@@ -98,12 +128,14 @@ def headline(findings: Sequence[Finding]) -> str:
     """``2 broken, 1 looks generated, 3 values new to this app``; '' for none. What the goal asks for is counted apart."""
     held = [f for f in findings if not f.asked_for]
     broken, slop = (sum(family_of(f.rule) == family for f in held) for family in ("broken", "slop"))
-    values = sum(1 + _left_out(f.said) for f in held if family_of(f.rule) == "drift")
+    values = sum(1 + _left_out(f.said) for f in held if family_of(f.rule) == "drift" and not is_stray(f))
+    strays = sum(int(many.group(1)) if (many := _SO_MANY.match(f.said)) else 1 for f in held if is_stray(f))
     asked = len(findings) - len(held)
     parts = [
         f"{broken} broken" if broken else "",
         f"{slop} look{'s' if slop == 1 else ''} generated" if slop else "",
         f"{values} value{'' if values == 1 else 's'} new to this app" if values else "",
+        f"{strays} value{' strays' if strays == 1 else 's stray'} from the app's own" if strays else "",
         f"{asked} the goal asks for" if asked else "",
     ]
     return ", ".join(part for part in parts if part)
@@ -117,9 +149,27 @@ def widths_said(widths: Sequence[int]) -> str:
     return (f"{', '.join(numbers[:-1])} and {numbers[-1]}" if len(numbers) > 1 else "".join(numbers)) + " px"
 
 
+def named(elements: Iterable[str]) -> list[str]:
+    """The first few that differ, for ``Finding.elements``."""
+    names: dict[str, None] = {}
+    for element in elements:
+        names.setdefault(element)
+        if len(names) == MAX_ELEMENTS:
+            break
+    return list(names)
+
+
 def _one_line(text: str) -> str:
     line = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return line if len(line) <= _MAX_SEEN_CHARS else line[: _MAX_SEEN_CHARS - 1] + "…"
+
+
+_WHEN = {"hover": "under the pointer", "focus": "with the keyboard on it"}
+
+
+def when_said(scheme: str, state: str) -> str:
+    """For ``Finding.when``: '' for the page as it stands, by day."""
+    return ", ".join(part for part in (_WHEN.get(state, ""), "in dark mode" if scheme == "dark" else "") if part)
 
 
 # what was measured, for `Finding.said`
@@ -142,27 +192,29 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     """``count`` elements broken in one way, and the worst number among them. Only its numbers are taken from ``worst``."""
     numbers = _numbers(worst)
     amount = number_said(numbers[0]) if numbers else ""
-    many = count > 1
+    many, n = count > 1, f"{count} or more" if count >= MOST_PER_RULE else count
+    if rule == "hidden-focus":
+        return f"nothing shows on {f'{n} controls' if many else 'a control'} when the keyboard is on {'them' if many else 'it'}"
     if rule == "sideways-scroll":
         return f"the page is {amount} px wider than the screen" if amount else "the page is wider than the screen"
     if rule == "cut-off-control":
-        what = f"{count} controls are cut off" if many else "a control is cut off"
+        what = f"{n} controls are cut off" if many else "a control is cut off"
         return f"{what}, {'up to ' if many else ''}{amount} px past the edge" if amount else what
     if rule == "covered-control":
         if many:
-            return f"other elements cover {count} controls" + (f", up to {amount}% of one" if amount else "")
+            return f"other elements cover {n} controls" + (f", up to {amount}% of one" if amount else "")
         return f"another element covers {f'{amount}% of ' if amount else ''}a control"
     if rule == "clipped-text":
-        what = f"{count} texts are cut off by their boxes" if many else "a text is cut off by its box"
+        what = f"{n} texts are cut off by their boxes" if many else "a text is cut off by its box"
         return f"{what}, {'up to ' if many else ''}{number_said(_cut_px(numbers))} px of a line" if numbers else what
     if rule == "broken-image":
-        return f"{count} images did not load" if many else "an image did not load"
+        return f"{n} images did not load" if many else "an image did not load"
     if rule == "low-contrast":
-        what = f"{count} texts have" if many else "a text has"
+        what = f"{n} texts have" if many else "a text has"
         # Cut and not rounded: 4.47:1 is too little, and "4.5:1" would read as enough.
         return f"{what} a contrast {'as low as' if many else 'of'} {int(numbers[0] * 10) / 10:g}:1" if numbers else f"{what} too little contrast"
     size = f"{amount} x {number_said(numbers[1])} px" if len(numbers) > 1 else "too small"
-    return f"{count} click targets are too small, one of them {size}" if many else f"a click target is {size}"
+    return f"{n} click targets are too small, one of them {size}" if many else f"a click target is {size}"
 
 
 def decoration_said(rule: str, count: int, detail: str = "") -> str:
@@ -170,7 +222,7 @@ def decoration_said(rule: str, count: int, detail: str = "") -> str:
     one, many = _DECORATION[rule]
     if count == 1:
         return f"{one}, {detail}" if detail else one
-    like = "up to" if rule == "nested-cards" else "such as"
+    like = "up to" if rule in _UP_TO else "such as"
     return many.format(n=count) + (f", {like} {detail}" if detail else "")
 
 
@@ -179,6 +231,13 @@ def value_said(rule: str, value: str, count: int, role: str = "", left_out: int 
     one, many = _VALUE[rule]
     rest = f" (and {left_out} more new {many})" if left_out else ""
     return f"{one.format(role=f'{role} ' if role else '')}, {value}, on {count} element{'' if count == 1 else 's'}{rest}"
+
+
+def stray_said(rule: str, copies: int, value: str, beside: str, count: int) -> str:
+    """``3 near-copies of colours the app uses, such as #6365f0 beside #6366f1, on 5 elements``. Values that ``readable`` gave."""
+    one, many = _STRAY[rule]
+    what = f"{copies} {many}, such as" if copies > 1 else f"{one},"
+    return f"{what} {value}{f' beside {beside}' if beside else ''}, on {count} element{'' if count == 1 else 's'}"
 
 
 def _left_out(said: str) -> int:
@@ -216,6 +275,8 @@ def _ranked(looks: Looks, prop: str) -> list[tuple[str, str]]:
             continue
         most = by_page.setdefault(look.path, {})
         for page in look.pages:
+            if page.scheme == "dark":  # another palette on the same elements
+                continue
             here: Counter[str] = Counter()
             for used in page.used:
                 value = readable(prop, used.value) if used.prop == prop and not used.by_browser else ""
@@ -244,7 +305,18 @@ _UNASKED = (
     ("emoji-icons", "emoji as icons"),
     ("accent-stripe", "coloured side stripes"),
     ("nested-cards", "cards inside cards"),
+    ("purple-accent", "indigo or violet buttons"),
+    ("feature-cards", "rows of icon cards"),
+    ("eyebrow-pill", "pills over the heading"),
+    ("hover-lift", "cards that move under the pointer"),
 )
+
+
+_BOTH = "The app has a dark mode too, whose colours are not listed here: what you add has to be styled for both.\n"
+
+
+def _has_a_dark_mode(looks: Looks) -> bool:
+    return any(page.scheme == "dark" for look in looks.looks if not look.missing for page in look.pages)
 
 
 def style_brief(before: Looks | None, widths: Sequence[int], *, new_app: bool = False, goal: str = "") -> str:
@@ -253,7 +325,7 @@ def style_brief(before: Looks | None, widths: Sequence[int], *, new_app: bool = 
     afterwards = (
         f"Contexer opens the pages at {widths_said(widths or DEFAULT_WIDTHS)} afterwards. Nothing may scroll sideways, be cut off or be "
         "covered. A wide table scrolls inside a box of its own, and the grid or flex item around it has min-width: 0. Text needs a "
-        "contrast of 4.5:1 (3:1 when it is large), and a click target at least 24 x 24 px."
+        "contrast of 4.5:1 (3:1 when it is large), a click target at least 24 x 24 px, and a control shows it when the keyboard is on it."
     )
     if not measured:
         why = "There is no look to copy yet, so keep it plain" if new_app else "The look of this app was not measured. Follow the styles it has; else keep it plain"
@@ -268,8 +340,10 @@ def style_brief(before: Looks | None, widths: Sequence[int], *, new_app: bool = 
         )
     opening = "What this app looks like today, measured in the browser, most used first:"
     closing = (
+        f"{_BOTH if before is not None and _has_a_dark_mode(before) else ''}"
         "Match it: reuse the project's own components, tokens and classes. Add no colour, font, text size, corner, shadow or decoration "
-        f"(gradient, glow, glass, side stripe, emoji as icon) the app does not have, unless the goal asks for it.\n{afterwards}"
+        "(gradient, glow, glass, side stripe, emoji as icon, pill over the heading, card that moves under the pointer) the app does not have, "
+        f"unless the goal asks for it.\n{afterwards}"
     )
     while len("\n".join([opening, *measured, closing])) >= MAX_BRIEF_CHARS:
         measured.pop()  # the shadows first, then the corners: colours and fonts are what is seen
