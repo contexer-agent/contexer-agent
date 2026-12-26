@@ -19,12 +19,14 @@ import pytest
 import contexer.graph.look as graph_look
 import contexer.graph.look_reuse as look_reuse
 import contexer.graph.nodes as graph_nodes
+from contexer.agents import ScriptedAgent
 from contexer.checkpoint.shadow import ShadowRepo
-from contexer.config.project import load_project_config
+from contexer.config.project import load_project_config, load_project_env
 from contexer.evidence.rundir import write_whole
 from contexer.look.models import Look, Looks, PageFacts
 from tests.loop_helpers import GOOD_JS, RecordingAgent, copy_todo
 from tests.test_graph_look import CTA, PAGE, PURPLE, STYLE, _baseline_look, _graph, _made, _shows
+from tests.test_look_linked import _shop
 
 pytestmark = pytest.mark.anyio
 
@@ -139,6 +141,53 @@ async def test_a_run_that_is_told_to_measure_everything_does(project: Path, star
         assert outcome.look.before_from == ""
 
 
+@pytest.mark.parametrize(("when", "kept"), [("the pages are opened", ["attempt-1"]), ("the checks are replayed", ["baseline"])])
+async def test_a_look_is_kept_only_when_nothing_changed_while_it_was_taken(
+    project: Path, monkeypatch: pytest.MonkeyPatch, when: str, kept: list[str]
+) -> None:
+    """The key says which data the look is of. One that is worked out afterwards says it of data the pages did not show."""
+    _write(".gitignore", "/stock.json\n")(project)
+    _write("stock.json", "[]")(project)
+    pages, judged = graph_look.measure_pages, graph_look._Watch.judged
+
+    async def opens(*args: Any, **kwargs: Any) -> None:
+        await pages(*args, **kwargs)
+        if when == "the pages are opened":
+            _write("stock.json", "[1, 2, 3]")(project)
+
+    async def judges(self: Any, *args: Any) -> None:
+        await judged(self, *args)
+        if when == "the checks are replayed":
+            _write("stock.json", "[1, 2, 3]")(project)
+
+    monkeypatch.setattr(graph_look, "measure_pages", opens)
+    monkeypatch.setattr(graph_look._Watch, "judged", judges)
+    outcome = await _graph(project, RecordingAgent([{"app.js": GOOD_JS + "// reviewed\n"}])).run(_made(project, OPEN))
+    notes = [json.loads(file.read_text(encoding="utf-8")) for file in look_reuse._notes(project).glob("*.json")]
+    assert outcome.terminal == "succeeded" and sorted(note["folder"] for note in notes) == kept
+
+
+async def test_what_the_checks_of_one_run_left_behind_is_not_what_the_next_one_begins_with(tmp_path: Path) -> None:
+    """A check empties the cart. What the run measured on the full one is not how the next run finds the shop: its text there is pale."""
+    project = _shop(tmp_path, "[look]\nwidths = [1280]\n")
+    app = (project / "app.py").read_text(encoding="utf-8")
+    pale = app.replace('or "It is empty"', """or "<span style='color:#ccc'>It is empty</span>" """)
+    assert pale != app
+    (project / "app.py").write_text(pale, encoding="utf-8")
+    empties = {
+        "steps": [{"action": "goto", "value": "/"}, {"action": "click", "target": {"role": "link", "name": "Empty cart"}}],
+        "expect": [{"kind": "visible", "target": {"text": "It is empty"}}],
+    }
+    first = await _graph(project, ScriptedAgent([{"part.html": "<p>One</p>"}]), look="repair").run(
+        _made(project, {"open": _shows("/", "Milk"), "empties": empties})
+    )
+    turns = ScriptedAgent([{"part.html": "<p>Two</p>"}, {"part.html": "<p>Two</p><!-- mended -->"}])
+    second = await _graph(project, turns, look="repair").run(_made(project, {"two": _shows("/", "Two")}, "next"))
+    assert first.terminal == second.terminal == "succeeded", second.reason
+    assert second.look is not None and second.look.before_from == ""
+    assert second.look.found == [] and len(second.attempts) == 1  # no finding that is not the change's, and no turn paid for one
+
+
 # -- the key -------------------------------------------------------------------------------------------------
 
 
@@ -154,8 +203,7 @@ def _ctx(project: Path, run: str = "20270101-000000-abcd", **more: Any) -> Any:
 
 
 def _key(project: Path, **more: Any) -> str | None:
-    ctx = _ctx(project, **more)
-    return look_reuse.key_of(ctx, ctx.shadow.snapshot())
+    return look_reuse.key_of(_ctx(project, **more))
 
 
 def _write(path: str, text: str) -> Callable[[Path], None]:
@@ -201,6 +249,13 @@ def test_a_file_that_the_repository_ignores_is_in_the_key_by_its_size_and_time(p
     assert changed not in (None, before)
     (project / path).unlink()
     assert _key(project) not in (None, before, changed)
+
+
+def test_the_key_is_the_same_before_and_after_somebody_read_the_env_file(project: Path) -> None:
+    """The first replay of a run does, between the two keys that have to be the same for a look to be kept."""
+    before = _key(project)
+    load_project_env(project)
+    assert before is not None and _key(project) == before
 
 
 def test_what_a_server_writes_for_itself_is_not_in_the_key(project: Path) -> None:
@@ -257,62 +312,61 @@ def test_an_app_that_is_not_started_here_has_no_key(project: Path) -> None:
     assert _key(project, url="http://localhost:3000") is None
 
 
+# An app with a server of its own can have its data anywhere, and nothing here sees all of it: a database, a file in another
+# folder, the memory of a process that the checks wrote to.
 @pytest.mark.parametrize(
-    ("toml", "env", "has_one"),
+    "server",
     [
-        ("", {"DATABASE_URL": "postgresql://localhost/shop"}, False),
-        ("", {"QUEUE": "redis://localhost:6379"}, False),
-        ("[[app.services]]\nname = 'db'\nstart = 'x'\nport = 5432\n", {}, False),
-        ("[app]\nreset = 'npm run seed'\n", {"DATABASE_URL": "postgresql://localhost/shop"}, True),
-        ("", {"STORE": "postgresql+psycopg2://localhost/shop"}, False),  # the driver in it
-        ("", {"STORE": "mysql+pymysql://localhost/shop"}, False),
-        ("", {"STORE": "postgis://localhost/shop"}, False),
-        ("", {"STORE": "mssql://localhost/shop"}, False),
-        ("", {"PGHOST": "localhost"}, False),  # no address at all
-        ("", {"DB_HOST": "10.0.0.4"}, False),
-        ("", {"NEXT_PUBLIC_SUPABASE_URL": "https://abc.supabase.co"}, False),
-        ("", {"NEXT_PUBLIC_API_URL": "https://api.example.com"}, False),
-        ("", {"VITE_API_BASE_URL": "http://localhost:8000"}, False),
-        ("[app]\nstart = 'DATABASE_URL=postgres://localhost/shop npm start'\nport = 3000\n", {}, False),
-        ("", {"DATABASE_URL": "file:./dev.db"}, True),  # a file of the project, which is in the key
-        ("", {"DATABASE_URL": "sqlite:///dev.db"}, True),
-        ("", {"DB_HOST": ""}, True),
-        ("", {"GITHUB_API_URL": "https://api.github.com"}, True),  # what a CI job is told, and no app asks
+        {"contexer.toml": "[app]\nstart = 'python app.py'\nport = 3000\n"},
+        {"contexer.toml": "[[app.services]]\nname = 'db'\nstart = 'x'\nport = 5432\n"},
+        {"package.json": '{"scripts": {"dev": "vite"}}'},
+        {"requirements.txt": "flask\n"},
+        {"manage.py": "", ".env": "DATABASE_URL=sqlite:///C:/shared/app.db\n"},
+        {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": "const db = new Database('../shared/app.db')"},
+        {"pyproject.toml": "", "shop/settings.py": "DATABASES = {'default': {'NAME': '../shared/app.db'}}"},
     ],
 )
-def test_data_that_nobody_can_see_from_here_is_not_taken_for_the_same(
-    project: Path, monkeypatch: pytest.MonkeyPatch, toml: str, env: dict[str, str], has_one: bool
-) -> None:
-    (project / "contexer.toml").write_text(toml, encoding="utf-8")
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    assert (_key(project) is not None) is has_one
+def test_an_app_with_a_server_has_no_key_unless_its_data_is_put_back(project: Path, server: dict[str, str]) -> None:
+    for path, text in server.items():
+        _write(path, text)(project)
+    assert _key(project) is None
+    toml = server.get("contexer.toml", "[app]\n")
+    toml = f"{toml}[app]\n" if "[app]\n" not in toml else toml
+    _write("contexer.toml", toml.replace("[app]\n", "[app]\nreset = 'npm run seed'\n"))(project)
+    assert _key(project) is not None
 
 
 @pytest.mark.parametrize(
     ("path", "text"),
     [
-        (".env.local", "THEME=dark\nDATABASE_URL='postgres://localhost/shop'\n"),
-        ("backend/.env", "export DB_HOST=localhost\n"),
-        ("config/database.yml", "production:\n  adapter: postgresql\n"),
-        ("package.json", '{"dependencies": {"express": "^5.0.0", "pg": "^8.11.0"}}'),
-        ("api/requirements.txt", "flask\npsycopg2-binary==2.9\n"),
-        ("prisma/schema.prisma", 'datasource db {\n  provider = "mysql"\n}\n'),
-        ("docker-compose.yml", "services:\n  db:\n    image: postgres:16\n"),
+        ("main.js", "fetch('https://api.example.com/products')"),
+        ("main.js", "const api = `http://localhost:8000/api`"),
+        ("js/live.mjs", 'new WebSocket("wss://live.example.com")'),
+        ("main.js", "fetch('//api.example.com/products')"),
+        ("shop.html", "<script>fetch('https://api.example.com/products')</script>"),
+        ("shop.html", "<img src=https://pictures.example.com/random>"),
+        ("shop.html", "<iframe src='//maps.example.com'></iframe>"),
+        ("shop.html", "<script src=https://cdn.example.com/x.js></script>"),
+        ("style.css", "main { background: url(https://pictures.example.com/random) }"),
+        ("config.json", '{"api": "https://api.example.com"}'),
+        pytest.param("big.js", "x" * 2_000_000, id="a script too long to read"),
     ],
 )
-def test_a_file_of_the_project_that_names_a_server_with_its_data_is_enough(project: Path, path: str, text: str) -> None:
+def test_a_site_of_plain_files_that_asks_another_host_for_its_data_has_no_key(project: Path, path: str, text: str) -> None:
     _write(path, text)(project)
     assert _key(project) is None
-    _write("contexer.toml", "[app]\nreset = 'npm run seed'\n")(project)
-    assert _key(project) is not None
 
 
-def test_files_that_name_no_server_leave_the_key(project: Path) -> None:
-    _write(".env.local", "# DATABASE_URL=postgres://localhost/shop\nTHEME=dark\nSITE_URL=https://example.com\n")(project)
-    _write(".env.example", "DATABASE_URL=postgres://user:password@localhost/shop\n")(project)
-    _write("package.json", '{"dependencies": {"express": "^5.0.0", "better-sqlite3": "^11.0.0"}}')(project)
-    _write("config/database.yml", "development:\n  adapter: sqlite3\n")(project)
+def test_a_site_of_plain_files_has_a_key_whatever_the_machine_is_set_to(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Contexer serves the files: no process of the app's reads a variable. A style, a font and a link to elsewhere are no data."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/shop")
+    furniture = (
+        '<link rel="stylesheet" href="https://fonts.example.com/css"><meta property="og:url" content="https://example.com">'
+        '<a class="x" href="https://example.com/help">Help</a><svg xmlns="http://www.w3.org/2000/svg"></svg>'
+    )
+    _write("shop.html", furniture)(project)
+    _write("fonts.css", "@import 'https://fonts.example.com/a'; @font-face { font-family: A; src: url(https://fonts.example.com/a.woff2) }")(project)
+    _write("icon.js", "document.createElementNS('http://www.w3.org/2000/svg', 'svg') // a comment")(project)
     assert _key(project) is not None
 
 
@@ -399,6 +453,13 @@ def test_a_page_the_earlier_run_did_not_open_is_measured_with_the_others(project
     assert look_reuse.find(now, "k", ["/"]) is not None
     assert look_reuse.find(now, "k", ["/", "/settings"]) is None
     assert look_reuse.find(now, "k", ["/", "/half"]) is None
+
+
+def test_an_address_that_asks_for_something_is_another_page_than_the_one_without(project: Path) -> None:
+    _earlier, now = _kept(project, Looks(looks=[_look("/orders", "goal/opens"), _look("/")], opened={"/": "/", "/?tab=new": "/"}))
+    assert look_reuse.find(now, "k", ["/orders"]) is not None
+    assert look_reuse.find(now, "k", ["/orders?tab=returns"]) is None
+    assert look_reuse.find(now, "k", ["/?tab=new"]) is not None  # this one was opened as it is
 
 
 def test_a_page_that_a_check_only_opened_is_one_that_was_opened(project: Path) -> None:

@@ -40,7 +40,6 @@ from contexer.graph.context import RunContext
 from contexer.graph.facts import BASELINE_DIR
 from contexer.graph.look_reuse import (
     Known,
-    any_note,
     find,
     keep,
     key_of,
@@ -157,7 +156,8 @@ async def before_first_turn(
         return await earlier(state)
     folder = ctx.run.path / BASELINE_DIR
     watch = _Watch.of(ctx, folder)
-    key = await _key_of_an_earlier_look(ctx, state)  # before anything is replayed, which may write to a database
+    # Before anything is replayed or opened, which may write to the app's data.
+    key = ctx.look_keys[0] = await _key(ctx)
     updates = dict(await _watched(ctx, watch, earlier(state)))
     if updates.get("terminal"):
         return updates  # the run ends here, for a reason of its own
@@ -181,7 +181,7 @@ async def before_first_turn(
         before.looks += _reused(ctx, updates.get("baseline") or {}, before)
         _keep(ctx, 0, before)
         if known is None:
-            await _keep_for_later(ctx, state, 0, before)
+            await _keep_for_later(ctx, 0, before)
         new_app = _no_page_yet(ctx, state)
         # A linked page that could not be measured is nobody's loss, and is not said.
         said = _left_out(before, but=watch.pages.linked if watch.pages is not None else ())
@@ -194,10 +194,10 @@ async def before_first_turn(
     return updates
 
 
-async def _key_of_an_earlier_look(ctx: RunContext, state: LoopState) -> str | None:
-    """The key an earlier run would have kept the look of these files under (graph/look_reuse.py); None when there is nothing to find."""
+async def _key(ctx: RunContext) -> str | None:
+    """What a look at the project as it stands now is kept and found under (graph/look_reuse.py); None when nothing can say that."""
     try:
-        return None if not any_note(ctx.project) else await asyncio.to_thread(key_of, ctx, state["snapshots"]["0"])
+        return await asyncio.to_thread(key_of, ctx)
     except Exception:  # noqa: BLE001 - the pages are measured then, as without it
         return None
 
@@ -236,12 +236,16 @@ def _with(before: Looks, known: Known | None) -> Looks:
     return known.looks.model_copy(update={"looks": [*before.looks, *then], "widths": before.widths, "why": why})
 
 
-async def _keep_for_later(ctx: RunContext, state: LoopState, n: int, looks: Looks) -> None:
-    """Leave a note of how attempt ``n`` looks (0: the project as it was found) for a later run that begins on these files."""
+async def _keep_for_later(ctx: RunContext, n: int, looks: Looks) -> None:
+    """Leave a note of how attempt ``n`` looks (0: the project as it was found) for a later run that begins on these files.
+
+    Only when the key is the one from before it was measured. The app and its checks write while they run: what the pages
+    showed was then not the state that is there now, and the next run would take it for how that looks.
+    """
     try:
-        key = await asyncio.to_thread(key_of, ctx, state["snapshots"][str(n)])
-        if key is not None:
-            keep(ctx, key, _folder(ctx, n), looks, LOOK_FILE)
+        then = ctx.look_keys.get(n)
+        if then is not None and then == await _key(ctx):
+            keep(ctx, then, _folder(ctx, n), looks, LOOK_FILE)
     except Exception:  # noqa: BLE001 - a later run measures the pages itself then
         return
 
@@ -439,6 +443,7 @@ def with_style(ctx: RunContext, state: LoopState, prompt: str) -> str:
 
 # -- after an attempt -----------------------------------------------------------------------------------------
 
+    ctx.look_keys[n] = await _key(ctx)
 
 async def measured(ctx: RunContext, n: int, replay: Awaitable[T], session: VerificationSession | None = None) -> T:
     """The replay of attempt ``n`` in ``session``, with the page of each check that passes measured where the check left it."""
@@ -476,7 +481,7 @@ async def look_at_the_rest(ctx: RunContext, state: LoopState) -> None:
     # these pages could be put down to the change then.
     if not after.opened and not after.why_not_opened and _settings(ctx).linked_pages and (first.get("ran") or first.get("new_app")):
         await _add_the_rest(ctx, n, after, bool(first.get("new_app")))
-    await _keep_for_later(ctx, state, n, after)
+    await _keep_for_later(ctx, n, after)
 
 
 async def _add_the_rest(ctx: RunContext, n: int, after: Looks, new_app: bool) -> None:

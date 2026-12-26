@@ -4,17 +4,18 @@ To measure how the untouched project looks, a run may have to start the app for 
 needs 2 s until it answers, on the bench shop, and a real dev server needs more. An earlier run may know it already: one
 that began on the same files, or one that left them so and measured what it handed over.
 
-A run whose look has no gap leaves a note of it under the per-user folder (``CONTEXER_HOME``), with the digests of its
-``look.json`` and pictures, which stay in that run's folder. The note's name is a key of all that is known to change how an
-app looks: the files as a tree, the untracked ones included; Contexer's and the browser driver's version, and whether the
-browser has a window; ``contexer.toml``; the variables the app is started with; by size and time the installed packages and
-each file that no snapshot holds, such as ``.env``, a local database, a folder of uploads and what a build made. When any
-of it differs, or cannot be told, the pages are measured again: that is a few seconds, and a wrong "before" is a wrong
-report.
+It is taken from there only where the same files are the same pages. That is so for an app that is nothing but files, served
+by Contexer itself and with no address of another host in them, and for one whose ``[app] reset`` puts its data back. Any
+other app has a process that keeps its data where nothing here can see it: a file in another folder, a database, an API, or
+its own memory. Its pages are measured in every run. That is a few seconds, and a wrong "before" is a wrong report.
 
-What nobody can see from here is data elsewhere. An app that seems to have a server with its data, or that has a service of
-its own, is taken from memory only when ``[app] reset`` puts its data back before the pages are opened. It seems so when a
-variable or a file such as ``package.json`` names one. No look is used after ``MAX_AGE_SECONDS``: a page can show the date.
+A run whose look has no gap leaves a note of it under the per-user folder (``CONTEXER_HOME``), with the digests of its
+``look.json`` and pictures, which stay in that run's folder. The note's name is a key of what is known to change how such
+an app looks: the files as a tree, the untracked ones included; Contexer's and the browser driver's version, and whether the
+browser has a window; ``contexer.toml``; the variables the app is started with; by size and time the installed packages and
+each file that no snapshot holds, such as ``.env``, a folder of uploads and what a build made. The key is worked out before
+the pages are measured and again afterwards, and a look is kept only when nothing changed in between (``graph/look.py``).
+None is used after ``MAX_AGE_SECONDS``: a page can show the date.
 
 The notes are kept outside the project because the coding agent works inside it. A "before" with the change's own faults in
 it would excuse them, so a file that is not the one that was measured is not used (``contract/runrecord.py`` says what that
@@ -36,7 +37,7 @@ from pathlib import Path
 
 from contexer import __version__
 from contexer.checkpoint.outside import is_database
-from contexer.config.project import CONFIG_FILE, ProjectConfig
+from contexer.config.project import CONFIG_FILE, ProjectConfig, load_project_env
 from contexer.config.user import contexer_home, home_dir
 from contexer.contract import Contract
 from contexer.contract.runrecord import RecordError, keep_look, project_key, read_record
@@ -48,7 +49,7 @@ from contexer.look import models
 from contexer.look.models import Look, Looks
 from contexer.look.paths import page_of
 from contexer.procutil import child_env
-from contexer.secretfiles import is_template
+from contexer.workflow.inspector import RepositoryInspector
 
 NOTES_DIR = "looks"
 MAX_AGE_SECONDS = 3 * 24 * 3600.0
@@ -74,34 +75,16 @@ _OF_A_TOOL = frozenset(
 _BUILT = {".next": "BUILD_ID", ".svelte-kit": "output"}
 _LOG_OF_A_DATABASE = re.compile(r"-(?:wal|shm|journal)$", re.IGNORECASE)
 
-# An app keeps its data elsewhere. A variable has the address of a database server, whatever driver is in it, ...
-_DATABASE_SERVER = re.compile(
-    r"\b(?:postgres(?:ql)?|postgis|mysql2?|mariadb|mssql|sqlserver|oracle|mongodb|redis|rediss|valkey|libsql|cockroachdb|clickhouse|cassandra|neo4j)"
-    r"(?:\+[\w.-]+)?://",
-    re.IGNORECASE,
+# What a page of plain files can be made of, and the address of another host in it. One is enough: what is there today may be
+# different tomorrow, and the files say nothing of it.
+_OF_A_PAGE = (".html", ".htm", ".xhtml", ".js", ".mjs", ".json", ".css")
+_ANOTHER_HOST = re.compile(r"""(?:https?|wss?):\\?/\\?/|["'`(=]\s*//(?=[\w$"'`])""", re.IGNORECASE)
+# Not one: a name that is written as an address, a link that somebody has to follow, and a font or a style. A script is one: it
+# can ask for anything there.
+_NO_DATA = re.compile(
+    r"https?://(?:www\.w3\.org|schema\.org)\b|<(?:a|link|meta|html|svg)\b[^>]*>|@import\b[^;]*;|@font-face\s*\{[^}]*\}", re.IGNORECASE
 )
-# ... or it is called after one, or after an API: PGHOST, DB_HOST, NEXT_PUBLIC_API_URL ...
-_NAMES_A_SERVER = re.compile(
-    r"(?:^|_)(?:PG(?:HOST|SERVICE|DATABASE)|(?:DB|DATABASE|POSTGRES(?:QL)?|PG|MYSQL|MARIADB|MONGO(?:DB)?|REDIS|KV|SQL|SUPABASE|FIREBASE|CONVEX|API|BACKEND"
-    r"|GRAPHQL|CMS)(?:_\w+)?_?(?:HOST(?:NAME)?|SERVER|URL|URI|ADDR(?:ESS)?|ENDPOINT|DSN|ORIGIN|BASE|PROJECT_ID))$",
-    re.IGNORECASE,
-)
-# ... unless its value is a file here, or it is what a CI job and the client of a model are told.
-_A_FILE_HERE = re.compile(r"(?:file:|sqlite|:memory:|\.{0,2}[\\/]|[a-z]:[\\/])|.*\.(?:db|sqlite3?)$", re.IGNORECASE)
-_NOT_OF_THE_APP = re.compile(r"(?:GITHUB|ACTIONS|RUNNER|CI|GITLAB|OPENAI|AZURE_OPENAI|ANTHROPIC)_", re.IGNORECASE)
-# ... or one of these files names a server, or the package that talks to one.
-_SAYS_WHAT_IT_NEEDS = re.compile(
-    r"package\.json|requirements[\w.-]*\.txt|pyproject\.toml|pipfile|gemfile|composer\.json|go\.mod|cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|mix\.exs"
-    r"|(?:docker-)?compose[\w.-]*\.ya?ml|database\.ya?ml|application[\w.-]*\.(?:ya?ml|properties)|appsettings[\w.-]*\.json|schema\.prisma"
-    r"|(?:drizzle\.config|knexfile|ormconfig)\.\w+|settings\.py|contexer\.toml",
-    re.IGNORECASE,
-)
-_A_SERVER = re.compile(
-    r"\b(?:postgres\w*|postgis|psycopg\w*|asyncpg|pgx?|mysql\w*|pymysql|mariadb|mssql|sqlserver|tedious|oracledb|mongo\w*|redis|ioredis|valkey|cockroachdb|supabase"
-    r"|firebase|firestore|dynamodb|cassandra|neo4j|elasticsearch|planetscale|libsql|convex|appwrite|pocketbase|contentful|strapi|graphql-request)\b",
-    re.IGNORECASE,
-)
-_MOST_READ = 200_000  # characters of such a file
+_MOST_READ = 1_000_000  # bytes of such a file: in a bigger one there may be an address too
 
 
 @dataclass(frozen=True)
@@ -113,24 +96,26 @@ class Known:
     looks: Looks
 
 
-def key_of(ctx: RunContext, snapshot: str) -> str | None:
-    """A key for how the project looks on the files of ``snapshot`` as it stands now; None when that cannot be told.
+def key_of(ctx: RunContext) -> str | None:
+    """A key for how the project looks as it stands now; None when its files do not tell that, or there is no telling.
 
     None too with ``--url``: which files that app runs on is not known here.
     """
     if ctx.url or os.environ.get(OFF_SWITCH, "").strip().lower() not in ("", "0", "false", "no"):
         return None
     config = ctx.config()
-    if config is None:
+    if config is None or (config.app.reset is None and not _is_only_files(ctx.project, config)):
         return None
+    load_project_env(ctx.project)  # the first replay reads it too, and the key from before that has to be the one from after it
     env = {name: value for name, value in child_env(config.app.env).items() if not _OF_THE_TERMINAL.fullmatch(name)}
-    held = {path for path in ctx.shadow._git("ls-tree", "-r", "-z", "--name-only", snapshot).split("\0") if path}
+    tree = ctx.shadow.tree()
+    held = {path for path in ctx.shadow._git("ls-tree", "-r", "-z", "--name-only", tree).split("\0") if path}
     beside = _beside(ctx.project, held)
     if beside is None:
         return None
     if config.app.reset is not None:  # it makes the data what it was, so when a database file was written says nothing
         beside = {path: seen for path, seen in beside.items() if not is_database(_LOG_OF_A_DATABASE.sub("", path))}
-    elif config.app.services or any(_is_elsewhere(name, value) for name, value in env.items()) or _a_file_says_so(ctx.project, [*held, *beside]):
+    elif _names_another_host(ctx.project, [*held, *beside]):
         return None
     said = {
         "format": _FORMAT,
@@ -138,7 +123,7 @@ def key_of(ctx: RunContext, snapshot: str) -> str | None:
         "measured_with": [_digest(file.read_bytes()) for file in sorted(_MEASURES.iterdir()) if file.suffix in (".py", ".js")],
         "browser": _version("playwright"),
         "headless": ctx.runner.headless,  # one with a window draws scrollbars, which take their width from the page
-        "tree": ctx.shadow._git("rev-parse", "--verify", f"{snapshot}^{{tree}}").strip(),
+        "tree": tree,
         "config": hashlib.sha256(_config_bytes(ctx).replace(b"\r\n", b"\n")).hexdigest(),
         "beside": beside,
         "packages": _packages(ctx.project),
@@ -189,41 +174,24 @@ def _size_and_time(file: Path) -> str:
     return f"{stat.st_size}:{stat.st_mtime_ns}"
 
 
-def _is_elsewhere(name: str, value: str) -> bool:
-    """Whether a variable tells that the data of the app are on a server. Its value goes no further than this."""
-    value = value.strip(" \t\r\n'\"")
-    if not value or _NOT_OF_THE_APP.match(name):
-        return False
-    return bool(_DATABASE_SERVER.search(value) or (_NAMES_A_SERVER.search(name) and not _A_FILE_HERE.match(value)))
+def _is_only_files(project: Path, config: ProjectConfig) -> bool:
+    """Whether Contexer serves the files of ``project`` itself, as ``appserver/app.py`` decides it, with no process beside it."""
+    return not config.app.start and not config.app.services and RepositoryInspector().inspect(project).is_static_site
 
 
-def _a_file_says_so(project: Path, paths: Iterable[str]) -> bool:
-    """Whether a file of the project tells the same: one that names what the app needs, or an env file. Only that is taken from it."""
+def _names_another_host(project: Path, paths: Iterable[str]) -> bool:
+    """Whether a page, a script or a style among ``paths`` has the address of another host in it, or cannot be read."""
     for path in paths:
-        name = path.rpartition("/")[2]
-        env_file = name.lower().startswith((".env", ".dev.vars")) and not is_template(name.lower())
-        if not env_file and not _SAYS_WHAT_IT_NEEDS.fullmatch(name):
+        if not path.lower().endswith(_OF_A_PAGE):
             continue
         try:
-            with (project / path).open(encoding="utf-8", errors="replace") as file:
-                text = file.read(_MOST_READ)
+            with (project / path).open("rb") as file:
+                data = file.read(_MOST_READ + 1)
         except OSError:
-            continue
-        if env_file:
-            lines = [line.strip().removeprefix("export ").partition("=") for line in text.splitlines() if not line.lstrip().startswith("#")]
-            if any(_is_elsewhere(name.strip(), value) for name, _, value in lines):
-                return True
-        elif _A_SERVER.search(text):
+            return True
+        if len(data) > _MOST_READ or _ANOTHER_HOST.search(_NO_DATA.sub(" ", data.decode("utf-8", "replace"))):
             return True
     return False
-
-
-def any_note(project: Path) -> bool:
-    """Whether an earlier run left one for this project at all: without any, no key is worked out."""
-    try:
-        return any(_notes(project).glob("*.json"))
-    except OSError:
-        return False
 
 
 def keep(ctx: RunContext, key: str, folder: Path, looks: Looks, file: str) -> bool:
@@ -379,12 +347,13 @@ def _copied(there: Path, here: Path, names: Sequence[str], digests: dict[str, st
 
 
 def _covers(kept: Looks, address: str, *, signs_in: bool) -> bool:
-    """Whether the page at ``address`` was measured as it opens. Behind a sign-in only by the address it was opened with:
-    a check can be one that runs signed out, and its look does not say so."""
+    """Whether the page at ``address`` was measured as it opens. Behind a sign-in only by the address it was opened with: a
+    check can be one that runs signed out, and its look does not say so. An address that asks for something
+    ("/orders?tab=returns") only by itself too: the look a check left names its page, and not what it asked for."""
     if address in kept.opened:
         path = kept.opened[address]
         return any(look.path == path and not look.after and _whole(look) for look in kept.looks)
-    return not signs_in and any(look.path == page_of(address) and look.as_opened and _whole(look) for look in kept.looks)
+    return not signs_in and "?" not in address and any(look.path == page_of(address) and look.as_opened and _whole(look) for look in kept.looks)
 
 
 def _whole(look: Look) -> bool:
