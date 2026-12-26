@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -76,24 +76,26 @@ REPOSITORY_TOKENS = frozenset(
 RUNNER_FILES = frozenset({"GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"})
 
 
-def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+def child_env(extra: Mapping[str, str] | None = None, *, files: bool = False) -> dict[str, str]:
     """The environment for the app's own processes: the person's, without agent-session markers, repository tokens
     or the files an Actions step speaks to its runner through.
 
     The app runs code a coding agent just wrote (install scripts, the dev server, the reset command). It does not
     get what only Contexer was given: the keys and choices ``contexer setup`` saved, and the ``LANGFUSE_*`` tracing
-    settings. A variable the person exported, or one the project's ``.env`` sets, still reaches it, model keys
-    and ``[auth]`` credentials included: the names Contexer does not read come from the file's values kept for
-    the app (``config/project.py: app_values``). ``extra`` is what the project sets on purpose (``[app] env``)
-    and is applied last.
+    settings. Nor what a ``.env`` gave Contexer: the app reads that file itself, and beside ``.env.local`` or
+    ``.env.test`` it decides which value counts; a variable that is set would win over all of them, so an app worked on
+    the hosted server and a test suite emptied its database (#442). ``files`` counts those in: for what the person's
+    own files may refer to. A variable the person exported still reaches it, model keys and ``[auth]`` credentials
+    included. ``extra`` is what the project gives on purpose (``config/project.py: given_to_the_app``), applied last.
     """
-    from contexer.config.project import with_app_values
+    from contexer.config.project import from_a_file, with_app_values
     from contexer.config.user import from_user_settings
 
     env = {
         name: value
-        for name, value in without_agent_session(with_app_values()).items()
+        for name, value in without_agent_session(with_app_values() if files else dict(os.environ)).items()
         if name not in REPOSITORY_TOKENS | RUNNER_FILES and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
+        and (files or not from_a_file(name))
     }
     env.update(extra or {})
     return env

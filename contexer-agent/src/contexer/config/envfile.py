@@ -1,7 +1,7 @@
 """What a ``.env`` file holds, with the ``${NAME}`` in its values filled in. Every read of such a file starts here.
 
 A file can come with a checkout nobody has read, and the coding agent can write one. Two rules go by a
-variable's name: what the app's processes are not given (``procutil.child_env``), and that an endpoint counts
+variable's name: what no process of the app is given (``procutil.child_env``), and that an endpoint counts
 only with a key from the same file (``config/project.py: load_env_file``). A reference gives a value another
 name, so it is filled in from the same file and from what the app may see, and from nothing else.
 """
@@ -51,14 +51,14 @@ def file_values(content: bytes, environment: Mapping[str, str] | None = None) ->
     from contexer.procutil import child_env
 
     environment = dict(os.environ) if environment is None else environment
-    given_to_the_app = child_env()
+    may_be_referred_to = child_env(files=True)
     values: dict[str, str | None] = {}
     left_out: dict[str, str] = {}
     from_outside: dict[str, str] = {}  # a name of the file, and a variable of the environment its value holds
 
     def held_back(name: str) -> bool:
         if name in environment:
-            return name not in given_to_the_app or _a_credential(name)
+            return name not in may_be_referred_to or _a_credential(name)
         return name in saved_names()  # not applied yet: the nearest .env is read before what setup saved
 
     text = io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig")

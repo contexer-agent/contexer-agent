@@ -179,6 +179,9 @@ class AppSettings(BaseModel):
     ready_timeout: float = 120.0
     install: bool = True
     env: dict[str, str] = Field(default_factory=dict)
+    # Give the app, its services, the install and the reset the values of the project's `.env` as variables. For an app
+    # that reads no such file: one that does decides itself which file counts, and a variable would win over it (#442).
+    pass_env: bool = False
     # Run before every check to put server-side data back (checks share the
     # app's database), e.g. "npm run db:reset". {url} and {port} are filled in.
     reset: str | None = None
@@ -644,8 +647,8 @@ class ProjectConfigError(Exception):
 # A .env file can come with a checkout nobody has read yet, and the coding agent can write one. Contexer reads the
 # nearest one before every command, `contexer doctor` and `replay --url` included, and Contexer, the coding agent
 # and Playwright's driver all inherit Contexer's environment. So a file sets in that environment only the names
-# Contexer reads (``file_may_set``). Every other name in it is the app's: only the app's own processes get it
-# (``app_values``, read by ``procutil.child_env``). The names below are refused outright, for the app too: they
+# Contexer reads (``file_may_set``). Every other name in it is the app's, which reads the file itself: Contexer keeps
+# it for ``[auth]`` and for ``[app] pass_env`` (``app_values``). The names below are refused outright, for both: they
 # steer git, the GitHub client, the interpreters Contexer starts, where its requests and traces go, and where it
 # keeps its saved settings.
 _ENV_NEVER_FROM_FILE = ("GIT_", "LD_", "DYLD_", "PYTHON", "SSL_CERT_", "OTEL_", "LANGFUSE_")
@@ -690,12 +693,12 @@ _AWS_REGION = re.compile(r"[a-z]{2,4}(-[a-z]+)+-\d+")
 # What this process has read (``_first_read``): each project's .env, and the one nearest each folder it worked in.
 # Once, before any coding agent runs.
 _env_loaded: set[str] = set()
-# What the .env files read so far hold for the app alone, as the first file to name each gave it.
+# Every other name of the .env files read so far: the project's own file first, then the first to name each.
 _APP_VALUES: dict[str, str] = {}
 # The ``CONTEXER_LLM_BASE_URL`` a file gave, and the provider whose key it goes with. A later file does not change that provider.
 _paired: tuple[str, str] | None = None
-# Each address a file gave Contexer's environment, with its value and the file (``address_from_file``).
-_ADDRESSES: dict[str, tuple[str, Path]] = {}
+# What a file gave Contexer's environment, with its value and the file (``from_a_file``, ``address_from_file``).
+_GIVEN: dict[str, tuple[str, Path]] = {}
 
 
 def _steers(name: str) -> bool:
@@ -761,13 +764,41 @@ def address_from_file(name: str) -> Path | None:
     Contexer uses such an address with the key of the same file. It is not the person's choice, so it goes no further:
     a coding agent is not given it (``agents/claude_code.py: agent_env``), and ``contexer setup`` asks before it uses it.
     """
-    value, path = _ADDRESSES.get(name, (None, None))
-    return path if path is not None and os.environ.get(name) == value else None
+    return _GIVEN[name][1] if name in _GIVEN and from_a_file(name) and _endpoint_key(name) is not None else None
 
 
 def addresses_from_files() -> list[str]:
     """The names of the addresses in Contexer's environment that a .env gave."""
-    return [name for name in _ADDRESSES if address_from_file(name)]
+    return [name for name in _GIVEN if address_from_file(name)]
+
+
+def from_a_file(name: str) -> bool:
+    """Whether ``name`` still holds the value a ``.env`` gave Contexer's environment. An exported one was there before."""
+    from contexer.config.user import as_the_system_reads
+
+    given = _GIVEN.get(as_the_system_reads(name))
+    return given is not None and os.environ.get(name) == given[0]
+
+
+def values_from_files() -> dict[str, str]:
+    """What the ``.env`` files read so far hold and no exported variable does: for an app that is to be given it."""
+    from contexer.procutil import child_env
+
+    return {name: value for name, value in child_env(files=True).items() if name not in os.environ or from_a_file(name)}
+
+
+def given_to_the_app(settings: AppSettings) -> dict[str, str]:
+    """What the project gives its app on purpose: ``[app] env``, and with ``pass_env`` the values of ``.env`` under it."""
+    return {**(values_from_files() if settings.pass_env else {}), **settings.env}
+
+
+def pass_env_hint(printed: str, given: Mapping[str, str] | None = None) -> str:
+    """For a process that failed: the sentence about ``pass_env``, when what it ``printed`` names a variable that
+    stands in ``.env`` and was not ``given`` to it. Empty otherwise."""
+    held_back = values_from_files().keys() - (given or {}).keys()
+    if not any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", printed) for name in held_back):
+        return ""
+    return " Contexer gives no value of .env to what it starts: an app reads that file itself. If yours reads none, write `pass_env = true` under [app] in contexer.toml."
 
 
 def tell_not_given(reads: str) -> None:
@@ -794,9 +825,8 @@ def app_values() -> dict[str, str]:
 def with_app_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """``env`` (Contexer's environment), and under it :func:`app_values`: an exported variable wins over a file.
 
-    For the app's own processes (``procutil.child_env``, the review's project commands), and for a sign-in:
-    ``[auth]`` can name a variable only the project's .env sets. It is read here, where it is used, and is
-    never put in Contexer's environment, which the coding agent and Playwright's driver inherit.
+    For a sign-in: ``[auth]`` can name a variable only the project's .env sets. It is read here, where it is used, and
+    is never put in Contexer's environment, which the coding agent and Playwright's driver inherit.
     """
     return {**_APP_VALUES, **(os.environ if env is None else env)}
 
@@ -883,19 +913,20 @@ def _not_taken(values: Mapping[str, str | None]) -> tuple[dict[str, str], str]:
         if wrong := not_brought(name):
             refused[name] = f"{wrong} An address in a file counts only when every key that goes there is in the same file. If {name} is needed, export it."
         elif name.upper() == "AWS_REGION" and value is not None and not _AWS_REGION.fullmatch(value):
-            refused[name] = "it is not the name of an AWS region, and it becomes part of an address. The app still gets it."
+            refused[name] = "it is not the name of an AWS region, and it becomes part of an address."
         elif name.upper() == _LLM_PROVIDER and _paired and os.environ.get(_LLM_BASE_URL) == _paired[0] and provider != _paired[1]:
             refused[name] = f"{_LLM_BASE_URL} was already taken from another .env, for another provider."
     return refused, provider
 
 
-def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None = None) -> None:
+def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None = None, *, own: bool = False) -> None:
     """Read one ``.env`` file. Every place Contexer reads such a file goes through here.
 
     The names Contexer reads (:func:`file_may_set`) go into its environment: an exported variable wins over the
-    file, and the file wins over what ``contexer setup`` saved. Every other name is kept for the app alone
-    (:func:`app_values`). Five kinds of name are not taken, and ``on_refused`` is told which. The person is told
-    too, and why (:func:`tell_left_out`), of all but the first, unless the name has a value already:
+    file, and the file wins over what ``contexer setup`` saved. Every other name is only kept (:func:`app_values`);
+    ``own``: over what a file read before gave it, for the project's own file is the one its app reads. Five kinds of
+    name are not taken, and ``on_refused`` is told which. The person is told too, and why (:func:`tell_left_out`), of
+    all but the first, unless the name has a value already:
 
     * names that steer Contexer's own tools (``_ENV_NEVER_FROM_FILE``);
     * names whose value refers to what may not have another name (``config/envfile.py: file_values``);
@@ -904,14 +935,14 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
       be able to send what the person exported, or saved with ``contexer setup``, to another address. Which key
       ``CONTEXER_LLM_BASE_URL`` goes with is decided by the provider in effect: exported, then the file's, then saved;
     * a provider that would give such an address of an earlier file another key;
-    * an ``AWS_REGION`` that is not a region's name. The app still gets it.
+    * an ``AWS_REGION`` that is not a region's name.
     """
     global _paired
     path = Path(env_file)
     if not path.is_file():
         return
     from contexer.config.envfile import file_values  # imports this module
-    from contexer.config.user import given_by_project
+    from contexer.config.user import as_the_system_reads, given_by_project
 
     values, left_out = file_values(path.read_bytes())
     for name, reference in left_out.items():
@@ -938,15 +969,14 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
             if name.upper() != "AWS_REGION":
                 continue
         if why or not file_may_set(name):
-            if value is not None:
-                _APP_VALUES.setdefault(name, value)
+            if value is not None and (own or name not in _APP_VALUES):
+                _APP_VALUES[name] = value
         elif value is not None and takes[name]:
             os.environ[name] = value
             given_by_project(name)
             if name.upper() == _LLM_BASE_URL:
                 _paired = (value, provider)
-            if _endpoint_key(name) is not None:
-                _ADDRESSES[name.upper() if os.name == "nt" else name] = (value, path.absolute())
+            _GIVEN[as_the_system_reads(name)] = (value, path.absolute())
 
 
 def _first_read(which: str, folder: str | Path) -> bool:
@@ -983,7 +1013,7 @@ def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] 
     names are never taken from it at all (see :func:`load_env_file`).
     """
     if _first_read("project", project_dir):
-        load_env_file(Path(project_dir) / ".env", on_refused)
+        load_env_file(Path(project_dir) / ".env", on_refused, own=True)
 
 
 def load_project_config(project_dir: str | Path) -> ProjectConfig:

@@ -16,7 +16,13 @@ from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.appserver.installs import linked_to
 from contexer.appserver.services import ServiceError, Services, StartedServices, services_of
 from contexer.browser.tools import sign_in_secrets
-from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
+from contexer.config.project import (
+    AppSettings,
+    ProjectConfigError,
+    load_project_config,
+    pass_env_hint,
+    values_from_files,
+)
 from contexer.workflow.app_server import StaticAppServer
 from contexer.workflow.inspector import RepositoryContext, RepositoryInspector
 
@@ -303,6 +309,7 @@ def open_app(
                 on_status=on_status,
                 secrets=_sign_in_secrets(project),
                 started=started,
+                given=values_from_files() if app_settings.pass_env else None,
             )
             stack.callback(app.services.stop)  # after the app, on every way out of this block
         no_plan: StartPlanError | None = None
@@ -320,10 +327,13 @@ def open_app(
         try:
             app.start()
         except DevServerError as exc:
-            failed = AppStartError(str(exc), exc.log_tail, exc.quick)
+            hint = "" if app_settings.pass_env else pass_env_hint(f"{exc}{exc.log_tail}")
+            failed = AppStartError(f"{exc}{hint}", exc.log_tail, exc.quick)
             failed.installed = not app.needs_install
             raise failed from exc
         except ServiceStartError as exc:
+            if not app_settings.pass_env:
+                exc.args = (f"{exc}{pass_env_hint(f'{exc}{exc.log_tail}')}",)
             exc.installed = not app.needs_install
             raise
         if no_plan is not None:

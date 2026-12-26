@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from contexer.addresses import without_credentials_in
 from contexer.appserver.detect import shell_argv
 from contexer.checkpoint.shadow import ignored_by_git, left_out
+from contexer.config.project import pass_env_hint
 from contexer.procutil import ProcessTree, child_env, run_tree
 from contexer.verification.checks import masked_first
 
@@ -172,8 +173,9 @@ def run_reset(
     except OSError as exc:
         return f"`{shown}` could not start: {without_credentials_in(str(exc))}"
     if proc.returncode != 0:
-        said = _first_lines(without_credentials_in(proc.stdout.decode("utf-8", errors="replace")))
-        return f"`{shown}` exited with code {proc.returncode}" + (f": {said}" if said else "")
+        printed = proc.stdout.decode("utf-8", errors="replace")
+        said = _first_lines(without_credentials_in(printed))
+        return f"`{shown}` exited with code {proc.returncode}" + (f": {said}" if said else "") + pass_env_hint(printed, env)
     return None
 
 

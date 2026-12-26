@@ -26,6 +26,16 @@
 
 ### Fixed
 
+- **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
+  Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
+  So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for
+  `.env.test` emptied the database of `.env`, and so did a test suite that reads no file and falls back to a local
+  database. This is so in 0.6.0 to 0.11.1. If you have used one of them on a project whose `.env` names a live server or
+  database, look at what is stored there.
+  **What changes for you:** nothing of `.env` is given to the app, its services, the install, the reset or your test
+  commands. They read their files themselves. If your app reads none, write `pass_env = true` under `[app]` in
+  `contexer.toml`; when it stops for want of such a name, the message says so. A value that changes in `.env` during a
+  run now reaches the app at its next restart (#361).
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a

@@ -323,14 +323,43 @@ from your exported variables. Two kinds of name are left out, and the command
 says which:
 
 - One that refers to a key or a token of Contexer's or the coding agent's
-  (`GITHUB_TOKEN`, any `*_API_KEY`, what `contexer setup` saved). The app gets
-  an exported `OPENAI_API_KEY` under that name only.
+  (`GITHUB_TOKEN`, any `*_API_KEY`, what `contexer setup` saved).
 - One that Contexer reads for itself, such as `OPENAI_API_KEY` or
   `OPENAI_BASE_URL`, and that refers to a variable outside the file. Write the
   value in `.env`, or export the name itself.
 
-A name that is left out is not set for the app. An app that reads `.env`
-itself still finds the name there, as it does without Contexer.
+This is about what Contexer takes for itself. An app that reads `.env` finds
+every name there, as it does without Contexer.
+
+### Your app reads its environment files itself
+
+Contexer gives your app the variables you exported and what `[app] env` sets,
+and nothing of `.env`. The same goes for `[[app.services]]`, the install, the
+reset and the `[app.data]` commands. So each of them works on the server and the
+database it uses when you start it: Next.js, Vite and dotenv read the files, and
+`.env.local` or `.env.test` counts as it does without Contexer.
+
+If your app reads no such file, for example a plain `node server.js` that you
+start with `.env` loaded by your editor, write:
+
+```toml
+[app]
+pass_env = true
+```
+
+Then the app, its services, the install and the reset get the values of `.env`
+as variables. In nearly every reader a variable wins over a file, so do not use
+it beside a `.env.local`. When the app or the reset fails and its output names a
+variable of `.env`, the message says that it was not given.
+
+The project's own test, lint and type commands never get anything of `.env`,
+also with `pass_env`: a test suite that falls back to a local database would
+otherwise work on the one named there.
+
+`[auth]` finds a name in your exported variables and in `.env`, not in
+`.env.local`. Keep the test account in one of those two.
+
+Up to 0.11.1 every process Contexer started was given all of `.env`.
 
 An address in `.env` (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
 `CONTEXER_LLM_BASE_URL`) is taken only together with its key in the same file,
@@ -972,11 +1001,9 @@ counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
 that it is still starting, and it is waited for. An app at `--url` is yours to
 restart: use a server that reloads, or restart it before `contexer verify`.
 
-One limit with `.env`: the app gets the values Contexer read from it when it
-started. A name that is added during the run reaches the app at the next
-restart. A changed value of a name that was already there does not, in an app
-where a variable that is set wins over the file (dotenv, Vite and Next.js do
-this). Start the run again after such a change.
+An app that reads `.env` itself gets a changed value at the next restart. With
+`[app] pass_env` it keeps the values from the start of the run: start the run
+again after such a change.
 
 When `package.json` or a lockfile changed, the app is stopped, the
 dependencies are installed while the services still run (a `postinstall` may
