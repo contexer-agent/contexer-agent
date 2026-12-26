@@ -465,7 +465,7 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
     put_back = session.reset_before_each(app)
     if put_back is not None and await put_back() is not None:
         return "the [app] reset did not work"
-    acted = put_back is None and _checks_act(ctx)
+    acted = not session.reset and _checks_act(ctx)  # a command of [app.data] runs for the checks that name it, and not here
     ctx.event("phase-quiet", "Looking at the pages no check ended on", actor="chromium")
     try:
         await asyncio.wait_for(_measure(ctx, app, session, pages, meter, ctx.signed_in_state), AFTER_SECONDS)

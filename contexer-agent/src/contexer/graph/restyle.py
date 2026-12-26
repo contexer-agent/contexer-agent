@@ -443,7 +443,7 @@ async def _open_again(ctx: RunContext, n: int, paths: Sequence[str]) -> None:
     wanted = [addresses.get(path, path) for path in paths if path in addresses or ":id" not in path]
     await _open(ctx, {VIEWPORT[0]: wanted}, {VIEWPORT[0]: meter}, AGAIN_SECONDS)
     config = ctx.config()
-    acted = _checks_act(ctx) and not (config is not None and config.app.reset)
+    acted = not (config is not None and config.app.reset) and _checks_act(ctx)
     seen_again = [look.model_copy(update={"after_checks": acted}) for look in meter.looks if look.pages]
     if seen_again:
         after.looks += _with_pictures_of(ctx, ctx.attempt_dir(n).path / AGAIN_DIR, seen_again)
