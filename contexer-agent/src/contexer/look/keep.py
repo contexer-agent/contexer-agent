@@ -12,7 +12,8 @@ arrow beside a name is decoration that may go. A name another one contains is le
 all" with its own button gone.
 
 A check of a heading and some controls does not see a paragraph go. :func:`no_longer_said` compares the texts a person can
-see (``said.py``). That is a note and never a verdict: a page may say something else the next time it is opened.
+see (``said.py``), and :func:`newly_said` finds what a coding agent wrote there of its own. Both are notes and never a
+verdict: a page may say something else the next time it is opened.
 
 A name is the page's text. It is in a check, as it is in a check a model drafts, and in no sentence written here.
 """
@@ -234,6 +235,21 @@ def no_longer_said(before: Sequence[str], after: Sequence[str]) -> list[str]:
         if words and _times(words, now) < _times(words, was):
             gone.setdefault(words, text)
     return list(gone.values())
+
+
+def newly_said(before: Sequence[str], after: Sequence[str]) -> list[str]:
+    """The texts of ``after`` whose words are nowhere in ``before``, compared in the same way.
+
+    One that is said twice now is not new, and neither is a part of one that was there. So a claim that only got another
+    number is not found.
+    """
+    was = f" {' '.join(map(worded, before))} "
+    new: dict[str, str] = {}
+    for text in after:
+        words = worded(text)
+        if words and f" {words} " not in was:
+            new.setdefault(words, text)
+    return list(new.values())
 
 
 def worded(text: str) -> str:

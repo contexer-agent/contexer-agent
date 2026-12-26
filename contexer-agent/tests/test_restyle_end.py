@@ -16,6 +16,7 @@ import contexer.graph.restyle as restyling
 from contexer.contract import Contract
 from contexer.contract.restyle import Item, Restyle
 from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.crew.reviewer import blocking_notes, holds_pull_request
 from contexer.look.compare import absolute, items_of
 from contexer.look.directions import CURATED, font_stack
 from contexer.look.models import Decor, Element, Ground, Heading, Look, Looks, PageFacts, Parts, Problem, Used
@@ -546,3 +547,78 @@ async def test_the_width_it_was_kept_for_is_in_the_report() -> None:
     after = _looks(_look(parts=_parts()), between=_kept_for([512, 1440]))
     found = restyling.what_became_of_it(_ctx(BEFORE, after), 1)
     assert found is not None and [(item.state, item.widths) for item in found.items] == [("still there", [512, 1440])]
+# -- texts that are new ---------------------------------------------------------------------------------------------------
+
+CLAIM = "Trusted by 10,000 nurses"
+PLAN = "Plan your day"
+
+
+def _says(*texts: str, path: str = "/", **more: Any) -> Look:
+    return _look(path, parts=_parts(), texts=list(texts), **more)
+
+
+async def test_a_text_the_change_brought_is_named_for_a_person_and_decides_nothing() -> None:
+    """Seen live: 10 of 10 gone, and the coding agent had written sentences of its own that nothing said a word about."""
+    ctx = _ctx(_looks(_says(PLAN, decor=[VIOLET])), _looks(_says(PLAN, CLAIM, "Add a note")))
+    end = _end(ctx)
+    assert end.done and end.caveat == "2 texts are new on the pages; the review names them.", end
+    [note] = _notes(ctx)
+    assert note.for_person and note.severity == "low" and blocking_notes([note]) == [] and not holds_pull_request([note])
+    assert note.explanation == "2 texts on this page were not there before the change. Read them: only a person can say whether they are true."
+    assert note.seen == f"/: {CLAIM} | Add a note"
+
+
+async def test_a_text_on_two_pages_is_one_text_and_a_note_for_each_page() -> None:
+    before = _looks(_says(PLAN, decor=[VIOLET]), _says("About us", path="/about"))
+    ctx = _ctx(before, _looks(_says(PLAN, CLAIM), _says("About us", CLAIM.upper(), path="/about")))
+    assert _end(ctx).caveat == "1 text is new on the pages; the review names it."
+    first, second = _notes(ctx)
+    assert first.explanation == second.explanation == "1 text on this page was not there before the change. Read it: only a person can say whether it is true."
+    assert (first.seen, second.seen) == (f"/: {CLAIM}", f"/about: {CLAIM.upper()}")
+
+
+async def test_the_new_texts_are_quoted_and_cut_as_those_that_are_gone() -> None:
+    ctx = _ctx(_looks(_says(PLAN, decor=[VIOLET])), _looks(_says(PLAN, *(f"{word} {'long ' * 60}" for word in ("One", "Two", "Three", "Four", "Five", "Six", "Seven")))))
+    [note] = _notes(ctx)
+    assert note.explanation.startswith("7 texts") and note.seen.count(" | ") == 4 and "Six" not in note.seen and len(note.seen) < 5 * 130
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (["Fast freight, booked today"], ["Fast freight,", "booked", "today"]),  # split: a word is in a <b> now
+        (["Fast freight,", "booked today"], ["Fast freight, booked today"]),
+        ([PLAN, "Your notes"], ["Your notes", PLAN]),
+        (["3 notes left"], ["4 notes left"]),  # it only counts
+        (["✨ NEW: tracking"], ["New: tracking"]),
+        (["Plan your day with care"], ["Plan your day with care", "Your day"]),  # a part of one that was there
+        (["Settings"], ["Settings", "Settings"]),  # said twice now, and no word of it is new
+    ],
+)
+async def test_a_text_that_moved_or_was_split_or_only_counts_is_not_new(before: list[str], after: list[str]) -> None:
+    ctx = _ctx(_looks(_says(*before, decor=[VIOLET])), _looks(_says(*after)))
+    assert _end(ctx).caveat == "" and _notes(ctx) == []
+
+
+async def test_only_what_every_opening_shows_is_new() -> None:
+    """A greeting or a tip that is another each time was never the coding agent's."""
+    before = _looks(_says(PLAN, decor=[VIOLET]))
+    [note] = _notes(_ctx(before, _looks(_says(PLAN, CLAIM, "Good morning"), _says(PLAN, "Good evening", CLAIM))))
+    assert note.seen == f"/: {CLAIM}"
+    assert _notes(_ctx(before, _looks(_says(PLAN, "Good morning"), _says(PLAN)))) == []
+
+
+async def test_rows_the_checks_added_are_no_words_of_the_coding_agent() -> None:
+    before = _looks(_says("Your cart", path="/cart", decor=[VIOLET]))
+    after_checks = _says("Your cart", "Milk", CLAIM, path="/cart", after_checks=True)
+    assert _notes(_ctx(before, _looks(after_checks))) == []
+    # With an opening from before the checks too, only what that one shows as well can be the change's.
+    [note] = _notes(_ctx(before, _looks(after_checks, _says("Your cart", CLAIM, path="/cart"))))
+    assert note.seen == f"/cart: {CLAIM}"
+
+
+async def test_a_page_nobody_read_before_has_no_new_texts() -> None:
+    ctx = _ctx(_looks(_says(decor=[VIOLET])), _looks(_says(PLAN, CLAIM), _says(CLAIM, path="/linked")))
+    assert "new on the pages" not in _end(ctx).caveat and not [note for note in _notes(ctx) if CLAIM in note.seen]
+
+

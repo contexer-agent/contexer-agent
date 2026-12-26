@@ -12,7 +12,8 @@
   measured again, also at four widths from 320 to 2560 px that are drawn by chance once the work is done. A run ends
   Needs human when something on the approved list is left, a page could not be measured again, or the look you chose is
   on no page. What is there at one of the four widths is compared with your app as it was found, which is started once
-  more for that. `--dry-run` only lists. What a run may not say, and why a list you approved can hold it: decision 0008.
+  more for that. Texts that are new on a page are named, for you to say whether they are true. `--dry-run` only lists.
+  What a run may not say, and why a list you approved can hold it: decision 0008.
 - **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
   to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
   `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain

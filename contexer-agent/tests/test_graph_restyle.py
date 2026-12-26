@@ -765,6 +765,29 @@ async def test_a_page_on_another_ground_is_for_a_person_and_a_box_on_another_is_
     other = {"style.css": OWN_CSS + "body { background: #dbeafe; }\n"}
     outcome = await _graph(project, ScriptedAgent([other, other])).run(_contract(project))
     assert outcome.terminal == "needs_human" and "#f5f5f4" in outcome.reason and "#dbeafe" in outcome.reason, outcome.reason
+NURSES = "Trusted by 10,000 nurses"
+
+
+async def test_a_sentence_the_coding_agent_made_up_is_named_for_a_person_and_the_run_succeeds(project: Path) -> None:
+    said: Said = []
+    agent = ScriptedAgent([{**RESTYLED, "index.html": WITH_BANNER.replace(f"<p>{SENTENCE}</p>", f"<p>{SENTENCE}</p><p>{NURSES}</p>")}])
+    outcome = await _graph(project, agent, said).run(_contract(project))
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1, outcome.reason
+    [note] = [note for note in outcome.review if note.source == "browser"]
+    assert note.severity == "low" and note.for_person and note.seen == f"/: {NURSES}" and "were not there" not in note.explanation
+    assert outcome.caveats == ["1 text is new on the pages; the review names it."] and NURSES not in outcome.reason + _told(said)
+    assert "Add no sentence and no claim of your own" in agent.prompts[0]
+
+
+async def test_a_text_that_is_another_at_every_opening_is_not_called_new(project: Path) -> None:
+    """The page is opened once more before a text is called new: this one says something else then."""
+    clock = "<script>document.querySelector('h2').after(Object.assign(document.createElement('p'), {textContent: String(Math.floor(performance.timeOrigin)).replace(/[0-9]/g, (digit) => 'abcdefghij'[digit])}))</script>"
+    (project / "index.html").write_text(WITH_BANNER.replace("</body>", f"{clock}</body>"), encoding="utf-8")
+    outcome = await _graph(project, ScriptedAgent([RESTYLED])).run(_contract(project))
+    assert outcome.terminal == "succeeded" and not outcome.caveats, outcome.reason
+    assert not [note for note in outcome.review if note.source == "browser"]
+
+
 
     (project / "style.css").write_text(SLOP_CSS, encoding="utf-8")
     box = {"style.css": OWN_CSS + "main { background: #cdeee8; }\n"}

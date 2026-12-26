@@ -11,7 +11,7 @@ decides. This module holds what is different (docs/decisions/0008):
   a look decides something, because a person approved that list. What else is found is a note, as in any run.
 * The texts a person could read are compared too: taking them out is the cheapest way to a page with nothing left on it to
   complain about. One that is gone is a note that holds the pull request, not a verdict: a page may say something else each
-  time.
+  time. One that is new is a note too, for a person: no program can say whether "Trusted by 10,000 nurses" is true.
 * In the app's own style what is not on the list stays as it is, and what changed of it starts the repair turn too
   (``look/parts.py``). A page that lost the font of its headings or the colour it stands on is not in its own style any
   more, whatever is gone from the list: that ends for a person. The rest is a note, and so is a picture that is gone, which
@@ -34,7 +34,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -65,7 +65,7 @@ from contexer.look import drawn
 from contexer.look.arrived import Arrived, Part, arrived, first_font
 from contexer.look.compare import not_measured_again, seen_whole, still_there
 from contexer.look.directions import as_a_look, font_stack
-from contexer.look.keep import no_longer_said
+from contexer.look.keep import newly_said, no_longer_said, worded
 from contexer.look.measure import PAGE_SECONDS, VIEWPORT, LookMeter, measure_pages
 from contexer.look.models import Finding, Looks, Parts
 from contexer.look.parts import Change, changed
@@ -173,6 +173,7 @@ class _Compared:
     own: list[Finding] = field(default_factory=list)  # others of the kind there, which the app had before
     lost: dict[str, list[str]] = field(default_factory=dict)  # by page: the texts nobody can read there any more
     other_data: set[str] = field(default_factory=set)  # pages that were read only after the checks had changed the app's data
+    added: dict[str, list[str]] = field(default_factory=dict)  # by page: the texts it did not say before
     changes: list[Change] = field(default_factory=list)  # what was to stay and is not as it was
     unread: list[str] = field(default_factory=list)  # pages nobody could read again, so what they lost is not known
     look: Direction | None = None  # the look that was chosen; None where the app's own was to stay
@@ -236,6 +237,7 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
     missed = [(item, _missed(there_too, item.path, item.when, dark=item.path in dark)) for item in left]
     unseen = [(item, widths) for item, widths in missed if widths or not there_too.widths]
     return _Compared(
+    other_data = set(_read(after)) - {look.path for look in after.looks if look.as_opened and look.texts and not look.after_checks}
         of=len(restyle.remove),
         there=there,
         unknown=unknown,
@@ -246,7 +248,8 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
         why_unseen=_why_unseen(there_too, [item.path for item, _ in unseen]),
         own=other.own,
         lost=_lost(before, after),
-        other_data=set(_read(after)) - {look.path for look in after.looks if look.as_opened and look.texts and not look.after_checks},
+        added=_added(before, after, but=other_data),
+        other_data=other_data,
         changes=changed(before, after, restyle.remove, own=own),
         unread=[path for path in _read(before) if path not in _read(after)],
         look=look,
@@ -358,9 +361,23 @@ async def still_open(ctx: RunContext, state: LoopState, run_it: RunIt) -> list[R
         _findings(ctx, state, n, known=[as_a_look(restyle.direction)])  # its values are not "new to this app"
     found = _compared(ctx, restyle, n)
     why = "" if _app_answers(ctx) or (_looked_at_the_drawn(ctx, n) and not found.ask) else await run_it(ctx)
-    again = [*found.lost, *(path for one in found.changes for path in one.paths), *found.not_seen]
+    again = [*found.lost, *found.added, *(path for one in found.changes for path in one.paths), *found.not_seen]
     if again:
         await _open_again(ctx, n, list(dict.fromkeys(again)))
+def _added(before: Looks, after: Looks, *, but: Collection[str]) -> dict[str, list[str]]:
+    """The texts that every opening of a page shows now and none did before. Not of the pages in ``but``: a check may have added the row."""
+    added: dict[str, list[str]] = {}
+    for path in _read(before):
+        was = [text for look in before.looks if look.path == path and look.as_opened for text in look.texts]
+        readings = [newly_said(was, again.texts) for again in after.looks if again.path == path and again.as_opened and again.texts]
+        if path in but or not readings:
+            continue
+        in_all = set.intersection(*(set(map(worded, reading)) for reading in readings))
+        if new := [text for text in readings[0] if worded(text) in in_all]:
+            added[path] = new
+    return added
+
+
     await _open_at_other_widths(ctx, n, restyle, why)
     await _ask_the_untouched(ctx, state, restyle, run_it, why)
     found = _compared(ctx, restyle, n)
@@ -397,8 +414,7 @@ def _notes(found: _Compared) -> list[ReviewNote]:
         for item, _ in found.unseen
     ]
     for path, texts in found.lost.items():
-        many = len(texts)
-        quoted = f"{path}: {' | '.join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])}"
+        many, quoted = len(texts), _quoted(path, texts)
         gone = f"{many} text{'' if many == 1 else 's'} that could be read on this page before the change cannot be read there any more."
         if path in found.other_data:
             notes.append(note(f"{gone} The checks had changed the app's data by then and nothing put it back, so that may be why.", quoted, for_person=True))
@@ -445,9 +461,18 @@ async def _open_again(ctx: RunContext, n: int, paths: Sequence[str]) -> None:
     config = ctx.config()
     acted = not (config is not None and config.app.reset) and _checks_act(ctx)
     seen_again = [look.model_copy(update={"after_checks": acted}) for look in meter.looks if look.pages]
+    for path, texts in found.added.items():
+        one = len(texts) == 1
+        new = f"{len(texts)} text{' on this page was' if one else 's on this page were'} not there before the change."
+        read = f"Read {'it' if one else 'them'}: only a person can say whether {'it is' if one else 'they are'} true."
+        notes.append(note(f"{new} {read}", _quoted(path, texts), severity="low", for_person=True))
     if seen_again:
         after.looks += _with_pictures_of(ctx, ctx.attempt_dir(n).path / AGAIN_DIR, seen_again)
         _keep(ctx, n, after)
+def _quoted(path: str, texts: Sequence[str]) -> str:
+    return f"{path}: {' | '.join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])}"
+
+
 
 
 def _looked_at_the_drawn(ctx: RunContext, n: int) -> bool:
@@ -726,6 +751,8 @@ def _line(found: _Compared) -> str:
     if not found.open:
         return " ".join([f"{_things(found.of, found.of)} approved to go {'is' if found.of == 1 else 'are'} gone.", *kept])
     said = []
+    if new := {worded(text) for texts in found.added.values() for text in texts}:  # one of a shared header is one
+        said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; the review names {'it' if len(new) == 1 else 'them'}.")
     if items:
         named = [_where_seen(item, found) for item in items[:MAX_NAMED]]
         more = [f"{len(items) - MAX_NAMED} more"] if len(items) > MAX_NAMED else []

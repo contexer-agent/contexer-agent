@@ -1427,12 +1427,15 @@ It ends as succeeded when the checks pass and everything you approved to go is g
 It ends **Needs human**, with a draft pull request, when something is left, when a page
 could not be measured again (at the usual widths or at the others), when something at one
 of the others may be what was to go and your app as it was found could not be asked (it
-runs at `--url`, or did not start), when `own` was chosen and the app has another heading
-font or page colour than before (or nobody could compare them), or when a new look was
-chosen and its page colour is on no page or most headings are not in its font. A text or
-a picture that is no longer there is named and holds the pull request as a draft. The
-report and the pull request list what you approved to go, and what became of each thing.
-After Ctrl+C the report lists it too, and says what nobody had measured by then.
+runs at `--url`, it did not start, or it showed the change still, from a build folder or
+a database that git ignores), when `own` was chosen and the app has another heading font
+or page colour than before (or nobody could compare them), or when a new look was chosen
+and its page colour is on no page or most headings are not in its font. A text or a
+picture that is no longer there is named and holds the pull request as a draft. A text
+that is new on a page is named too and holds nothing: only you can say whether it is
+true. The report and the pull request list what you approved to go, and what became of
+each thing. After Ctrl+C the report lists it too, and says what nobody had measured by
+then.
 
 `--yes` takes the whole list, and the app's own style when it has one; the approval is
 recorded as not reviewed by a person. Without a terminal and without `--yes` it does not

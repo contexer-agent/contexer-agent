@@ -160,6 +160,14 @@ nothing said so.
   told from each other.
 - **What is said to the coding agent.** Contexer's sentences, values that code
   checked, and the person's own words. The names of elements go only inside the
+- **A text that is new is said, and only a person can judge it.** A coding agent that
+  had everything of the list gone wrote sentences of its own, and nothing said so. No
+  program can tell whether "Trusted by 10,000 nurses" is true, so it is one low note for
+  each page. It starts no repair and changes no ending. New is a text whose words the page
+  did not say before and that every opening shows; the page is opened once more for that.
+  One that moved, was split or only counts is not, so a claim that got another number is
+  not found. On a page that was opened only after the checks had changed the app's data
+  nothing is called new.
   untrusted block. A model's name for a look, and its idea, are never sent on.
   For the app's own style the values are told by what has them, as a place to
   take a replacement from. As a table to follow, the coding agent pressed the
