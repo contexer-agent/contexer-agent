@@ -63,6 +63,8 @@
   graphs, a row whose words sit in neighbouring elements was not found, so a check that expects it to be gone passed, and
   a click within a row failed. The same for `Document`. When a page cannot be read at all, as with a `class Element` and
   the newest Playwright, no check passes any more because something was not found on it.
+- **A check on a name with a slash works (#475).** A row "Dentist 12/25/2026" or a button "Export CSV/PDF now" ended the
+  expression that the browser is asked with, and the check failed whatever the app did. So since 0.11.0.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
@@ -94,6 +96,12 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
+  between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
+  app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
+  failed its first replay. A check now waits for the answer to what its steps made the page send, at most 10 seconds, and
+  does the same before it asks the server itself. A page that polls costs only a short pause. A request that never got its
+  answer is named in the evidence. Approved checks profit without a change.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

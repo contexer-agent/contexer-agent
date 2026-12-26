@@ -611,6 +611,15 @@ def word_edges(name: str) -> tuple[str, str]:
     return before, f"(?![{WORD_CHAR}])" if re.search(f"[{WORD_CHAR}]$", said) else ""
 
 
+def for_the_browser(text: str) -> str:
+    """``text`` as it is, in a pattern that Playwright may write into a selector.
+
+    It stands there between two slashes and none inside it is escaped, so a name with a date ("Dentist 12/25/2026")
+    ended the pattern early, and the check failed whatever the app did (#475). Python reads the escaped one the same.
+    """
+    return re.escape(text).replace("/", r"\/")
+
+
 def whole_words(name: str) -> re.Pattern[str]:
     """``name`` as a part of a longer name that neither starts nor ends inside a word, whatever the case and spacing.
 
@@ -621,7 +630,7 @@ def whole_words(name: str) -> re.Pattern[str]:
     is, and so is a script whose words are not letters and digits of this alphabet.
     """
     before, after = word_edges(name)
-    body = r"\s+".join(re.escape(part) for part in name.split())
+    body = r"\s+".join(for_the_browser(part) for part in name.split())
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
@@ -1001,6 +1010,9 @@ class CheckResult(BaseModel):
     # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
     # app against the fixture, not against the live service, and every reader of the result is told (#265).
     stubbed: list[str] = Field(default_factory=list)
+    # What the steps made the page send that had no answer yet when the check opened a page again, or asked the server
+    # itself (#460): "POST /api/loans had no answer after 10.2 s". What the app made of it is not known.
+    left_unanswered: list[str] = Field(default_factory=list)
     # The controls the check used that a person reads under other words than their label's (#323):
     # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
     # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
@@ -1300,6 +1312,8 @@ class CheckResult(BaseModel):
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
             if self.uploads:
                 proven += f"; uploaded {', '.join(self.uploads)}"
+            if self.left_unanswered:
+                proven += f" ({', '.join(self.left_unanswered)} when the check went on: what the app made of it is not known)"
             if self.stubbed:
                 proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
@@ -1354,6 +1368,7 @@ class CheckResult(BaseModel):
                 "server_trouble": [mask(r) for r in self.server_trouble],
                 "writes": [mask(w) for w in self.writes],
                 "unanswered": [mask(r) for r in self.unanswered],
+                "left_unanswered": [mask(r) for r in self.left_unanswered],
                 "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
                 "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
