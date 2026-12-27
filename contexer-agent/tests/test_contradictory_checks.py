@@ -264,7 +264,9 @@ def test_the_opposite_after_other_steps_or_from_another_start_is_no_contradictio
 def test_two_checks_that_name_their_data_after_themselves_are_compared_without_the_names() -> None:
     """ "q1" and "q2" may be what is asked about: then the two say nothing of each other."""
     field = {"placeholder": "Search"}
-    for first, second, same in (("starred-only-empty alpha", "star-while-filtered alpha", True), ("q1", "q2", False)):
+    ids = ("starred-only-empty", "star-while-filtered")
+    typed = ("{} alpha", "{}", "{}@x.example", "Buy milk ({})")
+    for first, second, same in (*((how.format(ids[0]), how.format(ids[1]), True) for how in typed), ("q1", "q2", False)):
         a = {"steps": [{"action": "fill", "target": field, "value": first}], "expect": [{"kind": "visible", "target": {"text": first}}]}
         b = {"steps": [{"action": "fill", "target": field, "value": second}], "expect": [{"kind": "hidden", "target": {"text": second}}]}
         found = " ".join(gap_flags(FORM_GOAL, _checks({"starred-only-empty": a, "star-while-filtered": b})))
@@ -297,6 +299,18 @@ NOT_THE_SAME: dict[str, tuple[tuple[str, list[dict[str, Any]]], tuple[str, list[
     "the same word with a capital letter": (
         ("urgent", [{"action": "fill", "target": {"label": "Item"}, "value": "urgent Urgent"}]),
         ("normal", [{"action": "fill", "target": {"label": "Item"}, "value": "normal Normal"}]),
+    ),
+    "checks called as an everyday word of what they look for": (
+        ("overdue", [{"action": "fill", "target": {"label": "Search"}, "value": "overdue invoices"}]),
+        ("drafts", [{"action": "fill", "target": {"label": "Search"}, "value": "drafts invoices"}]),
+    ),
+    "checks called as two words that are all they type": (
+        ("in-progress", [{"action": "fill", "target": {"label": "Search"}, "value": "in-progress"}]),
+        ("to-do", [{"action": "fill", "target": {"label": "Search"}, "value": "to-do"}]),
+    ),
+    "checks called as the page they open": (
+        ("shopping-list", [{"action": "goto", "value": "/lists/shopping-list"}]),
+        ("birthday-list", [{"action": "goto", "value": "/lists/birthday-list"}]),
     ),
     "checks called as whom they look for": (
         ("anna", [{"action": "fill", "target": {"label": "User"}, "value": "anna"}]),

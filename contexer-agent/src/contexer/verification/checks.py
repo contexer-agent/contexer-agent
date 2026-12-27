@@ -23,7 +23,7 @@ from datetime import datetime
 from functools import lru_cache, wraps
 from typing import Any, Literal, ParamSpec, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, ValidationInfo, model_validator
 
 from contexer.observer.network import answered_late, stalled
 from contexer.verification.under import ITEM_ROLES
@@ -79,6 +79,8 @@ _NOTES = {
 }  # fmt: skip
 # What says "not" in other languages of checks: in this one, the kind says it.
 _NOT = {"negate", "negated", "negative", "not", "invert", "inverted", "inverse"}
+# And what says it with ``false``: "expected": false.
+_NOT_SO = {"expected", "exists", "exist", "visible", "present", "shown", "displayed", "should", "should_exist", "should_be_visible", "result"}
 _OPPOSITE = {"visible": "hidden", "hidden": "visible", "checked": "unchecked", "unchecked": "checked"}
 MAX_WAIT_MS = 10_000
 
@@ -110,6 +112,30 @@ def _refuse_unread_keys(data: Any, model: type[BaseModel], what: str, info: Vali
             kind = _OPPOSITE.get(str(data.get("kind")))
             hint = f". To say the opposite use the kind '{kind}'" if kind else ". What must not be there is said with the kind 'hidden'"
         raise UnreadKey(f'"{key}" is not a key of {what}, so it would not be read: its keys are {", ".join(names)}{hint}')
+
+
+def _says_not(data: Any) -> bool:
+    """Whether a key of ``data`` that nothing reads turns around what the rest of it says."""
+    if not isinstance(data, dict):
+        return False
+    words = {str(key).lower().lstrip("_$/"): value for key, value in data.items()}
+    return any((word in _NOT and value is not None and value is not False) or (word in _NOT_SO and value is False) for word, value in words.items())
+
+
+def lost_its_not(raw: Any, check: Check) -> bool:
+    """Whether ``check``, which came back for ``raw``, still expects what a "negate" of ``raw`` had turned around (#498).
+
+    A model that is told of such a key may leave out the word and nothing else. The check is valid then, and says the opposite.
+    """
+    said = raw.get("expect") if isinstance(raw, dict) else None
+    if not isinstance(said, list):
+        return False
+    whole = _says_not(raw)
+    try:
+        turned = [Expectation.model_validate(one) for one in said if whole or _says_not(one)]  # read as a saved one is: without the key
+    except ValidationError:
+        return False
+    return any(expectation in check.expect for expectation in turned)
 
 
 class Locator(BaseModel):

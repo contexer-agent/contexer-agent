@@ -306,15 +306,15 @@ def test_a_filter_turned_on_over_an_item_nothing_was_done_to_is_read_without_a_s
 
 
 def test_two_checks_with_the_same_steps_that_expect_the_opposite() -> None:
-    steps = [*_add("shown alpha"), _ONLY]
-    shown = Check.model_validate({"steps": steps, "expect": [{"kind": "visible", "target": {"role": "listitem", "name": "shown alpha"}}]})
+    steps = [*_add("still-shown alpha"), _ONLY]
+    shown = Check.model_validate({"steps": steps, "expect": [{"kind": "visible", "target": {"role": "listitem", "name": "still-shown alpha"}}]})
     gone = Check.model_validate(
-        {"steps": [*_add("gone alpha"), _ONLY], "expect": [{"kind": "hidden", "target": {"role": "listitem", "name": "gone alpha"}}]}
+        {"steps": [*_add("then-gone alpha"), _ONLY], "expect": [{"kind": "hidden", "target": {"role": "listitem", "name": "then-gone alpha"}}]}
     )
-    [fact] = check_facts("shown", shown, {"shown": shown, "gone": gone})
-    assert fact.kind == "contradicts" and "check gone expects" in fact.line and fact.expectation == shown.expect[0].describe()
+    [fact] = check_facts("still-shown", shown, {"still-shown": shown, "then-gone": gone})
+    assert fact.kind == "contradicts" and "check then-gone expects" in fact.line and fact.expectation == shown.expect[0].describe()
     result = CheckResult.model_validate(
-        {"criterion_id": "shown", "passed": False, "outcomes": [{"description": shown.expect[0].describe(), "passed": False, "actual": "hidden"}]}
+        {"criterion_id": "still-shown", "passed": False, "outcomes": [{"description": shown.expect[0].describe(), "passed": False, "actual": "hidden"}]}
     )
     assert suspected([fact], result) is fact
 

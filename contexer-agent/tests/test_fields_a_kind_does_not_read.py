@@ -22,7 +22,7 @@ from contexer.cli import app
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.crew.intent import DraftCheck, _validated
 from contexer.github.issues import IssueFlowError, draft_comment, find_draft
-from contexer.verification.checks import DRAFTED, Check, Expectation
+from contexer.verification.checks import DRAFTED, Check, Expectation, lost_its_not
 from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
@@ -199,6 +199,37 @@ def test_a_draft_with_a_key_nothing_reads_is_sent_back(part: dict[str, Any], key
     valid, [(_id, _raw, why)] = _validated([DraftCheck(id="c", description="d", check=raw)])
     assert not valid
     assert f'"{key}" is not a key of' in why and told in why and "Value error" not in why, why
+
+
+# What came back for a check with such a key, and whether it still says what the key had turned around.
+TURNED: list[tuple[dict[str, Any], dict[str, Any], bool]] = [
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "visible", "target": ERROR, "expected": False}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
+    # Beside one that was right, which stays as it is.
+    (
+        {"expect": [{"kind": "visible", "target": ITEM}, {"kind": "visible", "target": ERROR, "$not": True}]},
+        {"expect": [{"kind": "visible", "target": ITEM}, {"kind": "hidden", "target": ERROR}]},
+        False,
+    ),
+    (
+        {"expect": [{"kind": "visible", "target": ITEM}, {"kind": "visible", "target": ERROR, "$not": True}]},
+        {"steps": [OPEN], "expect": [{"kind": "visible", "target": ERROR}, {"kind": "visible", "target": ITEM}]},
+        True,
+    ),
+    # A key that says nothing about it may be dropped: that is what was asked for. So may "negate: false", which was no fault.
+    ({"expect": [{"kind": "visible", "target": ERROR, "timeout": 500}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": False, "timeout": 5}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "visible", "target": ERROR, "optional": False}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    # Said of the whole check, it is about everything the check expects.
+    ({"expect": [{"kind": "visible", "target": ERROR}], "negate": True}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
+    ({"expect": "not a list", "negate": True}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+]
+
+
+@pytest.mark.parametrize(("raw", "answer", "still"), TURNED)
+def test_an_answer_that_only_drops_the_word_not_says_the_opposite(raw: dict[str, Any], answer: dict[str, Any], still: bool) -> None:
+    assert lost_its_not(_whole(raw), Check.model_validate(_whole(answer))) is still
 
 
 @pytest.mark.parametrize(("part", "key", "told"), NO_KEY)

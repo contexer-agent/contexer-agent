@@ -1,11 +1,11 @@
-"""The fields of a form are not looked for inside a list item that the page does not have (#501).
+"""A check that looks for the fields of a form inside a list item that the page does not have is flagged, and may be corrected (#501).
 
 Seen live: the loans of a page are plain blocks. A program read their rows, and the draft was told so. 14 of 15 drafted checks
 pressed "Edit Car loan" and then typed into ``spinbutton "Loan amount" in listitem "Car loan"``. There is no list item, so no
 right app passed, and nothing said so before the coding agent was paid.
 
-Code takes the ``within`` off, where the page tells it that there is no such item. The step then says what the replay can find:
-the field of the form that has just opened (#445).
+Code says so, asks the drafting model once, and takes a correction only when it is what the page has: the field of the form that
+has just opened, by itself (#445). It changes no check on its own: whether the rows stay as they are is for the goal to say.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ from typing import Any
 import pytest
 
 from contexer.contract.drafted import mended
-from contexer.contract.plainrow import named_alone
+from contexer.contract.lint import check_flags
+from contexer.contract.plainrow import NOT_AN_ITEM, as_on_the_page, item_flags
+from contexer.contract.sendback import Note, ask_text, notes, settle
 from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import Check
 from contexer.verification.runner import CheckRunner
@@ -62,9 +64,9 @@ def _fill(value: str = "5000", field: dict[str, Any] = AMOUNT, within: dict[str,
     return {"action": "fill", "target": {**field, **({"within": within} if within else {})}, "value": value}
 
 
-def _made(steps: list[dict[str, Any]], expect: list[dict[str, Any]] | None = None, seen: str | None = SEEN) -> Check:
+def _made(steps: list[dict[str, Any]], expect: list[dict[str, Any]] | None = None, seen: str | None = SEEN, goal: str = GOAL) -> Check:
     check = Check.model_validate({"steps": steps, "expect": expect or [shows("Balance $5,000 | Rate 4.5%")]})
-    return named_alone(check, seen)
+    return as_on_the_page(check, seen, goal)
 
 
 def _lines(check: Check) -> list[str]:
@@ -86,11 +88,131 @@ def test_a_field_of_the_form_that_a_step_opens_is_named_by_itself() -> None:
     assert held.describe() == 'value of spinbutton "Loan amount" equals "8000"'
 
 
-def test_both_ways_to_a_check_before_a_person_sees_it_have_the_rule() -> None:
-    """``mended`` is what `run` and `contract draft` both call."""
-    check = Check.model_validate({"steps": [GO, OPEN, _fill(), SAVE], "expect": [shows("Balance $5,000 | Rate 4.5%")]})
-    [[(check_id, _said, made)]] = mended(GOAL, [("saves", "Saving an amount", check)], SEEN)
-    assert check_id == "saves" and "listitem" not in " ".join(_lines(made))
+# -- the flag, the question to the model, and what of its answer is taken -------------------------------------------
+
+DRAFTED = Check.model_validate({"steps": [GO, OPEN, _fill(), SAVE], "expect": [shows("Balance $5,000 | Rate 4.5%"), shows("Balance $20,000 | Rate 6%")]})
+RIGHT = DRAFTED.model_copy(update={"steps": [*DRAFTED.steps[:2], Check.model_validate({"steps": [_fill(within=None)], "expect": [shows("x")]}).steps[0], DRAFTED.steps[3]]})
+
+
+def _placed(check: Check, seen: str | None = SEEN, **more: Any) -> list[Note]:
+    return [note for note in notes(GOAL, [("saves", "Saving an amount", check)], seen, **more) if note.placed]
+
+
+def _settled(answer: Check | None, check: Check = DRAFTED, seen: str | None = SEEN, **more: Any) -> Check:
+    drafts = [("saves", "Saving an amount", check)]
+    [(_id, _said, kept)] = settle(GOAL, drafts, [("saves", "", answer)] if answer is not None else [], seen, **more)
+    return kept
+
+
+def test_code_says_it_and_changes_nothing_by_itself() -> None:
+    """The first version of this rule wrote the check anew, whatever the goal or the person said. Right apps failed then."""
+    [[(_id, _said, made)]] = mended(GOAL, [("saves", "Saving an amount", DRAFTED)], SEEN)
+    assert made == DRAFTED
+    [flag] = [flag for flag in check_flags(DRAFTED, "Saving an amount", seen=SEEN, goal=GOAL) if NOT_AN_ITEM in flag]
+    assert flag.startswith('listitem "Car loan" is not on the page')
+    assert _settled(None) == DRAFTED  # a model that has a reason not to answer: the flag stays, and a person reads it
+
+
+def test_the_model_is_asked_once_with_what_the_page_has() -> None:
+    [note] = _placed(DRAFTED)
+    assert 'fill spinbutton "Loan amount" in listitem "Car loan" with "5000" -> fill spinbutton "Loan amount" with "5000"' in note.flag
+    text = ask_text([note], [("saves", "Saving an amount", DRAFTED)], lambda said: f"<page>{said}</page>")
+    assert f"<page>{note.flag}</page>" in text  # a name of the page is data
+    assert text.count("- saves:") == 1 and "Expectations that cannot fail" not in text
+    # A person who has just corrected the draft has said how a control is called and where it is: they are not overruled.
+    assert _placed(DRAFTED, corrected=True) == [] and _settled(RIGHT, corrected=True) == DRAFTED
+
+
+def test_a_correction_is_taken_when_it_is_what_the_page_has_and_nothing_else_is() -> None:
+    assert _settled(RIGHT) == RIGHT
+    fill, save = RIGHT.steps[2], RIGHT.steps[3]
+    others = {
+        "another value": RIGHT.model_copy(update={"steps": [*RIGHT.steps[:2], fill.model_copy(update={"value": "1"}), save]}),
+        "another field": RIGHT.model_copy(update={"steps": [*RIGHT.steps[:2], Check.model_validate({"steps": [_fill(field={"label": "Rate"}, within=None)], "expect": [shows("x")]}).steps[0], save]}),
+        "a step less": RIGHT.model_copy(update={"steps": RIGHT.steps[:3]}),
+        "the same again": DRAFTED,
+    }
+    for how, answer in others.items():
+        assert _settled(answer) == DRAFTED, how
+    # What it says otherwise beside the correction is not taken, and the correction is.
+    assert _settled(RIGHT.model_copy(update={"expect": RIGHT.expect[:1]})) == RIGHT
+    assert _settled(RIGHT.model_copy(update={"login": False})) == RIGHT
+
+
+def test_another_fault_of_the_same_check_is_corrected_with_it() -> None:
+    """Rate 0% is expected of a loan that says 6%, and no step changes that one (#404)."""
+    wrong = DRAFTED.model_copy(update={"expect": [DRAFTED.expect[0], Check.model_validate({"steps": [], "expect": [shows("Balance $20,000 | Rate 0%")]}).expect[0]]})
+    said = [("saves", "Saving an amount leaves the other loan as it was", wrong)]
+    assert {(note.placed, note.against_the_page) for note in notes(GOAL, said, SEEN) if note.check_id} == {(True, False), (False, True)}
+    [(_id, _said, kept)] = settle(GOAL, said, [("saves", "", RIGHT)], SEEN)
+    assert kept == RIGHT
+
+
+def test_what_no_correction_is_known_for_is_flagged_for_the_person() -> None:
+    """The page tells that the item is not there, and not how the control is called that the work adds."""
+    archive = {"action": "click", "target": {"role": "button", "name": "Archive", "within": IN_CAR}}
+    in_it = [
+        Check.model_validate({"steps": [GO, archive], "expect": [shows("Archived")]}),
+        Check.model_validate({"steps": [GO], "expect": [{"kind": "visible", "target": {"text": "Archived", "within": IN_CAR}}]}),
+        Check.model_validate({"steps": [GO], "expect": [{"kind": "count", "target": {"text": "Archived"}, "within": IN_CAR, "min": 1}]}),
+    ]
+    for check in in_it:
+        assert len(item_flags(check, SEEN)) == 1 and _placed(check) == [], check
+
+
+# Steps that may lead to another page or another view of this one before the check looks inside the item.
+LEADS_AWAY: dict[str, dict[str, Any]] = {
+    "a button": {"action": "click", "target": {"role": "button", "name": "All loans"}},
+    "a tab": {"action": "click", "target": {"role": "tab", "name": "Table"}},
+    "an entry of a menu": {"action": "click", "target": {"role": "menuitem", "name": "Loans"}},
+    "a text": {"action": "click", "target": {"text": "All loans"}},
+    "a link by its place": {"action": "click", "target": {"css": "a[href='/loans']"}},
+    "Enter": {"action": "press", "value": "Enter"},
+    "a choice": {"action": "select", "target": {"label": "View"}, "value": "Table"},
+    "a box": {"action": "check", "target": {"label": "As a table"}},
+    "a button of the page while the form is open": {"action": "click", "target": {"role": "button", "name": "Delete Car loan"}},
+}
+
+
+@pytest.mark.parametrize("name", LEADS_AWAY)
+def test_where_a_step_may_have_led_away_nothing_is_said_of_the_page(name: str) -> None:
+    edit = {"action": "click", "target": {"role": "button", "name": "Edit", "within": IN_CAR}}
+    first = [GO, OPEN] if "while the form" in name else [GO]
+    check = Check.model_validate({"steps": [*first, LEADS_AWAY[name], edit, _fill()], "expect": [shows("Balance $5,000 | Rate 4.5%")]})
+    assert item_flags(check, SEEN) == [] and as_on_the_page(check, SEEN) == check
+    again = check.model_copy(update={"steps": [*check.steps[:-2], check.steps[0], *check.steps[-2:]]})  # opened anew, the page is known
+    assert len(item_flags(again, SEEN)) == 1 and "listitem" not in " ".join(_lines(as_on_the_page(again, SEEN)))
+
+
+@pytest.mark.parametrize("start", [{"login": False}, {"data": "no-loans"}])
+def test_a_visitor_and_other_data_have_a_page_nobody_has_read(start: dict[str, Any]) -> None:
+    check = DRAFTED.model_copy(update=start)
+    assert item_flags(check, SEEN) == [] and as_on_the_page(check, SEEN) == check
+
+
+@pytest.mark.parametrize(("address", "known"), [("/", True), ("http://localhost:3000", True), ("http://localhost:3000/", True), ("http://localhost:3000?view=table", False), ("http://localhost:3000#/loans", False), ("/?view=table", False)])
+def test_an_address_with_a_question_is_another_page(address: str, known: bool) -> None:
+    seen = "\n".join([*OUTLINE, *fact_lines(ROWS, [], GOAL)])  # the start page
+    check = Check.model_validate({"steps": [{"action": "goto", "value": address}, OPEN, _fill()], "expect": [shows("x")]})
+    assert bool(item_flags(check, seen)) is known
+
+
+def test_a_page_with_more_rows_than_are_listed_does_not_say_that_there_is_one_of_that_name() -> None:
+    many = [ROWS[0], *(PageRow(heading="Saved loans", name=f"Loan {n}", texts=["y" * 200], controls=[]) for n in range(40))]
+    seen = "\n".join(["The page at index.html:", *OUTLINE, *fact_lines(many, [], GOAL)])
+    assert "more are not listed)" in seen and 'row "Car loan"' in seen
+    assert item_flags(DRAFTED, seen) == [] and as_on_the_page(DRAFTED, seen) == DRAFTED
+
+
+def test_a_button_that_the_page_has_already_is_not_named_alone() -> None:
+    """With an "Edit" that does nothing, "Loan amount" and "Save" of the form at the top would be filled in and pressed."""
+    beside = SEEN.replace('  - spinbutton "Loan amount"', '  - spinbutton "Loan amount"\n  - button "Save"')
+    save = {"action": "click", "target": {"role": "button", "name": "Save", "within": IN_CAR}}
+    assert _lines(_made([GO, OPEN, save], seen=beside))[-1] == 'click button "Save" in listitem "Car loan"'
+    assert _lines(_made([GO, OPEN, save]))[-1] == 'click button "Save"'
+
+
+# -- what the page has: the one correction that is taken --------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -157,9 +279,12 @@ def test_only_a_page_that_was_read_says_how_its_rows_are_laid_out() -> None:
     def on(address: str) -> str:
         return _lines(_made([{"action": "goto", "value": address}, OPEN, _fill()], seen=seen))[-1]
 
-    assert on("/dashboard/profile") == 'fill spinbutton "Loan amount" with "5000"'
-    assert "in listitem" in on("/dashboard")  # the start page has them as items
-    assert "in listitem" in on("/dashboard/loans")  # nobody has seen that one
+    def is_flagged(address: str) -> bool:
+        return bool(item_flags(Check.model_validate({"steps": [{"action": "goto", "value": address}, OPEN, _fill()], "expect": [shows("x")]}), seen))
+
+    assert on("/dashboard/profile") == 'fill spinbutton "Loan amount" with "5000"' and is_flagged("/dashboard/profile")
+    assert "in listitem" in on("/dashboard") and not is_flagged("/dashboard")  # the start page has them as items
+    assert "in listitem" in on("/dashboard/loans") and not is_flagged("/dashboard/loans")  # nobody has seen that one
     link = {"action": "click", "target": {"role": "link", "name": "Overview"}}
     there = [{"action": "goto", "value": "/dashboard/profile"}, link, OPEN, _fill()]
     assert "in listitem" in _lines(_made(there, seen=seen))[-1]  # a link may lead anywhere
@@ -197,8 +322,6 @@ def test_what_may_not_be_of_the_open_form_keeps_its_place(name: str) -> None:
 def test_a_button_pressed_again_is_the_one_of_the_form_where_the_page_has_no_other() -> None:
     again = [GO, OPEN, _press("Save"), _press("Archive"), _press("Save")]
     assert _lines(_made(again))[-2:] == ['click button "Archive" in listitem "Car loan"', 'click button "Save"']
-    beside = SEEN.replace('  - spinbutton "Loan amount"', '  - spinbutton "Loan amount"\n  - button "Save"')
-    assert _lines(_made(again, seen=beside))[-1] == 'click button "Save" in listitem "Car loan"'
 
 
 @pytest.mark.parametrize(
@@ -277,6 +400,27 @@ def test_the_button_that_opens_the_form_of_such_a_row_has_the_name_of_the_row_in
     assert _lines(_made([GO, whole, _fill()]))[1:] == ['click button "Edit Car loan"', 'fill spinbutton "Loan amount" with "5000"']
 
 
+@pytest.mark.parametrize(
+    ("goal", "makes_them"),
+    [
+        ('Show the loans as a real list. Each list item has a button called exactly "Edit"', True),
+        ("Put the saved loans into a table with an Edit button in each row", True),
+        ("Use <ul> and <li> for the loans and let me edit one", True),
+        ("Turn the loans into cards I can edit", True),
+        ("Each loan in the list has an Edit button", False),
+        ('Each row under "Saved loans" gets an Edit button', False),
+        ("Let me edit a loan of the table", False),
+    ],
+)
+def test_a_button_is_not_renamed_when_the_goal_turns_the_rows_into_items(goal: str, makes_them: bool) -> None:
+    """The live model makes every correction it is asked for, whatever the goal says, so code reads that part of the goal. A field of
+    the form may still be named alone: it is found in the form that came last, in a real list as well."""
+    edit = {"action": "click", "target": {"role": "button", "name": "Edit", "within": IN_CAR}}
+    opens, fills = _lines(_made([GO, edit, _fill()], goal=goal))[1:]
+    assert opens == ('click button "Edit" in listitem "Car loan"' if makes_them else 'click button "Edit Car loan"')
+    assert fills == 'fill spinbutton "Loan amount" with "5000"'
+
+
 def test_what_any_row_of_that_name_has_already_is_left_as_it_is() -> None:
     """Seen live: the start page lists the same two loans as the page the goal is about, with other buttons."""
     start = [PageRow(heading="Loan Snapshot", name=row.name, texts=row.texts, controls=['button "Edit limits"']) for row in ROWS]
@@ -304,6 +448,6 @@ def test_in_a_browser_the_right_app_passes_then_and_one_without_the_form_does_no
     steps = [GO, OPEN, _fill("Car loan", {"label": "Loan name"}), _fill("5000", amount), _fill("4.5", {"label": "Interest rate"}), SAVE]
     drafted = Check.model_validate({"steps": steps, "expect": [shows("Balance $5,000 | Rate 4.5%"), shows("Balance $20,000 | Rate 6%")]})
     with StaticAppServer(tmp_path) as server:
-        before, after = asyncio.run(CheckRunner(action_timeout=1.0, expect_timeout=1.5).run(server.url, [("before", drafted), ("after", named_alone(drafted, SEEN))]))
+        before, after = asyncio.run(CheckRunner(action_timeout=1.0, expect_timeout=1.5).run(server.url, [("before", drafted), ("after", as_on_the_page(drafted, SEEN))]))
     assert not before.passed  # as it was drafted, no app of plain blocks passes
     assert after.passed is right, after

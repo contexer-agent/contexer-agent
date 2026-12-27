@@ -68,7 +68,6 @@ _QUOTE = r"""["'`“”‘’]?"""
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
 _WORDY_SLUG = re.compile(r"[a-z]+(?:-[a-z]+){2,}")
 _SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}")
-_MIN_ID_CHARS = 4
 
 
 @dataclass(frozen=True)
@@ -409,7 +408,7 @@ def opposed(first_id: str, first: Check, second_id: str, second: Check) -> list[
 
     The approval and the repair (``crew/checkfacts.py``) both ask this, and in a repair the answer ends the run: a failure is then
     the check's and not the app's. So the steps are compared as they are written, a capital letter too: "secret" and "Secret" are
-    two passwords. All that is left out is the check's own id beside other words that it types ("Buy milk adds-task").
+    two passwords. All that is left out is the check's own id where the check names its data with it ("Buy milk adds-task").
     """
     if len(first.steps) != len(second.steps) or (first.login is False, first.data) != (second.login is False, second.data):
         return []
@@ -427,10 +426,14 @@ def opposed(first_id: str, first: Check, second_id: str, second: Check) -> list[
 
 
 def _typed_id(check_id: str, check: Check) -> str:
-    """The id of ``check`` where it names its data with it, beside another word; '' where the id alone is typed, pressed or chosen: a check
-    called "active" that presses "active" is about that word."""
-    typed = [(step.value or "").split() for step in check.steps if step.action == "fill"]
-    return check_id if len(check_id) >= _MIN_ID_CHARS and any(check_id in words and len(words) > 1 for words in typed) else ""
+    """The id of ``check`` where it types it as the name of its data: an id of several words, "adds-task", in a field.
+
+    '' for one word: "overdue" in "overdue invoices" is what the check is about. And for two that are all a check types: "in-progress"
+    may be a state it looks for. Three words with dashes between them are nobody's text.
+    """
+    typed = [(step.value or "").strip() for step in check.steps if step.action == "fill"]
+    named = "-" in check_id and any(_without(said, check_id) != said and (said != check_id or _WORDY_SLUG.fullmatch(check_id)) for said in typed)
+    return check_id if named else ""
 
 
 def _without(said: str, own: str) -> str:

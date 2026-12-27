@@ -68,7 +68,7 @@ from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.intent.store import IntentSpec, SavedCheck
 from contexer.oneline import ONE_LINE, one_line
-from contexer.verification.checks import DRAFTED, Check, knows_secrets, masked_first
+from contexer.verification.checks import DRAFTED, Check, knows_secrets, lost_its_not, masked_first
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 
 MAX_QUESTIONS = 3
@@ -328,6 +328,10 @@ async def run_intent(
         wanted = {check_id for check_id, _raw, _why in invalid}
         fixed = [c for c in again.output.checks if c.id in wanted] if isinstance(again.output, _FixedChecks) else []
         fixed_valid, still_invalid = _validated(fixed, data_names)
+        wrote = {check_id: raw for check_id, raw, _why in invalid}
+        turned = [c for c in fixed_valid if lost_its_not(wrote.get(c.id), c.check)]
+        fixed_valid = [c for c in fixed_valid if c not in turned]
+        still_invalid += [(c.id, wrote.get(c.id, {}), 'it came back without its "not", and then it says the opposite') for c in turned]
         valid += fixed_valid
         answered = {c.id for c in fixed}
         told = {*guessed, *hollow}  # neither is reported as invalid: a guess is kept, a hollow check is listed as not checked
@@ -390,7 +394,7 @@ async def run_intent(
     # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
     confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
     drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
-    asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None) if note.check_id not in confirmed]
+    asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None, corrected=updating) if note.check_id not in confirmed]
     if asked:
         flagging = AgentSpec(
             name="intent",
@@ -410,7 +414,7 @@ async def run_intent(
             was = {c.id: c for c in result.checks}
             settled = [
                 was[check_id].model_copy(update={"check": check}) if check_id in was else SavedCheck(id=check_id, description=description, check=check)
-                for check_id, description, check in settle(result.spec.goal, drafts, usable, ui_snapshot or None)
+                for check_id, description, check in settle(result.spec.goal, drafts, usable, ui_snapshot or None, corrected=updating)
             ]
             hollow_now = _hollow(settled)
             result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check

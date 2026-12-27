@@ -115,27 +115,58 @@ async def test_a_check_with_a_key_nothing_reads_goes_back_once(fake_llm) -> None
     reply, right = _with_an_unread_key()
     other = {"id": "shows-1", "description": "Another", "check": {"expect": [{"kind": "visible", "target": {"text": "Not asked"}}]}}
     llm = fake_llm(reply, json.dumps({"checks": [{"id": "no-error", "check": right}, other]}))
-    analysis = await GoalAnalyzer(llm_provider=llm).analyze("edit a loan", ui_snapshot="- main", secrets=["hunter2-hunter2"])
+    page = '- main:\n  - button "Edit Car loan"\n  - text: hunter2-hunter2'
+    analysis = await GoalAnalyzer(llm_provider=llm).analyze("edit a loan", ui_snapshot=page, secrets=["hunter2-hunter2"], origin="issue #7 by mallory")
 
     by_id = {c.id: c for c in analysis.acceptance_criteria}
     assert by_id["no-error"].check == Check.model_validate(right) and by_id["no-error"].description == "The form opens with no error"
     assert by_id["shows-1"].check is not None and "Row 1" in by_id["shows-1"].check.expect[0].describe()  # nobody asked for that one
     assert len(llm.prompts) == 2 and '"negate" is not a key of an expectation' in llm.prompts[1] and "no-error" in llm.prompts[1]
     assert "shows-1" not in llm.prompts[1]
+    # The second turn has what the first had: the page, no secret, and a goal that nobody typed is quoted as data.
+    assert 'button "Edit Car loan"' in llm.prompts[1] and "hunter2" not in " ".join(llm.prompts)
+    assert all("mallory" in prompt for prompt in llm.prompts)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("answer", ["no JSON at all", RuntimeError("429 rate limit"), "the same again"])
+@pytest.mark.parametrize("answer", ["no JSON at all", RuntimeError("429 rate limit"), "the same again", "without the word"])
 async def test_a_check_that_does_not_come_back_right_is_left_out_and_the_draft_stays(fake_llm, answer: Any) -> None:
     reply, _right = _with_an_unread_key()
     if answer == "the same again":
         answer = json.dumps({"checks": json.loads(reply)["acceptance_criteria"]})
+    if answer == "without the word":  # then the check says that the error is there, which is what was refused
+        answer = json.dumps({"checks": [{"id": "no-error", "check": {"steps": [], "expect": [{"kind": "visible", "target": {"text": "Enter an amount"}}]}}]})
     llm = fake_llm(reply, answer)
     analyzer = GoalAnalyzer(llm_provider=llm)
     analysis = await analyzer.analyze("edit a loan")
     checks = {c.id: c.check for c in analysis.acceptance_criteria}
     assert checks["no-error"] is None and all(checks[f"shows-{n}"] for n in range(3))
     assert analysis.generated_by == "llm" and analyzer.last_error is None and len(llm.prompts) == 2
+
+
+@pytest.mark.anyio
+async def test_of_two_answers_for_a_check_the_first_counts_and_two_checks_of_one_id_get_none(fake_llm) -> None:
+    reply, right = _with_an_unread_key()
+    other = {"steps": [], "expect": [{"kind": "hidden", "target": {"text": "Something else"}}]}
+    both = json.dumps({"checks": [{"id": "no-error", "check": right}, {"id": "no-error", "check": other}]})
+    [first] = [c for c in (await GoalAnalyzer(llm_provider=fake_llm(reply, both)).analyze("edit a loan")).acceptance_criteria if c.id == "no-error"]
+    assert first.check == Check.model_validate(right)
+
+    drafted = json.loads(reply)["acceptance_criteria"]
+    twin = {**drafted[0], "description": "The list has no error"}
+    twins = json.dumps({"acceptance_criteria": [drafted[0], twin, *drafted[1:]]})
+    analysis = await GoalAnalyzer(llm_provider=fake_llm(twins, both, twins, both)).analyze("edit a loan")
+    assert [c.check for c in analysis.acceptance_criteria if c.id == "no-error"] == [None, None]  # nobody can say whose answer it is
+
+
+@pytest.mark.anyio
+async def test_such_checks_are_asked_about_once_however_often_the_goal_is_drafted(fake_llm) -> None:
+    """Each turn may take three minutes. A draft with too few checks is drafted again, and that one is not asked about too."""
+    drafted = json.loads(_with_an_unread_key()[0])["acceptance_criteria"]
+    poor = json.dumps({"acceptance_criteria": [drafted[0], {"id": "none", "description": "Says nothing"}, {"id": "none-2", "description": "Nor this"}]})
+    llm = fake_llm(poor, "no JSON", poor, "no JSON")
+    await GoalAnalyzer(llm_provider=llm).analyze("edit a loan")
+    assert len([prompt for prompt in llm.prompts if "is not a key of" in prompt]) == 1 and len(llm.prompts) == 3
 
 
 @pytest.mark.anyio

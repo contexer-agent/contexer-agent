@@ -267,7 +267,7 @@ def page_after(steps: Sequence[Step], seen: str | None) -> str:
 
 
 def _path(address: str | None) -> str:
-    return re.sub(r"^\w+://[^/]*", "", (address or "").strip()).rstrip("/") or "/"
+    return re.sub(r"^\w+://[^/?#]*", "", (address or "").strip()).rstrip("/") or "/"
 
 
 def still_there(check: Check, expectation: Expectation, goal: str, seen: str | None) -> bool:

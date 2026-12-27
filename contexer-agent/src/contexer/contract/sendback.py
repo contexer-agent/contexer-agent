@@ -39,6 +39,10 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
 - A list that is empty then and is expected to be visible (``gone.py: empty_lists``, #476) may be left out. What comes in its
   place has to pass the same rule, and the check must not be one that only says what is gone.
 
+- What is looked for inside a list item that the page does not have (``plainrow.py``, #501) may come back named as the page has
+  it, and that is the one change of a step taken in a check that could pass. What else the answer changes is then compared as
+  above. It is not asked after a person's correction: how a control is called and where it is looked for may be what they said.
+
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
 Nor is one that expects a control to be gone while the page has another that holds its name (``gone.py``, #346): code
@@ -79,6 +83,7 @@ from contexer.contract.lint import (
 )
 from contexer.contract.openform import field_flags, form_flags, read_from_fields, values_of_the_open_form
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
+from contexer.contract.plainrow import SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, asked_line, find_unused, is_the_field, tries
 from contexer.pagefacts import rows_in
@@ -149,6 +154,8 @@ class Note:
     in_a_field: bool = False
     # Nothing in the check is wrong: it comes back with one expectation more.
     one_more: bool = False
+    # It looks inside a list item that the page does not have. The flag says how the page has each of them.
+    placed: bool = False
 
 
 def _others(drafts: Sequence[Drafted]) -> list[Locator]:
@@ -158,12 +165,17 @@ def _others(drafts: Sequence[Drafted]) -> list[Locator]:
     return [t for t in found if t is not None and t.role and t.name]
 
 
-def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list[Note]:
-    """What goes back to the model for ``drafts``: each expectation that cannot fail, each step no correct app passes, then each gap. Empty: no round."""
+def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corrected: bool = False) -> list[Note]:
+    """What goes back to the model for ``drafts``: each expectation that cannot fail, each step no correct app passes, then each gap. Empty: no round.
+
+    ``corrected``: a person has just said how the checks should be, so nothing is asked about where they look.
+    """
     others = _others(drafts)
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     found: list[Note] = []
     for check_id, description, check in drafts:
+        if not corrected and (lines := corrections(check, seen, goal)):
+            found.append(Note(check_id, "\n".join([*item_flags(check, seen), *lines]), SAY_WHERE_IT_IS, placed=True))
         for expectation, flag in _says_nothing(check, description, seen, goal, others):
             held = HELD_BEFORE in flag or HELD_ELSEWHERE in flag
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
@@ -308,10 +320,11 @@ def _with_the_pages_values(check: Check, description: str, seen: str | None, goa
     return check.model_copy(update={"expect": [right(e) for e in check.expect]})
 
 
-def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], seen: str | None = None) -> list[Drafted]:
+def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], seen: str | None = None, *, corrected: bool = False) -> list[Drafted]:
     """``drafts`` after the model's answer to ``notes``: what of ``answered`` code can see is no worse, and nothing else."""
     kept = list(drafts)
-    asked = notes(goal, drafts, seen)
+    asked = notes(goal, drafts, seen, corrected=corrected)
+    placed = {note.check_id for note in asked if note.placed}
     said_of = {note.check_id for note in asked if note.check_id}
     rewritable = {note.check_id for note in asked if note.rewrite}
     known = {check_id for check_id, _d, _c in drafts}
@@ -321,6 +334,9 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             continue
         position = next(n for n, (name, _d, _c) in enumerate(kept) if name == check_id)
         _name, description, old = kept[position]
+        if check_id in placed:  # first where it looks; the rest of the answer is compared with that
+            old = with_what_was_corrected(old, check, seen, goal)
+            kept[position] = (check_id, description, old)
         could_not_fail = [e for e, _flag in _says_nothing(old, description, seen, goal, others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
@@ -378,11 +394,17 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
     """
     checks = {check_id: check for check_id, _d, check in drafts}
     parts: list[str] = []
-    of_checks = [n for n in asked if n.check_id and not (n.rewrite or n.against_the_page or n.in_a_field or n.one_more)]
+    of_checks = [n for n in asked if n.check_id and not (n.rewrite or n.against_the_page or n.in_a_field or n.one_more or n.placed)]
     if of_checks:
         parts += ["Expectations that cannot fail. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in of_checks:
             parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
+        parts.append("")
+    elsewhere = [note for note in asked if note.placed]
+    if elsewhere:
+        parts += ["Checks that look inside a list item the page does not have. Return each of these checks whole, with the same id, and with only this changed, also where another line says to keep the steps:", ""]
+        for note in elsewhere:
+            parts += [f"- {note.check_id}:", as_data(note.flag), f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
     against = [note for note in asked if note.against_the_page]
     if against:
@@ -415,8 +437,8 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
             parts += [*(["- what the page has:", as_data(note.flag)] if note.of_the_page else [f"- {note.flag}"]), f"  {note.ask}"]
         parts.append("")
     parts.append(
-        "A program compares what you return with the draft. It keeps a changed check only when its steps are the same and "
-        "nothing that could fail was taken out, a check no correct app can pass only when its new steps leave it unflagged and "
+        "A program compares what you return with the draft. It keeps a changed check only when its steps are the same, or as they stand after an "
+        "arrow above, and nothing that could fail was taken out, a check no correct app can pass only when its new steps leave it unflagged and "
         "it reads no less, and a new check only when it closes one of the lines above. Return only the "
         "checks you change or add; where the goal gives no way to do what a line asks, return nothing for it."
     )

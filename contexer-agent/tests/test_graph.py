@@ -9,12 +9,16 @@ from typing import Any
 
 import pytest
 
+from contexer.contract import Contract
 from contexer.controller import RunSettings
 from contexer.crew.budget import Budget
 from contexer.gate.models import GateDecision
 from contexer.graph import GraphController
+from contexer.graph.replays import _what_changed
 from contexer.graph.routing import EDGES, NODES, settle
 from contexer.graph.state import LoopState
+from contexer.verification.checks import Check
+from contexer.verification.models import AcceptanceCriterion
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import (
     BROKEN_JS,
@@ -485,9 +489,11 @@ async def test_a_goal_is_drafted_approved_built_and_proven(project: Path) -> Non
 
     model = AgentScript(intent=[_intent_reply()])
     agent = RecordingAgent([{"app.js": GOOD_JS}])
-    outcome = await _graph(project, agent, model=model, ask=ask).run_goal(GOAL)
+    said: list[str] = []
+    outcome = await _graph(project, agent, model=model, ask=ask, on_event=lambda _k, m: said.append(m)).run_goal(GOAL)
 
     assert outcome.terminal == "succeeded", outcome.reason
+    assert "the correction" not in " ".join(said)  # nobody corrected anything
     [request] = asked
     assert request["kind"] == "approve" and request["goal"] == GOAL
     assert any("complete-decrements" in line for line in request["checks"])
@@ -514,6 +520,15 @@ async def test_after_a_correction_it_says_which_checks_changed_and_which_did_not
     assert f"changed 1 ({first[1]['id']})" in line and "added 1 (one-more)" in line and f"took out 1 ({first[2]['id']})" in line
     stayed = [check["id"] for check in first if check["id"] not in (first[1]["id"], first[2]["id"])]
     assert f"{len(stayed)} are as they were ({', '.join(stayed)})" in line
+
+
+def test_what_a_correction_changed_is_said_for_one_check_and_for_none() -> None:
+    first, second = (AcceptanceCriterion(id=c["id"], description=c["description"], check=Check.model_validate(c["check"])) for c in contract_checks()[:2])
+    before = Contract(id="c", goal="g", criteria=[first, second])
+    other = first.model_copy(update={"description": "Another"})
+    assert _what_changed(before, before.model_copy(update={"summary": "Another"})) == ""
+    assert _what_changed(before, before.model_copy(update={"criteria": [other, second]})) == f"changed 1 ({first.id}). 1 is as it was ({second.id})."
+    assert _what_changed(before, before.model_copy(update={"criteria": [other]})) == f"changed 1 ({first.id}) and took out 1 ({second.id}). None is as it was."
 
 
 async def test_checks_that_are_not_approved_are_never_built_against(project: Path) -> None:

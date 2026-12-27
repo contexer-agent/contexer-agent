@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,7 +17,7 @@ from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import UNTRUSTED_RULE, quoted_goal, untrusted
 from contexer.llm.base import LLMProvider
 from contexer.llm.structured import parse_json_object
-from contexer.verification.checks import DRAFTED, Check, Expectation, Locator, UnreadKey
+from contexer.verification.checks import DRAFTED, Check, Expectation, Locator, UnreadKey, lost_its_not
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 from contexer.workflow.inspector import RepositoryContext
 
@@ -171,6 +172,7 @@ class GoalAnalyzer:
         self.redraft_line: str = ""
         # The checks of the last reply with a key that nothing reads: criterion id -> why, and what was written.
         self._unread: dict[str, tuple[str, Any]] = {}
+        self._asked_for_unread = False
 
     async def analyze(
         self,
@@ -192,6 +194,7 @@ class GoalAnalyzer:
         ``start_data`` is what the project puts in the app's data before every check (``appserver/reset.py: starting_data``).
         """
         best: GoalAnalysis | None = None
+        self._asked_for_unread = False
         self.last_error = None if self.llm_provider else NO_DRAFTING_MODEL
         for attempt in range(1, MAX_ANALYSIS_ATTEMPTS + 1) if self.llm_provider else ():
             try:
@@ -326,10 +329,14 @@ class GoalAnalyzer:
         """One more turn for the checks with a key that nothing reads; one that does not come back right stays out.
 
         Before #498 the key was dropped and the check kept, which said the opposite then. Without this turn the check would be
-        gone, and nothing on the screen says so. Other invalid checks are left out as they were.
+        gone, and nothing on the screen says so. Other invalid checks are left out as they were. It is asked once for a goal: a turn
+        may take minutes, and a draft with too few checks is drafted again. Not for two checks of one id: whose answer is it?
         """
-        if not self._unread:
+        ids = Counter(criterion.id for criterion in analysis.acceptance_criteria)
+        self._unread = {check_id: found for check_id, found in self._unread.items() if ids[check_id] == 1}
+        if not self._unread or self._asked_for_unread:
             return
+        self._asked_for_unread = True
         listed = "\n".join(f"- id: {json.dumps(check_id)}\n  why: {why}\n  check: {json.dumps(raw)}" for check_id, (why, raw) in self._unread.items())
         found = (
             "These checks cannot be used as they are written. Return each with the same id, saying the same thing in the check "
@@ -342,7 +349,9 @@ class GoalAnalyzer:
             return
         corrected = {check_id: check for check_id, _description, check in reversed(answered) if check_id in self._unread}
         for criterion in analysis.acceptance_criteria:
-            criterion.check = criterion.check or corrected.get(criterion.id)
+            check = corrected.get(criterion.id)
+            if check is not None and not lost_its_not(self._unread[criterion.id][1], check):
+                criterion.check = check
 
     async def correct_targets(
         self,

@@ -526,7 +526,8 @@ message names the keys there are, and for a "not" the kind that says it (`hidden
 `unchecked`); `"negate": false` is what the kind says already and is let through. So
 are a note (`_why`, `comment`, `reason`) and a key with `null`, but not a "not" written
 as a note (`$not`). `contexer contract draft` asks its model once more for such a check
-too, and leaves it out when it does not come back right. In 136 different checks of the live runs that were kept, `negate` was the
+too, and leaves it out when it does not come back right. An answer that only leaves the
+"not" away is not right: that is the check that said the opposite (`lost_its_not`). In 136 different checks of the live runs that were kept, `negate` was the
 only such key, so this costs next to no round. What was saved before loads as it did.
 
 An option of a select is never `visible`: while the list is closed the
@@ -2822,29 +2823,35 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   changes. It is not sent back to the drafting model, which has no second
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
-- **Nothing is looked for in a list item the page does not have** (#501,
-  `contract/plainrow.py`). A page lists two loans as plain blocks, a program reads
-  their rows and the draft is told of them, and 14 of 15 checks of a live draft typed into
+- **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
+  page lists two loans as plain blocks, a program reads their rows and the draft is told
+  of them, and 14 of 15 checks of a live draft typed into
   `spinbutton "Loan amount" in listitem "Car loan"`. No app that keeps its page passes
-  that. Code takes the `within` off a field or a button that comes after the step which
-  opens that row to be changed: the replay finds the form that came last (#445). The
-  button that opens it gets the row's name in its own (`Edit Car loan`), as the drafting
-  model is told to write it. Only for the page the check is on, when it was read whole
-  and has one row of exactly that name and no element of that role with the words of it.
-  Once something was pressed in the form it may be closed: then only what was pressed in
-  it before, or what closes it, is named alone, and not a name the page has elsewhere.
-  Any other control of a row ("Archive") keeps its place: alone it could be the first
-  row's, and an app that archives nothing else would pass. So does an expectation that
-  something is seen, gone or counted there, and what a field holds when a field of the
-  page as it was read holds the same. An empty list tells nothing, and there the role is
-  still a guess (#437). What stays in its place fails on an app that may be right; a
-  person can change it at the approval.
+  that. It is said only of a page that tells it: the steps have not left it, for a press
+  code cannot follow may lead to another one; it was read whole and all of its rows are
+  listed; it has one row of exactly that name and no element of that role with the words
+  of it; and it is the page of somebody signed in, with the usual starting data. Code
+  changes no check. A first version did, and right apps failed then: whether the rows
+  stay as they are is for the goal to say. So the flag goes back to the drafting model
+  once, with each step as the page has it, and only that correction is taken: a field or
+  a button of the form that was opened for that row by itself, which the replay finds in
+  the form that came last (#445), and the button that opens it with the row's name in its
+  own (`Edit Car loan`). Asked three times, the live model made all 14 corrections each
+  time, and also when the goal said that the rows become a real list. So code reads that
+  in the goal, and the button is not renamed then; a field named alone is found in a real
+  list too. A button that the page has elsewhere too is not named alone: with
+  an "Edit" that opens nothing, the "Save" of another form would be pressed. Nor is any
+  other control of a row ("Archive"), or a text that is looked for inside it. Those, and
+  what the model left as it was, a person reads at the approval. Nothing is asked after a
+  person's correction, which may be about just that. An empty list tells nothing, and
+  there the role is still a guess (#437).
 - **Two checks that expect the opposite are flagged** (#499,
   `contract/filters.py: opposite_flags`): the same steps from the same start, one
   element, and one says `visible` or `checked` where the other says `hidden`, a count of
   none or `unchecked`. A correction had left the wrong check beside the new one. The
-  steps are compared to the letter, but for a check's own id beside other words it types:
-  "secret" and "Secret" are two passwords. A text is counted otherwise than it is seen, so
+  steps are compared to the letter, but for a check's own id that it types as the name of
+  its data ("Buy milk adds-task"): "secret" and "Secret" are two passwords, and a check
+  called `overdue` that types "overdue invoices" is about that word. A text is counted otherwise than it is seen, so
   a count of none is the opposite for other elements only. No model is asked: code cannot
   tell which of the two is wrong, and one that kept the wrong check would leave nothing to
   see. A message that is shown for a moment passes both, and the flag says so.
