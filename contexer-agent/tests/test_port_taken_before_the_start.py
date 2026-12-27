@@ -108,7 +108,10 @@ def test_a_port_that_is_only_held_and_does_not_answer_is_noticed_by_what_the_app
     with open_app(project, settings=AppSettings(start=_command())) as app:
         assert httpx.get(app.url).text == "the app"
 
-    assert _starts(project) == planned and len(planned) == 2
+    # macOS does not refuse a connection to such a port, it says nothing. That counts as held (#432), so there the app is not even
+    # started on it.
+    assert len(planned) == 2
+    assert _starts(project) == (planned[1:] if sys.platform == "darwin" else planned)
 
 
 @pytest.mark.parametrize("pinned", ["setting", "command", "script"])
