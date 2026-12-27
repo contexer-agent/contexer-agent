@@ -189,8 +189,12 @@ class _Trials:
 
 def test_the_one_redraft_goes_to_the_flags_when_every_step_found_its_target(fake_llm: Any) -> None:
     llm = fake_llm(_answer({"shows-hidden": SCOPED, **ADDED}))
-    trials = _Trials()
-    tried = asyncio.run(redraft_once(GoalAnalyzer(llm_provider=llm), _contract(LIVE), None, trials, ui_snapshot=PAGE))
+    trials, said = _Trials(), []
+
+    tried = asyncio.run(
+        redraft_once(GoalAnalyzer(llm_provider=llm), _contract(LIVE), None, trials, ui_snapshot=PAGE, on_ask=lambda: said.append(len(llm.prompts)))
+    )
+    assert said == [0]  # before the model is asked
 
     assert MAX_REDRAFTS == 1 and len(llm.prompts) == 1
     assert [c.id for c in tried.contract.criteria] == [*LIVE, *ADDED] and contract_flags(tried.contract, PAGE) == {}
