@@ -160,8 +160,8 @@ to look at. `In doubt` says each cause once, with its checks by their titles
 contracts that fail, `Files` the changed files no commit holds, and `Next` is
 what to do. The `Report` line then says that the whole reason is there; it is
 in `run.json`, the `--json` end event, the commit message and the pull request
-too. A short reason, every success and a run that was stopped are printed as
-they are.
+too. A short reason, every success, a run that was stopped and one that
+replayed no check are printed as they are.
 
 The summary also says where the time went, on its `Time` line, and
 `contexer runs show <run>` says it again: `baseline 1m 35s · coding turns

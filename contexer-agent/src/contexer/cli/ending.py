@@ -44,7 +44,11 @@ class Ending:
 
 
 def shortened(outcome: RunOutcome) -> Ending | None:
-    """What a terminal shows of a long reason; None when the reason is printed as it is: a short one, and every success."""
+    """What a terminal shows of a long reason; None when the reason is printed as it is: a short one, and every success.
+
+    Also that of a run which replayed nothing. It stopped before the coding agent was paid, or in its first turn: no field
+    stands for a part of its reason, and what to do is said at the end.
+    """
     if outcome.terminal in ("succeeded", *_CUT_SHORT) or len(outcome.reason) <= LONG:
         return None
     if outcome.terminal == "tampered":  # what was proven or doubted against changed rules is not what to look at
@@ -55,6 +59,8 @@ def shortened(outcome: RunOutcome) -> Ending | None:
     if files := len(outcome.outside_changes):
         many = f"{files} files that no commit holds changed during the coding turns, and the checks may rest on them"
         rows.append(("Files", "1 file that no commit holds changed during a coding turn, and the checks may rest on it" if files == 1 else many))
+    if not rows and outcome.final is None:
+        return None
     contracts = {label.rsplit("/", 1)[0]: label for label in outcome.doubted_checks}
     rows += [("Next" if n == 0 else " ", escape(what_to_do([label]))) for n, label in enumerate(contracts.values())]
     return Ending(_only_in_the_reason(outcome), rows)

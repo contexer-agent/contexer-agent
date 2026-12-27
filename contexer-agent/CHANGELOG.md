@@ -405,7 +405,8 @@
   twice. When a run did not succeed and its reason is longer than 500 characters, the terminal now shows the outcome in a
   sentence, each cause once with its checks by their titles, the earlier checks as a count, and what to do. That run ends in
   14 lines. The whole reason is in the report, which is named there, and in `run.json`, `--json`, the commit message and
-  the pull request, as before. A short reason, every success and a run that was stopped are printed as they were.
+  the pull request, as before. A short reason, every success, a run that was stopped and one that replayed no check are
+  printed as they were.
 
 ## 0.11.1 — 2026-12-25
 

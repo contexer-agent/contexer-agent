@@ -115,7 +115,8 @@ def _live(folder: Path, **more: Any) -> RunOutcome:
 
 def _plain(folder: Path, reason: str, **said: Any) -> RunOutcome:
     (folder / "report.html").write_text("<p>", encoding="utf-8")
-    fields: dict[str, Any] = {"terminal": "failed_checks", "engine": "graph", "run_dir": str(folder), **said}
+    final = RunResult(run_id="r", project_dir=".", started_at="", contracts=[], decision=GateDecision(outcome="fail"))
+    fields: dict[str, Any] = {"terminal": "failed_checks", "engine": "graph", "run_dir": str(folder), "final": final, **said}
     return RunOutcome(run_id="r", contract_id=SHOP, agent="scripted", reason=reason, **fields)
 
 
@@ -293,6 +294,15 @@ def test_a_long_reason_with_no_field_is_cut_after_a_sentence_and_the_report_is_n
     assert short.rows == [] and short.said == (sentence * 5).strip() and len(short.said) <= LONG
     text = " ".join(" ".join(_screen(outcome, monkeypatch)).split())
     assert text.count(sentence.strip()) == 5 and "report.html (the whole reason" in text
+
+
+def test_a_run_that_replayed_nothing_says_to_its_end_what_to_do(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The goal is about nothing a browser shows, the app does not start, the reset does not work: such a run stops before the
+    coding agent is paid, and the last sentences say so and what to do. A cut took exactly those away."""
+    ends = "Nothing was built and nothing was spent on the coding agent. State the goal as something visible in the app."
+    outcome = _plain(tmp_path, "This goal is about something a browser check cannot observe: " + "the keys are rotated, " * 30 + ends, terminal="needs_human", final=None)
+    assert len(outcome.reason) > LONG and shortened(outcome) is None
+    assert ends in " ".join(" ".join(_screen(outcome, monkeypatch)).split())
 
 
 def test_a_sentence_that_is_too_long_is_cut_at_a_word_and_says_so(tmp_path: Path) -> None:
