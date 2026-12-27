@@ -909,6 +909,28 @@
     return item && item !== el && contains(inner, item) && leaves(item).length > 1 ? "untold" : "yes"; // an item in the item
   }
 
+  // Whether a control surely is the row's own, for a step that presses it. What is in a row may have controls too: a payment
+  // in a loan, a file in a folder. So nothing around the control, up to the block that also says the row's name, may be the
+  // name of such a thing: a text, a picture, a field, or a link or button that the other rows do not have. A row alone has
+  // no other to ask, and there a button is taken for the row's and a link is not.
+  function owns({ el, place, levels }, control) {
+    const own = leaves(el).find((l) => l.el === control);
+    const isSame = (l) => l !== own && l.kind === own.kind && l.text === own.text;
+    // Not one of two, and not what a dialog over the page has as well.
+    if (!own || all.some((l) => isSame(l) && (contains(el, l.el) || isAnnounced(l.el)))) return false;
+    const others = levels.length ? levels[0].rivals.filter((s) => !isHeader(s) && controlsOf(s).length) : [];
+    const isInAll = (l) => others.every((s) => leaves(s).some((x) => x.kind === l.kind && x.text === l.text));
+    const isButton = (l) => l.kind === "button", isSign = (l) => !/[\p{L}\d]/u.test(l.text);
+    const isOfRow = (l) => isSign(l) || (isButton(l) && mentions(l.text, place.name)) || (!isText(l) && (isButton(l) || others.length > 0) && isInAll(l));
+    for (let block = parentOf(control); !contains(block, place.el); block = parentOf(block)) {
+      const isInControl = (n) => contains(block, closest(n, CONTROL)), isLabelOnly = (n) => is(n, "div,section,ul,[role=group]");
+      const said = leaves(block).filter((l) => l !== own && !(isText(l) && isInControl(l.el)));
+      if (said.some((l) => is(l.el, FIELD) || !isOfRow(l))) return false;
+      if (labelsIn(block).some((l) => !isInControl(l.el) && !isLabelOnly(l.el))) return false;
+    }
+    return true;
+  }
+
   // -- the outline ----------------------------------------------------------------------------------------------------
   const MAX_ROWS = 30; // of one list: an outline is read, and each name in it is looked up again
 
@@ -1034,6 +1056,7 @@
     const row = resolve(want), isFound = row.state === "one";
     if (want.ask === "row") return isFound ? [row.inner] : [];
     if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why });
+    if (want.ask === "owns") return answer(isFound && owns(row, root));
     const seen = isFound ? row.seen || listOf(row, row.head, row.top) : null;
     return answer({ state: row.state, why: row.why, seen: seen ? JSON.stringify(seen) : "" });
   }

@@ -263,6 +263,23 @@ or a list for the layout only (`role=presentation`) holds no items, an item
 without a box is not taken out of its group, and a button in a card that is
 itself pressed is no item of a group.
 
+A step that clicks `button "Edit Car loan"` may mean the "Edit" in the row
+"Car loan" (`instead.py`, #435): pages label the buttons of a list that way,
+and a draft writes one that is still to be built the same. A name that comes
+late is the one meant, so this is asked only when the step's whole time is
+over and nothing has the name, not even hidden. The name is then read as a
+control and a row at each of its spaces, and exactly one reading has to fit
+one row and one control in sight. The control has to be the row's own
+(`rows.py: owns`): the block it stands in says nothing but buttons that the
+other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
+is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
+so neither is pressed. Nor is one while another page is on its way, or on one
+that came while the step looked: the step begins anew there, with all its time.
+What `changed` compares with is read again right before
+the press, because the page went on while the step waited. The evidence says
+what was pressed. An expectation is never read this way: "Edit Car loan" is
+not visible on a page that says "Edit".
+
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
 `button "Save" is hidden` fails after the form with "Save" was closed (#346).
@@ -686,12 +703,14 @@ before and after at 120 characters each.
 "The row named Car loan, under Saved loans" is how a person says which of
 several buttons is meant. One script finds it (#350, #351, decision
 [0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
-language and `CheckRunner` do not ask it yet.
+language does not ask it yet; `CheckRunner` does, for a step whose target no
+element on the page is called (`instead.py`).
 
 | Python (`rows.py`) | Answer |
 | --- | --- |
 | `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
 | `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `owns(row, control)` | Whether a control surely is the row's own, and not that of a payment or a file in it. A row alone has no other to compare with: its buttons are taken for its own, a link beside the control is not |
 | `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
 | `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
 | `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |
@@ -909,6 +928,24 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- The page a step opens is not part of the step (`_page_is_here`, #482): it
+  has the time of a `goto`, 15 s from when it was asked for, before the next
+  step and before what is expected, and it is there when all of its HTML is: a
+  page that is streamed shows its frame first. The driver waits for it within the click's
+  own 3 s, so a click that ran out of time while a page is on its way counts as
+  made when the driver's log says it was (`_was_made`), and is never made twice.
+  A step that only looked for its target while a page was on its way is tried
+  once more on that page, after the same look whether it still is a page of the
+  app. When it cannot be told, the step has failed, as before. A box is looked at
+  again on the page that came, as the driver does when that page is fast; one in
+  a row (`within`) gets one click at most, so there the step fails when the page
+  needs longer than the step has. An expectation has its time
+  again on a page that comes while it is looked at, at most 15 s in all, and a
+  look that began before that page was here does not count (`came_since`). A page
+  whose answer has ended is on its way until the browser opens it, for 5 s at
+  most: a busy computer needs seconds for that. A page
+  that does not come is a failure of the step that opened it, with its address
+  and without near matches. A file that is saved and a frame open no page.
 - What a page with nothing on it satisfies too is judged after the other
   expectations, and only when the page is done (`_until_drawn`, #325):
   `hidden`, a count without a minimum, `unchecked`, and a text or value that
@@ -5801,7 +5838,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`) |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`). The macOS job took 34 to 42 minutes on 2026-12-27 and has a limit of 75 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 

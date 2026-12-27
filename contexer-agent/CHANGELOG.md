@@ -86,6 +86,13 @@
   what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
   and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
   "Save loan" of another form then.
+- **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
+  has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
+  performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even
+  hidden, the one row of that name is looked for, and its own button or link is pressed. The result says so, and so does
+  the answer to an agent that presses it. Two such rows, two such buttons, a longer name, or a button that may belong to
+  something in the row (a payment of the loan): the step cannot be performed, as before. An expectation still goes by the
+  whole name. A step that runs out of time now names the same time in each replay.
 - **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
   and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
   still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
@@ -192,6 +199,10 @@
   up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
   what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
   evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
+- **A click on a link no longer fails because the next page is slow (#482).** A click had 3 seconds, and the page it opens
+  had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
+  server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
+  a `goto` has. When it does not come, the check says which page the step asked for.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
