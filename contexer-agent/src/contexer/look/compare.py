@@ -88,11 +88,12 @@ def findings(
     """
     judge = _Judge(None if new_app else before, Change(diff), new_app)
     places = _places(after)
+    broken = _said_once(_broken(judge, places), allow)
     decorations = list(_decorations(judge, places))
     slop = _merged((s for s in decorations if not s.by_day_too), _slop_said)
     for finding in slop:
         finding.asked_for = asks_for(goal, finding.rule)
-    return _in_order([*_merged(_broken(judge, places), _broken_said), *slop, *_drift(judge, places, decorations, goal)], allow)
+    return _in_order([*_merged(broken, _broken_said), *slop, *_drift(judge, places, decorations, goal)], allow)
 
 
 def absolute(looks: Looks, allow: Sequence[str] = ()) -> list[Finding]:
@@ -102,7 +103,24 @@ def absolute(looks: Looks, allow: Sequence[str] = ()) -> list[Finding]:
     """
     places = _places(looks)
     generated = (s for s in _generated(places) if not s.by_day_too)
-    return _in_order([*_merged(_all_broken(places), _broken_said), *_merged(generated, _slop_said), *strays(looks)], allow)
+    broken = _said_once(_all_broken(places), allow)
+    return _in_order([*_merged(broken, _broken_said), *_merged(generated, _slop_said), *strays(looks)], allow)
+
+
+def _said_once(broken: Iterable[_Seen], allow: Sequence[str]) -> list[_Seen]:
+    """Without what sticks out of its card and makes the page scroll sideways, where that is said, and without the controls
+    that lie under the next card because they stick out of their own, where this is."""
+    things = [s for s in broken if s.rule not in allow]
+    scrolls = {s.place.at for s in things if s.rule == "sideways-scroll"}
+    things = [s for s in things if not (s.scrolls and s.place.at in scrolls)]
+    out = Counter((s.place.at, s.key) for s in things if s.rule == "sticks-out")
+    left = []
+    for s in things:
+        if s.rule == "covered-control" and out[s.place.at, s.key] > 0:
+            out[s.place.at, s.key] -= 1
+        else:
+            left.append(s)
+    return left
 
 
 def _in_order(found: Iterable[Finding], allow: Sequence[str]) -> list[Finding]:
@@ -372,12 +390,21 @@ def only_judged(looks: Looks, there: Looks) -> Looks:
 class _Then:
     """The problems of one rule in one look from before, the worst first."""
 
-    def __init__(self, keys: Sequence[_Key], bad: Sequence[float]) -> None:
-        self.keys, self.bad = keys, bad
+    def __init__(self, its: _Broken) -> None:
+        keys = its.keys
+        self.keys, self.bad, self.cards = keys, its.bad, _cards_of(its.problems)
         self._marks = {mark for key in keys for mark in _any_mark(key)}
 
     def has_like(self, keys: Iterable[_Key]) -> bool:
         return any(mark in self._marks for key in keys for mark in _any_mark(key))
+
+
+_SIDE = re.compile(r" past the (\w+) edge$")
+
+
+def _cards_of(problems: Sequence[Problem]) -> list[tuple[str, _Key] | None]:
+    """Of each thing that sticks out the side and the card. None when its look, an older one, does not name the card."""
+    return [(side[1], _Key.of(p.card)) if p.card and (side := _SIDE.search(p.found)) else None for p in problems]
 
 
 def _any_mark(key: _Key) -> list[_Mark]:
@@ -428,7 +455,7 @@ class _Before:
             self.overflow[path, width] = max(*its.bad, self.overflow.get((path, width), 0.0))
         if len(its.keys) >= MOST_PER_RULE:
             self._full.add((path, width, its.rule, its.state))
-        self.problems.setdefault((path, width, its.rule, its.state), []).append(_Then(its.keys, its.bad))
+        self.problems.setdefault((path, width, its.rule, its.state), []).append(_Then(its))
 
     def missing(self, look: Look) -> bool:
         """The page was asked for and was not there, or had no dark mode, so what it has now is new.
@@ -564,6 +591,7 @@ class _Seen(NamedTuple):
     by_day_too: bool = False  # it is seen in dark mode, and the light page has it as well
     signal: Signal | None = None
     pair: tuple[str, ...] = ()  # `Problem.colours`
+    scrolls: bool = False  # `Problem.scrolls`
 
     @property
     def named(self) -> str:
@@ -578,7 +606,7 @@ class _Seen(NamedTuple):
 def _all_broken(places: Sequence[_Place]) -> Iterator[_Seen]:
     for place, its in _problems(places):
         for problem, key, bad in zip(its.problems, its.keys, its.bad):
-            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state, pair=tuple(problem.colours))
+            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state, pair=tuple(problem.colours), scrolls=problem.scrolls)
 
 
 def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
@@ -590,8 +618,9 @@ def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
                 # sideways is a fact about the page: it was there to be seen, whichever element is named.
                 seen_before = its.rule == "sideways-scroll" or (n in worse and its.rule == "low-contrast")
                 origin = judge.origin(place, problem.element, its.rule, its.state, was_there=seen_before)
-                s = _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state, pair=tuple(problem.colours))
-                yield s._replace(origin="unclear") if origin == "new" and judge.may_have_been_pale(s) else s
+                one = _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state)
+                one = one._replace(pair=tuple(problem.colours), scrolls=problem.scrolls)
+                yield one._replace(origin="unclear") if origin == "new" and judge.may_have_been_pale(one) else one
 
 
 def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], set[int]]:
@@ -617,7 +646,29 @@ def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], s
                 pairs = _paired(keys, look.keys)
                 there |= pairs.keys()
                 old |= {n for n, m in pairs.items() if not _much_worse(rule, look.bad[m], bad[n])}
-    return old | _like_the_old_ones(rule, keys, bad, old & there), there - old
+    old |= _like_the_old_ones(rule, keys, bad, old & there)
+    if rule == "sticks-out":
+        for look in before.problems.get((path, width, rule, its.state), ()):
+            old |= _behind_the_furthest(its, look, old | there)
+    return old, there - old
+
+
+def _behind_the_furthest(its: _Broken, look: _Then, told: set[int]) -> set[int]:
+    """Those out of a card that something was out of before, at that side and by about as much or more.
+
+    A look names of each card what is out furthest. When that is put right the next one is named, and it was out as well.
+    ``told``: those that are known by themselves, and each has a card of its own.
+    """
+    known = _paired([its.keys[n] for n in sorted(told)], look.keys)
+    spare = [m for m in range(len(look.keys)) if m not in known.values()]
+    now = _cards_of(its.problems)
+    behind: set[int] = set()
+    for side in {card[0] for card in now if card}:
+        ours = [(n, card[1]) for n, card in enumerate(now) if card and card[0] == side and n not in told]
+        theirs = [(m, card[1]) for m in spare if (card := look.cards[m]) and card[0] == side]
+        pairs = _paired([key for _, key in ours], [key for _, key in theirs])
+        behind |= {ours[a][0] for a, b in pairs.items() if not _much_worse(its.rule, look.bad[theirs[b][0]], its.bad[ours[a][0]])}
+    return behind
 
 
 def _like_the_old_ones(rule: str, keys: Sequence[_Key], bad: Sequence[float], old: set[int]) -> set[int]:
@@ -637,7 +688,7 @@ def _much_worse(rule: str, then: float, now: float) -> bool:
         return False
     if rule == "low-contrast":  # the ratio, less being worse
         return then / now >= MUCH_WORSE
-    return rule in ("sideways-scroll", "cut-off-control") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
+    return rule in ("sideways-scroll", "cut-off-control", "sticks-out") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
 
 
 def _generated(places: Sequence[_Place], signals_of: Callable[[PageFacts], list[Signal]] = signals) -> Iterator[_Seen]:

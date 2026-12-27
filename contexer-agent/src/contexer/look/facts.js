@@ -230,7 +230,7 @@ async (options) => {
   const linesOf = (node) => {
     ranged.setStart(node, node.data.search(/\S/));
     ranged.setEnd(node, node.data.trimEnd().length);
-    return [...ranged.getClientRects()].map(sides).filter((r) => r.w >= 1 && r.h >= 1);
+    return [...ranged.getClientRects()].map((r) => ({ ...sides(r), node })).filter((r) => r.w >= 1 && r.h >= 1);
   };
 
   const seen = []; // in the order of the document
@@ -359,9 +359,9 @@ async (options) => {
   });
 
   const counted = {};
-  const problem = (rule, el, found = "", needed = "", colours = []) => {
+  const problem = (rule, el, found = "", needed = "", colours = [], more = {}) => {
     counted[rule] = (counted[rule] || 0) + 1;
-    if (counted[rule] <= MOST_PER_RULE) facts.problems.push({ rule, element: describe(el), found, needed, colours });
+    if (counted[rule] <= MOST_PER_RULE) facts.problems.push({ rule, element: describe(el), found, needed, colours, ...more });
   };
 
   // -- hidden on purpose ------------------------------------------------------------------------------------------
@@ -504,6 +504,12 @@ async (options) => {
     return { l, t, r, b, w: r - l, h: b - t };
   };
   const WHITE = [255, 255, 255, 1];
+  // The colour that `el` stands on; null when it is a picture.
+  const ground = (el) => {
+    let n = up(el);
+    while (n && !fills(styleOf(n))) n = up(n);
+    return n ? fillOf(styleOf(n)) : WHITE;
+  };
   // The colour of the text of `e` and the one behind it, as they are on the screen; null when that is a picture, a
   // gradient or something nobody can tell. An opacity fades an element and all that is in it, the text and the box it
   // stands on alike, so both colours are carried outwards together.
@@ -662,6 +668,7 @@ async (options) => {
   }
 
   // -- sideways-scroll --------------------------------------------------------------------------------------------
+  let widest = null; // the element that is said to make the page wide
   if (!options.framed) { // a frame has a size of its own, and one that is narrower than what is in it is made to scroll
     const ownScroll = !fromBody && /auto|scroll/.test(styleOf(body).overflowX) ? body.scrollWidth - body.clientWidth : 0;
     const wider = Math.max(pageCuts ? 0 : scroller.scrollWidth - width, ownScroll);
@@ -669,7 +676,8 @@ async (options) => {
       const passes = (box, e) => {
         const chain = cutAround(e.el);
         for (let k = chain; k; k = k.next) if (k === GLASS) return false;
-        return drawn(box, chain).r > screen.r + 1;
+        const { l, r } = drawn(box, chain);
+        return r > screen.r + 1 || (rootStyle.direction === "rtl" && l < screen.l - 1);
       };
       const inside = seen.filter((e) => e.el !== root && e.el !== body);
       const outside = inside.filter((e) => passes(boxOf(e.el), e));
@@ -691,7 +699,8 @@ async (options) => {
       const cause =
         inner(outside.filter((e) => leastWidth(e) > width)) || inner(outside.filter(unbreakable)) || outside.find(placed) || outside[0] ||
         inside.find((e) => e.lines.some((line) => passes(line, e)));
-      problem("sideways-scroll", cause ? cause.el : body, `${Math.round(wider)} px wider than the screen`);
+      widest = cause ? cause.el : body;
+      problem("sideways-scroll", widest, `${Math.round(wider)} px wider than the screen`);
     }
   }
 
@@ -841,12 +850,15 @@ async (options) => {
     }
     return worst;
   };
+  const cutShort = new Set(); // the elements whose text is said to be cut
   for (const e of seen) {
     // What is hidden from a screen reader and shown is a drawing, such as a piece of the product on its front page.
     if (!e.lines.length || e.moving || e.hidden || !readable(e.text)) continue;
     const cut = cutText(e);
     if (!cut || (cut.edge.el && fades(e, cut)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
-    if (/top|bottom/.test(cut.side) || !scrolledByScript(e.el, cut.edge)) problem("clipped-text", e.el, cut.found);
+    if (!/top|bottom/.test(cut.side) && scrolledByScript(e.el, cut.edge)) continue;
+    cutShort.add(e.el);
+    problem("clipped-text", e.el, cut.found);
   }
 
   // -- low-contrast -----------------------------------------------------------------------------------------------
@@ -1101,6 +1113,231 @@ async (options) => {
       .map(({ el, ...one }) => ({ ...one, element: describe(el) }));
   }
 
+  // -- sticks-out: here, because what a card is needs the borders and shadows as they are read above ---------------
+
+  // A box that is a card: an edge or a shadow of its own, and round or filled. Not a control and not a chip, which is
+  // lower than 40 px or narrower than 80.
+  const boxed = (el) => {
+    const { w, h } = boxOf(el);
+    return w >= 80 && h >= 40 && /block|flex|grid|list-item|flow-root/.test(styleOf(el).display) && !el.matches("html, body, pre, code, hr, fieldset");
+  };
+  const hasShadow = (el) => shadowsOf(styleOf(el).boxShadow).some((l) => !l.inset);
+  const edged = (el) => (borderOf(el).filter((side) => side.width).length >= 3 || hasShadow(el)) && (cornerOf(el) >= 1 || fills(styleOf(el)));
+  const isCard = memo((el) => boxed(el) && !el.matches(CONTROL) && edged(el));
+  {
+    const SLIGHT = 2; // px: what rounding leaves, and more than anybody sees
+    const LINES = 10; // that end in blanks and are read again: each costs some forty ranges
+    const ENDS = ["upper", "right", "lower", "left"]; // in the order of SIDES
+    const past = (box, card, side) => ({ upper: card.t - box.t, right: box.r - card.r, lower: box.b - card.b, left: card.l - box.l })[side];
+    const isRtl = (el) => styleOf(el).direction === "rtl";
+
+    // A card may be told by its fill alone, grey on white or white on grey: by 8 of 255, and not by a shade nobody sees.
+    const toldByFill = memo((el) => {
+      const fill = fillOf(styleOf(el)), below = fill && ground(el);
+      if (!below || cornerOf(el) < 1) return false;
+      const page = over(below, WHITE);
+      return over(fill, page).some((part, i) => i < 3 && Math.abs(part - page[i]) >= 8);
+    });
+    // And it may be a link or a button as a whole, when it is higher than one that is no card.
+    const holdsThings = memo((el) => entryOf.has(el) && boxed(el) && (!el.matches(CONTROL) || boxOf(el).h >= 60) && (edged(el) || toldByFill(el)));
+    // The sides of a card where a person sees it end.
+    const edgesOf = memo((el) => {
+      const all = hasShadow(el) || toldByFill(el);
+      return Object.fromEntries(borderOf(el).map((side, i) => [ENDS[i], all || (side.width > 0 && side.colour[3] > UNSEEN)]));
+    });
+    const inCard = memo((el) => holdsThings(el) || (!!up(el) && inCard(up(el))));
+    // Nothing of what is in it is drawn outside of it.
+    const keepsIn = (s) => s.clipPath !== "none" || (s.maskImage || "none") !== "none" || /paint|strict|content/.test(s.contain) || s.contentVisibility === "auto";
+
+    const sizeOf = (el) => [el.offsetWidth ?? boxOf(el).w, el.offsetHeight ?? boxOf(el).h]; // a drawing has only the second
+    // How far a transform moves each side of an element outwards, in px of the page; null when it turns it, or when nobody
+    // can tell. What an animation leaves behind moves nothing.
+    const movedBy = (el, s) => {
+      if (s.transform === "none" && s.translate === "none" && s.scale === "none" && s.rotate === "none") return [0, 0, 0, 0];
+      const m = new DOMMatrixReadOnly(s.transform === "none" ? "" : s.transform);
+      if (!/^(?:none|0deg)$/.test(s.rotate) || !m.is2D || m.b || m.c || /calc/.test(s.translate)) return null;
+      const [left, top = "0"] = s.translate === "none" ? ["0"] : s.translate.split(" ");
+      const [wide, high = wide] = s.scale === "none" ? [1] : s.scale.split(" ").map(Number);
+      const [x, y] = s.transformOrigin.split(" ").map(px);
+      const ends = (size, by, times, origin, moves, scales) => {
+        const at = (from) => origin + px(by) * (by.endsWith("%") ? size / 100 : 1) + times * (scales * (from - origin) + moves);
+        return [-Math.min(at(0), at(size)), Math.max(at(0), at(size)) - size];
+      };
+      const [w, h] = sizeOf(el);
+      const [l, r] = ends(w, left, wide, x, m.e, m.a), [t, b] = ends(h, top, high, y, m.f, m.d);
+      return [t, r, b, l];
+    };
+    // Pulled over the edge by the margins of what stands before it.
+    const drawnAlong = memo((parent) => {
+      const kids = childrenOf(parent).map(styleOf), rest = kids.slice(0, -1);
+      const most = (some, side) => Math.max(0, ...some.map((s) => -px(s[side])));
+      const [start, end] = isRtl(parent) ? ["marginRight", "marginLeft"] : ["marginLeft", "marginRight"];
+      return { up: Math.max(most(kids, "marginTop"), most(rest, "marginBottom")), back: Math.max(most(kids, start), most(rest, end)) };
+    });
+    // Whether somebody wrote it larger than what it stands in: `200%`, `calc(100% + 40px)`, as an entry over two days of a
+    // calendar has it. `width: 100%` that its padding makes too wide is a mistake.
+    const larger = (el, ...names) =>
+      names.some((name) => {
+        const written = String(el.computedStyleMap().get(name) || "");
+        return /100% \+|\+ 100%/.test(written) || (written.match(/[\d.]+(?=%)/g) || []).some((n) => +n > 100);
+      });
+    const asWideAsTheWindow = (el) => el.offsetWidth >= screen.r - screen.l && boxOf(up(el)).w < screen.r - screen.l;
+    // How many px of what is past each side somebody put there. `all`: it moves with all that is in it. `box`: only its own
+    // box gets larger, and what runs out of that would be where it is without it. So a row that is pulled to the edges of
+    // its card (`margin: 0 -8px`) says nothing about the button that does not fit into the row.
+    const pullsOf = memo((el) => {
+      const s = styleOf(el), parent = up(el);
+      const moves = movedBy(el, s);
+      if (!moves) return { all: [Infinity, Infinity, Infinity, Infinity], box: [0, 0, 0, 0] };
+      const [t, r, b, l] = moves;
+      const [down, on] = s.position === "relative" ? [px(s.top), px(s.left)] : [0, 0];
+      // Moved to one side, as a slider is, it is out at the other one as well.
+      const all = [t - down, r + on, b + down, l - on].map((by, i, ends) => Math.max(0, by < 0 ? ends[(i + 2) % 4] : by));
+      const box = [0, 0, 0, 0];
+      const { up: raised, back } = drawnAlong(parent), [start, end] = isRtl(parent) ? [1, 3] : [3, 1];
+      all[0] += raised;
+      all[start] += back;
+      all[2] += Math.max(0, -px(s.marginBottom));
+      box[end] += Math.max(0, -px(s[`margin${SIDES[end]}`]));
+      const around = styleOf(parent);
+      if (larger(el, "width", "min-width") || (all[start] > SLIGHT && asWideAsTheWindow(el))) {
+        const more = Math.max(0, sizeOf(el)[0] - parent.clientWidth + px(around.paddingLeft) + px(around.paddingRight));
+        (box[1] += more), (box[3] += more);
+      }
+      if (larger(el, "height", "min-height")) box[2] += Math.max(0, sizeOf(el)[1] - parent.clientHeight + px(around.paddingTop) + px(around.paddingBottom));
+      // A row that was given no height is there to have what is in it on a line, or on an edge.
+      const none = (name) => el.computedStyleMap().get(name)?.value === 0;
+      if (none("height")) all[0] = all[2] = Infinity;
+      if (none("width")) all[1] = all[3] = Infinity;
+      return { all, box };
+    });
+    const pulled = (from, card, side, part) => {
+      const i = ENDS.indexOf(side);
+      let by = 0;
+      for (let n = from; n !== card; n = up(n)) {
+        const { all, box } = pullsOf(n);
+        by += all[i] + (past(part, boxOf(n), side) <= SLIGHT ? box[i] : 0);
+      }
+      return by * (card.offsetWidth ? boxOf(card).w / card.offsetWidth : 1);
+    };
+
+    // What a person sees of `box` past the edge of `card`. What scrolls the card with all that is in it cuts nothing: one
+    // scrolls to it. What scrolls in the card does.
+    const besides = (box, chain, card) => {
+      const around = cutAround(card);
+      let { l, t, r, b } = box;
+      let inside = true, x = true, y = true;
+      for (let k = chain; k && k !== PAGE; k = k.next) {
+        inside &&= k !== around;
+        if (x && (k.x === "cut" || (k.x && inside))) (l = Math.max(l, k.box.l)), (r = Math.min(r, k.box.r));
+        if (y && (k.y === "cut" || (k.y && inside))) (t = Math.max(t, k.box.t)), (b = Math.min(b, k.box.b));
+        if (!inside && k.x === "scroll") x = false;
+        if (!inside && k.y === "scroll") y = false;
+      }
+      return { l, t, r, b, w: r - l, h: b - t };
+    };
+    // Nobody scrolls to what lies before the start of what scrolls.
+    const beforeAll = (box, chain) => {
+      for (let k = chain; k; k = k.next) if (k.x === "scroll") return !isRtl(k.el || root) && box.r <= (k.el ? k.box.l - k.el.scrollLeft : -scrollX) + 1;
+      return false;
+    };
+    const shown = (box, chain, card) => {
+      const part = besides(box, chain, card);
+      return part.w >= 1 && part.h >= 1 && reachable(part, chain) && !beforeAll(part, chain) ? part : null;
+    };
+
+    // Where spaces are kept, a line can end in blanks that nobody sees. The words of the line that `line` is a part of,
+    // null when it has none. Its first and its last letter are found by halving: a range for each word of a log takes seconds.
+    const keepsBlanks = (s) => /^(?:pre|pre-wrap|break-spaces)$/.test(s.whiteSpace);
+    const wordsOn = ({ node, t }) => {
+      const range = (from, to) => (ranged.setStart(node, from), ranged.setEnd(node, to), ranged.getBoundingClientRect());
+      const first = (isPast) => {
+        let from = 0, to = node.data.length;
+        while (from < to) {
+          const at = (from + to) >> 1;
+          if (isPast(range(at, at + 1).top)) to = at;
+          else from = at + 1;
+        }
+        return from;
+      };
+      const from = first((top) => top > t - 1), to = first((top) => top > t + 1);
+      const words = node.data.slice(from, to), before = words.search(/\S/);
+      return before < 0 ? null : sides(range(from + before, from + words.trimEnd().length));
+    };
+    // The line of a text that is furthest past that side of the card.
+    const furthestLine = (e, card, side) => {
+      const chain = cutInside(e.el), spacing = Math.max(0, px(e.s.letterSpacing));
+      const sideways = side === "right" || side === "left";
+      const least = (line) => (sideways ? SLIGHT : line.h / 3); // a line is higher than its letters
+      const box = boxOf(card);
+      const by = (line) => past(line, box, side) - (side === "right" ? spacing : 0);
+      let most = null, read = 0;
+      for (const line of e.lines.filter((one) => by(one) > least(one)).sort((a, b) => by(b) - by(a))) {
+        if (most && by(line) <= most.by) break;
+        if (keepsBlanks(e.s) && ++read > LINES) break;
+        const words = keepsBlanks(e.s) ? wordsOn(line) : line;
+        const part = words && shown({ ...words, r: words.r - spacing }, chain, card);
+        const its = part ? past(part, box, side) : 0;
+        if (part && its > least(line) && (!most || its > most.by)) most = { by: its, part, least: least(line) };
+      }
+      return most;
+    };
+    // All that is drawn of a control.
+    const itsBox = (e, card, side) => {
+      const box = boxOf(card);
+      if (past(boxOf(e.el), box, side) <= SLIGHT) return null;
+      const part = shown(boxOf(e.el), cutAround(e.el), card);
+      return part && { by: past(part, box, side), part, least: SLIGHT };
+    };
+    // A field with no edge and no fill is drawn by the box around it.
+    const isDrawn = (e) =>
+      PICTURES.has(e.tag) || (e.tag === "input" && /^(?:checkbox|radio|range|color|file)$/.test(e.el.type)) ||
+      fills(e.s) || borderOf(e.el).some((side) => side.width) || shadowsOf(e.s.boxShadow).length > 0;
+
+    const found = [];
+    for (const e of seen) {
+      if (e.moving || e.hidden || cutShort.has(e.el) || !inCard(e.el)) continue;
+      const nearest = closest(e.el, CONTROL);
+      if (nearest && lost.has(entryOf.get(nearest))) continue;
+      for (let n = e.el, out = false; n && !out && !keepsIn(styleOf(n)); n = up(n)) {
+        if (holdsThings(n)) {
+          const control = nearest && nearest !== n && within(n, nearest) ? nearest : null; // of the card's own
+          // A round button in a low bar, a logo that hangs from a header: higher than what it stands in is no mistake
+          // while its words are in it.
+          const higher = control && Math.max(boxOf(control).h, boxOf(e.el).h) > boxOf(n).h;
+          for (const side of ENDS) {
+            if (!edgesOf(n)[side]) continue;
+            const ways = [];
+            if (control || readable(e.text)) ways.push(furthestLine(e, n, side));
+            if (control && isDrawn(e) && !(higher && /upper|lower/.test(side))) ways.push(itsBox(e, n, side));
+            for (const way of ways) {
+              if (!way || way.by <= way.least + pulled(e.el, n, side, way.part)) continue;
+              const wide = way.part.r > screen.r + 1 || (isRtl(root) && way.part.l < -1);
+              found.push({ card: n, side, by: way.by, el: control || e.el, wide });
+              out = true; // and so perhaps out of the card around this one: once is enough
+            }
+          }
+        }
+        if (laidOver(styleOf(n)) || n.matches(POPUP)) break;
+      }
+    }
+    // Where the page scrolls sideways because of one of them, that says it of each card with something past the screen.
+    const scrolls = !!widest && found.some((one) => one.wide && widest !== one.card && within(one.card, widest) && (within(widest, one.el) || within(one.el, widest)));
+    const furthest = new Map(); // of each card one for each side
+    for (const one of found) {
+      if (!furthest.has(one.card)) furthest.set(one.card, {});
+      const most = furthest.get(one.card);
+      if (!most[one.side] || one.by > most[one.side].by) most[one.side] = one;
+    }
+    for (const [card, most] of furthest) {
+      const named = new Set(); // what is out at two sides is one thing
+      for (const { el, by, side, wide } of Object.values(most).sort((a, b) => b.by - a.by)) {
+        if (!named.has(el)) problem("sticks-out", el, `${Math.round(by)} px past the ${side} edge`, "", [], { card: describe(card), scrolls: scrolls && wide });
+        named.add(el);
+      }
+    }
+  }
+
   // -- decoration -------------------------------------------------------------------------------------------------
   {
     const kinds = {};
@@ -1126,15 +1363,6 @@ async (options) => {
     const emojiOnly = (text) => onlyEmoji.test(text) && !FLAG.test(text);
     const icons = [];
 
-    // A box that is a card: an edge or a shadow of its own, and round or filled. Not a control and not a chip, which is
-    // lower than 40 px or narrower than 80.
-    const isCard = memo((el) => {
-      const s = styleOf(el);
-      const { w, h } = boxOf(el);
-      if (w < 80 || h < 40 || !/block|flex|grid|list-item|flow-root/.test(s.display) || el.matches(CONTROL) || el.matches("html, body, pre, code, hr, fieldset")) return false;
-      const edged = borderOf(el).filter((side) => side.width).length >= 3 || shadowsOf(s.boxShadow).some((l) => !l.inset);
-      return edged && (cornerOf(el) >= 1 || fills(s));
-    });
     const cardDepth = memo((el) => {
       let outer = up(el);
       while (outer && !isCard(outer)) outer = up(outer);
@@ -1212,11 +1440,6 @@ async (options) => {
 
     // A button, or a link drawn as one, with a colour of its own: not the browser's, and not the one it stands on.
     const inkOfNobody = hex(paint("buttonface"));
-    const ground = (el) => {
-      let n = up(el);
-      while (n && !fills(styleOf(n))) n = up(n);
-      return n ? fillOf(styleOf(n)) : WHITE;
-    };
     const filled = [];
     for (const e of seen) {
       const { el, s, tag } = e;

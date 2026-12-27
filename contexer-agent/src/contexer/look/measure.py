@@ -751,6 +751,8 @@ def _cleaner() -> Callable[[dict[str, Any]], dict[str, Any]]:
         for part in ("problems", "used", "decor"):
             for item in facts[part]:
                 item["element"] = element(item["element"])
+                if item.get("card"):
+                    item["card"] = element(item["card"])
                 if item.get("prop") == "font":
                     item["value"] = text(item["value"], _LONGEST["name"])
         facts["unread"] = [element(one) for one in facts.get("unread", ())]  # the pointer and the keyboard have none
