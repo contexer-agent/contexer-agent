@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
+import socketserver
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
@@ -356,6 +361,55 @@ def test_the_drafting_client_gets_the_same_azure_endpoint(monkeypatch: pytest.Mo
 
 
 # -- models that cannot call tools --------------------------------------------
+
+
+class _Answers(BaseHTTPRequestHandler):
+    """A provider on this machine that keeps its connections open, as a real one does."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        choice = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "here"}}
+        body = json.dumps({"id": "c", "object": "chat.completion", "created": 1, "model": "m", "choices": [choice]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _Quick(ThreadingHTTPServer):
+    """HTTPServer.server_bind looks the machine's own name up, which takes about 30 s on a macOS runner."""
+
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]  # type: ignore[assignment]
+
+
+@pytest.fixture
+def local_provider() -> Iterator[str]:
+    server = _Quick(("127.0.0.1", 0), _Answers)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/v1"
+    server.shutdown()
+    server.server_close()
+
+
+def test_each_new_model_can_be_asked_in_an_event_loop_of_its_own(local_provider: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`contexer deslop` asks the Designer again for "more", each time in a loop of its own. langchain-openai before 1.8.2
+    gave every model the same connection, which ends with the loop that opened it: with openai 3.76 every second call failed."""
+    config = _config(monkeypatch, compiler_provider="custom", llm_base_url=local_provider)
+
+    async def ask() -> Any:
+        return (await chat_model("custom", "some-model", config=config).ainvoke("Are you there?")).content
+
+    assert [asyncio.run(ask()) for _ in range(4)] == ["here"] * 4
 
 
 async def test_a_provider_that_refuses_tools_gives_an_error_naming_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
