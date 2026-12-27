@@ -1142,7 +1142,8 @@ def for_the_coder(direction: Direction, *, dark: bool, today: Today | None = Non
         + (f", {_listed(sorted(set(direction.weights) - {light_weight, heavy}), '')} between" if len(set(direction.weights)) > 2 else "")
         + f". Line height {LINE_HEIGHT[direction.density]:g} for text and 1.15 for headings.",
         *(["- Headings are narrow: `font-stretch: condensed` with the heading font."] if direction.heading_font == _NARROW else []),
-        "- Figures that stand under each other: `font-variant-numeric: lining-nums tabular-nums`, aligned right.",
+        "- In a column of a table or a list figures are aligned right, with `font-variant-numeric: lining-nums tabular-nums`. One that stands alone, such as a total in "
+        "its own box, stands where its label stands.",
         f"- Space: {row}px above and below a row, {gap}px between things that belong together, {inside}px inside a panel, {between}px between sections.",
         f"- Corners are {f'{direction.radius}px' if direction.radius else 'square'}"
         f"{f', borders {direction.border}px' if direction.border else ', panels have no border and are told by `surface` alone'}. A field always has an edge, "

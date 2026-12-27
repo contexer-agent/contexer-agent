@@ -771,6 +771,12 @@ def test_every_corner_the_app_has_is_told_and_that_each_thing_keeps_its_own() ->
     assert "- Corners 10px, shadow none." in for_the_coder(own, dark=False, today=one)
 
 
+def test_a_figure_that_stands_alone_stays_with_its_label() -> None:
+    """Seen live: three boxes with a number and its label each, and the number was moved to the right of the box, away from it."""
+    said = for_the_coder(CURATED[0], dark=False)
+    assert "In a column of a table or a list figures are aligned right" in said and "stands where its label stands" in said
+
+
 def test_a_number_that_warned_in_amber_still_warns() -> None:
     """Seen live: "Low stock 4" was painted with an amber gradient and "Expiring soon 7" with a red one. Both became white, as the text around them."""
     own = own_direction(BAKERY)
