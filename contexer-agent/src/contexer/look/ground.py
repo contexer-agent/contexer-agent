@@ -206,5 +206,14 @@ def low_contrast(element: Element, verdict: Told) -> Problem:
 
 
 async def picture(world: World, part: dict[str, float]) -> str:
-    """A part of the screen as it is, to the last pixel. The page is not told, as long as nothing outside the screen is asked for."""
-    return (await world.send("Page.captureScreenshot", format="png", optimizeForSpeed=True, clip={**part, "scale": 1}))["data"]
+    """A part of the screen as it is, to the last pixel. The page is not told, as long as nothing outside the screen is asked for.
+
+    The browser counts a picture from the left end of all there is to scroll to. A page that starts at its right end counts what it
+    is scrolled by from there, so it is the browser that says where the screen is. A part that is not on it is not guessed at.
+    """
+    seen = await world.send("Page.getLayoutMetrics")
+    screen, shown_at = seen["cssLayoutViewport"], seen["cssVisualViewport"]["scale"]
+    if shown_at != 1 or min(part["x"], part["y"]) < 0 or part["x"] + part["width"] > screen["clientWidth"] + 1 or part["y"] + part["height"] > screen["clientHeight"] + 1:
+        raise RuntimeError("a picture would not be of the text")
+    clip = {**part, "x": part["x"] + screen["pageX"], "y": part["y"] + screen["pageY"], "scale": 1}
+    return (await world.send("Page.captureScreenshot", format="png", optimizeForSpeed=True, clip=clip))["data"]

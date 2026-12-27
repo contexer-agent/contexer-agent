@@ -548,6 +548,48 @@ async def test_words_that_are_written_from_right_to_left_are_read_like_any_other
     assert (pale(seen), seen.unknown_contrast) == ([], 0)
 
 
+FAR_OFF = ".skip{position:absolute;left:-9999px}"
+SKIP = "<a class=skip href=#main>Skip to the words</a>"
+STARTS_AT_THE_RIGHT = {  # and there is more of it to the left: what the page scrolls by is counted from the right, a picture is not
+    "a link nobody sees until it is asked for": (f"html{{direction:rtl}}{FAR_OFF}", SKIP),
+    "with what lies to the side cut off": (f"html{{direction:rtl}}body{{overflow-x:hidden}}{FAR_OFF}", SKIP),
+    "cut off by the page as well": (f"html{{direction:rtl}}html,body{{overflow-x:hidden}}{FAR_OFF}", SKIP),
+    "cut off and not to be scrolled to": (f"html{{direction:rtl}}html,body{{overflow-x:clip}}{FAR_OFF}", SKIP),
+    "written on the body": (f"body{{direction:rtl}}{FAR_OFF}", SKIP),
+    "a menu that waits beside the page": (
+        "html{direction:rtl}html,body{overflow-x:hidden}.menu{position:absolute;top:0;left:-100%;width:100%;height:600px;background:#fff}",
+        "<nav class=menu><a href=/x>Prices</a></nav>",
+    ),
+    "wider than the screen": ("html{direction:rtl}", "<div style='width:1800px;height:9px'></div>"),
+    "lines that go from the right to the left": ("html{writing-mode:vertical-rl}", "<div style='width:2500px'></div>"),
+    "a zoomed page": (f"html{{direction:rtl;zoom:1.2}}{FAR_OFF}", SKIP),
+}
+
+
+@pytest.mark.parametrize("name", STARTS_AT_THE_RIGHT)
+async def test_a_page_that_starts_at_its_right_end_is_read_where_the_text_is(name: str, shared: Any) -> None:
+    """Each has white words on the band, which are read as white on white when the picture is of another part of the page."""
+    css, beside = STARTS_AT_THE_RIGHT[name]
+    two = f"<div class=h><div class=b></div><p>{WORDS}</p><p style='color:#fff'>Words that anybody can read on it</p></div>"
+    seen = await facts(shared, two + beside + ("" if "vertical" in css else FAR + two), HERO + css)
+    low = [(p.element.name[:5], p.found, p.colours) for p in seen.problems if p.rule == "low-contrast"]
+    assert low == [("Notes", "1.61:1", ["#2c4a4f", "#0f6f74"])] * (1 if "vertical" in css else 2)
+    assert (seen.unread, seen.unknown_contrast) == ([], 0)
+
+
+async def test_a_picture_that_cannot_be_of_the_text_judges_nothing(browser: Any) -> None:
+    """A phone shows a wide page smaller than it is, and then a picture is not of the place that was asked for."""
+    context = await browser.new_context(viewport={"width": 375, "height": 812}, is_mobile=True, has_touch=True)
+    try:
+        page = await context.new_page()
+        await page.set_content(document(BAND + "<div style='width:1500px;height:9px'></div>" + FAR + BAND, WHITE_WORDS + "html{direction:rtl}"))
+        [seen] = (await LookMeter(widths=[375], limit=60).measure(page)).pages
+    finally:
+        await close_browser(context)
+    assert [p.found for p in seen.problems if p.rule == "low-contrast"] == []
+    assert (len(seen.unread), seen.unknown_contrast, seen.no_picture) == (2, 2, True)
+
+
 FAR_DOWN = "<div style='height:6000px'></div>"
 SET_OFF = {
     "a picture that is not there": "<img loading=lazy src='/gone.png' alt=Desk width=90 height=90>",
@@ -764,8 +806,9 @@ async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> Non
                 return len(self.answers)
             return {"found": [self.answers.pop(0).model_dump()], "calm": "1", "ms": 500.0} if name == "readTexts" else "1"
 
-        async def send(self, *_: Any, **__: Any) -> dict[str, str]:
-            return {"data": ""}
+        async def send(self, *_: Any, **__: Any) -> dict[str, Any]:
+            screen = {"pageX": 0, "pageY": 0, "clientWidth": 375, "clientHeight": 812}
+            return {"data": "", "cssLayoutViewport": screen, "cssVisualViewport": {"scale": 1}}
 
     found = ground.Grounds()
     await ground.read_grounds(World(), "375 light", found, 5.0)  # type: ignore[arg-type]

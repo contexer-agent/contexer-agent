@@ -61,7 +61,7 @@
   let places = new Map();
   let turn = 0;
 
-  // Bring texts that wait to be read onto the screen: the part of the page to take a picture of, null when none is left.
+  // Bring texts that wait to be read onto the screen: the part of the screen to take a picture of, null when none is left.
   // `ask`: wait for these from now on (`some`: "all" of them, or their numbers), and take only those in the `middle` of the
   // screen. `page`: of which width and scheme. What is on the screen as it is is read without scrolling.
   const nextTexts = async (ask) => {
@@ -99,8 +99,7 @@
     const lines = here.flatMap((one) => one.lines);
     const x = Math.max(0, Math.floor(Math.min(...lines.map((r) => r.l)))), y = Math.max(0, Math.floor(Math.min(...lines.map((r) => r.t))));
     const width = Math.min(innerWidth, Math.ceil(Math.max(...lines.map((r) => r.r)))) - x, height = Math.min(innerHeight, Math.ceil(Math.max(...lines.map((r) => r.b)))) - y;
-    part = { x, y, width, height };
-    return { x: x + scrollX, y: y + scrollY, width, height };
+    return (part = { x, y, width, height });
   };
   const putTextsBack = () => {
     turn++;

@@ -354,7 +354,8 @@ class Screens:
     async def send(self, *_: Any, **__: Any) -> Any:
         self.asked += 1
         await asyncio.sleep(self.trip)
-        return {"data": ""}
+        screen = {"pageX": 0, "pageY": 0, "clientWidth": 375, "clientHeight": 812}
+        return {"data": "", "cssLayoutViewport": screen, "cssVisualViewport": {"scale": 1}}
 
 
 async def _pale(world: Screens, seconds: float = 1.5) -> tuple[list[int], float]:
