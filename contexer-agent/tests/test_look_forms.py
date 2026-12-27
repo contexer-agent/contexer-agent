@@ -94,6 +94,8 @@ async def _stands_still(page: Any, world: World) -> Any:
 
 
 async def _what_waited(page: Any, world: World) -> Any:
+    # A scroll timeline has no value before the page was drawn once. A meter waits for that when it measures (`settle`).
+    await page.evaluate("new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))")
     await world.call("found")
     return await page.evaluate("[...document.querySelectorAll('.late')].map((el) => getComputedStyle(el).opacity).concat(scrollY)")
 
