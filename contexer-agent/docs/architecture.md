@@ -366,7 +366,13 @@ one that was gone until its time was over, and a correct page failed.
   and only one that had its click is said to have been clicked (`_Unticked`).
   The element that was clicked is the one that is read, as long as it is on the
   page: its name may say what the next click does ("Unselect row"), and another
-  box may have the old name now.
+  box may have the old name now. A box that the app hides and draws with its
+  label is clicked on that label (`drawn.py`, #517), in the middle or the
+  nearest place that no link or button in it has for itself. A box in sight that
+  something else lies over is not: a person cannot click it either. Nor is a
+  label that nobody sees, or one whose middle is covered. Where nothing that has
+  the name is in sight itself, a box whose label is in sight counts as seen, for
+  a step and for `checked` and `unchecked` (`_in_sight`).
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two
@@ -1343,6 +1349,15 @@ always stopped on exit.
   through the shell (`cmd.exe /d /s /c` or `/bin/sh -c`), `PORT` set.
 - Else `package.json`: the first of the `dev`, `start`, `serve`, `preview`
   scripts. A port already pinned in the script is used as is.
+- A port Contexer picked (`StartPlan.picked`) can be taken before the app
+  starts on it: the install and the services come first. When another program
+  has it by then, or the app ends and its log says that this port is in use,
+  the first start is planned anew on another port and made once more, and a
+  line names both (`RunningApp._start_on_a_free_port`, #504). A log that names
+  another port as in use changes nothing: the app opened that one by itself.
+  A port the project chose keeps the error, and a restart keeps the address:
+  the checks and the coding agent were told that one. Known limit: a watcher
+  that stays up when the app behind it ends (nodemon) is waited for as before.
 - Framework (from the script, then dependencies): Next.js (`-p N -H
   127.0.0.1`), Astro and Nuxt (`--port N --host 127.0.0.1`), Vite (`--port N
   --strictPort --host 127.0.0.1`), CRA and others (environment only). npm puts
@@ -2129,7 +2144,8 @@ in exactly the same way twice or more (`repeated_line`); what it ends as
 does not change. The reason says "the same
 failure three times: the check may be one no page can pass, or the cause
 is outside the code", and names the check, what it expected and what it
-got. A repair turn that changed no file ends the count. With the default
+got. A repair turn that changed no file ends the count, also when a local
+database is another one after it: the app writes to that by itself. With the default
 of 2 repair rounds the rounds end at the third attempt first, so the rule
 changes nothing there; it stops a larger budget from being spent on a
 failure no turn moves. Seen on a live run: attempts 2 and 3 failed with
@@ -3618,8 +3634,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the run (written at the start of `run`, and in `GraphController._answer`
   when a person says yes to the checks) and the digest of the files that
   define done (written by `RunContext.recapture_guard`, at the start and each
-  time Contexer itself writes those files). The record is removed when the
-  graph reaches its end. Resume refuses a run with no checkpoint (one made
+  time Contexer itself writes those files), and the commit the run began on with
+  the paths git ignored then and the files it did not have (`_keep_start`, for a
+  hand-over planned after a resume) and what the first snapshot left out (§10). When the graph reaches
+  its end, only where the run began is kept (`finish`), for `contexer restore`;
+  `runs prune` removes it. Resume refuses a run with no checkpoint (one made
   before 0.5.0, or a verification) and a finished run (its `run.json` is not
   read back and handed off as the run's result: `contexer runs show RUN`
   shows it). It refuses a run with no record outside the project (one started
@@ -3754,7 +3773,46 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   `update-ref refs/contexer/<ref>`.
 - `restore(commit)`: index the current state first (so files created since
   are known), then `read-tree -u --reset`: created files are removed, ignored
-  files are left alone.
+  files are left alone. It deletes and writes over only what the index holds as
+  it is now, so what the snapshot before a restore holds too. git itself writes
+  over a file it does not know and deletes a folder that stands where a file
+  goes, so before it is asked, `there.py: in_the_way` looks at each file of the
+  snapshot that the index does not have: at each folder on the way, at what
+  stands there and, for a folder, at all that is in it. Something no snapshot
+  holds, or that the disk does not say anything about, stays; that file is not
+  put back, and it is said which.
+- On Windows a program that has a file open can keep git from replacing it.
+  git goes on with the other files and fails at the end (`PartlyRestored`: the
+  command says that it is partly done, with git's words for the file). Of a
+  file made since that it cannot delete it only warns, so `restore` looks
+  whether it is still there and returns it with the databases that stayed.
+- What was there when the run began (`begin`, right after snapshot 0): the
+  paths git ignored and that snapshot left out, the repositories inside the
+  project (git records their commit only), and the junctions with where they
+  led. It is kept in the run's record outside the project
+  (`contract/runrecord.py`: `left_out`, `links`), so `contexer restore` and a
+  resume read the same. A path on that list is in no later snapshot, tree or
+  diff, whatever an ignore file says by then, so no diff shows it and no revert
+  removes it (`_left_apart`). No path that snapshot 0 holds is on it, and a
+  file the run made and ignored later goes on being recorded. For a run
+  without a record, git's word of now counts, as it did before.
+- The list is asked of the snapshot repository, not of the person's: that one
+  may have a `dist/` in git, which no snapshot holds. The hand-over has the
+  list of the person's own repository (`ignored`). Both come from
+  `checkpoint/ignored.py`, and `among` compares for both.
+- A Windows junction is a folder to git, wherever it leads. One that was not
+  there when the run began, or led elsewhere, is left out like a path on the
+  list and named, and its name is among what the attempt changed outside the
+  snapshots, so the pull request is a draft. The hand-over takes nothing from
+  behind it (`HandoffPlan.links`), nor from behind one beside the project, in
+  the same repository, which it looks for itself. Those the person had are folders of the
+  project, as before. A symbolic link is recorded as a link, never what is
+  behind it.
+- The snapshot before a `contexer restore` puts the ignore files back too, so
+  what it left out is noted as well (`<run>.undo`), and `--undo` goes by that:
+  a rule that lets a file in again would have it deleted. An undo moves both
+  only when it went through, so one that was stopped is run again and goes back
+  to the same.
 - `changed_paths` (`diff --name-only --no-renames`), `diff` (stat and patch,
   masked and cut at 200,000 characters; `max_chars=None` is all of it, unmasked,
   for code to read), `resolve(ref)`.
@@ -3780,6 +3838,22 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/asked` (the
 attempt's files while the code as it was found is asked), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
+
+A snapshot holds a local database only when the project's `.gitignore` takes it
+back in (`!seed.db`), and then with its log, as both were at one moment
+(`checkpoint/databases.py`). `checkpoint/outside.py` compares a database by
+what it holds (`checkpoint/sqlitefile.py`, #373): in WAL mode a commit changes
+only the `-wal` while the app has the database open, and a reader that closes
+last changes the main file. A database with a log beside it is copied to a
+temporary folder, SQLite opens and closes the copy, and the digest is of the
+main file that leaves, without the header fields that opening changes. What
+cannot be read so is compared by size and time, and so is a database behind a
+link, which can lie outside the project: the link, the file it leads to and the
+logs beside that. Who asks for the files that hold secrets alone (the stop hook,
+`checkpoint/kept.py`) has no database read. `contexer restore` names each
+database the snapshot does not hold whose file or log has a time later than the
+snapshot (`written_since`). A snapshot's time is in whole seconds, so a write in
+that same second is not named.
 
 ### Pruning (`contexer runs prune`, `cli/runs_cli.py: prune`)
 
@@ -5105,8 +5179,10 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   model, base URL; `[agent]` name, model) and `credentials.toml` (`[keys]`,
   created with mode 0600 on POSIX, its folder with 0700 when Contexer creates
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
-  `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
-  files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming).
+  `runs/<project hash>/<run id>.json` is each run's record: while it is unfinished, of what a person approved and of the
+  files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming),
+  and of the commit it began on, the paths git ignored then and what its first snapshot left out. That part stays when
+  the run has finished, for `contexer restore`, until `runs prune`.
   `unproven/<project hash>/<contract id>.json` marks an approved contract that has never passed (`contract/unproven.py`).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command
@@ -5232,7 +5308,10 @@ refused with the command that puts it there (`git push -u <remote>
 remote that does not answer (no network, no access) stops nothing and is
 said as a warning (`HandoffPlan.warnings`), and so are commits on the base
 that the remote does not have, which the pull request would show beside
-the run's own commit. A base that is behind the remote is not mentioned.
+the run's own commit; the files they add that git is told to ignore, or that
+hold secrets by their name, are named there (`_not_meant_to_go`), and before a
+resumed run those that git did not have when it began. A base that is behind
+the remote is not mentioned.
 
 `hand_off(plan, outcome, contract, issue)` after the run, unless it was
 tampered or cancelled, and only when files changed:
@@ -5249,16 +5328,34 @@ tampered or cancelled, and only when files changed:
    it, `run` asks once at a terminal, and without a yes (`--yes`, `--json`,
    no terminal, the issue flow) the commit stays on the local branch and is
    not pushed (#305). What is compared is everything the push would add, the
-   agent's own commits included, and a yes covers only the files the
-   question named. `make_patch` refuses such a file. A file the agent
+   agent's own commits included (`_persons_own`), and a yes covers only the
+   files the question named. `make_patch` refuses such a file, also one the
+   agent committed. For a resumed run the list is that of now and that of
+   the run's record: git can have the file by then. A file the agent
    created during the run is not in that list and is committed; one that
    an earlier turn of a resumed run made is in it, and is known as the
    run's by `RunOutcome.created_files` (what the first snapshot did not
    hold, `ShadowRepo.created_paths`). A file that holds secrets by name is
    in no snapshot, so it is not in the commit; one the agent staged itself is
    taken out of the index and named (`_unstage_secret_files`), and one it
-   committed itself stops the push (`crew/reviewer.py: prescan`). The
-   untracked files that remain and that the commit is beside or names
+   committed itself stops the push (`crew/reviewer.py: prescan`). What git
+   ignored before any agent ran is treated the same way, by its path and
+   whatever an ignore file says by now (`HandoffPlan.ignored`, listed by
+   `checkpoint/ignored.py` with `git ls-files --others --ignored --directory`:
+   files, and a folder that git ignores whole and has no file of), and so is
+   what another repository inside the project holds. It is taken out of the index and
+   named, and the pull request is a draft; a commit that holds such a file stays
+   on the local branch.
+   `make_patch` leaves them out too and `issue publish` names them
+   (`Handover.withheld`). A file the starting commit has is never one of them,
+   nor is a file the run made outside those folders. A resumed run is planned
+   after an agent was at work, so there the list and the starting commit come
+   from the run's record: what was committed since the run began is read as
+   well, also what the person committed while it was stopped. What was pulled
+   in is not: when the commit the remote says its base branch is at lies
+   between that starting commit and the checkout's, the reading starts there
+   (`_is_published`; the remote is asked, never `refs/remotes/`).
+   The untracked files that remain and that the commit is beside or names
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull
    request, which says the checks ran in the working folder. The checks are
@@ -5284,24 +5381,28 @@ tampered or cancelled, and only when files changed:
    identity `Contexer
    <contexer@users.noreply.github.com>` only when git has none. A failing
    pre-commit hook leaves the changes staged and says so.
-4. Before the push, the change is read back (`git diff-index --raw`) and
+4. Before the push, the commits are read back (`git diff-tree --raw`) and
    given to `patch_problems`, the rules the issue workflow's publish job
    applies to a patch: a path under `.github/`, a contract other than the
    approved one, a symbolic link or a submodule is committed and not pushed,
    and the note says why, as for a secret the scan finds. What is read is
    everything the push adds to the commit the checkout was on when
    `plan_handoff` ran, before the agent's first turn (`HandoffPlan.start`),
-   not what is staged against `HEAD`: the agent has a shell and can commit.
-   That is the whole index (a file the agent staged with `git add -f` is in
-   the commit, recorded by the run or not) and each commit the agent made
-   itself (`_own_commits`), one by one, so a file that one commit adds and
-   the next removes is read too. The note says how many commits the agent
-   made. `runs_in_ci.py`
+   not what is staged against `HEAD`: the agent has a shell and can commit, and
+   a hook of the repository's can stage more, or commit, after everything was
+   looked at. So it is read after the commit, from the commits themselves
+   (`_own_commits`), one by one, and a file that one commit adds and the next
+   removes is read too. The note gives every reason not to push at once, and
+   one way on (`_without_it`): `git reset --soft` to the starting commit, take
+   out what is named, and commit again. Another commit on top would send it. They are read as the repository stores them
+   (`procutil.py: AS_STORED`), which is what a push sends. The note says how
+   many commits the agent made. `runs_in_ci.py`
    names the changed files CI runs (dependency manifests, lockfiles, the
    package scripts and dependencies a `package.json` adds or changes,
    install settings, build files, test configuration that runs as code,
    local actions, other CI files): they are in the note and near the top of
-   the description. Then push with `--set-upstream`
+   the description. Then the commit that was read is pushed, by its id, and the
+   branch is set to follow the one on the remote
    (`GIT_TERMINAL_PROMPT=0`); in Actions the token is passed as an
    `http.<server>/.extraheader`, so nothing is stored in `.git/config`.
    That push, and every `ls-remote` that carries the token (`_to_remote`),
@@ -5865,7 +5966,7 @@ not taken. What is not taken for these reasons is said on stderr too, with the n
 | Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and key and token shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |
 | Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command. That does not keep the token from code the agent writes: it runs as the same user and can read Contexer's environment. So the workflow `contexer init --issues` writes builds in a job whose token cannot write, and in Actions a build without `hand-over` refuses a token that can push unless `allow-write-token` is "true" (GHSA-xxrm-f8cp-6hrj). The approval covers the checks, not the code the agent writes: see the next row |
-| The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads the whole index and every commit the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
+| The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads every commit the push sends, its own with what a hook added and each the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
 | A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader (the files beside `.env` are read for a sign-in alone, `for_a_sign_in`). A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name stays in the file, which the app reads itself (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |

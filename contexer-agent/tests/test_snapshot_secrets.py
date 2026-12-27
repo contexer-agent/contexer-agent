@@ -153,9 +153,11 @@ def test_one_that_is_in_the_persons_own_git_stays_out_too_and_their_index_is_unt
 
 
 def test_a_folder_that_a_secret_file_replaces_does_not_stop_a_snapshot_or_a_restore(tmp_path: Path) -> None:
+    """No snapshot holds the secret file, so nothing is written over it: what goes back there waits until it is moved away."""
     _write(tmp_path, "app.js", "one\n")
     _write(tmp_path, "id_card/view.js", "the person's code\n")
-    shadow = ShadowRepo(tmp_path)
+    said: list[str] = []
+    shadow = ShadowRepo(tmp_path, say=said.append)
     before = shadow.snapshot("run/0")
     (tmp_path / "id_card" / "view.js").unlink()
     (tmp_path / "id_card").rmdir()
@@ -164,6 +166,9 @@ def test_a_folder_that_a_secret_file_replaces_does_not_stop_a_snapshot_or_a_rest
     assert shadow.changed_paths(before, shadow.snapshot("run/1")) == ["app.js", "id_card/view.js"]
     shadow.restore(before)
     assert (tmp_path / "app.js").read_text(encoding="utf-8") == "one\n"
+    assert (tmp_path / "id_card").read_text(encoding="utf-8") == MARK and any("id_card" in line for line in said)
+    (tmp_path / "id_card").rename(tmp_path / "id_rsa")
+    shadow.restore(before)
     assert (tmp_path / "id_card" / "view.js").read_text(encoding="utf-8") == "the person's code\n"
     assert MARK not in _held(shadow)
 

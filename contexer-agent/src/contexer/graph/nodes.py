@@ -903,7 +903,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             )
         # A secret file the turn deleted is put back before the checks, and is still named as changed (``_outside_changes``).
         back = put_back_missing(ctx)
-        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, back)
+        links = [link for link in ctx.shadow.made_links if link not in state.get("outside_changes", [])]
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links])
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -951,6 +952,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The turn a review asked for did not happen, or changed nothing. The work it was asked on had passed and
             # still stands, proven as it was: the same files are not replayed and the commands are not run again
             # (REL-19: 412 s were spent on that once), and the first review's notes stay what the run reports.
+            # A local database that changed is reason enough to replay, though the app may have written to it by itself:
+            # a migration looks the same from here, and what was proven was proven on the database before it.
             attempt.note = (
                 f"The repair the review asked for changed no file; attempt {accepted} stands as it was proven, and its "
                 "review's notes stay open."
@@ -1893,7 +1896,8 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 
 async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str]) -> list[str]:
     """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server at ``--url`` that
-    reloaded during the turn may still run without that file, and the checks would pass on it.
+    reloaded during the turn may still run without that file, and the checks would pass on it. A link to another folder
+    that the turn made is one of them: the app reads what is behind it.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
     changes in ``node_modules`` are not counted. Env files and databases always are.

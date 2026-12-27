@@ -3,8 +3,9 @@
 Snapshots leave out installed packages, files that hold secrets and local databases (``shadow.py: DEFAULT_EXCLUDES``, and
 what the repository ignores), so a change there is in no diff, no review and no commit. A feature patched into
 ``node_modules/<dep>``, a flag set in ``.env`` or ``prisma db push`` can make the checks pass on files the pull
-request leaves out. The fingerprint is cheap: the path, size and modification time of each file, never its
-content, and a package folder is one entry, a digest of its files' entries.
+request leaves out. The fingerprint is cheap: the path, size and modification time of each file, and a package
+folder is one entry, a digest of its files' entries. Only a local database is read (``sqlitefile.py``): its size
+and time change when a program reads it, and need not when one writes to it (#373).
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from contexer.checkpoint.sqlitefile import look, look_behind, same, written_at
+from contexer.oneline import drawn
 from contexer.secretfiles import is_secret_file, is_template
 
 # Folders that hold no file the app loads at run time, or that a snapshot holds: not walked.
@@ -27,8 +30,11 @@ _ONLY_SECRETS = "build"
 _DATABASES = (".db", ".sqlite", ".sqlite3")
 # What one fingerprint may stat; a project with more is fingerprinted up to here.
 _MAX_FILES = 300_000
-# Paths a sentence names; the rest are counted.
+# How much of the databases one fingerprint may read; those beyond it are compared by size and time.
+_MAX_READ = 256 * 1024 * 1024
+# Paths a sentence names, and how much of each one a restore names; the rest are counted.
 _MAX_NAMED = 6
+_MAX_NAME = 100
 
 
 def loadable(name: str) -> bool:
@@ -60,12 +66,13 @@ def inside(project: Path, path: str) -> bool:
 
 
 def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
-    """Path in the project -> ``size:mtime`` of each secret file and database, and (with ``packages``) ``node_modules/<package>`` ->
+    """Path in the project -> ``size:mtime`` of each secret file and, with ``packages``, what each database holds and ``node_modules/<package>`` ->
     a digest of its files' paths, sizes and times. Folders whose name starts with a dot inside ``node_modules``
     (``.bin``, ``.vite``, ``.cache``, ``.pnpm``) are a tool's, not a package, and are left out."""
     root = Path(project)
+    real = root.resolve()
     found: dict[str, str] = {}
-    budget = [_MAX_FILES]
+    budget, unread = [_MAX_FILES], [_MAX_READ]
     for folder, rel in _folders(root, ""):
         try:
             entries = list(os.scandir(folder))
@@ -75,8 +82,12 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
             if entry.name == "node_modules" and _is_dir(entry):
                 for name, package in _packages(Path(entry.path), f"{rel}node_modules/") if packages else ():
                     found[name] = _digest(package, budget)
-            elif (is_secret_file if f"/{_ONLY_SECRETS}/" in f"/{rel}" else loadable)(f"{rel}{entry.name}") and (_is_file(entry) or entry.is_symlink()):
+            elif (loadable if packages and f"/{_ONLY_SECRETS}/" not in f"/{rel}" else is_secret_file)(f"{rel}{entry.name}") and (_is_file(entry) or entry.is_symlink()):
                 try:
+                    if is_database(entry.name) and not is_secret_file(entry.name):
+                        there, linked = Path(entry.path), entry.is_symlink() or not inside(real, f"{rel}{entry.name}")
+                        found[f"{rel}{entry.name}"] = look_behind(there) if linked else look(there, unread)
+                        continue
                     stat = entry.stat(follow_symlinks=False)
                     seen = f"{stat.st_size}:{stat.st_mtime_ns}"
                 except OSError:
@@ -90,7 +101,31 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
 
 def changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
     """The paths that appeared, went, or changed between two fingerprints, sorted."""
-    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    return sorted(path for path in before.keys() | after.keys() if not same(before.get(path), after.get(path)))
+
+
+def written_since(project: str | Path, second: int) -> list[str]:
+    """The local databases written to after ``second``, counted from 1970: what a snapshot of then has nothing of.
+
+    By the time of the file and of a log beside it with something in it. SQLite also writes when it copies the rows
+    of a log into the file, so none of them need be new. One that is gone, or whose time was set back, is not found.
+    """
+    found: list[str] = []
+    for folder, rel in _folders(Path(project), ""):
+        with contextlib.suppress(OSError):
+            found += [
+                f"{rel}{entry.name}"
+                for entry in os.scandir(folder)
+                if is_database(entry.name) and not _is_dir(entry) and written_at(Path(entry.path)) >= (second + 1) * 10**9
+            ]
+    return sorted(found)
+
+
+def named(paths: Sequence[str]) -> str:
+    """``paths`` in a sentence: in quotes and on one line, for a file can be called anything, cut, and the first of them only."""
+    said = [" ".join(drawn(path).splitlines()).replace('"', "'") for path in paths[:_MAX_NAMED]]
+    more = f" and {len(paths) - _MAX_NAMED} more" if len(paths) > _MAX_NAMED else ""
+    return ", ".join(f'"{path[:_MAX_NAME]}{"…" if len(path) > _MAX_NAME else ""}"' for path in said) + more
 
 
 def outside_line(paths: Sequence[str]) -> str:

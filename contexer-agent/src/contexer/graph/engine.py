@@ -24,10 +24,19 @@ from langgraph.types import Command
 
 from contexer.agents.base import CodingAgentAdapter
 from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint.ignored import before_a_run
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
-from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
+from contexer.contract.runrecord import (
+    RecordError,
+    RunRecord,
+    finish,
+    keep_approval,
+    keep_start,
+    read_record,
+    record_path,
+)
 from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.contract.unproven import left_beside, never_passed, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
@@ -154,6 +163,8 @@ class GraphController:
 
     def initial_state(self, ctx: RunContext, *, goal: str, contract_id: str, origin: str = "") -> LoopState:
         baseline = ctx.shadow.snapshot(f"{ctx.run.run_id}/0", "baseline")
+        ctx.shadow.begin()
+        self._keep_start(ctx)
         lean = getattr(ctx.agent, "lean", None)
         return LoopState(
             lean=lean.as_json() if lean is not None else None,
@@ -406,7 +417,7 @@ class GraphController:
                         if not waiting_for:
                             break
                         send = Command(resume=self._answer(ctx, waiting_for[0].value))
-                    forget(self.project, ctx.run.run_id)  # the graph reached its end: this run is never resumed
+                    finish(self.project, ctx.run.run_id)  # the graph reached its end: this run is never resumed
                 except BaseException as exc:
                     # LangGraph reports a cancel raised from inside a node (an adapter's own timeout scope,
                     # say) as NodeCancelledError. To the run it is the same thing: it was stopped.
@@ -485,6 +496,18 @@ class GraphController:
         except (OSError, ValueError) as exc:
             # The run goes on; a resume finds no such approval noted and refuses, which is the safe side.
             ctx.event("strategy", f"The approval could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
+
+    def _keep_start(self, ctx: RunContext) -> None:
+        """Note what git ignores or does not have now, and what the first snapshot left out, before any agent is at work: a resume that ends in
+        a pull request goes by the one, and every later process that puts files back by the other."""
+        began = before_a_run(self.project) or ("", [], [])
+        try:
+            keep_start(self.project, ctx.run.run_id, *began, ctx.shadow.left_out, ctx.shadow.links)
+        except (OSError, ValueError) as exc:
+            ctx.event(
+                "strategy",
+                f"What git ignores could not be noted outside the project ({type(exc).__name__}): a resume and `contexer restore` go by what it ignores then.",
+            )
 
     def _record(self, ctx: RunContext) -> RunRecord:
         try:
@@ -568,7 +591,7 @@ class GraphController:
             agent=self.agent,
             settings=self.settings,
             run=run,
-            shadow=ShadowRepo(self.project),
+            shadow=ShadowRepo(self.project, run.run_id),
             store=ContractStore(self.project),
             intents=IntentStore(self.project),
             runner=self.runner,
@@ -583,6 +606,7 @@ class GraphController:
             can_ask=self.can_ask,
             corrections=self.corrections,
         )
+        ctx.shadow.say = lambda line: ctx.event("strategy", line)
         ctx.guard = ContractGuard(self.project)
         # Every event of the run goes to trace.jsonl as the line `--json` prints, masked, then on to the view.
         trace = Trace(run.path, Masker(ctx.secrets()))

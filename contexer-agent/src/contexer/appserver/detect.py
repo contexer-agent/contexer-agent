@@ -50,6 +50,8 @@ class StartPlan:
     host: str = HOST
     # Said when the app does not answer: [app] start names no port and none is set (start_port_hint).
     port_hint: str = ""
+    # Contexer chose the port, and nobody asked for it: another one is as good when it is taken before the start (#504).
+    picked: bool = False
 
     @property
     def url(self) -> str:
@@ -100,6 +102,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             ready_timeout=settings.ready_timeout,
             host=settings.host,
             port_hint=start_port_hint(settings),
+            picked=not settings.port,
         )
 
     if pkg is None:
@@ -131,6 +134,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
         ready_path=settings.ready_path,
         ready_timeout=settings.ready_timeout,
         host=settings.host,
+        picked=pinned is None and not settings.port,
     )
 
 

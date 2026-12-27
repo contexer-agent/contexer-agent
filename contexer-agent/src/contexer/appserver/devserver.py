@@ -68,6 +68,14 @@ _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
 # How long a port may stay taken once the process that had it was stopped.
 _FREED_WITHIN = 5.0
+# How servers say that they cannot have their port: node and most others, Vite, Next, Spring and Django, Docker, Create React
+# App, Python on Linux, macOS and Windows.
+_IN_USE = re.compile(
+    r"EADDRINUSE|address (?:is )?already in use|\bport(?: \d+)? (?:is|was) (?:already )?(?:in use|allocated)|already running on port|\[Errno (?:98|48)\]|WinError 10048|only one usage of each socket address",
+    re.IGNORECASE,
+)
+# The port such a line names: "127.0.0.1:4000", "port 4000", "('127.0.0.1', 4000)". Four digits at least: a time of day has fewer.
+_NAMED_PORT = re.compile(r"(?:[:,]|\bport)\s*(\d{4,5})\b", re.IGNORECASE)
 # The codes by which npm, pnpm and Yarn name why an install failed. Only known ones, and one word of npm's own at most:
 # a script of a package can print any line, and the coding agent reads this one outside of what is quoted.
 _NPM_CODE = r"E\d{3}|E[A-Z]{2,14}|EAI_AGAIN|ERR_SOCKET_TIMEOUT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED"
@@ -145,13 +153,14 @@ def still_held(port: int, while_waiting: Callable[[], None] = leave_if_stopping)
 class DevServerError(Exception):
     """The dev server did not start. ``quick``: a process ended or the port was held, which a second try may
     find otherwise. A wait that ran out is not that: it would run out again. ``stops``: an install that must not be
-    gone on without."""
+    gone on without. ``taken``: another program has the port the app was given, so it may start on another one."""
 
-    def __init__(self, message: str, log_tail: str = "", quick: bool = False, stops: bool = False) -> None:
+    def __init__(self, message: str, log_tail: str = "", quick: bool = False, stops: bool = False, taken: bool = False) -> None:
         super().__init__(message)
         self.log_tail = log_tail
         self.quick = quick
         self.stops = stops
+        self.taken = taken
 
 
 class DevServer:
@@ -225,6 +234,7 @@ class DevServer:
                 else f"{held} again: it was stopped, and something still answers, which may run code from before the change. "
                 "Stop what is running on it, and start the app with a command that ends what it started.",
                 quick=True,
+                taken=True,
             )
         self.on_status(f"Starting `{self.plan.display}` on port {self.plan.port}")
         self._spawn()
@@ -368,7 +378,7 @@ class DevServer:
                     if self._reader is not None:
                         self._reader.join(timeout=2)  # let the last log lines land
                     raise DevServerError(
-                        f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail(), quick=True
+                        f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail(), quick=True, taken=self._says_its_port_is_taken()
                     )
                 base, port_says = self._answering(client, self.plan.port, path)
                 if base is not None:
@@ -399,6 +409,18 @@ class DevServer:
             + (f" ({self.plan.port_hint})" if self.plan.port_hint else ""),
             self.log_tail(),
         )
+
+    def _says_its_port_is_taken(self) -> bool:
+        """Whether the log of this start says that the port it was given is in use. Not when it names another port: the app
+        opened that one by itself, and it would be in use again."""
+        lines = [line for line in self._said_since_it_started() if _IN_USE.search(line)]
+        # All lines together: node says `code: 'EADDRINUSE'` on a line of its own, after the one that names the port.
+        named = {port for line in lines for port in _NAMED_PORT.findall(line)}
+        return bool(lines) and (not named or str(self.plan.port) in named)
+
+    def _said_since_it_started(self) -> list[str]:
+        """The log of this start, without what an install or an earlier start printed."""
+        return self.log_tail(_LOG_LINES).rpartition(self._masker.text(f"$ {self.plan.display}"))[2].splitlines()
 
     def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, str]:
         """The address on ``port`` that answers as ready, if one does, and else what the port says.
@@ -479,7 +501,7 @@ class DevServer:
         """
         ports: list[int] = []
         set_aside: list[int] = []
-        for line in self.log_tail(200).splitlines():
+        for line in self._said_since_it_started()[-200:]:
             label_from = 0
             for match in _ANNOUNCED_URL.finditer(line):
                 label, label_from = line[label_from : match.start()], match.end()

@@ -122,9 +122,17 @@
 
 ### Fixed
 
+- **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
+  page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
+  page that was right and showed the text. The page is now looked at once more.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
+- **An app whose port was taken just before its start gets another one (#504).** Contexer picks a free port, then installs
+  and starts the services, and only then the app. When another program took the port in those minutes, `run`, `verify`, the
+  merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
+  start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
+  that ends for a reason of its own is not started again.
 - **The terminal says why your app did not start (#536).** `contexer verify` said "`flask run` exited with code 1 before it
   was ready", and what the app had said ("'flask' is not recognized") was only in `server.log`. The end of what the app or
   the service printed now stands under the reason, at most 12 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
@@ -301,6 +309,11 @@
 - **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
   their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
   was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A checkbox that the app hides behind its own label can be ticked (#517).** Tailwind's toggle is the usual one, and coding
+  agents write it often: an input of one pixel, and the switch that everybody sees drawn beside it in the label. The step aimed
+  at the input, so a right app failed. It clicks the label now, where a person would, and never on a link in it. The switch
+  that W3Schools teaches, whose input has no size at all, counts as in sight by its label, for a step and for an expectation
+  about its tick: beside a visible "Paid in cash", a check on "Paid" used to tick and read that one.
 - **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
   radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
@@ -514,6 +527,53 @@
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
+- **A change to a local SQLite database is named while the app has it open (#373).** In WAL mode a commit goes to
+  the `-wal` beside the database and the database itself stays as it was, so a migration the coding agent ran under
+  a running dev server was named nowhere. A run now compares what SQLite finds in the database. One that was only
+  opened and read is not named any more either, when that made SQLite copy the `-wal` into it.
+  **A run that said nothing before can now name a database, and its pull request then opens as a draft.**
+- **`contexer restore` says which local databases it did not put back (#373)**: those that the snapshot does not hold
+  and that were written to after it was taken, by the coding agent, the app or a check.
+- **What git ignored when a run began is not in its pull request**, whatever the ignore files say by the end. Such a file is
+  left out of the commit and of the issue workflow's patch, the note names it, and the pull request is a draft.
+  - When a commit of the coding agent's own holds one, nothing is pushed. The note says which commit and which file, and
+    the work stays on the local branch.
+  - The files of another repository inside the project, a submodule or one of its own, are held back in the same way.
+  - A file that is in git goes as before. So does one the run makes, unless git ignored its whole folder and had no file there.
+  - **If a goal asks for something git ignored to be committed, such as a build folder, commit it yourself** or change the
+    ignore rule before the run.
+  - What is read before the push is the commits that are pushed, after your hooks ran. **A pre-commit hook that stages more
+    than the change, such as `git add -A`, can now stop the push** when that takes in a file that was yours and not in git,
+    a file git ignored, a workflow or a secret. The note names it.
+  - `--resume RUN --pr` goes by what was ignored, or not in git, when the run first began, and reads the commits made since then too, but
+    not those the remote's base branch has: what you pulled in while the run was stopped is not this run's. A run that
+    0.11.1 or earlier began goes by what is so when it is resumed, and the note says so. While such a run has commits that
+    the remote does not have, its work stays on the local branch, because one of them can be the agent's and nobody read it.
+- **A note that says "Not pushed" names every reason at once** and the commands that push the branch without what it
+  names. They make one commit of all since the run began, because a commit that takes a file out again still sends it.
+- **The warning before a run about commits that the remote does not have** names the files in them that git is told to
+  ignore, or that hold secrets by their name, and with `--resume` those that git did not have when the run began. They
+  go out with the pull request. Nothing is stopped: they can be yours.
+- **The secret scan before a push reads every file of the change as text**, also one that a `.gitattributes` says not to show
+  in a diff, one with a NUL in it and one in UTF-16, and it reads each to its end. A real binary file is read too, which
+  can take 2 s per MB on a busy computer.
+- **A key written into the `[app] reset` command is masked in the reason a reset failed**, as what the command prints
+  already was. That reason is in the result, the report and the pull request.
+- **A change to a submodule stops the push** as before, now also when `.gitmodules` says to ignore changes in it.
+- **Going back deletes and writes over only what a snapshot holds.** That goes for a run that goes back to an earlier
+  attempt and for `contexer restore`. Something else that stands where a file is to be put back stays as it is, is named,
+  and the rest is put back. Move it away and restore again to have that file too.
+  - What git ignored when the run began is in no snapshot of the run and in no diff, whatever the ignore files say later.
+    It stays when a run goes back, and the run and `contexer restore` name it when it is no longer ignored.
+  - A link to another folder (a Windows junction) that was not there when the run began is left out and named, and the
+    pull request is a draft. Its files are not in the commit.
+  - When a folder of the project cannot be looked at, nothing is put back there, and that is said.
+  - When a program keeps a file open, `contexer restore` says that it restored the rest and how to go on, and no longer that
+    nothing was restored. A file the run made that could not be deleted is named. An undo that was stopped can be run again.
+  - A file the run made in a folder that only holds ignored files, and is not ignored itself, is recorded now.
+  - For a run that 0.11.1 or earlier began, `contexer restore` goes by what is ignored now. It too deletes and writes over
+    only what a snapshot holds.
+  - The names of what was ignored stay in `~/.contexer/runs/` after the run has finished, until `contexer runs prune`.
 - **A right change is no longer undone for an earlier check whose item the page does not tell any more (#421).** An approved
   check of "Groceries" `under` "Categories" passed, and a change put a line of explanation between that heading and its
   list. The check is then refused, because the line may be the title of another list. The coding agent was told to repair
