@@ -1,0 +1,247 @@
+"""A click that was made is done, however long the server takes for the page it opens (#482).
+
+The driver waits for that page within the click's own 3 s, so a check on a right app failed when the next page needed 4 s,
+and a repair looked for a link that was there. A `goto` has 15 s for the same page. The server and the browser are real;
+the limits are shorter here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import threading
+import time
+import urllib.request
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from contexer.verification.checks import Check, CheckResult
+from contexer.verification.runner import CheckRunner, _was_made
+
+pytestmark = pytest.mark.anyio
+
+HOME = """<!doctype html><title>Home</title><h1>Home</h1><a href="/next">Reports page</a>
+<form action="/next"><label>Search <input name="q"></label><button>Send</button></form>
+<label><input type="checkbox" onchange="location.href = '/next'">All</label>
+<button onclick="setTimeout(() => { location.href = '/next' }, 300)">Later</button>
+<button onclick="setTimeout(() => { location.href = '/drawn' }, 300)">Drawn</button>
+<button onclick="document.title = 'Clicked'">Nothing</button> <a href="/file">Export</a> <a href="/again">Again</a> <a href="/endless">Feed</a>
+<a href="/next/SECRET">Private</a>
+<button onclick="const frame = document.createElement('iframe'); frame.src = '/next'; document.body.append(frame)">Frame</button>
+<div style="position: relative; width: 200px; height: 40px"><button onclick="location.href = '/next'">Covered</button>
+<div style="position: absolute; inset: 0; background: #eee"></div></div>"""
+DRAWN = "<h1>Reports</h1><script>setTimeout(() => { document.body.innerHTML += '<label>Month <input></label>' }, 2000)</script>"
+SECRET = "correct-horse-battery"
+NEXT = """<!doctype html><title>Reports</title><h1>Reports</h1><label><input type="checkbox" checked>All</label>
+<label>Month <input onkeydown="if (event.key == 'Enter') document.querySelector('h1').textContent = 'Saved'"></label>"""
+ROWS = """<!doctype html><title>List</title><h1>Opened TIMES times</h1><ul><li>Bike <a href="/next/list">Open</a>
+<label><input type="checkbox" TICKED onchange="location.href = '/next/list'">Done</label>
+<label><input type="checkbox" onchange="location.href = '/next/list'">Lost</label></li></ul>"""
+
+
+@pytest.fixture
+def slow() -> Iterator[Callable[..., str]]:
+    """A server that answers "/next" after the seconds given, or whose first page leads to the one of another server."""
+    over, servers = threading.Event(), list[ThreadingHTTPServer]()
+
+    def serve(seconds: float, leads_to: str = "") -> str:
+        opened: list[str] = []
+
+        class App(BaseHTTPRequestHandler):
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                asked = self.path.startswith(("/next", "/endless", "/drawn"))
+                opened.extend([self.path] if self.path == "/next/list" else [])
+                over.wait(seconds if self.path.startswith("/next") else {"/again": 1.0, "/drawn": 0.5}.get(self.path, 0.0))
+                home = HOME.replace("'/next'", f"'{leads_to}/next'").replace("SECRET", "a/" * 48 + SECRET)
+                body = (DRAWN if self.path == "/drawn" else NEXT if asked else "<script>location.href = '/again'</script>" if self.path == "/again" else home).encode()
+                if self.path.endswith(("/list", "/times")):
+                    body = ROWS.replace("TIMES", str(len(opened))).replace("TICKED", "checked" if opened else "").encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body) + (self.path == "/endless")))
+                    if self.path == "/file":
+                        self.send_header("Content-Disposition", "attachment; filename=loans.html")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    over.wait(600.0 if self.path == "/endless" else 0.0)  # one byte is still missing
+                except OSError:
+                    pass  # the browser is gone
+
+        servers.append(ThreadingHTTPServer(("127.0.0.1", 0), App))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{servers[-1].server_port}"
+
+    yield serve
+    over.set()
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+LINK, SEND, LATER, COVERED, NOTHING, FRAME, EXPORT, AGAIN, PRIVATE, FEED, DRAWS = (
+    {"action": "click", "target": {"role": role, "name": name}}
+    for role, name in (("link", "Reports page"), ("button", "Send"), ("button", "Later"), ("button", "Covered"), ("button", "Nothing"),
+                       ("button", "Frame"), ("link", "Export"), ("link", "Again"), ("link", "Private"), ("link", "Feed"), ("button", "Drawn"))
+)
+ENTER = {"action": "press", "target": {"label": "Search"}, "value": "Enter"}
+TICK = {"action": "check", "target": {"role": "checkbox", "name": "All"}}
+ENTER_MONTH = {"action": "press", "target": {"label": "Month"}, "value": "Enter"}
+BIKE = {"role": "listitem"}
+THE_LIST = {"action": "goto", "value": "/list"}
+A_MOMENT = {"action": "wait", "value": "600"}
+MONTH = {"action": "fill", "target": {"label": "Month"}, "value": "May"}
+HERE = {"kind": "visible", "target": {"role": "heading", "name": "Home"}}
+REPORTS = {"kind": "visible", "target": {"role": "heading", "name": "Reports"}}
+
+
+async def _run(url: str, *steps: dict[str, Any], expect: dict[str, Any] = REPORTS, opens_within: float = 15.0) -> CheckResult:
+    runner = CheckRunner(replay_failed=False, action_timeout=2.5, navigation_timeout=opens_within, secrets=[SECRET])
+    check = Check.model_validate({"steps": [{"action": "goto", "value": "/"}, *steps], "expect": [expect]})
+    [result] = await runner.run(url, [("c", check)])
+    return result
+
+
+@pytest.mark.parametrize("steps", [(LINK,), (SEND,), (ENTER,), (TICK,), (LATER, A_MOMENT), (LATER,)], ids=["a link", "a form", "Enter", "a box", "a moment later", "while the next step looks"])
+@pytest.mark.parametrize("then", [(), (MONTH,)], ids=["looked at", "used"])
+async def test_the_page_a_step_opens_has_the_time_of_a_goto(slow: Callable[..., str], steps: tuple[Any, ...], then: tuple[Any, ...]) -> None:
+    filled = {"kind": "value", "target": {"label": "Month"}, "equals": "May"}  # the step was made, on the page that came
+    result = await _run(slow(4.0), *steps, *then, expect=filled if then else REPORTS)
+    assert result.passed, result.summary()
+
+
+def _in_the_list(action: str, name: str, *, in_a_row: bool = False) -> dict[str, Any]:
+    target = {"role": "link" if action == "click" else "checkbox", "name": name}
+    return {"action": action, "target": {**target, "within": BIKE} if in_a_row else target}
+
+
+def _opened(url: str) -> str:
+    """How often the app was asked for the page: "Opened 1 times"."""
+    with urllib.request.urlopen(f"{url}/times", timeout=20) as answer:
+        return re.findall("<h1>(.+?)</h1>", answer.read().decode())[0]
+
+
+@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done")], ids=["a link", "a link in a row", "a box"])
+async def test_a_click_is_made_once_though_the_next_page_has_the_same_link(slow: Callable[..., str], step: dict[str, Any]) -> None:
+    url = slow(4.0)
+    result = await _run(url, THE_LIST, step, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
+    assert result.passed and _opened(url) == "Opened 1 times", result.summary()
+
+
+async def test_a_box_that_the_next_page_shows_without_its_tick_fails(slow: Callable[..., str]) -> None:
+    """As it does when that page is fast."""
+    result = await _run(slow(4.0), THE_LIST, _in_the_list("check", "Lost"), expect={"kind": "visible", "target": {"role": "listitem"}})
+    assert not result.passed and "step 3" in result.summary(), result.summary()
+
+
+async def test_a_box_in_a_row_gets_one_click_at_most(slow: Callable[..., str]) -> None:
+    """Whether it was ticked cannot be told before the page comes: the step fails, as it did, and clicks no second time."""
+    url = slow(4.0)
+    result = await _run(url, THE_LIST, _in_the_list("check", "Lost", in_a_row=True), expect={"kind": "visible", "target": {"role": "listitem"}})
+    assert not result.passed and _opened(url) == "Opened 1 times", result.summary()
+
+
+async def test_a_key_for_a_field_of_the_page_on_its_way_is_pressed_there(slow: Callable[..., str]) -> None:
+    result = await _run(slow(4.0), LATER, ENTER_MONTH, expect={"kind": "visible", "target": {"role": "heading", "name": "Saved"}})
+    assert result.passed, result.summary()
+
+
+WAITED = "Locator.{}: Timeout 1500ms exceeded.\nCall log:\n  - waiting for get_by_role(\"button\", name=\"Add\")\n"
+CLICKED = WAITED.format("click") + "    - performing click action\n    - click action done\n    - waiting for scheduled navigations to finish\n"
+SAYS_SO = WAITED.format("click") + "    - locator resolved to <button title=\"click action done\">click action done</button>\n  - attempting click action\n"
+
+
+@pytest.mark.parametrize(("action", "said", "begun", "made"), [
+    ("click", CLICKED, True, True),
+    ("click", CLICKED.split("    - click action done")[0], True, None),
+    ("click", WAITED.format("click"), True, False),
+    ("click", SAYS_SO, True, False),
+    ("click", "Locator.click: Execution context was destroyed", True, None),
+    ("click", "Locator.count: Execution context was destroyed", False, False),
+    ("press", WAITED.format("press") + "  - elementHandle.press(\"Enter\")\n", True, True),
+    ("press", WAITED.format("press"), True, False),
+    ("check", "Locator.check: Clicking the checkbox did not change its state\n" + CLICKED, True, None),
+    ("fill", WAITED.format("fill"), True, False),
+    ("upload", "Locator.set_input_files: Timeout 1500ms exceeded.", True, None),
+], ids=["clicked", "clicking", "looked for", "the page says so", "the page went", "before the click", "pressed", "no field to press in", "no tick", "no field", "a file"])
+def test_what_the_driver_says_of_a_step(action: str, said: str, begun: bool, made: bool | None) -> None:
+    """Whether it was made. What the page says is in the driver's log too, and decides nothing; None: it cannot be told."""
+    assert _was_made(action, Exception(said), begun) is made
+
+
+@pytest.mark.parametrize("then", [(), (MONTH,)], ids=["looked at", "used"])
+async def test_a_page_that_does_not_come_is_named(slow: Callable[..., str], then: tuple[Any, ...]) -> None:
+    began = time.monotonic()
+    result = await _run(slow(600.0), LINK, *then, opens_within=3.0)
+    assert result.summary().startswith("""Could not perform step 2 'click link "Reports page"' (the page it opens did not come within 3 s: GET /next had no answer)"""), result.summary()
+    assert not result.missing_target and not result.near and not result.blocked and "closest" not in result.summary()
+    assert time.monotonic() - began < 40
+
+
+@pytest.mark.parametrize("step", [EXPORT, FRAME], ids=["a file", "a frame"])
+async def test_what_opens_no_page_is_not_waited_for(slow: Callable[..., str], step: dict[str, Any]) -> None:
+    result = await _run(slow(600.0), step, A_MOMENT, expect=HERE)
+    assert result.passed, result.summary()
+
+
+@pytest.mark.parametrize("then", [(), (MONTH,)], ids=["looked at", "used"])
+async def test_a_page_that_opens_itself_again_and_again_ends(slow: Callable[..., str], then: tuple[Any, ...]) -> None:
+    began = time.monotonic()
+    result = await _run(slow(0.0), AGAIN, *then, opens_within=5.0)
+    assert not result.passed and time.monotonic() - began < 60, result.summary()
+
+
+async def test_a_page_that_came_while_a_step_looked_has_the_time_of_a_step(slow: Callable[..., str]) -> None:
+    """It came with less time left for the step than it needs to draw its field."""
+    result = await _run(slow(0.0), DRAWS, MONTH, expect={"kind": "value", "target": {"label": "Month"}, "equals": "May"})
+    assert result.passed, result.summary()
+
+
+async def test_a_page_that_always_opens_another_is_not_followed_for_ever() -> None:
+    """Whenever it is looked at, the next one has just been asked for."""
+    runner, page = CheckRunner(navigation_timeout=0.5), SimpleNamespace(is_closed=lambda: False)
+    sent = SimpleNamespace(coming=lambda _mask: ("GET /again", time.monotonic()))
+    waits = asyncio.ensure_future(runner._page_is_here(cast(Any, page), cast(Any, sent)))
+    done, _ = await asyncio.wait({waits}, timeout=20)
+    waits.cancel()
+    assert done and waits.result() == ""
+
+
+async def test_a_page_that_is_here_and_never_comes_to_its_end_is_used(slow: Callable[..., str]) -> None:
+    result = await _run(slow(0.0), FEED, MONTH, opens_within=4.0)
+    assert result.passed, result.summary()
+
+
+async def test_the_address_is_masked_before_it_is_cut(slow: Callable[..., str]) -> None:
+    result = await _run(slow(600.0), PRIVATE, opens_within=1.0)
+    assert "GET /next/a/" in result.summary() and "correct" not in result.summary(), result.summary()
+
+
+async def test_nothing_is_typed_on_another_site_that_comes_late(slow: Callable[..., str]) -> None:
+    """The step looked for its field while that page was on its way, and is tried again when it is there."""
+    result = await _run(slow(0.0, slow(4.0)), LATER, MONTH)
+    assert not result.passed and "(the page left the app for " in result.summary(), result.summary()
+
+
+async def test_a_goto_after_the_click_goes_on(slow: Callable[..., str]) -> None:
+    """The check opens another page itself: the one the click asked for has its time, and is then left."""
+    result = await _run(slow(600.0), LINK, {"action": "goto", "value": "/"}, expect=HERE, opens_within=3.0)
+    assert result.passed, result.summary()
+
+
+async def test_a_covered_button_still_fails_as_a_click(slow: Callable[..., str]) -> None:
+    result = await _run(slow(0.0), COVERED)
+    assert not result.passed and "takes effect" in result.summary() and "did not come" not in result.summary(), result.summary()
+
+
+async def test_a_click_that_opens_nothing_fails_what_is_expected_of_it(slow: Callable[..., str]) -> None:
+    result = await _run(slow(0.0), NOTHING)
+    assert not result.passed and not result.failed_step and result.summary().startswith("expected heading"), result.summary()

@@ -879,6 +879,20 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- The page a step opens is not part of the step (`_page_is_here`, #482): it
+  has the time of a `goto`, 15 s from when it was asked for, before the next
+  step and before what is expected. The driver waits for it within the click's
+  own 3 s, so a click that ran out of time while a page is on its way counts as
+  made when the driver's log says it was (`_was_made`), and is never made twice.
+  A step that only looked for its target while a page was on its way is tried
+  once more on that page, after the same look whether it still is a page of the
+  app. When it cannot be told, the step has failed, as before. A box is looked at
+  again on the page that came, as the driver does when that page is fast; one in
+  a row (`within`) gets one click at most, so there the step fails when the page
+  needs longer than the step has. An expectation has its time
+  again on a page that comes while it is looked at, at most 15 s in all. A page
+  that does not come is a failure of the step that opened it, with its address
+  and without near matches. A file that is saved and a frame open no page.
 - What a page with nothing on it satisfies too is judged after the other
   expectations, and only when the page is done (`_until_drawn`, #325):
   `hidden`, a count without a minimum, `unchecked`, and a text or value that

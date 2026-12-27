@@ -141,6 +141,10 @@
   up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
   what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
   evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
+- **A click on a link no longer fails because the next page is slow (#482).** A click had 3 seconds, and the page it opens
+  had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
+  server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
+  a `goto` has. When it does not come, the check says which page the step asked for.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

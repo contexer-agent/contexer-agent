@@ -449,17 +449,38 @@ class Unanswered:
         self._clock = clock
         self._open: dict[Any, float] = {}
         self._page, self._opened = page, 0.0
+        self._coming: tuple[Any, float] | None = None  # the page asked for in place of this one, until it is here
+        self.came_at = float("-inf")  # when the last one was here
         page.on("request", self._begins)
+        page.on("framenavigated", lambda frame: self._here() if frame == page.main_frame else None)
         page.on("response", lambda response: self._answered(response.request))
-        page.on("requestfinished", self._ends)
-        page.on("requestfailed", self._ends)
+        page.on("requestfinished", self._ends_for_good)
+        page.on("requestfailed", self._ends_for_good)
 
     def _begins(self, request: Any) -> None:
         if request.resource_type in _DRAWN_FROM or (request.method not in _READS and request.resource_type != "ping"):
             self._open[request] = self._clock()
 
+        if request.resource_type == "document" and request.frame == self._page.main_frame:
+            self._coming = request, self._clock()
+
     def _ends(self, request: Any) -> None:
         self._open.pop(request, None)
+
+    def _ends_for_good(self, request: Any) -> None:
+        self._ends(request)
+        if self._coming is not None and self._coming[0] == request:
+            self._coming = None  # one that is saved as a file opens nothing
+
+    def _here(self) -> None:
+        self._coming, self.came_at = None, self._clock()
+
+    def coming(self, mask: Callable[[str], str] = str) -> tuple[str, float] | None:
+        """The page that is on its way in place of this one, as ``GET /reports``, and when it was asked for (#482)."""
+        if self._coming is None:
+            return None
+        request, at = self._coming
+        return _request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS], at
 
     def _answered(self, request: Any) -> None:
         self._ends(request)
