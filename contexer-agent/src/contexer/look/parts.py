@@ -108,7 +108,7 @@ async def read_parts(world: World, mask: Callable[[str], str]) -> Parts:
     def element(one: dict[str, Any]) -> dict[str, Any]:
         return {**{key: text(one[key], 60) for key in ("tag", "role", "name", "id")}, "classes": [cut for name in one["classes"] if (cut := text(name, 40))]}
 
-    for part in ("grounds", "boxes", "pictures"):
+    for part in ("grounds", "low", "boxes", "pictures"):
         for one in given.get(part, []):
             one["element"] = element(one["element"])
     for heading in given.get("headings", []):
@@ -246,6 +246,8 @@ def _grounds_gone(
     """The elements by the colour they stood on, their kind and whether nobody can say what took it away."""
     held: dict[tuple[str, str, Literal["", "unsure"]], list[Ground]] = {}
     for ground in was.grounds:
+        if ground.behind and not _apart(ground.colour, ground.behind):
+            continue  # nobody could see it
         # On a page that has nothing on the list a purple section may go as its page may.
         only_elsewhere = _colour_may_go(ground.colour, listed) and not _its_own(look.path, ground.colour, listed)
         if only_elsewhere and _of_its_ground(look.path, ground.colour, _became(ground, was, now), listed, moved):
@@ -255,8 +257,11 @@ def _grounds_gone(
     gone = {}
     for (colour, kind, verdict), those in held.items():
         area = sum(one.area for one in those)
-        kept = sum(one.area for one in now.grounds if one.kind == kind and not _apart(one.colour, colour))
-        if area >= MIN_GROUND and kept < area * LEFT_OF_A_GROUND:
+        # Rows that lost an icon are lower, and a card without the one around it may be as wide as the page: they have their colour.
+        still = [one for one in (*now.grounds, *now.low) if not _apart(one.colour, colour)]
+        kept = sum(one.area for one in still if one.kind == kind)
+        names = {_dress(one.element) for one in those if one.element.classes}
+        if area >= MIN_GROUND and kept < area * LEFT_OF_A_GROUND and not any(_dress(one.element) in names for one in still):
             gone[colour, kind, verdict] = list(dict.fromkeys(one.element.describe() for one in those))
     return gone
 

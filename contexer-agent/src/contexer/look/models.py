@@ -201,6 +201,7 @@ class Ground(BaseModel):
     area: float = 0.0  # of all of them together, in px²
     count: int = 1
     nested: bool = False  # one of them stands in another panel, or another panel in it
+    behind: str = ""  # the colour it stands on itself. "" on a gradient or a picture
     element: Element = Field(default_factory=Element)
 
 
@@ -231,6 +232,7 @@ class Parts(BaseModel):
     text_font: str = ""  # the font most letters outside headings are set in, as the page writes it: page text
     page: str = ""  # the colour the page itself stands on; "" where that is a gradient or a picture
     grounds: list[Ground] = Field(default_factory=list)
+    low: list[Ground] = Field(default_factory=list)  # what is too low or too small for a panel, and may have been one
     boxes: list[Box] = Field(default_factory=list)
     pictures: list[Picture] = Field(default_factory=list)
 

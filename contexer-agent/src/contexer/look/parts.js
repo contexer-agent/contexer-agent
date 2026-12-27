@@ -46,11 +46,16 @@
   const hex = (rgba) => "#" + rgba.slice(0, 3).map((one) => one.toString(16).padStart(2, "0")).join("");
   const opaque = (el) => { const rgba = painted(of(el).style.backgroundColor); return rgba[3] >= 230 ? hex(rgba) : ""; };
   const flat = (text) => (text || "").replace(/\s+/g, " ").trim();
+  // An id a library made up is another one the next time the page is built. As in facts.js: an item is known by it.
+  const madeUp = (id) =>
+    /[:«»]|^(?:radix|headlessui|react-aria|mui|mantine|chakra|downshift|floating-ui|ember|ext-gen|yui|cdk|base-ui)\b|^_r_|\d{5}|^\d+$/i.test(id) ||
+    /[0-9a-f]{8}-[0-9a-f]{4}/i.test(id) || /(?:^|[-_])(?=[a-f]*\d)[0-9a-f]{8,}(?:$|[-_])/i.test(id);
+  const named = (el) => flat([dom.attribute(el, "data-testid"), dom.attribute(el, "id")].find((one) => one && !madeUp(one))).slice(0, letters);
   const describe = (el) => ({
     tag: dom.tag(el),
     role: flat(dom.attribute(el, "role")).slice(0, letters),
     name: flat(dom.attribute(el, "aria-label") || dom.attribute(el, "alt")).slice(0, letters),
-    id: flat(dom.attribute(el, "data-testid") || dom.attribute(el, "id")).slice(0, letters),
+    id: named(el),
     classes: [...dom.classes(el)].slice(0, 8).map((one) => one.slice(0, letters)),
   });
 
@@ -103,17 +108,24 @@
   }
 
   // -- grounds ----------------------------------------------------------------------------------------------------
-  const grounds = new Map(), panels = new Set();
+  const grounds = new Map(), panels = new Set(), soft = new Set();
+  const behind = (el) => {
+    for (let at = dom.parent(el); at && !whole.has(at); at = dom.parent(at)) {
+      if (!plain(at)) return "";
+      if (opaque(at)) return opaque(at);
+    }
+    return page;
+  };
   for (const el of all) {
-    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || dom.closest(el, CONTROL) || within(el, drawings)) continue;
-    const { box } = of(el), colour = opaque(el);
-    if (!colour) continue;
-    const kind = box.width >= 0.9 * innerWidth && box.height >= 40 ? "section" : box.width * box.height >= 8000 && box.height >= 60 ? "panel" : "";
-    if (!kind) continue;
+    if (/blur/.test(of(el).style.filter)) soft.add(el);  // a spot of light, with all that is in it
+    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || (dom.parent(el) && dom.closest(dom.parent(el), CONTROL)) || within(el, drawings) || within(el, soft)) continue;
+    const { box } = of(el), colour = opaque(el), size = box.width * box.height, control = dom.matches(el, CONTROL);
+    if (!colour || size < (control ? 8000 : 2000)) continue;
+    const kind = control ? "low" : box.width >= 0.9 * innerWidth && box.height >= 40 ? "section" : size >= 8000 && box.height >= 60 ? "panel" : "low";
     const nested = kind === "panel" && within(dom.parent(el), panels);
     if (kind === "panel") panels.add(el);
-    const key = [colour, kind, nested, dom.tag(el), ...[...dom.classes(el)].slice(0, 8)].join(" ");
-    const one = grounds.get(key) || { colour, kind, nested, area: 0, count: 0, element: describe(el) };
+    const key = [colour, kind, nested, behind(el), named(el), dom.tag(el), ...[...dom.classes(el)].slice(0, 8)].join(" ");
+    const one = grounds.get(key) || { colour, kind, nested, behind: behind(el), area: 0, count: 0, element: describe(el) };
     one.area += Math.round(box.width * box.height);
     one.count += 1;
     grounds.set(key, one);
@@ -125,7 +137,7 @@
   const NOTHING = /rgba\([^)]*,\s*0\)|\binset\b/;
   const edged = (el) => {
     const { style } = of(el);
-    if (/blur/.test(style.filter)) return false;
+    if (within(el, soft)) return false;
     if (!/text/.test(style.backgroundClip) && (painted(style.backgroundColor)[3] >= 10 || (!plain(el) && !fades(style.backgroundImage)))) return true;
     if (style.boxShadow !== "none" && style.boxShadow.split(/,(?![^(]*\))/).some((one) => !NOTHING.test(one))) return true;
     return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10).length >= 3;
@@ -177,11 +189,13 @@
   }
   const [text] = [...fonts].sort((one, other) => other[1] - one[1]);
 
+  const standing = [...grounds.values()].sort((one, other) => other.area - one.area);
   return {
     headings,
     text_font: text ? text[0].slice(0, letters) : "",
     page,
-    grounds: [...grounds.values()].sort((one, other) => other.area - one.area).slice(0, most),
+    grounds: standing.filter((one) => one.kind !== "low").slice(0, most),
+    low: standing.filter((one) => one.kind === "low").slice(0, most).map((one) => ({ ...one, kind: "panel" })),
     boxes: largest.map(({ el, ...one }) => ({ ...one, says: says(el), element: describe(el) })),
     pictures,
   };

@@ -7,9 +7,11 @@ its hero, and the run said that everything was as approved. The page below has a
 from __future__ import annotations
 
 import http.server
+import re
 import threading
 from collections.abc import Iterator
 from functools import partial
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +152,55 @@ async def test_the_corners_of_what_is_seen_as_a_box_are_read(served: str, tmp_pa
     assert next(one for one in parts.boxes if one.corner == "8%").radius == pytest.approx(9.6)
 
 
+GROUNDS = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Grounds</title><style>
+body { margin: 0; background: #fff; color: #123; } main { width: 700px; } main div { width: 400px; height: 90px; }
+.row { background: #eef2f6; } main .low { height: 44px; background: #eef2f6; } main .tag { width: 60px; height: 20px; background: #eef2f6; }
+button { width: 400px; height: 90px; border: 0; background: #ffe9c7; } button.small { width: 90px; height: 40px; }
+.wrap { background: #fff; } .on { background: linear-gradient(#123, #456); } .on .wrap { width: 300px; height: 80px; }
+.spot { filter: blur(40px); } .spot div, .glow { background: #a78bfa; } .glow { filter: blur(40px); }
+</style></head><body><main><div class="row" id="trip-1">A</div><div class="row" id="promo-48213377">B</div><div class="row" data-testid="radix-3">C</div>
+<div class="low">D</div><div class="tag">E</div><div class="wrap">F</div><div class="on"><div class="wrap">G</div></div>
+<button class="card">H</button><button class="small">I</button><div class="spot"><div></div></div><div class="glow"></div></main></body></html>"""
+
+
+@pytest.mark.anyio
+async def test_what_a_ground_stands_on_and_low_ones_are_read(served: str, tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(GROUNDS, encoding="utf-8")
+    parts = await _parts(served)
+    found = [(one.colour, " ".join(one.element.classes), one.element.id, one.count, one.behind) for one in parts.grounds]
+    # An id that a library made up is another one the next time. A spot of light is no panel, whoever has the blur.
+    assert sorted(found) == [
+        ("#eef2f6", "row", "", 2, "#ffffff"), ("#eef2f6", "row", "trip-1", 1, "#ffffff"), ("#ffffff", "wrap", "", 1, ""), ("#ffffff", "wrap", "", 1, "#ffffff"),
+    ]  # fmt: skip
+    # A card that is a button is no panel to compare. It still has the colour of the card it was.
+    assert [(one.colour, one.element.classes, one.area) for one in parts.low] == [("#ffe9c7", ["card"], 400 * 90), ("#eef2f6", ["low"], 400 * 44)]
+
+
+@pytest.mark.anyio
+async def test_a_card_that_stands_in_a_shadow_root_is_read(served: str, tmp_path: Path) -> None:
+    """It has no parent element: what holds it is the root."""
+    css = "<style>div { width: 400px; height: 90px; background: #eef2f6; border-radius: 9px; }</style>"
+    script = f"document.querySelector('main').attachShadow({{mode: 'open'}}).innerHTML = '{css}<div class=\"card\">A</div>'"
+    (tmp_path / "index.html").write_text(f"<!doctype html><title>Root</title><main></main><script>{script}</script>", encoding="utf-8")
+    parts = await _parts(served)
+    assert [(one.colour, one.element.classes) for one in parts.grounds] == [("#eef2f6", ["card"])] and [one.corner for one in parts.boxes] == ["9px"]
+
+
+@pytest.mark.anyio
+async def test_an_id_is_made_up_for_the_parts_when_it_is_for_the_facts(served: str, tmp_path: Path) -> None:
+    """What was approved is recognised by it: both have to call an element the same."""
+    ids = ["plans", "radix-3", "promo-48213377", ":r1:", "12", "trip-12", "a3f9c1d2e4", "3f2a1b4c-9d8e", "headlessui-menu-1", "_r_4", "feedback"]
+    cards = "".join(f'<div class="card" id="{one}"><h2>Plan {n}</h2><p>One of our plans, for a week.</p></div>' for n, one in enumerate(ids))
+    css = "div { background: linear-gradient(#234567, #765432); color: #fff; width: 400px; height: 120px; } .card { border: 1px solid #000; }"
+    (tmp_path / "index.html").write_text(f"<!doctype html><html lang=en><title>Ids</title><style>{css}</style><body>{cards}</body></html>", encoding="utf-8")
+    parts = await _parts(served)
+    script = files("contexer.look").joinpath("facts.js").read_text(encoding="utf-8")
+    [there] = re.findall(r"const madeUp = \(id\) =>\s*(.*?);\n", script, re.DOTALL)
+    [here] = re.findall(r"const madeUp = \(id\) =>\s*(.*?);\n", files("contexer.look").joinpath("parts.js").read_text(encoding="utf-8"), re.DOTALL)
+    assert "".join(here.split()) == "".join(there.split())
+    assert sorted(one.element.id for one in parts.boxes) == sorted(["plans", "trip-12", "feedback", *[""] * 8])
+
+
 # -- what a change took away ---------------------------------------------------------------------------------------
 
 
@@ -217,6 +268,37 @@ def test_a_ground_that_is_gone_is_said_and_that_of_the_page_decides() -> None:
     assert _kinds(_parts_of(page=""), _parts_of(page="#ffffff")) == []  # it was a gradient: nobody knows what it stood on
     near = [Ground(colour="#fefefe", kind="panel", area=280_000, count=6), Ground(colour="#0d2b30", kind="section", area=440_000)]
     assert _kinds(_parts_of(), _parts_of(grounds=near)) == []  # nobody sees that
+
+
+def _panel(name: str, area: float = 300_000, colour: str = "#eef2f6", **other: Any) -> Ground:
+    return Ground(**{"colour": colour, "kind": "panel", "area": area, "element": Element(tag="li", classes=name.split())} | other)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ([_panel("row", 320_000)], {"low": [_panel("row", 240_000)]}),  # lower without their icon
+        ([_panel("row", 320_000)], {"low": [_panel("line", 240_000)]}),  # and with another class
+        ([_panel("trip", 900_000)], {"grounds": [_panel("trip", 200_000)]}),  # nine entries, and two another day
+        ([_panel("trip", element=Element(tag="li", id="trip-1", classes=["trip"]))], {"grounds": [_panel("trip", 90_000)]}),  # by its class, not its id
+        ([_panel("table")], {"grounds": [_panel("table", 500_000, kind="section")]}),  # as wide as the page without the card around it
+        ([_panel("wrap", colour="#ffffff", behind="#ffffff")], {"grounds": []}),  # nobody could see it
+        ([_panel("wrap", colour="#fdfdfd", behind="#ffffff")], {"grounds": []}),
+    ],
+    ids=["lower", "lower and renamed", "fewer", "others", "a section now", "on its own colour", "nearly on its own colour"],
+)
+def test_panels_that_still_have_their_colour_are_not_said_to_have_lost_it(before: list[Ground], after: dict[str, Any]) -> None:
+    assert _kinds(_parts_of(grounds=before), _parts_of(**{"grounds": [], **after})) == []
+
+
+def test_panels_that_lost_their_colour_are_named_whatever_else_has_it() -> None:
+    rows, white = [_panel("row")], _panel("row", colour="#ffffff", behind="#ffffff")
+    assert _kinds(_parts_of(grounds=rows), _parts_of(grounds=[white])) == [("ground", False)]
+    # A section, a few labels and a part without a name have that colour too, and none of them is what lost it.
+    others = [_panel("band", 600_000, kind="section")]
+    assert _kinds(_parts_of(grounds=rows), _parts_of(grounds=others, low=[_panel("label", 20_000)])) == [("ground", False)]
+    bare = [_panel("")]
+    assert _kinds(_parts_of(grounds=bare), _parts_of(grounds=[_panel("", 9_000)])) == [("ground", False)]
 
 
 def test_what_was_on_the_list_may_change_its_ground() -> None:
