@@ -198,7 +198,10 @@ Two things about the agents' conversations (`crew/base.py: _Run`):
 The server log is masked the same way as each line is recorded
 (`appserver/devserver.py: DevServer._record`), so `server.log`, the tail in
 `result.json`, the Diagnoser's prompt and the repair prompt hold the masked
-text. What the masker does not recognise passes through there too. Of an
+text. What the masker does not recognise passes through there too. When the
+app or a service does not start, the terminal shows the end of what it printed,
+at most 12 lines of that masked log (`cli/term.py: log_end`): in CI they are in
+the job's log, which everybody can read when the repository is public. Of an
 install that failed, the reason in a result, a pull request and a commit
 message have the package manager's own code only (`E401`), and never a line of what it printed
 (`appserver/devserver.py: install_error_code`). What a

@@ -30,6 +30,8 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
+from contexer.oneline import shorten
+
 OUTCOME_STYLE = {"pass": "green", "fail": "red", "needs_action": "yellow", "error": "red"}
 TERMINAL_STYLE = {
     "succeeded": "green",
@@ -197,6 +199,35 @@ def path(value: str | Path) -> str:
         return str(target.resolve().relative_to(Path.cwd().resolve()))
     except (ValueError, OSError):
         return str(target)
+
+
+# The end of a log that says why a program did not start: so many lines, and so many characters of each.
+_LOG_LINES = 12
+_LOG_WIDTH = 200
+# A frame of a stack, as Node and Java print it. Ten of them follow the line that names the cause.
+_FRAME = re.compile(r"\s+at \S.*")
+
+
+def log_end(log: str) -> list[str]:
+    """The last lines a program printed before it ended, out of the ``log`` Contexer keeps of it; [] when it printed none (#536).
+
+    ``log`` is masked where it is recorded (``appserver/devserver.py``), so a line that is cut here hides no half of a secret.
+    The commands Contexer started are in it as ``$ npm run dev``: what stands above the last one is another program's.
+    """
+    lines = [line.rstrip() for line in log.splitlines() if line.strip()]
+    started = next((n for n in reversed(range(len(lines))) if lines[n].startswith("$ ")), -1)
+    return [shorten(line, _LOG_WIDTH) for line in lines[started + 1 :] if not _FRAME.fullmatch(line)][-_LOG_LINES:]
+
+
+def print_log(console: Console, log: str, file: Path | None = None, indent: int = 4) -> None:
+    """Under the reason an app or a service did not start: the end of what it printed. ``file`` has all of it."""
+    lines = log_end(log)
+    if not lines:
+        return
+    heading = f"The end of {path(file)}:" if file is not None else "It printed last:"
+    console.print(Padding(Text(inert(heading), style="dim", overflow="fold"), (0, 0, 0, indent), expand=False))
+    for line in lines:
+        console.print(Padding(Text(inert(line), overflow="fold"), (0, 0, 0, indent + 2), expand=False))
 
 
 def note(console: Console, kind: str, text: str) -> None:

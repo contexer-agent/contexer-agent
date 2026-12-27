@@ -41,6 +41,7 @@ from contexer.cli.gate_cli import (
     print_readings,
     print_unused,
     say_auth_example,
+    say_no_app,
     sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
@@ -1233,6 +1234,7 @@ def _draft(
                 return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin, on_step)
         except AppStartError as exc:
             # nothing runs yet: the checks define the contract
+            say_no_app(console, exc)
             on_step(asks)
             drafted = from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin)
             if why_not_tried(drafted):

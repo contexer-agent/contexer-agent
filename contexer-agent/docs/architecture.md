@@ -1393,7 +1393,10 @@ always stopped on exit.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
-  `127.0.0.1` and `localhost`. An early exit raises with the log tail.
+  `127.0.0.1` and `localhost`. An early exit raises with the log tail. A
+  command shows the end of it under the reason (`cli/term.py: log_end`): at
+  most 12 lines, those the program itself printed, without the frames of a
+  stack.
 - An app that was ready before and answers only server errors on the given
   port after a restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or
   half of `ready_timeout` when that is less), and the status line says so: a
@@ -4483,7 +4486,8 @@ everywhere.
 - What the app prints is masked line by line as the dev server's output is
   recorded (`appserver/devserver.py: _record`), before it is kept in memory or
   written to `server.log`. `result.json`, the report, the repair prompt, the
-  Diagnoser's task and `contexer mcp`'s verdict all read the log from there.
+  Diagnoser's task, `contexer mcp`'s verdict and the lines a terminal shows of
+  an app that did not start all read the log from there.
 - The prompt of check drafting without tools (`workflow/criteria.py`) is
   masked before it is sent.
 

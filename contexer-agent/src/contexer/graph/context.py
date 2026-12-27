@@ -67,6 +67,8 @@ class RunEvent:
     data: dict[str, Any] = field(default_factory=dict)
     # Seconds since the run began.
     at: float = 0.0
+    # What an app that did not start had printed, for a terminal to show the end of it. In no JSON: the run folder has it.
+    log: str = ""
 
     def as_json(self) -> dict[str, Any]:
         """The event as one flat object: ``event``, ``at``, ``message`` when there is one, then its data."""
@@ -319,11 +321,11 @@ class RunContext:
         self.budget.other_usd = coding_usd
         return self.budget.exhausted()
 
-    def event(self, kind: str, message: str, **data: Any) -> None:
-        """Say what happened, in words for a log and with data for a view."""
+    def event(self, kind: str, message: str, *, app_log: str = "", **data: Any) -> None:
+        """Say what happened, in words for a log and with data for a view. ``app_log``: ``RunEvent.log``."""
         self.on_event(kind, message)
         if self.on_detail is not None:
-            self.on_detail(RunEvent(kind, message, data, self.elapsed()))
+            self.on_detail(RunEvent(kind, message, data, self.elapsed(), app_log))
 
     def command_event(self, command: ProjectCommand, ran: CommandRun | None) -> None:
         """A project command the review runs: ``command-start`` as it starts, ``command`` with its seconds as it ends."""

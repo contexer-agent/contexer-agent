@@ -43,6 +43,7 @@ class Finding:
     status: Status
     detail: str
     fix: str = ""
+    log: str = ""  # what an app or a service that did not start had printed
 
 
 def doctor(
@@ -64,6 +65,10 @@ def doctor(
     table.add_column(overflow="fold")
     for f in findings:
         table.add_row(term.mark(_MARK[f.status]), escape(f.area), escape(f.detail))
+        if lines := term.log_end(f.log):
+            table.add_row("", "", "[dim]It printed last:[/]")
+            for line in lines:
+                table.add_row("", "", f"  {escape(line)}")
         if f.fix and f.status != "ok":
             table.add_row("", "", f"[dim]→ {escape(f.fix)}[/]")
     console.print(Padding(table, (0, 0, 0, 2), expand=False))
@@ -301,7 +306,7 @@ def start_findings(project: Path) -> list[Finding]:
             started = [service.name for service in running.services.services] if running.services is not None else []
             install = [Finding("Install", "warn", running.install_problem, _FIX_THE_INSTALL)] if running.install_problem else []
     except AppStartError as exc:
-        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again")]
+        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again", exc.log_tail)]
     with_services = f" with {', '.join(started)}" if started else ""
     if not seen.success:
         why = " ".join(str(seen.error or "the page did not load").split("Call log")[0].split())

@@ -133,6 +133,10 @@ class ExplorationResult(BaseModel):
     started_at: str = ""
     duration_seconds: float = 0.0
     error: str = ""
+    # What an app or a service that did not start had printed, for the terminal. The run folder has it whole, so no file
+    # and no --json repeats it.
+    start_log: str = Field(default="", exclude=True)
+    start_log_file: Path | None = Field(default=None, exclude=True)
     contexer_version: str = ""
 
     @property

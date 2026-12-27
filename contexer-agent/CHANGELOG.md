@@ -104,6 +104,11 @@
 
 ### Fixed
 
+- **The terminal says why your app did not start (#536).** `contexer verify` said "`flask run` exited with code 1 before it
+  was ready", and what the app had said ("'flask' is not recognized") was only in `server.log`. The end of what the app or
+  the service printed now stands under the reason, at most 12 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
+  and `doctor --start`. Secrets are masked as they are in `server.log`, and control characters are shown and not obeyed. The
+  lines are in the log of a CI job too. `--json` is what it was.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

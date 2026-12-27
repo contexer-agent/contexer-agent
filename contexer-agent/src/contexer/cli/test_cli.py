@@ -40,7 +40,7 @@ from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, fre
 from contexer.browser.tools import BrowserSession, sign_in_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
-from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.gate_cli import DirOption, UrlOption, start_log
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import is_local_target, refuse_two_hosts
 from contexer.cli.term import escape
@@ -422,7 +422,7 @@ async def run_test(
                 with masking(job.credentials):  # what is cut outside an agent's own work: a page, a diff
                     await job.run(goal, model_factory, save=save, mode=mode, correction=correction, assume=assume, stored=stored)
     except AppStartError as exc:
-        result.error = str(exc)
+        result.error, result.start_log, result.start_log_file = str(exc), exc.log_tail, start_log(exc, run.path)
     result.duration_seconds = time.monotonic() - started
     write_test_evidence(result, run)
     return result
@@ -906,6 +906,7 @@ def render_test_result(console: Console, result: ExplorationResult, *, cost_esti
     if result.outcome == "error":
         console.print()
         term.note(console, "fail", f"[red]Error:[/] {escape(result.error or 'the app could not be tested')}")
+        term.print_log(console, result.start_log, result.start_log_file, indent=2)
         _footer(console, result)
         return
 

@@ -12,13 +12,15 @@ import os
 import sys
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
 import typer
 from rich.console import Console
 
-from contexer.appserver import AppStartError, RunningApp, open_app
+from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
+from contexer.appserver.services import service_log_name
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.live_server import settle_live_servers
@@ -367,6 +369,7 @@ async def run_verification(
     ``live_servers``: what the report says of the servers outside this computer the app uses (``cli/live_server.py``).
     """
     access: AccessReport | None = None
+    not_started: AppStartError | None = None
     console = console or Console()
     project = project_dir.resolve()
     store = ContractStore(project)
@@ -445,6 +448,7 @@ async def run_verification(
                 with console.status("[dim]Asking the app's API as a signed-out visitor...[/dim]"):
                     access = await probe_access(session, app, contracts)
     except AppStartError as exc:
+        not_started = exc
         decision = GateDecision(outcome="error", reasons=[str(exc)])
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
         result.server_log_tail = exc.log_tail
@@ -458,7 +462,7 @@ async def run_verification(
     if unread:  # nor does this: the checks passed, for a reading of the goal no person approved (#371)
         result.decision.caveats.insert(0, unread)  # first: a list of caveats is cut at its end
     write_evidence(result, run)
-    render_result(console, result)
+    render_result(console, result, not_started)
     if access is not None:
         (run.path / "access.json").write_text(json.dumps(access.as_dict(), indent=2), encoding="utf-8")
         _render_access(console, access)
@@ -851,7 +855,20 @@ def _print_start(console: Console, project: Path, goal: str | None, contracts: l
 _CONTRACT_STATUS = {"approved": "[dim]approved[/]", "draft": "[yellow]draft[/]", "modified": "[yellow]modified since approval[/]"}
 
 
-def render_result(console: Console, result: RunResult) -> None:
+def start_log(exc: AppStartError, run_dir: str | Path) -> Path | None:
+    """The file of the run folder that holds what the app, or the service, printed that did not start; None when there is none."""
+    file = Path(run_dir) / (service_log_name(exc.service) if isinstance(exc, ServiceStartError) and exc.service else "server.log")
+    return file if file.is_file() else None
+
+
+def say_no_app(console: Console, exc: AppStartError) -> None:
+    """Before a draft is made without the app: why it did not start, and the end of what it printed."""
+    term.note(console, "warn", escape(str(exc)))
+    term.print_log(console, exc.log_tail, indent=2)
+    console.print("  [dim]Drafting without the live UI.[/]")
+
+
+def render_result(console: Console, result: RunResult, not_started: AppStartError | None = None) -> None:
     for outcome in result.contracts:
         contract = outcome.contract
         term.section(console, contract.goal)
@@ -876,17 +893,19 @@ def render_result(console: Console, result: RunResult) -> None:
                     console.print(f"      [{style}]{escape(line.strip())}[/]")
             elif check is None and not r.passed and r.evidence:
                 console.print(f"      [dim]{escape(r.evidence)}[/]")
-    render_decision(console, result)
+    render_decision(console, result, not_started)
 
 
-def render_decision(console: Console, result: RunResult) -> None:
-    """The verdict line, its reasons, and where the evidence is."""
+def render_decision(console: Console, result: RunResult, not_started: AppStartError | None = None) -> None:
+    """The verdict line, its reasons, and where the evidence is. ``not_started``: why nothing ran, with what the app printed."""
     d = result.decision
     console.print()
     console.print(f"[bold {term.OUTCOME_STYLE[d.outcome]}]{escape(d.headline())}[/]")
     term.bullets(console, [escape(reason) for reason in d.reasons[:6]])
     if len(d.reasons) > 6:
         console.print(f"  [dim]… {len(d.reasons) - 6} more in the report[/]")
+    if not_started is not None:
+        term.print_log(console, not_started.log_tail, start_log(not_started, result.run_dir))
     term.bullets(console, [escape(caveat) for caveat in d.caveats[:6]])  # flaky passes: true of it, not why
     if len(d.caveats) > 6:
         console.print(f"  [dim]… {len(d.caveats) - 6} more in the report[/]")
@@ -1091,13 +1110,12 @@ def contract_draft(
 
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
-    def no_app(exc: AppStartError) -> None:
-        term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
-
     try:
         with term.working(console, "Starting the app" if url is None else "Opening the app") as step:
             contract, preview, grounding, _ = asyncio.run(
-                draft_on_the_app(project_dir, goal, analyzer, cid, url, on_start_error=no_app, signed_out=signed_out, on_step=step)
+                draft_on_the_app(
+                    project_dir, goal, analyzer, cid, url, on_start_error=partial(say_no_app, console), signed_out=signed_out, on_step=step
+                )
             )
     except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)
         say_auth_example(console, exc)
