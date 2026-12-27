@@ -38,7 +38,7 @@ Rules:
 - Everything you need is in this project: do not search the disk outside it (no `find /`).
 - Do not commit, push, or rewrite git history.
 - A message that answers a press stands where the person is looking: beside the button or the field, or the page brings
-  it into sight.
+  it into sight, unless the goal says where.
 - The app must load and run without uncaught exceptions or console errors.
 - When you are done, reply with a short summary of what you changed and why."""
 

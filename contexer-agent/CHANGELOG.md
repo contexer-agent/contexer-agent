@@ -68,11 +68,11 @@
   "Enter an amount greater than 0." at the top of the page, 1,388 px above the window. All the checks passed, and to the
   person the button did nothing. When a check ends with a click or Enter and the text it expects was not there before, the
   same replay now measures where that text stands, without scrolling to it, and gives the page a second to scroll there or
-  set the focus on it. A text that stays outside the window is a note with the button, the text and the distance: in the
-  result, the report and the pull request. The one repair of a review is asked for it when the goal quotes the text and
-  says that it is shown. It fails no check and takes no "Succeeded" away. Rows of a list are not named. The size is the
-  1280 x 800 the checks run at; a phone is not measured yet. The coding agent is told where such a message belongs before
-  it starts.
+  set the focus on it. A text that stays outside the window is a note for a person with the button, the text and the
+  distance: in the result, the report and the pull request. Nothing is said when the person sees the same words, or another
+  text that came with the press, in the window, nor of a row of a list, a link or a button. It fails no check, takes no
+  "Succeeded" away and costs no turn of the coding agent, which is told where such a message belongs before it starts. The
+  size is the 1280 x 800 the checks run at; a phone's is not measured.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The

@@ -3345,31 +3345,55 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     every part of the page that scrolls. The page has a second to
     scroll there or to set the focus on it. More than 100 px
     outside is a fact on the result (`CheckResult.out_of_sight`).
-    Nothing is said when any element with that text is in the
-    window; when what came around it begins in the window (a
-    report that opens below the button); of a row, which is an
-    element in a list or a table, one block of several of a kind
-    of which others were there before, or a text the check typed;
+
+    Neither look may cost a check its pass. The one before the
+    press is left out on a page of more than 5,000 elements
+    (`MOST_ELEMENTS`) and dropped after 0.1 s (`LOOK_SECONDS`): a
+    button may be there for a moment only. The measuring begins
+    when the verdict is made and its evidence kept, and has 3 s
+    (`MEASURE_SECONDS`), so a page that starts an endless loop
+    meanwhile is no failure. Where either is late, nothing is
+    said.
+
+    Nothing is said when the person sees something of the answer:
+    one of the texts that came with the press is in the window,
+    or an element there says the same words (an alert at the top,
+    and the same beside the field), or what came around the text
+    begins in the window (a report that opens below the button).
+    Nor of a row, which is an element in a list or a table, a text
+    the check typed, or one block of several of a kind of which
+    others were there before (the same tag and parts, and a class
+    in common; the block that was there around a field is none);
     of a value that changed where it stood ("Draft" to
-    "Published", "Loans: 3" to "Loans: 4");
-    of a control, a text with no word, or one for screen readers
-    alone; when the press led to another address or document, or
-    an answer came in that the page waited for before the press;
-    and when the page cannot be measured. The review makes a
-    `backed`, medium note of it, with what was pressed, the text
-    and the distance. The one repair is asked for it only when the
-    goal quotes the text and says that it is shown; else, and
-    after that repair, it is for a person. It never holds a pull
-    request and never stands in the place of "Succeeded". Known
-    limits: the size is the 1280 x 800 of the checks, not a
-    phone's; an error summary written as a list is taken for a
-    list; a message that goes away before all else was judged is
-    not measured; one behind another element counts as in sight;
-    and with the review off only the check's own row in the
-    report says it.
+    "Published", "Loans: 3" to "Loans: 4"); of what is in a link,
+    a button or a label, a text with no word, or one for screen
+    readers alone; when the press led to another address or
+    document, or an answer came in that the page waited for
+    before the press; and when the page cannot be measured.
+
+    The review makes a `backed`, medium note of it for a person,
+    with what was pressed, the text and the distance. No turn of
+    the coding agent is paid for it, whatever the goal says: an
+    app may show a text far off on purpose ("Saved" in its
+    header), and no program can tell that from a goal. The
+    coding agent is told before it starts where such a message
+    stands, unless the goal says where. The note holds no pull
+    request and never stands in the place of "Succeeded". With the
+    review off only the check's own row in the report says it.
+
+    Known limits. A note too many: the first card of a list that
+    was empty, as no other card shows what it is; a value whose
+    words changed in a page that is drawn anew ("1 loan" to "2
+    loans"); a toast that waits longer than a second before it
+    comes into the window. A note that is missing: an error summary
+    written as a list; a message that goes away before all else
+    was judged; one behind another element, which counts as in
+    sight. **The size is the 1280 x 800 of the checks. A phone's is
+    not measured**, and a message can stand much farther off there.
 
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field or a message out of sight. A note from the
+  lost field, and one about a message out of sight, which is always
+  for a person and asks for no turn. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn

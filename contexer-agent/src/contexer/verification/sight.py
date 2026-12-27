@@ -6,7 +6,10 @@ as a person can scroll to a row of a list. A message that answers a press is dif
 
 So the replay looks just before the last press which of the texts it expects are not there yet, and once the check has
 passed it measures where they came, without scrolling. The page has a moment to scroll there itself. What it finds is a fact
-beside the pass and changes no verdict. Where the page does not tell, nothing is said: a right app must not be sent back.
+beside the pass, for a person. Where the page does not tell, or the person sees something of the answer, nothing is said.
+
+Neither look may cost a check its pass. The one before the press is short and is dropped when it is late, and the measuring
+begins when the verdict is made and its evidence kept.
 """
 
 from __future__ import annotations
@@ -15,9 +18,9 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from playwright.async_api import Locator as PWLocator
 from playwright.async_api import Page
@@ -27,11 +30,20 @@ from contexer.oneline import one_line
 from contexer.verification.checks import Check, Expectation, OutOfSight, Step, masked_first
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
+# The elements in sight that an expectation can be about.
+There = Callable[[Expectation], Awaitable[list[PWLocator]]]
 
 # Seconds the page has to scroll to the text, or to set the focus on it, before it counts as left where it is.
 SIGHT_SECONDS = 1.0
 # A text this near to the edge of the window (px) is in sight in a window a little larger, and says nothing about the app.
 NEAR_EDGE = 100
+# A page with more elements than this is not looked at before a press: on 5,000 the look takes 30 ms, on 20,000 it can take 200.
+MOST_ELEMENTS = 5_000
+# Seconds that look may take. The button may be there for a moment only, so a look that is late is dropped and the press made.
+LOOK_SECONDS = 0.1
+# Seconds for all of the measuring after the verdict, for a page that stops answering.
+MEASURE_SECONDS = 3.0
 # How much of the text a result keeps: enough to know a long message again in the goal.
 _MAX_TEXT = 400
 # What a person uses, and no message.
@@ -42,21 +54,23 @@ _CONTROLS = frozenset(
     }
 )  # fmt: skip
 
-# The page just before the press: its lines of text, the same without their numbers, and the elements a person could read a
-# text in. It stays in the page, which may be long.
+# The page just before the press: its lines of text, the same without their numbers, the elements a person could read a text
+# in, and the blocks around those. It stays in the page, which may be long.
 SAID = """() => {
   const lines = (document.documentElement.innerText || '').split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean);
-  const places = new WeakSet(), texts = document.createTreeWalker(document.documentElement, 4);
+  const places = new WeakSet(), blocks = new WeakSet(), texts = document.createTreeWalker(document.documentElement, 4);
   while (texts.nextNode()) {
     const place = texts.currentNode.parentElement;
-    if (place && texts.currentNode.data.trim() && place.getClientRects().length > 0) places.add(place);
+    if (!place || !texts.currentNode.data.trim() || place.getClientRects().length === 0) continue;
+    places.add(place);
+    for (let p = place; p && !blocks.has(p); p = p.parentElement) blocks.add(p);
   }
-  return { lines: new Set(lines), counts: new Set(lines.map((line) => line.replace(/\\d[\\d.,]*/g, '#'))), places };
+  return { lines: new Set(lines), counts: new Set(lines.map((line) => line.replace(/\\d[\\d.,]*/g, '#'))), places, blocks };
 }"""
-# Of an element: `away`, how far outside the window it is (0 in sight, negative above, null when no scrolling shows it), and
-# with `whole` also what it says and whether it is `other`: something else than a message that came by itself. `before` is what
-# SAID gave.
-STANDS = """(el, [{ lines: before, counts, places }, whole]) => {
+# Of an element: `away`, how far outside the window it is (0 in sight, negative above, null when no scrolling shows it), what it
+# says, `elsewhere`, whether a person sees that or one of `words` in the window all the same, and with `whole` whether it is
+# `other`: something else than a message that came by itself. `before` is what SAID gave.
+STANDS = """(el, [{ lines: before, counts, places, blocks }, words, edge, whole]) => {
   const parentOf = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
   const outside = (n) => {
     const box = n.getBoundingClientRect(), tall = window.innerHeight;
@@ -81,36 +95,58 @@ STANDS = """(el, [{ lines: before, counts, places }, whole]) => {
     return Math.round(box.top < top ? Math.min(-1, box.bottom - top) : Math.max(1, box.top - bottom));
   };
   const away = outside(el);
-  if (!away || !whole) return { away, says: '', other: false };
+  if (!away) return { away, says: '', elsewhere: false, other: false };
 
   const clean = (text) => (text || '').replace(/\\s+/g, ' ').trim();
+  const says = clean(el.innerText);
+  // The smallest elements that hold these words, wherever they are: is one in the window?
+  const seen = (wanted) => {
+    const holds = (n) => clean(n.textContent).toLowerCase().includes(wanted.toLowerCase());
+    const search = (n) => {
+      const parts = [...n.children].filter(holds);
+      if (parts.length > 0) return parts.some(search);
+      const far = n.contains(el) || el.contains(n) ? null : outside(n);
+      return far !== null && Math.abs(far) < edge;
+    };
+    return Boolean(wanted) && holds(document.body) && search(document.body);
+  };
+  const elsewhere = [says, ...words].some(seen);
+  if (elsewhere || !whole) return { away, says: '', elsewhere, other: false };
+
   const linesOf = (n) => (n.innerText || '').split('\\n').map(clean).filter(Boolean);
   const LISTED = 'li,ul,ol,dl,table,option,[role=list],[role=listitem],[role=table],[role=grid],[role=treegrid],[role=row],[role=listbox],'
     + '[role=option],[role=tree],[role=treeitem],[role=feed]';
   const TELLS = '[role=alert],[role=status],[role=log],[aria-live]';
   const FIELD = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,select';
-  const kindOf = (n) => [n.localName, n.getAttribute('role') || '', (n.getAttribute('class') || '').split(/\\s+/).filter(Boolean).sort().join(' ')].join('|');
+  const CONTROL = 'a,button,[role=button],[role=link],summary,option,label';
+  const classesOf = (n) => (n.getAttribute('class') || '').split(/\\s+/).filter(Boolean).sort();
+  // Of one kind: a card that has a class more is one of the cards. Two paragraphs often share a class and are no list.
+  const alike = (n, s) => {
+    if (n.localName !== s.localName || n.getAttribute('role') !== s.getAttribute('role') || partsOf(n) !== partsOf(s)) return false;
+    const own = classesOf(n), theirs = classesOf(s);
+    return own.join(' ') === theirs.join(' ') || (n.localName !== 'p' && own.some((name) => theirs.includes(name)));
+  };
   const partsOf = (n) => [...n.querySelectorAll(':scope > *')].map((part) => part.localName).join(' ');
   // One of several blocks of one kind, of which others were there before the press: a row, however the list is made. Not the
-  // block around a field, which stands beside others like it as well, and holds what is said about the field.
+  // block that was there around a field: it stands beside others like it as well, and holds what is said about the field.
   const isRow = (n) => {
-    if (n.matches(TELLS) || n.querySelector(FIELD)) return false;
+    if (n.matches(TELLS) || (blocks.has(n) && n.querySelector(FIELD))) return false;
     const near = [];
     for (let s = n.previousElementSibling, i = 0; s && i < 40; s = s.previousElementSibling, i++) near.push(s);
     for (let s = n.nextElementSibling, i = 0; s && i < 40; s = s.nextElementSibling, i++) near.push(s);
-    const like = near.filter((s) => kindOf(s) === kindOf(n) && partsOf(s) === partsOf(n) && linesOf(s).some((line) => before.has(line)));
+    const like = near.filter((s) => alike(n, s) && linesOf(s).some((line) => before.has(line)));
     return like.length >= (n.getAttribute('class') || partsOf(n) ? 1 : 2);  // two bare paragraphs are no list yet
   };
   // A value that changed where it was: "Draft" is "Published" now, "Cart (0)" is "Cart (1)".
-  const says = clean(el.innerText), changed = places.has(el) || (/\\d/.test(says) && counts.has(says.replace(/\\d[\\d.,]*/g, '#')));
+  const changed = places.has(el) || (/\\d/.test(says) && counts.has(says.replace(/\\d[\\d.,]*/g, '#')));
   // The largest part of the page around it of which most was not there before: it came with this press.
-  let other = changed, came = el;
+  let other = changed || Boolean(el.closest(CONTROL)), came = el;
   for (let p = el; p && p.localName !== 'html' && !other; p = parentOf(p)) {
     other = p.localName !== 'body' && (p.matches(LISTED) || isRow(p));
     const lines = linesOf(p);
     if (lines.filter((line) => !before.has(line)).length * 2 > lines.length) came = p;
   }
-  return { away, says: says.slice(0, 2000), other: other || outside(came) === 0 };
+  return { away, says: says.slice(0, 2000), elsewhere, other: other || outside(came) === 0 };
 }"""
 
 
@@ -148,39 +184,87 @@ def awaited(check: Check, n: int, sent: Unanswered) -> Awaited | None:
     return Awaited(pressed, expects, typed, sent) if expects else None
 
 
-async def measured(page: Page, what: Awaited, there: Callable[[Expectation], Awaitable[list[PWLocator]]]) -> list[OutOfSight]:
-    """Where the texts stand that came with the last press, for those that stay outside the window.
+async def may_look(page: Page) -> bool:
+    """Whether the page is small enough for a look before a press. Asked before the step: on a large one nothing is added to it."""
 
-    ``there`` gives the elements in the page that an expectation can be about. Nothing here scrolls. The page may, for
-    ``SIGHT_SECONDS``: a text that was in the window once, or still moves then, is not named. Nor is any when the page has
-    another address now, is another document, or got an answer meanwhile that it waited for before the press: that may have
-    brought the text. What goes wrong is no failure of the check.
+    async def small() -> bool:
+        return await page.evaluate("document.getElementsByTagName('*').length") <= MOST_ELEMENTS
+
+    return await _in_time(small(), LOOK_SECONDS) or False
+
+
+async def look(page: Page, what: Awaited, there: There) -> None:
+    """Just before the last press: note which texts it is expected to bring up are not there yet, and what the page says.
+
+    ``there`` gives the elements in sight that an expectation can be about. One that says anything already counts as there.
+    Nothing is noted when it takes longer than ``LOOK_SECONDS``.
     """
-    waiting, ends, stood = list(what.absent), time.monotonic() + SIGHT_SECONDS, dict[int, int]()
-    try:
-        while waiting:
-            over = bool(stood) and time.monotonic() >= ends
-            now: list[tuple[Expectation, dict[str, Any] | None]] = []
-            for exp in waiting:
-                says_it = [one for one in await there(exp) if exp.kind == "visible" or exp.compare(await one.inner_text(timeout=500))]
-                stands = [await one.evaluate(STANDS, [what.said, over], timeout=2000) for one in says_it]
-                if not _in_sight(stands):
-                    now.append((exp, _nearest(stands)))
-            if page.url != what.address or set(what.on_their_way) - what.sent.open():
+    what.absent, ends = [], time.monotonic() + LOOK_SECONDS
+
+    async def looked() -> tuple[list[Expectation], Any, str, Collection[Any]] | None:
+        absent = []
+        for exp in what.expects:
+            if time.monotonic() > ends:  # the page is asked nothing more that the press would have to wait for
+                return None
+            if not any([(await one.inner_text(timeout=500)).strip() for one in await there(exp)]):
+                absent.append(exp)
+        return (absent, await page.evaluate_handle(SAID), page.url, what.sent.open()) if absent else None
+
+    if (found := await _in_time(looked(), LOOK_SECONDS)) is not None:
+        what.absent, what.said, what.address, what.on_their_way = found
+
+
+async def measured(page: Page, what: Awaited, there: There) -> list[OutOfSight]:
+    """Where the texts stand that came with the last press, when a person sees none of them.
+
+    Nothing here scrolls. The page may, for ``SIGHT_SECONDS``: when a text that came is in the window once, nothing is said, nor
+    of one that still moves then. Nor is anything when the page has another address now, is another document, or got an answer
+    meanwhile that it waited for before the press: that may have brought the text. What goes wrong is no failure of the check.
+    """
+    return await _in_time(_measured(page, what, there), MEASURE_SECONDS) or [] if what.absent else []
+
+
+async def _measured(page: Page, what: Awaited, there: There) -> list[OutOfSight]:
+    ends, stood = time.monotonic() + SIGHT_SECONDS, dict[int, int]()
+    while True:
+        over = bool(stood) and time.monotonic() >= ends
+        now: list[dict[str, Any] | None] = []
+        for exp in what.absent:
+            says_it = [one for one in await there(exp) if exp.kind == "visible" or exp.compare(await one.inner_text(timeout=500))]
+            given = [what.said, [words for words in _words(exp) if _has_a_word(words)], NEAR_EDGE, over]
+            stands = [await one.evaluate(STANDS, given, timeout=2000) for one in says_it]
+            if _in_sight(stands):
                 return []
-            if over:
-                still = [(exp, one) for exp, one in now if one is not None and abs(one["away"] - stood.get(id(exp), 0)) <= 2]
-                return [fact for exp, one in still if (fact := _out_of_sight(what, exp, one)) is not None]
-            waiting, stood = [exp for exp, _one in now], {id(exp): one["away"] if one is not None else 0 for exp, one in now}
-            await asyncio.sleep(0.1)
-    except Exception as exc:  # noqa: BLE001 - a page that cannot be measured says nothing
-        logger.debug("Where the answer to the last press stands was not measured: %s", type(exc).__name__)
-    return []
+            now.append(_nearest(stands))
+        if page.url != what.address or set(what.on_their_way) - what.sent.open():
+            return []
+        if over:
+            still = [(exp, one) for n, (exp, one) in enumerate(zip(what.absent, now, strict=True)) if one is not None and abs(one["away"] - stood[n]) <= 2]
+            return [fact for exp, one in still if (fact := _out_of_sight(what, exp, one)) is not None]
+        stood = {n: one["away"] if one is not None else 0 for n, one in enumerate(now)}
+        await asyncio.sleep(0.1)
+
+
+async def _in_time(work: Coroutine[Any, Any, T], seconds: float) -> T | None:
+    """What ``work`` gives in ``seconds``; None when it is late, or goes wrong.
+
+    It runs beside the wait for it: a Playwright call that is cancelled waits for the page once more.
+    """
+    task = asyncio.ensure_future(work)
+    task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+    finally:
+        task.cancel()  # nothing to a task that ended
+    if done and not task.cancelled() and task.exception() is None:
+        return task.result()
+    logger.debug("What the last press brought up was not looked at: %s", type(task.exception()).__name__ if done and not task.cancelled() else "it took too long")
+    return None
 
 
 def _in_sight(stands: Sequence[dict[str, Any]]) -> bool:
-    """Whether one of the elements that say it is in the window, or as good as."""
-    return any(one["away"] is not None and abs(one["away"]) < NEAR_EDGE for one in stands)
+    """Whether one of the elements that say it is in the window, or as good as, or another one there says the same."""
+    return any(one["away"] is not None and (one["elsewhere"] or abs(one["away"]) < NEAR_EDGE) for one in stands)
 
 
 def _nearest(stands: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
@@ -190,9 +274,8 @@ def _nearest(stands: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
 
 def _out_of_sight(what: Awaited, exp: Expectation, stands: dict[str, Any]) -> OutOfSight | None:
     """The fact that ``exp`` found its text there; None for a row, a text the check typed itself, and one with no word in it."""
-    said, target = str(stands["says"]), exp.target
-    words = [word for word in (exp.contains, exp.equals, target.text if target else None, target.name if target else None) if word]
-    if stands["other"] or _is_typed(said, what.typed) or any(_has_a_word(word) and _is_typed(word, what.typed) for word in words):
+    said = str(stands["says"])
+    if stands["other"] or _is_typed(said, what.typed) or any(_has_a_word(word) and _is_typed(word, what.typed) for word in _words(exp)):
         return None
     away = int(stands["away"])
     return OutOfSight(
@@ -202,6 +285,12 @@ def _out_of_sight(what: Awaited, exp: Expectation, stands: dict[str, Any]) -> Ou
         away=abs(away),
         where="above" if away < 0 else "below",
     )
+
+
+def _words(exp: Expectation) -> list[str]:
+    """The texts that ``exp`` looks for, as the check writes them."""
+    target = exp.target
+    return [word for word in (exp.contains, exp.equals, target.text if target else None, target.name if target else None) if word]
 
 
 def _key(step: Step) -> str:

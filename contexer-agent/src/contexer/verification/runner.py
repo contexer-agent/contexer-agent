@@ -946,6 +946,11 @@ class CheckRunner:
             result, page = await self._exercise_until_stuck(
                 context, url, criterion_id, check, signed_in=signed_in, artifacts_dir=artifacts_dir, tracing=tracing
             )
+            if result.passed and page is not None and (awaited := self._awaited.get(page)) is not None:
+                # Beside the finished result: a page that stops answering now is no failure of the check.
+                with masking(self.secrets), masking(credential_values(url)), masking(_filled_in(check)):
+                    out_of_sight = await sight.measured(page, awaited, partial(_seen_as, page))
+                result = result.model_copy(update={"out_of_sight": out_of_sight})
             if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
                 await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
             return result
@@ -959,10 +964,7 @@ class CheckRunner:
         """
 
         async def look() -> None:
-            from contexer.config.project import for_a_sign_in  # it imports checks.py
-
-            known = for_a_sign_in()
-            with masking(self.secrets), masking(credential_values(url)), masking([known[name] for name in check.secrets() if name in known]):
+            with masking(self.secrets), masking(credential_values(url)), masking(_filled_in(check)):
                 await on_judged(criterion_id, check, page, artifacts_dir)
 
         looking = asyncio.ensure_future(look())
@@ -1257,7 +1259,7 @@ class CheckRunner:
                 came = (n not in acting and n != first_at) or await self._first_texts(page, compared, step.target, asked_for, firsts)
                 if step.action not in ("goto", "request", "wait"):
                     acted_at.append(time.monotonic())
-                if n == answers and (awaited := sight.awaited(check, n, open_requests)) is not None:
+                if n == answers and (awaited := sight.awaited(check, n, open_requests)) is not None and await sight.may_look(page):
                     self._awaited[page] = awaited
 
                 def leaves(began: float = began) -> bool:  # another page is on its way, or came while the step looked
@@ -1389,12 +1391,7 @@ class CheckRunner:
             got_to = len(check.steps) + 2
             ordered = [outcomes[i] for i in range(len(check.expect))]
             missing, several = await _first_missing(page, check, ordered), await _first_several(page, check, ordered)
-            result = finish(all(o.passed for o in ordered), ordered, missing=missing, several=several)
-            # Last, and beside the finished result: what this waits for can change nothing of it.
-            if result.passed and (awaited := self._awaited.get(page)) is not None:
-                there = partial(_seen_as, page)
-                result = result.model_copy(update={"out_of_sight": await sight.measured(page, awaited, there)})
-            return result, page
+            return finish(all(o.passed for o in ordered), ordered, missing=missing, several=several), page
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, _short(exc))
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
@@ -1679,26 +1676,8 @@ class CheckRunner:
         await self._note_holders(page, target)
         awaited, began = self._awaited.get(page), time.monotonic()
         if awaited is not None:
-            await self._note_absent(page, awaited)
+            await sight.look(page, awaited, partial(_seen_as, page))
         return time.monotonic() - began
-
-    async def _note_absent(self, page: Page, awaited: sight.Awaited) -> None:
-        """Which texts the last press is expected to bring up are not there yet (#508). One nothing is known of counts as there."""
-        awaited.absent = []
-        try:
-            absent = [exp for exp in awaited.expects if not await self._says_something(page, exp)]
-            if absent:
-                awaited.said, awaited.address, awaited.on_their_way = await page.evaluate_handle(sight.SAID), page.url, awaited.sent.open()
-                awaited.absent = absent
-        except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing was seen on it
-            logger.debug("What the last press brings up not noted: %s", _short(exc))
-
-    async def _says_something(self, page: Page, exp: Expectation) -> bool:
-        """Whether ``exp`` holds already, or a person can read something else in what it is about. Yes when it cannot be told."""
-        holds_now, seen = await self._probe(page, exp, _First())
-        if holds_now or seen.startswith("error:"):
-            return True
-        return any([(await one.inner_text(timeout=500)).strip() for one in await _seen_as(page, exp)])
 
     async def _note_holders(self, page: Page, target: PWLocator | None) -> None:
         """Just before a step acts on ``target``, or sends a key to what has the focus: what holds each name the check expects to be gone."""
@@ -3051,6 +3030,14 @@ async def control_of(page: Page, step: Step) -> PWLocator | None:
 async def _visible(loc: PWLocator) -> list[PWLocator]:
     count = await loc.count()
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
+
+
+def _filled_in(check: Check) -> list[str]:
+    """The values of the ``${NAME}`` that ``check`` types: what its page says back is masked by them."""
+    from contexer.config.project import for_a_sign_in  # it imports checks.py
+
+    known = for_a_sign_in()
+    return [known[name] for name in check.secrets() if name in known]
 
 
 async def _seen_as(page: Page, exp: Expectation) -> list[PWLocator]:
