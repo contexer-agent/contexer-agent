@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from contexer.verification import runner as runner_module
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import EXPECT_TIMEOUT, Check, CheckResult
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
 
@@ -54,9 +54,9 @@ def busy_when_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_module, "_expected", and_then_it_is_busy)
 
 
-async def _judged(app: str, expect: dict[str, Any], *press: str, page: str = "/") -> CheckResult:
+async def _judged(app: str, expect: dict[str, Any], *press: str, page: str = "/", expect_timeout: float = EXPECT_TIMEOUT) -> CheckResult:
     steps = [{"action": "goto", "value": page}, *({"action": "click", "target": {"role": "button", "name": name}} for name in press)]
-    [result] = await CheckRunner(replay_failed=False, action_timeout=30.0).run(app, [("c0", Check.model_validate({"steps": steps, "expect": [expect]}))])
+    [result] = await CheckRunner(replay_failed=False, action_timeout=30.0, expect_timeout=expect_timeout).run(app, [("c0", Check.model_validate({"steps": steps, "expect": [expect]}))])
     return result
 
 
@@ -89,6 +89,15 @@ async def test_a_wrong_app_fails_by_what_it_shows(
 ) -> None:
     result = await _judged(app, expect, *press, page="/quiet.html")
     assert not result.passed and shows in result.summary() and "Timeout" not in result.summary(), result.summary()
+
+
+@pytest.mark.parametrize(
+    ("contains", "passes"), [("3 loans", True), ("5 loans", False)], ids=["the text", "another text"]
+)
+async def test_a_look_that_got_no_answer_does_not_end_the_wait(app: str, busy_when_read: None, contains: str, passes: bool) -> None:
+    """The second look begins when the time is over, waits one second and gets none either: the third one reads it."""
+    result = await _judged(app, {"kind": "text", **STATUS, "contains": contains}, page="/quiet.html", expect_timeout=0.1)
+    assert result.passed is passes and (passes or "3 loans" in result.summary()), result.summary()
 
 
 @pytest.mark.parametrize(
