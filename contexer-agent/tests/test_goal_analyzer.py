@@ -43,7 +43,9 @@ async def test_no_hardcoded_get_started_assumption():
 # -- executable checks --------------------------------------------------------------
 
 import json  # noqa: E402
+from typing import Any  # noqa: E402
 
+from contexer.verification.checks import Check  # noqa: E402
 from contexer.workflow.criteria import RUNTIME_CRITERION_ID, _quoted_ui_text  # noqa: E402
 from contexer.workflow.inspector import RepositoryInspector  # noqa: E402
 
@@ -94,6 +96,46 @@ async def test_llm_checks_are_validated_per_criterion(fake_llm) -> None:
     assert by_id["crit-look"].check is None
     runtime = by_id[RUNTIME_CRITERION_ID].check
     assert runtime is not None and runtime.expect[0].kind == "no_errors"
+
+
+def _with_an_unread_key() -> tuple[str, dict[str, Any]]:
+    """A reply whose first check has a key that nothing reads, and that check as it should be."""
+    right = {"steps": [], "expect": [{"kind": "hidden", "target": {"text": "Enter an amount"}}]}
+    wrong = {"steps": [], "expect": [{"kind": "visible", "target": {"text": "Enter an amount"}, "negate": True}]}
+    drafted = [
+        {"id": "no-error", "description": "The form opens with no error", "check": wrong},
+        *({"id": f"shows-{n}", "description": f"Shows {n}", "check": {"expect": [{"kind": "visible", "target": {"text": f"Row {n}"}}]}} for n in range(3)),
+    ]
+    return json.dumps({"acceptance_criteria": drafted}), right
+
+
+@pytest.mark.anyio
+async def test_a_check_with_a_key_nothing_reads_goes_back_once(fake_llm) -> None:
+    """`contexer contract draft` dropped it without a word: the person approved a contract that said nothing of that behaviour (#498)."""
+    reply, right = _with_an_unread_key()
+    other = {"id": "shows-1", "description": "Another", "check": {"expect": [{"kind": "visible", "target": {"text": "Not asked"}}]}}
+    llm = fake_llm(reply, json.dumps({"checks": [{"id": "no-error", "check": right}, other]}))
+    analysis = await GoalAnalyzer(llm_provider=llm).analyze("edit a loan", ui_snapshot="- main", secrets=["hunter2-hunter2"])
+
+    by_id = {c.id: c for c in analysis.acceptance_criteria}
+    assert by_id["no-error"].check == Check.model_validate(right) and by_id["no-error"].description == "The form opens with no error"
+    assert by_id["shows-1"].check is not None and "Row 1" in by_id["shows-1"].check.expect[0].describe()  # nobody asked for that one
+    assert len(llm.prompts) == 2 and '"negate" is not a key of an expectation' in llm.prompts[1] and "no-error" in llm.prompts[1]
+    assert "shows-1" not in llm.prompts[1]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answer", ["no JSON at all", RuntimeError("429 rate limit"), "the same again"])
+async def test_a_check_that_does_not_come_back_right_is_left_out_and_the_draft_stays(fake_llm, answer: Any) -> None:
+    reply, _right = _with_an_unread_key()
+    if answer == "the same again":
+        answer = json.dumps({"checks": json.loads(reply)["acceptance_criteria"]})
+    llm = fake_llm(reply, answer)
+    analyzer = GoalAnalyzer(llm_provider=llm)
+    analysis = await analyzer.analyze("edit a loan")
+    checks = {c.id: c.check for c in analysis.acceptance_criteria}
+    assert checks["no-error"] is None and all(checks[f"shows-{n}"] for n in range(3))
+    assert analysis.generated_by == "llm" and analyzer.last_error is None and len(llm.prompts) == 2
 
 
 @pytest.mark.anyio

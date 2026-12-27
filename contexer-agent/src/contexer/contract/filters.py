@@ -6,7 +6,7 @@ same first steps and expected that item hidden. In the worst run the repair loop
 until the check passed, and the run said Succeeded. And in four contracts in a row every expectation of the
 toggle check was read after the toggle was off again, so a toggle that does nothing passed.
 
-Three things are read here, from the checks and the goal, by code:
+Four things are read here, from the checks and the goal, by code:
 
 - ``contradictions``: two checks that cannot both pass. The steps of one are the first steps of the other,
   it expects something hidden (or a count of none) there, and the other's next step acts on or inside it.
@@ -14,6 +14,8 @@ Three things are read here, from the checks and the goal, by code:
   ("star-while-filtered alpha", "starred-only-empty alpha"), and that is the only difference allowed. A tag that
   is not the check's id may be a value the app is asked about ("q1", "2026-01-01"): ``data_tag`` says when it is
   taken for one, and then the item the two disagree on has to hold it.
+- ``opposite_flags``: two checks with the same steps, one of which expects what the other says is not so (#499). Only a
+  person is shown it.
 - ``hidden_item_flags``: one check, no sibling needed. A step acts inside an item while a filter the check
   turned on is still on, and no earlier step of the check did anything inside that item that was not taken
   back. Nothing gave the item what the filter keeps, so a filter that works hides it. Said only where a
@@ -46,6 +48,7 @@ from contexer.verification.checks import Check, Expectation, Locator, Step
 # The start of every line that is about the checks together, so it is told from a flag about one check.
 ACROSS = "across these checks, "
 CANNOT_BOTH = "cannot both pass"
+OPPOSITE = "expect the opposite of each other"
 HIDDEN_BY_FILTER = "a filter that works hides it"
 NOT_READ_ON = "nothing is read while"
 
@@ -65,6 +68,7 @@ _QUOTE = r"""["'`“”‘’]?"""
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
 _WORDY_SLUG = re.compile(r"[a-z]+(?:-[a-z]+){2,}")
 _SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}")
+_MIN_ID_CHARS = 4
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,7 @@ class Gap:
     """One thing the checks together get wrong or leave out: the line a person reads, and what the model is asked for.
 
     ``check_id``: the check that has to change for the line to go away; '' when a new check is what is missing.
+    ``ask`` is '' when only a person can say what is right: the line is shown, and no model is asked.
     """
 
     flag: str
@@ -382,3 +387,57 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 )
                 break
     return gaps
+
+
+_NOT_SO = {"visible": "hidden", "checked": "unchecked"}
+
+
+def opposite_flags(checks: Sequence[tuple[str, Check]]) -> list[str]:
+    """A line for each two checks that do the same and expect the opposite of one element. Which of the two is wrong is not known
+    to code, and a model that is asked could keep the wrong one, so a person reads it and no model is asked."""
+    return [
+        f'{ACROSS}[{first_id}] and [{second_id}] {OPPOSITE}: after the same steps [{first_id}] expects "{found[0][0].describe()}" and '
+        f'[{second_id}] expects "{found[0][1].describe()}". Both pass only on what is shown for a moment'
+        for at, (first_id, first) in enumerate(checks)
+        for second_id, second in checks[at + 1 :]
+        if (found := opposed(first_id, first, second_id, second))
+    ]
+
+
+def opposed(first_id: str, first: Check, second_id: str, second: Check) -> list[tuple[Expectation, Expectation]]:
+    """What the two expect of one element that no page meets, after the same steps from the same start.
+
+    The approval and the repair (``crew/checkfacts.py``) both ask this, and in a repair the answer ends the run: a failure is then
+    the check's and not the app's. So the steps are compared as they are written, a capital letter too: "secret" and "Secret" are
+    two passwords. All that is left out is the check's own id beside other words that it types ("Buy milk adds-task").
+    """
+    if len(first.steps) != len(second.steps) or (first.login is False, first.data) != (second.login is False, second.data):
+        return []
+    theirs, mine = _typed_id(first_id, first), _typed_id(second_id, second)
+    if [_without(step.describe(), theirs) for step in first.steps] != [_without(step.describe(), mine) for step in second.steps]:
+        return []
+    return [
+        (one, other)
+        for one in first.expect
+        for other in second.expect
+        if one.target is not None and other.target is not None
+        if _without(one.target.describe(), theirs) == _without(other.target.describe(), mine)
+        if _says_no(one, other) or _says_no(other, one)
+    ]
+
+
+def _typed_id(check_id: str, check: Check) -> str:
+    """The id of ``check`` where it names its data with it, beside another word; '' where the id alone is typed, pressed or chosen: a check
+    called "active" that presses "active" is about that word."""
+    typed = [(step.value or "").split() for step in check.steps if step.action == "fill"]
+    return check_id if len(check_id) >= _MIN_ID_CHARS and any(check_id in words and len(words) > 1 for words in typed) else ""
+
+
+def _without(said: str, own: str) -> str:
+    return re.sub(rf"(?<![\w-]){re.escape(own)}(?![\w-])", "§", said) if own else said
+
+
+def _says_no(there: Expectation, other: Expectation) -> bool:
+    if there.kind == "visible" and other.kind == "count":  # a text is counted otherwise than it is seen (verification/runner.py: _counted)
+        return other.max == 0 and other.within is None and there.target is not None and not there.target.text
+    return _NOT_SO.get(there.kind) == other.kind and not other.exactly

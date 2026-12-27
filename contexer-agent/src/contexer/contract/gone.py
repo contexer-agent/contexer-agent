@@ -216,7 +216,7 @@ def empty_lists(check: Check, goal: str, seen: str | None) -> list[tuple[Expecta
     or "empty", nor when the check expects a text or an item that the page did not have: what is said then may stand in the list.
     """
     page = page_at_the_end(check, seen)
-    if not _known(page) or check.data is not None or check.login is False or _SAYS_EMPTY.search(goal):
+    if not was_read_whole(page) or check.data is not None or check.login is False or _SAYS_EMPTY.search(goal):
         return []
     named = [(e, e.target) for e in check.expect if e.target is not None and e.target.within is None and e.within is None]
     items = [(e, target) for e, target in named if target.text or target.role in ITEM_ROLES]
@@ -245,9 +245,14 @@ def _stands_empty(page: str, target: Locator) -> bool:
 
 
 def page_at_the_end(check: Check, seen: str | None) -> str:
-    """The page of ``seen`` on which the steps of ``check`` end. Empty when code cannot tell: a link may lead anywhere."""
+    """The page of ``seen`` on which the steps of ``check`` end. Empty when code cannot tell."""
+    return page_after(check.steps, seen)
+
+
+def page_after(steps: Sequence[Step], seen: str | None) -> str:
+    """The page of ``seen`` a check is on after ``steps``. Empty when code cannot tell: a link may lead anywhere."""
     at = "/"
-    for step in check.steps:
+    for step in steps:
         if step.action == "goto":
             at = _path(step.value)
         elif step.target is not None and step.target.role == "link":
@@ -289,7 +294,7 @@ def still_there(check: Check, expectation: Expectation, goal: str, seen: str | N
     if not target.role:
         return False
     on_page = _has(seen, target.role, name)
-    if not on_page and (_known(seen) or _folded(name) not in {_folded(said) for said in _QUOTED.findall(goal)}):
+    if not on_page and (was_read_whole(seen) or _folded(name) not in {_folded(said) for said in _QUOTED.findall(goal)}):
         return False
     for other in (e.target for e in check.expect if is_gone(e)):
         if other is None or not (holds(other, name) or any(whole_words(said).search(name) for said in (other.label, other.placeholder) if said)):
@@ -330,7 +335,7 @@ def _ends_empty(check: Check, role: str, message: str, goal: str, seen: str | No
     """
     gone = [e for e in check.expect if is_gone(e) and e.target is not None]
     names = _names_gone(check)
-    if not _known(seen) or check.data is not None or any(e.target is not None and e.target.within for e in gone) or _typed_beside(check):
+    if not was_read_whole(seen) or check.data is not None or any(e.target is not None and e.target.within for e in gone) or _typed_beside(check):
         return False
     if not _done_to(check, names) or not any(_typed_as(names, step) for step in check.steps) or not _is_left(check, message, goal, seen, typed=True):
         return False
@@ -385,7 +390,7 @@ def _done_to(check: Check, names: Sequence[str]) -> set[str]:
     return done
 
 
-def _known(seen: str | None) -> bool:
+def was_read_whole(seen: str | None) -> bool:
     """Whether the whole page was read, so that what is not in ``seen`` was not on it."""
     return bool((seen or "").strip()) and not was_cut(seen or "") and _STILL_LOADING not in (seen or "")
 
@@ -425,7 +430,7 @@ def _was_there(target: Locator | None, check: Check, seen: str | None) -> bool |
         said = line.replace('\\"', '"')
         if whole_words(name).search(said) and not (exactly and found is not None and _folded((found["name"] or "").replace('\\"', '"')) != _folded(name)):
             return True
-    return False if _known(seen) else None
+    return False if was_read_whole(seen) else None
 
 
 def _same(one: Locator, other: Locator) -> bool:

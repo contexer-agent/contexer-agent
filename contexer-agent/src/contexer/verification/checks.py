@@ -72,7 +72,44 @@ _LOCATOR_KEY_ALIASES = {
 LOCATOR_STRATEGIES = ("role", "text", "label", "placeholder", "test_id", "css")
 # How a key that is a note begins: "_comment", "$schema", "//". Such a key is nobody's misspelling.
 NOTE_KEYS = ("_", "$", "//")
+# And the words models put beside a step or an expectation to say what it is for. Nothing is dropped with one (#498).
+_NOTES = {
+    "note", "notes", "comment", "comments", "description", "reason", "reasoning", "why", "rationale", "explanation", "purpose",
+    "goal", "covers", "behaviour", "behavior", "id", "step",
+}  # fmt: skip
+# What says "not" in other languages of checks: in this one, the kind says it.
+_NOT = {"negate", "negated", "negative", "not", "invert", "inverted", "inverse"}
+_OPPOSITE = {"visible": "hidden", "hidden": "visible", "checked": "unchecked", "unchecked": "checked"}
 MAX_WAIT_MS = 10_000
+
+
+class UnreadKey(ValueError):
+    """A drafted check has a key that nothing reads."""
+
+
+def _refuse_unread_keys(data: Any, model: type[BaseModel], what: str, info: ValidationInfo, *also: str) -> None:
+    """Refuse a key that ``model`` does not have, in a check that nobody has approved.
+
+    Seen live (#498): ``"negate": true`` beside the error a form must not show when it opens. The word was dropped, and the
+    check that was offered for approval said the opposite. One that is saved loads as before: such a key is not in its hash.
+    ``"negate": false`` is what the kind says already. Refused, it came back as the opposite kind, which the hint is about.
+    """
+    if not isinstance(data, dict) or not (info.context or {}).get("drafted"):
+        return
+    names = [field.alias or name for name, field in model.model_fields.items()]
+    known = {*names, *model.model_fields}
+    for key, value in data.items():
+        word = str(key).lower()
+        turns = word.lstrip("_$/") in _NOT  # also when it is written as a note
+        if key in known or value is None or (turns and value is False):
+            continue
+        if not turns and (word.startswith(NOTE_KEYS) or word in _NOTES or word in also):
+            continue
+        hint = ""
+        if turns:
+            kind = _OPPOSITE.get(str(data.get("kind")))
+            hint = f". To say the opposite use the kind '{kind}'" if kind else ". What must not be there is said with the kind 'hidden'"
+        raise UnreadKey(f'"{key}" is not a key of {what}, so it would not be read: its keys are {", ".join(names)}{hint}')
 
 
 class Locator(BaseModel):
@@ -223,6 +260,12 @@ class Step(BaseModel):
             raise ValueError("'within' is given twice: say it once, in the target")
         return {**rest, "target": {**target, "within": data["within"]}}
 
+    @model_validator(mode="before")
+    @classmethod
+    def _keys_are_read(cls, data: Any, info: ValidationInfo) -> Any:
+        _refuse_unread_keys(data, cls, "a step", info, "within")
+        return data
+
     @model_validator(mode="after")
     def _validate_shape(self) -> Step:
         if self.action in _TARGET_REQUIRED and self.target is None:
@@ -366,6 +409,12 @@ class Expectation(BaseModel):
             wanted = str(data.get("equals", "true")).strip().lower()
             state = {"kind": "checked" if wanted in _TRUTHY else "unchecked", "target": data.get("target")}
             return {**state, "within": data["within"]} if data.get("within") is not None else state
+        return data
+
+    @model_validator(mode="before")  # the last one is the first that runs: the one above drops what it does not need
+    @classmethod
+    def _keys_are_read(cls, data: Any, info: ValidationInfo) -> Any:
+        _refuse_unread_keys(data, cls, "an expectation", info)
         return data
 
     def _not_read(self) -> list[str]:
@@ -772,6 +821,12 @@ class Check(BaseModel):
     # what the default leaves behind and cost two commands a check. A command that needs the default first
     # can run it itself (``npm run db:reset && npm run db:empty``). ``None``: the default reset, as before.
     data: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keys_are_read(cls, data: Any, info: ValidationInfo) -> Any:
+        _refuse_unread_keys(data, cls, "a check", info, "name", "title", "verification_method")  # the draft's own words for it, said again
+        return data
 
     @model_validator(mode="after")
     def _data_is_a_name(self) -> Check:

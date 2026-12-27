@@ -23,12 +23,13 @@ from typer.testing import CliRunner
 from contexer.cli import app as cli
 from contexer.cli import run_cli
 from contexer.contract import Contract
-from contexer.contract.filters import CANNOT_BOTH, HIDDEN_BY_FILTER, NOT_READ_ON
+from contexer.contract.filters import CANNOT_BOTH, HIDDEN_BY_FILTER, NOT_READ_ON, OPPOSITE
 from contexer.contract.gaps import NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_CANCELLED, coverage_gaps, gap_flags
 from contexer.contract.gone import ONLY_SAYS_GONE
 from contexer.contract.lint import approval_flags, check_flags, contract_flags, contract_gaps, flagged_lines
 from contexer.contract.owndata import HELD_BY_NAME
 from contexer.contract.sendback import ask_text, notes, settle
+from contexer.crew.checkfacts import check_facts
 from contexer.crew.intent import run_intent
 from contexer.verification.checks import Check
 from contexer.workflow.criteria import page_data
@@ -217,6 +218,134 @@ def test_checks_whose_first_steps_differ_or_that_act_on_another_item_do_not_cont
     # A count of nothing is the item hidden too, for every item of that role.
     nothing = {**EMPTY, "expect": [{"kind": "count", "target": {"role": "listitem"}, "max": 0}]}
     assert CANNOT_BOTH in " ".join(gap_flags(GOAL, _checks({"star-while-filtered": WHILE_FILTERED, "starred-only-empty": nothing})))
+
+
+# Seen live (#499): the draft of a form that has just been opened, and what a correction of it added beside it.
+FORM_GOAL = 'Each saved loan has an "Edit" button that opens a form with "Save" and "Cancel".'
+EDIT = [{"action": "goto", "value": "/dashboard/profile"}, {"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}]
+ERROR = {"text": "Enter an amount greater than 0."}
+OPENS = {"steps": EDIT, "expect": [{"kind": "visible", "target": {"role": "button", "name": "Save"}}, {"kind": "visible", "target": ERROR}]}
+NO_ERROR_YET = {"steps": EDIT, "expect": [{"kind": "hidden", "target": ERROR}, NO_ERRORS]}
+
+
+def test_the_same_steps_and_the_opposite_expected_is_said_once_with_both_checks() -> None:
+    [flag] = [f for f in gap_flags(FORM_GOAL, _checks({"edit-form-opens": OPENS, "edit-form-opens-no-error": NO_ERROR_YET})) if OPPOSITE in f]
+    assert "[edit-form-opens]" in flag and "[edit-form-opens-no-error]" in flag and "Enter an amount greater than 0." in flag
+    assert "after the same steps" in flag and "is visible" in flag and "is hidden" in flag
+    # In whichever order they stand, and between what a box is and is not.
+    assert OPPOSITE in " ".join(gap_flags(FORM_GOAL, _checks({"no-error": NO_ERROR_YET, "opens": OPENS})))
+    box = {"role": "checkbox", "name": "Paid"}
+    ticked, not_ticked = ({"steps": EDIT, "expect": [{"kind": kind, "target": box}]} for kind in ("checked", "unchecked"))
+    assert OPPOSITE in " ".join(gap_flags(FORM_GOAL, _checks({"ticked": ticked, "not-ticked": not_ticked})))
+    # None is counted of a button. A text is counted otherwise than it is seen: a button "Mark applied" shows "Applied" and is not counted.
+    save = {"role": "button", "name": "Save"}
+    for target, both in ((save, True), (ERROR, False)):
+        none = {"steps": EDIT, "expect": [{"kind": "count", "target": target, "max": 0}]}
+        assert (OPPOSITE in " ".join(gap_flags(FORM_GOAL, _checks({"opens": OPENS, "none": none})))) is both, target
+
+
+def test_the_opposite_after_other_steps_or_from_another_start_is_no_contradiction() -> None:
+    typed = {**NO_ERROR_YET, "steps": [*EDIT, {"action": "fill", "target": {"label": "Loan amount"}, "value": "5"}]}
+    others = [
+        typed,
+        {**NO_ERROR_YET, "login": False},
+        {**NO_ERROR_YET, "data": "no-loans"},
+        {"steps": EDIT, "expect": [{"kind": "hidden", "target": {"text": "Enter a rate"}}]},
+        {"steps": EDIT, "expect": [{"kind": "hidden", "target": {**ERROR, "within": {"role": "form", "name": "Quick Add Loan"}}}]},
+        {"steps": EDIT, "expect": [{"kind": "visible", "target": ERROR}]},
+    ]
+    for other in others:
+        assert OPPOSITE not in " ".join(gap_flags(FORM_GOAL, _checks({"opens": OPENS, "other": other}))), other
+    # With no steps there is nothing they have in common but the page.
+    before, after = ({"steps": [], "expect": [{"kind": kind, "target": ERROR}]} for kind in ("visible", "hidden"))
+    assert OPPOSITE in " ".join(gap_flags(FORM_GOAL, _checks({"before": before, "after": after})))
+
+
+def test_two_checks_that_name_their_data_after_themselves_are_compared_without_the_names() -> None:
+    """ "q1" and "q2" may be what is asked about: then the two say nothing of each other."""
+    field = {"placeholder": "Search"}
+    for first, second, same in (("starred-only-empty alpha", "star-while-filtered alpha", True), ("q1", "q2", False)):
+        a = {"steps": [{"action": "fill", "target": field, "value": first}], "expect": [{"kind": "visible", "target": {"text": first}}]}
+        b = {"steps": [{"action": "fill", "target": field, "value": second}], "expect": [{"kind": "hidden", "target": {"text": second}}]}
+        found = " ".join(gap_flags(FORM_GOAL, _checks({"starred-only-empty": a, "star-while-filtered": b})))
+        assert (OPPOSITE in found) is same, first
+
+
+# Two checks that one right app passes: what they do is not the same, though it looks so without capitals or without the ids.
+NOT_THE_SAME: dict[str, tuple[tuple[str, list[dict[str, Any]]], tuple[str, list[dict[str, Any]]]]] = {
+    "a capital letter that is typed": (
+        ("no-uppercase", [{"action": "fill", "target": {"label": "New password"}, "value": "secret-pass1"}]),
+        ("with-uppercase", [{"action": "fill", "target": {"label": "New password"}, "value": "Secret-pass1"}]),
+    ),
+    "a capital letter in an address": (("one", [{"action": "goto", "value": "/u/Anna"}]), ("two", [{"action": "goto", "value": "/u/anna"}])),
+    "checks called as the filters they press": (
+        ("active", [{"action": "click", "target": {"role": "link", "name": "active"}}]),
+        ("completed", [{"action": "click", "target": {"role": "link", "name": "completed"}}]),
+    ),
+    "checks called as what they choose": (
+        ("groceries", [{"action": "select", "target": {"label": "Category"}, "value": "groceries"}]),
+        ("travel", [{"action": "select", "target": {"label": "Category"}, "value": "travel"}]),
+    ),
+    "checks called as a short word of what they choose": (
+        ("new", [{"action": "fill", "target": {"label": "Item"}, "value": "new milk"}]),
+        ("old", [{"action": "fill", "target": {"label": "Item"}, "value": "old milk"}]),
+    ),
+    "checks called as a word of the plan they choose": (
+        ("family", [{"action": "select", "target": {"label": "Plan"}, "value": "family monthly"}]),
+        ("student", [{"action": "select", "target": {"label": "Plan"}, "value": "student monthly"}]),
+    ),
+    "the same word with a capital letter": (
+        ("urgent", [{"action": "fill", "target": {"label": "Item"}, "value": "urgent Urgent"}]),
+        ("normal", [{"action": "fill", "target": {"label": "Item"}, "value": "normal Normal"}]),
+    ),
+    "checks called as whom they look for": (
+        ("anna", [{"action": "fill", "target": {"label": "User"}, "value": "anna"}]),
+        ("berta", [{"action": "fill", "target": {"label": "User"}, "value": "berta"}]),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", NOT_THE_SAME)
+def test_two_checks_that_only_look_alike_are_not_called_opposite(name: str) -> None:
+    """A check that is called so is not repaired for: the run ends, and tells the person to correct a check that is right."""
+    (one, first), (two, second) = NOT_THE_SAME[name]
+    a = {"steps": first, "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
+    b = {"steps": second, "expect": [{"kind": "hidden", "target": {"text": "Buy milk"}}]}
+    assert OPPOSITE not in " ".join(gap_flags(FORM_GOAL, _checks({one: a, two: b})))
+    seen, gone = Check.model_validate(a), Check.model_validate(b)
+    assert check_facts(one, seen, {two: gone}) == [] and check_facts(two, gone, {one: seen}) == []
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"kind": "count", "target": {"role": "button", "name": "Save"}, "within": {"role": "listitem", "name": "Car loan"}, "max": 0},
+        {"kind": "hidden", "target": {"role": "button", "name": "Save"}, "exactly": True},
+    ],
+)
+def test_what_is_not_there_in_one_place_may_be_there_in_another(other: dict[str, Any]) -> None:
+    save = {"kind": "visible", "target": {"role": "button", "name": "Save"}}
+    checks = _checks({"one-form": {"steps": EDIT, "expect": [save]}, "none-in-it": {"steps": EDIT, "expect": [other]}})
+    assert OPPOSITE not in " ".join(gap_flags(FORM_GOAL, checks))
+
+
+def test_the_other_notes_of_a_check_are_still_sent_back() -> None:
+    delete = [{"action": "goto", "value": "/p"}, {"action": "click", "target": {"role": "button", "name": "Delete Car loan"}}]
+    still, gone = ({"steps": delete, "expect": [{"kind": kind, "target": {"text": "Car loan"}}]} for kind in ("visible", "hidden"))
+    alone = [note.flag for note in notes(FORM_GOAL, _drafts({"gone": gone})) if note.check_id == "gone"]
+    beside = [note.flag for note in notes(FORM_GOAL, _drafts({"still": still, "gone": gone})) if note.check_id == "gone"]
+    assert alone and beside == alone
+
+
+def test_which_of_the_two_is_wrong_is_for_a_person_to_say() -> None:
+    """Code cannot tell, and a model that is asked could keep the wrong one: then nothing would be left to see."""
+    first = _drafts({"edit-form-opens": OPENS, "edit-form-opens-no-error": NO_ERROR_YET})
+    assert OPPOSITE not in " ".join(note.flag for note in notes(FORM_GOAL, first))
+    shown = approval_flags(_contract({"edit-form-opens": OPENS, "edit-form-opens-no-error": NO_ERROR_YET}))
+    assert [flag for flag in shown if OPPOSITE in flag]
+    # And a round about something else does not bring one in.
+    alone = _drafts({"edit-form-opens": OPENS})
+    assert "edit-form-opens-no-error" not in [name for name, _d, _c in settle(FORM_GOAL, alone, _drafts({"edit-form-opens-no-error": NO_ERROR_YET}))]
 
 
 def test_a_check_that_ends_with_the_filter_on_over_a_mixed_list_reads_it() -> None:

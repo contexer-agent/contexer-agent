@@ -499,6 +499,23 @@ async def test_a_goal_is_drafted_approved_built_and_proven(project: Path) -> Non
     assert "complete-decrements" in agent.prompts[0]
 
 
+async def test_after_a_correction_it_says_which_checks_changed_and_which_did_not(project: Path) -> None:
+    """The person corrected what several checks do. One that stayed as it was is not to be looked for by comparing two lists (#375)."""
+    (project / ".contexer" / "contracts" / f"{CONTRACT_ID}.json").unlink()
+    first = contract_checks()
+    changed = {**first[1], "check": {**first[1]["check"], "expect": [{"kind": "no_errors"}, *first[0]["check"]["expect"]]}}
+    added = {**first[0], "id": "one-more", "description": "One more", "check": {**first[0]["check"], "login": False}}
+    corrected = submit(behaviours=["Adding a task shows it in the list"], checks=[changed, added], remove_checks=[first[2]["id"]])
+    said: list[str] = []
+    answers = [{"correction": "Not like this"}, {"approve": False}]
+    controller = _graph(project, RecordingAgent([]), model=AgentScript(intent=[_intent_reply(), corrected]), ask=lambda _r: answers.pop(0), on_event=lambda _k, m: said.append(m))
+    await controller.run_goal(GOAL)
+    [line] = [line for line in said if line.startswith("Of the checks, the correction ")]
+    assert f"changed 1 ({first[1]['id']})" in line and "added 1 (one-more)" in line and f"took out 1 ({first[2]['id']})" in line
+    stayed = [check["id"] for check in first if check["id"] not in (first[1]["id"], first[2]["id"])]
+    assert f"{len(stayed)} are as they were ({', '.join(stayed)})" in line
+
+
 async def test_checks_that_are_not_approved_are_never_built_against(project: Path) -> None:
     (project / ".contexer" / "contracts" / f"{CONTRACT_ID}.json").unlink()
     model = AgentScript(intent=[_intent_reply()])

@@ -72,6 +72,19 @@
 
 ### Fixed
 
+- **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
+  `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
+  error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
+  approved before runs as it did.
+- **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
+  descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
+  It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
+  that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
+- **The fields of a form are not looked for in a list item your page does not have (#501).** On a page whose rows are plain
+  blocks, drafted checks typed into `"Loan amount" in listitem "Car loan"` and no app could pass them. The field is now
+  named by itself, and the form that was opened last is used. Where the page does not tell it for certain, the check stays as
+  it was drafted.
 - **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
   as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
   missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked

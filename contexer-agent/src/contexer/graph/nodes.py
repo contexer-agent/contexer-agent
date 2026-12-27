@@ -211,6 +211,7 @@ from contexer.graph.replays import (
     _replay_without_a_cause,
     _restart,
     _sign_in_scale,
+    _what_changed,
     _without,
 )
 from contexer.graph.routing import settle
@@ -362,6 +363,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
             if existing is not None:
                 updates.update(_left_as_corrected(state, existing, contract))
+                if correction and (changed := _what_changed(existing, contract)):
+                    ctx.event("strategy", f"Of the checks, the correction {changed}")
         elif correction:
             ctx.event("strategy", "The correction changed no check; the approved checks stand.")
         if correction:

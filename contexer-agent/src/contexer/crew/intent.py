@@ -75,6 +75,7 @@ MAX_QUESTIONS = 3
 # How much an Intent agent may write into the stored intent in one run.
 MAX_BEHAVIOURS = 25
 MAX_BEHAVIOUR_CHARS = 300
+MAX_CHECK_LINE = 300  # of a step or an expectation, as a correction reads it
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "intent.md"
 DEFAULT_MAX_STEPS = 4
 _TIMEOUT = 300.0
@@ -688,13 +689,19 @@ def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updati
     if existing:
         parts += ["", "## Checks this feature already has"]
         parts += [f"- {c.id} ({c.source}): {c.description}" for c in existing]
+        if updating:  # what the person read and corrected is what the checks do and expect, not their descriptions (#375)
+            does = [f"{c.id}\n" + "\n".join(f"    {one_line(line, MAX_CHECK_LINE)}" for line in c.check.describe_lines()) for c in existing]
+            parts += ["What each of them does and expects, with text of the page in it:", untrusted("checks", "\n".join(does))]
     parts += shown.app_parts()
     parts += before.lines()
     parts.append("")
     if updating and spec.corrections:
         parts.append(
             f'The person just gave this correction: "{spec.corrections[-1].text}". Update the behaviours to match it, '
-            "return only the checks it changes or adds, and list in remove_checks the draft checks it makes wrong."
+            "return only the checks it changes or adds, and list in remove_checks the draft checks it makes wrong. The person "
+            "read the steps and expectations above. Go through every check there: one that still does or expects what the "
+            "correction says is wrong comes back whole with the same id, or is removed. A new check beside it corrects nothing. "
+            "A check marked (confirmed) stays as it is: a new check with an id of its own says what the correction adds to it."
         )
     else:
         parts.append("Write the behaviours and draft checks for this goal.")
@@ -907,7 +914,8 @@ def _why_invalid(raw: Any) -> str:
         parts = []
         for error in exc.errors()[:3]:
             where = ".".join(str(p) for p in error["loc"])
-            parts.append(f"{where}: {error['msg'].removeprefix('Value error, ')}" if where else error["msg"])
+            said = error["msg"].removeprefix("Value error, ")
+            parts.append(f"{where}: {said}" if where else said)
         return "; ".join(parts)
     return "not a check"
 
