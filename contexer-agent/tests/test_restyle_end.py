@@ -21,7 +21,7 @@ from contexer.crew.reviewer import blocking_notes, holds_pull_request
 from contexer.look.compare import absolute, items_of
 from contexer.look.directions import CURATED, font_stack
 from contexer.look.drawn import to_show
-from contexer.look.models import Decor, Element, Ground, Heading, Look, Looks, PageFacts, Parts, Problem, Used
+from contexer.look.models import Box, Decor, Element, Ground, Heading, Look, Looks, PageFacts, Parts, Problem, Used
 from contexer.look.strays import strays
 
 pytestmark = pytest.mark.anyio
@@ -91,6 +91,23 @@ def _end(ctx: Any, n: int = 1) -> restyling.End:
 
 def _notes(ctx: Any) -> list[Any]:
     return restyling._notes(restyling._compared(ctx, ctx.contract.restyle, 1))
+
+
+# -- the app's own style ------------------------------------------------------------------------------------------
+
+
+async def test_corners_nobody_approved_are_named_and_the_coding_agent_puts_them_back() -> None:
+    """Seen live (#518): cards of 18 px came back with 10 px, and the run said that all was as approved."""
+    before, after = (
+        _parts().model_copy(update={"boxes": [Box(corner=corner, radius=size, area=90_000, says="Trips", element=Element(tag="div", classes=["card"]))]}) for corner, size in (("18px", 18), ("10px", 10))
+    )
+    ctx = _ctx(_looks(_look(decor=[VIOLET], parts=before)), _looks(_look(parts=after)))
+    end, [note] = _end(ctx), _notes(ctx)
+    assert end.done and end.caveat == "1 change was not on the list: boxes that had corners of 18px have corners of 10px now."
+    assert note.explanation == "This was not on the list and was to stay: Boxes that had corners of 18px have corners of 10px now. Put it back as it was."
+    assert (note.severity, note.for_person) == ("medium", False) and "div.card" in note.seen
+    fresh = _ctx(_looks(_look(decor=[VIOLET], parts=before)), _looks(_in_ledger().model_copy(update={"parts": after})), style="fresh", direction=LEDGER)
+    assert "corner" not in _end(fresh).caveat
 
 
 # -- a look that was chosen ---------------------------------------------------------------------------------------

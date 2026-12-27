@@ -20,7 +20,7 @@ from contexer.contract.claims import Claim, unshown_claims
 from contexer.contract.coverage import expects, hollow_checks, observes_nothing
 from contexer.contract.reading import Narrowed
 from contexer.contract.restyle import Restyle
-from contexer.contract.unused import UnusedField, still_unused, unused_lines
+from contexer.contract.unused import MAX_ASKED, UnusedField, still_unused, unused_lines
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 
 CONTRACT_VERSION = 1
@@ -168,9 +168,13 @@ class Contract(BaseModel):
         data["criteria"] = [_criterion_payload(c) for c in self.criteria]
         return data
 
-    def unused_lines(self) -> list[str]:
-        """A sentence for each form of the page that has a field no check changes now."""
-        return unused_lines(still_unused(self.unused_fields, [c.check for c in self.criteria if c.check is not None]))
+    def still_unused(self) -> list[UnusedField]:
+        """The fields of the page's form that no check changes now."""
+        return still_unused(self.unused_fields, [c.check for c in self.criteria if c.check is not None])
+
+    def unused_lines(self, *, every: bool = False) -> list[str]:
+        """A sentence for each form of the page that has a field no check changes now; ``every`` names more than the first few."""
+        return unused_lines(self.still_unused(), MAX_ASKED) if every else unused_lines(self.still_unused())
 
     def still_unchecked(self) -> list[Unchecked]:
         """The unchecked sentences no check expects now: a check added by hand takes its sentence off."""

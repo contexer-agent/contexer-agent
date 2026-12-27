@@ -40,4 +40,5 @@ Group: Runs (`docs/decisions/0004-where-code-lives.md`). The loop itself is in `
 ## Tests
 
 `tests/test_controller.py`, `tests/test_run_prompts.py`, `tests/test_repair_prompt.py`, `tests/test_coder_prompt_masked.py`,
+`tests/test_word_on_the_button.py`,
 `tests/test_guardrails.py`, `tests/test_scope_guard.py`. Reference: `docs/architecture.md` (the run loop).

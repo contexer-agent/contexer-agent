@@ -474,6 +474,15 @@ goal means it, add a check or say so in the goal. If not, approve: it is a note,
 it changes no result, and the pull request says it too. The contract then has the
 key `unused_fields`, and the line above about a pinned merge gate holds for it.
 
+The coding agent is told the same line. When every check has passed, Contexer opens
+the new form and compares it with that one, and the result then says, for example,
+`A program opened "Edit Car loan" and saw no field for "Monthly payment". The form
+"Quick add loan" has it. Look there yourself: it may be missing, or come later or after
+a click.` Whether the goal means it is yours to say: the run still ends
+as succeeded, and no coding turn is spent on it. The first line stays when Contexer
+cannot tell, for example when the form has a choice, a tab or a button that may show
+more fields.
+
 ### Write the checks yourself
 
 No model is needed for that: a contract is a JSON file, and approving and
@@ -948,6 +957,13 @@ If a reset or a data command fails, its check is not run: it is unverified
 reset that fails ends the run there, with nothing spent on the coding agent.
 The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset.
+
+One thing `contexer run` tries only with an `[app] reset`: once every check has
+passed, it clears one number in the form your checks save, saves, and reads what
+the app made of it. An app that turns an interest rate of 6% into 0% gets a note.
+Some apps drop an item with an empty quantity, so without a reset that puts the
+data back nothing is cleared, and you are not told how the app takes it. When the
+reset fails after that, the result says so: run it by hand.
 
 ## Flaky checks
 
@@ -1584,7 +1600,10 @@ runs at `--url`, it did not start, or it showed the change still, from a build f
 a database that git ignores), when `own` was chosen and the app has another heading font
 or page colour than before (or nobody could compare them), or when a new look was chosen
 and its page colour is on no page or most headings are not in its font. A text or a
-picture that is no longer there is named and holds the pull request as a draft. A text
+picture that is no longer there is named and holds the pull request as a draft. With
+`own`, boxes whose corners are not as they were are named too, for the coding agent to put
+back in its repair turn; they hold nothing. A box is known by its text, or else by its
+classes: one that has neither any more is not compared. A text
 that is new on a page is named too and holds nothing: only you can say whether it is
 true. The report and the pull request list what you approved to go, and what became of
 each thing. After Ctrl+C the report lists it too, and says what nobody had measured by

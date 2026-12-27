@@ -136,10 +136,10 @@ refuted. `contexer run` tries the reset once before the coding agent starts,
 and stops there if it fails.
 
 A check that fails is run once more after the reset; if it then passes, it
-counts as passed and is marked flaky: `verify`, `replay` and the CI gate
-show it with its first failure and name it in the decision, a `contexer run`
-that succeeds names it in its last line, and a pull request from that run is
-opened as a draft.
+is marked flaky and shown with its first failure. In a `contexer run` it
+counts as passed: the run's last line names it, and its pull request is
+opened as a draft. In CI it fails the merge gate, unless `contexer.toml`
+says `[gate] flaky = "pass"`.
 [Using Contexer](contexer-agent/docs/usage.md#flaky-checks) says where else
 a flaky check shows.
 
@@ -171,8 +171,9 @@ Contexer is the independent half:
 - **Memory that is enforced.** Every approved contract is replayed on every
   later change, with no model involved. A check the change broke is told
   apart from one that was already failing.
-- **Fail-safe.** Anything undecided blocks the merge; nothing reports a quiet
-  pass.
+- **Fail-safe.** Anything undecided blocks the merge. A pass says what the
+  approved checks showed, and no more: a feature no check asks for can be
+  missing, so read them before you approve.
 
 The reasons behind these rules are written down in
 [docs/decisions](contexer-agent/docs/decisions/README.md).
@@ -192,7 +193,9 @@ still pass.
 The hand-written row measures the runner's reliability, since the contracts
 and the bugs have the same author. The drafted rows measure what you get
 from a one-line goal, which is why a person approves every contract; they
-have not been measured again since. Zero false failures in 52 clean runs does
+have not been measured again since. Drafted checks that failed on the correct
+app were dropped before the count (5 of 57 in the pinned model's row), so
+their 0 does not mean that every drafted check was right. Zero false failures in 52 clean runs does
 not rule out a true rate of up to 7%.
 Method, intervals and per-run tables are in
 [bench/RESULTS.md](contexer-agent/bench/RESULTS.md).
@@ -223,7 +226,8 @@ What is not proven yet:
 - **Web apps only**, in Chromium. How pages look is measured and reported, never judged.
 - **Set up inside an agent was run in Claude Code, and once in OpenCode**
   (1.4.3, one model, one fixture); not in Codex.
-- **The two-job issue workflow has not been run on GitHub.**
+- **The issue workflow has not been run on a real GitHub issue**, with one
+  job or with two.
 - **Two models have been tried for Contexer's own agents:** `gpt-5.4` on the
   benchmark, and the open DeepSeek V4.1 Flash on a real app, where it also
   ran as the coding agent through OpenCode
@@ -233,6 +237,15 @@ What is not proven yet:
   on the benchmark is not measured.
 - **The checks of the recorded live runs were approved with `--yes`**, not
   read by a person first.
+- **Data on the server.** A check has one browser session, so an app that keeps
+  its data only there passes a goal that says "on the server"
+  ([#318](https://github.com/contexer-agent/contexer-agent/issues/318)). And
+  nothing says so when the coding agent changes the file your `[app] reset`
+  fills the data from
+  ([#354](https://github.com/contexer-agent/contexer-agent/issues/354)).
+- **Do not edit the project while a run is working.** For a moment it can hold
+  the code from before the run, and what you save then is lost
+  ([#418](https://github.com/contexer-agent/contexer-agent/issues/418)).
 - The budget cannot stop a coding agent in the middle of a turn, so one turn
   can overshoot it.
 
