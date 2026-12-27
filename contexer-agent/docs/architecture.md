@@ -108,7 +108,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
-| `look/` | How a page looks: measured at three widths (`measure.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict |
+| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
@@ -2353,7 +2353,7 @@ After that `plan` leads to `coder_turn`. Checks approved again after work began 
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when a failing check
 passed, or failed for another reason, on the replay it makes for a cause that is not in the code (`score_again`
 in the state). `guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
-changed nothing (`go_on_after`), while a repair round is left.
+changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HUNG_TURNS`).
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -3754,11 +3754,18 @@ missing (slim containers), a detached command is not ended. A server the
 person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
 message says that the command may still be running.
 
-Files the turn had changed are kept and checked. A turn that had changed
-none uses a repair round: `guard_snapshot` leads back to `coder_turn`
-(`go_on_after`), which sends the job again in the same session; with no
-round left the run ends `agent_error`. Every later prompt names the last
-three such commands once and says not to run them again in the same way
+Files the turn had changed are kept and checked. After a turn that had
+changed none, `guard_snapshot` leads back to `coder_turn`
+(`go_on_after`), which sends the job again in the same session. No repair
+round is used for it (`Attempt.hung`): nothing was built that one could
+repair. Seen live (#434): two searches that hung used two of three
+attempts, and none was left for the one mistake in the work. A run goes
+on like that at most three times (`facts.py: MAX_HUNG_TURNS`) and then
+ends `agent_error`; its time and its budget are asked before every turn,
+as for any other. Such a turn is no attempt for the rules that compare
+attempts: the same failure again, Triage, the switch to a second model.
+Every later prompt names the last three such commands once and says not to
+run them again in the same way, and to search with the agent's own tool
 (`stopped_commands`, `prompts.py: stopped_commands_note`), quoted as
 untrusted text.
 
@@ -4652,6 +4659,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | Spend without limit | `crew/budget.py`: one `Budget` per run, shared by every agent, checked before each model call (`[limits] tokens`, `--max-tokens`, default 1,500,000). At most 25 tool calls run from one reply, and the same call four times in a row is refused |
 | A replayed check leaves the app | `verification/runner.py`: a `goto` to another site is refused, and so is an address with a backslash, a control character, a user name of its own or `${NAME}` in it (a browser and Python do not read every address alike). A check stops at the first step after the page has left the app's origin; the `[auth]` sign-in may pass through another site. `[auth]` cannot name a repository token, a model key or a tracing key |
 | Leave the app and act elsewhere | `browser/tools.py`: `goto` to another origin is refused; an action that leaves the origin is undone, not recorded, and marks the recording unreliable; pop-ups are closed |
+| Work on the app's live server without a word | `appserver/liveserver.py`, `fallbacks.py`: an address outside this computer that stands in for a variable that is not set (`process.env.API_URL \|\| "https://..."`), or that an environment file sets for a variable the project's own code names. `init` and `doctor` name the variable, the host and the file; `run`, `verify`, `replay`, `test` and `contract draft` ask before the app starts (`cli/live_server.py`), and with nobody there it is a caveat of the result (#406). Read from text: a fallback through another name, a Worker's binding and a Firebase id are not seen |
 | Click and type on a live site | `cli/live_site.py`: `test`, `verify GOAL`, `contract draft`, `run GOAL` with no crew model, `run --yes` and a replay of a contract that is not approved as it is now need `--allow-remote` for a `--url` that is not this machine or a private network (`docs/usage.md` lists what counts). A replay of approved contracts there goes on and says that its steps are real. The Checker's one check is replayed on the address the run was given, with no further question |
 | Change the project | No agent has a write tool (the table below, enforced by a test); a full run leaves every file outside `.contexer/` unchanged |
 | Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, key and token shapes) are masked in the task, in tool results and in transcripts |
@@ -5400,6 +5408,7 @@ provider's bare error.
 | `[app] install` | `true` | Install dependencies from the lockfile when missing or changed |
 | `[app] env` | `{}` | Extra environment for the app |
 | `[app] pass_env` | `false` | Give the app, its services, the install and the reset the values of `.env` as variables, for an app that reads no such file. The project's own test commands never get them |
+| `[app] allow_hosts` | `[]` | Hosts outside this computer the app may use while checks run: not named, not asked about (`appserver/liveserver.py`) |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
 | `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
 | `[[app.services]] name`, `start` | — | Another process the app needs, started before the app and stopped after it. `name`: lower case letters, digits, `-`, `_` (its log is `service-<name>.log`). `start`: the command; `{port}` is its `port` |
@@ -5437,6 +5446,7 @@ provider's bare error.
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `report` | How the pages look, measured in a run: `report` tells a person, `repair` also lets what is broken or looks generated start the one repair turn a review may start, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |
+| `[look] linked_pages` | 0 | Pages no check opens that are measured too, found through the links of those that were opened, 0 to 20. None by default, because to open a page can change data. Such a page may send nothing, and the report names it (`look/pages.py`, `look/measure.py: measure_pages`) |
 | `[look] allow` | `[]` | Rules not reported in this project, by name (`look/models.py`); an unknown name is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
@@ -5503,7 +5513,12 @@ beside the address (`agents/opencode_agent.py: _azure_provider`). `contexer setu
 and asks before it sends a key there or saves it; with `--yes`, or with no terminal, it stops and names `--base-url`.
 
 A project's `.env`, and the one nearest the working folder, are each read once per process, before a coding agent
-runs. What is written there later does not change Contexer's environment.
+runs. What is written there later does not change Contexer's environment. The files beside it (`.env.local`,
+`.env.development`, `.env.development.local`) are read then too, for the names that `[auth]` and checks use and for
+nothing else (`config/project.py: for_a_sign_in`, #449). `.env` still counts before them: an app that was built does not
+read them, and a file the coding agent adds must not change an account that is exported or in `.env`. What the other files
+hold for a password is masked too, unless it is a plain word like "test", and a sign-in that fails says which files
+disagree.
 
 `AWS_REGION` is a part of a host's name, so only a region's name is taken (`eu-west-1`, `eusc-de-east-1`); another value is
 not taken. What is not taken for these reasons is said on stderr too, with the name of the credential and no value.
@@ -5522,7 +5537,7 @@ not taken. What is not taken for these reasons is said on stderr too, with the n
 | The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads the whole index and every commit the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
-| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name stays in the file, which the app reads itself (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
+| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader (the files beside `.env` are read for a sign-in alone, `for_a_sign_in`). A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name stays in the file, which the app reads itself (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more, and a change it finds ends the run `tampered`; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A stopped run's folder is rewritten before `--resume` | The run folder is in the project, so the contract, its approval, the checkpoint and `run.json` can all be rewritten while a run is stopped. Each run keeps the hashes a person approved and the digest of the files that define done in `~/.contexer/runs/<project hash>/<run id>.json` (`contract/runrecord.py`); a resume whose project copies disagree with it is refused, naming the contract, and so is one with no record (a run started by an earlier version). `--resume --pr` shows the checks and asks for them to be approved again. A finished run is never resumed, so a `run.json` is never handed off as written. Defence in depth: the agent's code runs as the same user and could write that folder too |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
@@ -5741,7 +5756,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
 - No GitHub App (check runs, an approve button) and no run database yet:
   `contexer runs` reads each run's `run.json`.
 - How a page looks is measured where a check ends or a page opens, and never
-  decides (decision 0006): no hover, no menu no check opened, no dark mode.
+  decides (decision 0006): no menu no check opened, no frame of another site.
 - `sessionStorage` sign-ins are not carried over.
 - Draft quality depends on the model (33/40 seeded bugs from one-line goals on
   the pinned free model on 2026-10-26; 46/46 with hand-written contracts on

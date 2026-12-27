@@ -907,9 +907,9 @@ class CheckRunner:
         """
 
         async def look() -> None:
-            from contexer.config.project import with_app_values  # it imports checks.py
+            from contexer.config.project import for_a_sign_in  # it imports checks.py
 
-            known = with_app_values()
+            known = for_a_sign_in()
             with masking(self.secrets), masking(credential_values(url)), masking([known[name] for name in check.secrets() if name in known]):
                 await on_judged(criterion_id, check, page, artifacts_dir)
 
@@ -1081,9 +1081,9 @@ class CheckRunner:
                 failed_step=f"${{{refused[0]}}} may not be used in a check: only {TEST_SECRET_PREFIX}* and the names in "
                 "[auth] of contexer.toml are read from the environment",
             ), None
-        from contexer.config.project import with_app_values  # a name [auth] uses may be set only in the project's .env
+        from contexer.config.project import for_a_sign_in  # a name [auth] uses may be set only in the project's .env
 
-        known = with_app_values()
+        known = for_a_sign_in()
         missing = [name for name in check.secrets() if name not in known]
         if missing:
             return finish(False, failed_step=f"secret(s) not set: {', '.join(missing)} (set them in the environment or .env)"), None

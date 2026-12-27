@@ -428,7 +428,8 @@ def hand_off(
     branch = _free_branch(plan, f"contexer/{contract.id}")
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
     try:
-        _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
+        if paths := _known_to_git(plan.root, paths):  # without a path, `git add --all` takes everything
+            _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
         unstaged = _unstage_secret_files(plan)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
@@ -509,10 +510,14 @@ def hand_off(
             why_draft.append(_NOBODY_SAID_WHICH)
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
-    try:
-        _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
-    except HandoffError as exc:  # a pre-commit hook, usually
-        raise HandoffError(f"{exc}\nThe changes are staged on branch {branch}; commit and push them yourself.") from exc
+    # An agent that committed all of its work left nothing here: then its commits are the change (#357).
+    if _git(plan.root, "diff", "--cached", "--quiet", "--ignore-submodules=none") is None:
+        try:
+            _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
+        except HandoffError as exc:  # a pre-commit hook, usually
+            raise HandoffError(f"{exc}\nThe changes are staged on branch {branch}; commit and push them yourself.") from exc
+    elif _git(plan.root, "rev-parse", "HEAD") == plan.start:
+        raise HandoffError(f"there is nothing to commit: what the run changed is as it was before, or left out. {_back_to_base(plan, branch, quiet)}")
     commit = _git(plan.root, "rev-parse", "HEAD") or ""
 
     if plan.remote is None:
@@ -689,6 +694,19 @@ def _ignored(root: Path, paths: list[str]) -> list[str]:
     return [path for path in paths if path in found]
 
 
+def _known_to_git(root: Path, paths: list[str], index: Path | None = None) -> list[str]:
+    """``paths`` without those that are neither in the folder nor in the index. `git add` refuses such a path, and stops there.
+
+    The old name of a file the agent moved with `git mv`, and one it deleted with `git rm` (#357): that it is gone is staged already.
+    """
+    gone = [path for path in paths if not os.path.lexists(root / path)]
+    if not gone:
+        return paths
+    data = _raw_or_fail(root, "ls-files", "-z", "--", *(f":(top,literal){path}" for path in gone), index=index)
+    known = set(data.decode("utf-8", errors="surrogateescape").split("\0"))
+    return [path for path in paths if path not in gone or path in known]
+
+
 def _unstage_secret_files(plan: HandoffPlan) -> list[str]:
     """Take the files that hold secrets (``secretfiles.py``) out of what is staged, and return them.
 
@@ -797,7 +815,8 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     with tempfile.TemporaryDirectory() as scratch:
         index = Path(scratch) / "index"
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
-        _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
+        if paths := _known_to_git(plan.root, paths, index=index):
+            _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
         # HEAD holds what the agent committed itself. A secret file there is as it was before the run in the patch,
         # which a workflow uploads: left out by its path, like one that was not committed.
         staged = _raw_entries(_raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", plan.start, "--", index=index))
@@ -1305,15 +1324,7 @@ def pull_request_body(
     lines += _attempt_lines(outcome)
     lines += _review_lines(outcome)
 
-    attempts = len(outcome.attempts)
-    repairs = max(attempts - 1, 0)
-    cost = f" · ${outcome.cost_usd:.2f}" if outcome.cost_usd else ""
-    lines += [
-        "### How it got here",
-        "",
-        f"- **Agent:** {_md(outcome.agent)} ·{attempts} attempt(s), {repairs} repair round(s){cost} · "
-        f"{_duration(outcome.duration_seconds)}",
-    ]
+    lines += ["### How it got here", "", agent_line(outcome)]
     if contract.approval is not None:
         lines.append(
             f"- **Contract:** `{CONTEXER_DIR}/{CONTRACTS_DIR}/{contract.id}.json`, approved by "
@@ -1546,6 +1557,17 @@ def _screenshot_lines(screens: Screenshots) -> list[str]:
     return lines
 
 
+def agent_line(outcome: RunOutcome) -> str:
+    """The coding agent, its attempts and what they cost. A turn that hung before it changed a file is no repair (#434)."""
+    attempts, hung = len(outcome.attempts), sum(1 for a in outcome.attempts if a.hung)
+    stopped = f", {hung} turn(s) stopped in a command before a file changed" if hung else ""
+    cost = f" · ${outcome.cost_usd:.2f}" if outcome.cost_usd else ""
+    return (
+        f"- **Agent:** {_md(outcome.agent)} · {attempts} attempt(s), {max(attempts - hung - 1, 0)} repair round(s){stopped}{cost} · "
+        f"{_duration(outcome.duration_seconds)}"
+    )
+
+
 def _attempt_lines(outcome: RunOutcome) -> list[str]:
     """Each attempt and what was decided after it. Only when there was more than one, or a decision to show."""
     if len(outcome.attempts) < 2 and not outcome.triage:
@@ -1558,6 +1580,8 @@ def _attempt_lines(outcome: RunOutcome) -> list[str]:
         lines[2:] = ["| # | Model | Result | What was decided next |", "|---|---|---|---|"]
     for attempt in outcome.attempts:
         result = f"{attempt.outcome}: {attempt.verified} proven, {attempt.refuted} failed, {attempt.unverified} not run"
+        if attempt.hung:
+            result = "stopped in a command before a file changed"
         decision = decided.get(attempt.n)
         if decision is not None:
             who = "a model" if decision.source == "model" else "the rules"

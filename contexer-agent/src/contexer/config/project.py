@@ -50,13 +50,13 @@ import hashlib
 import os
 import re
 import tomllib
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from contexer.addresses import without_credentials
+from contexer.addresses import without_credentials, without_credentials_in
 from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
@@ -189,6 +189,8 @@ class AppSettings(BaseModel):
     # More starting data, by name: `[app.data] no-reports = "npm run db:empty"`. A check that says
     # `"data": "no-reports"` starts from that command instead of `reset`. {url} and {port} are filled in.
     data: dict[str, str] = Field(default_factory=dict)
+    # Hosts outside this computer that the app may use while checks run, such as a staging server: nothing is asked then.
+    allow_hosts: list[str] = Field(default_factory=list)
     # `[[app.services]]`: the other processes the app needs, started before it and stopped after it.
     services: list[ServiceSettings] = Field(default_factory=list)
 
@@ -199,6 +201,17 @@ class AppSettings(BaseModel):
         twice = sorted({name for name in names if names.count(name) > 1})
         if twice:
             raise ValueError(f"two services are named \"{twice[0]}\": each [[app.services]] needs its own name")
+        return value
+
+    @field_validator("allow_hosts")
+    @classmethod
+    def _hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"(?:\*\.)?\w[\w.-]*|[0-9a-f]*:[0-9a-f:.]*", host, re.IGNORECASE) or host.count(":") == 1:
+                raise ValueError(
+                    f'"{without_credentials_in(host)}" is not a host: write only the host, such as "staging.acme.dev", '
+                    'or "*.preview.acme.dev" for every host below it'
+                )
         return value
 
     @field_validator("data")
@@ -566,6 +579,7 @@ class LookSettings(BaseModel):
     mode = "repair"          # default "report"; "off" measures nothing and tells the coding agent nothing
     widths = [390, 1440]     # default [375, 768, 1280]: 1 to 5 widths in px, 240 to 3840
     allow = ["gradient"]     # rules never said of this app
+    linked_pages = 4         # default 0: pages no check opens, found in the links of those that were opened; 0 to 20
     ```
 
     ``report`` says what the change broke, what does not belong to this app and what looks generated: in the
@@ -574,6 +588,10 @@ class LookSettings(BaseModel):
 
     ``allow`` takes the names of ``look/models.py``: a project that wants its gradients says so once. A name that
     is no rule is an error that lists them, not one that is quietly never allowed.
+
+    ``linked_pages`` is how many pages are opened, before the first turn and again after an attempt that passed, only
+    because another page links to them: a change to a shared style breaks pages no check visits. None unless a person says
+    so: a plain link can empty a cart when it is opened, and no rule knows every link that does (``look/paths.py``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -582,6 +600,7 @@ class LookSettings(BaseModel):
     # Strict: TOML's `true` is not one pixel, and "375" is not a number.
     widths: list[Annotated[int, Field(strict=True)]] = Field(default_factory=lambda: list(DEFAULT_WIDTHS))
     allow: list[str] = Field(default_factory=list)
+    linked_pages: Annotated[int, Field(strict=True, ge=0, le=20)] = 0
 
     @field_validator("widths")
     @classmethod
@@ -713,6 +732,12 @@ _AWS_REGION = re.compile(r"[a-z]{2,4}(-[a-z]+)+-\d+")
 _env_loaded: set[str] = set()
 # Every other name of the .env files read so far: the project's own file first, then the first to name each.
 _APP_VALUES: dict[str, str] = {}
+# For a sign-in alone (#449): what the project's `.env` and the files beside it hold, by file, the one the app goes by last.
+_BY_FILE: dict[str, dict[str, str]] = {}
+# Of the files beside `.env`: the value the app would take, and no name whose value may not be filled in.
+_BESIDE_ENV: dict[str, str] = {}
+# Whether the app is given `.env` as variables, which win over every file it reads itself.
+_env_is_given = False
 # The ``CONTEXER_LLM_BASE_URL`` a file gave, and the provider whose key it goes with. A later file does not change that provider.
 _paired: tuple[str, str] | None = None
 # What a file gave Contexer's environment, with its value and the file (``from_a_file``, ``address_from_file``).
@@ -929,7 +954,7 @@ def tell_not_given(reads: str) -> None:
         if _on_left_out is not None and name.startswith(reads) and name not in contexers:
             _on_left_out(
                 name,
-                "is not given to the coding agent, which could send a login of its own there. If the agent needs it, export it.",
+                "in .env is not given to the coding agent, which could send a login of its own there. If the agent needs it, export it.",
             )
 
 
@@ -939,12 +964,58 @@ def app_values() -> dict[str, str]:
 
 
 def with_app_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """``env`` (Contexer's environment), and under it :func:`app_values`: an exported variable wins over a file.
-
-    For a sign-in: ``[auth]`` can name a variable only the project's .env sets. It is read here, where it is used, and
-    is never put in Contexer's environment, which the coding agent and Playwright's driver inherit.
-    """
+    """``env`` (Contexer's environment), and under it :func:`app_values`: an exported variable wins over a file."""
     return {**_APP_VALUES, **(os.environ if env is None else env)}
+
+
+def for_a_sign_in() -> dict[str, str]:
+    """Where a name that ``[auth]`` or a check uses is looked up: what is exported, ``.env``, and then the files beside it.
+
+    ``.env`` before ``.env.local``, although an app in development goes by the second: one that was built, or that is started
+    with ``node --env-file=.env``, does not read it, and a file that a coding agent adds must not change an account that is
+    exported or in ``.env``. Where they disagree a sign-in that fails says so (:func:`where_values_differ`). A name that
+    ``.env`` leaves empty is not set there.
+
+    It is read here, where it is used, and is never put in Contexer's environment, which the coding agent and Playwright's
+    driver inherit. Who asks takes the names it is allowed (``verification/checks.py: secret_allowed``) and no other.
+    """
+    known = with_app_values()
+    for name, value in _BESIDE_ENV.items():
+        if _is_exported(name):
+            known[name] = os.environ[name]  # Windows knows it in any case, and a dict does not
+        elif not known.get(name):
+            known[name] = value
+    return known
+
+
+def _is_exported(name: str) -> bool:
+    return name in os.environ and not from_a_file(name)
+
+
+def every_reading_of_a_sign_in() -> list[dict[str, str]]:
+    """:func:`for_a_sign_in`, and the same as each file alone would have it. For masking: the app or a test can print the
+    password that is not typed."""
+    known = for_a_sign_in()
+    return [known, *({**known, **values} for values in (_APP_VALUES, *_BY_FILE.values()))]
+
+
+def where_values_differ(names: Iterable[str]) -> str:
+    """Which of ``names`` have another value in another file than the one that was used. Names and files, never a value.
+
+    Nothing of a name that is exported, and nothing when the app is given ``.env``: a variable wins over the app's files too.
+    """
+    known, found = for_a_sign_in(), []
+    files = sorted(reversed(_BY_FILE), key=lambda file: file != ".env")
+    for name in names:
+        if _env_is_given or _is_exported(name):
+            continue
+        places = {file: value for file in files if (value := _BY_FILE[file].get(name))}
+        others = [place for place, value in places.items() if value != known.get(name)]
+        if others:
+            used = next((place for place, value in places.items() if value == known.get(name)), "a .env outside the project")
+            which = "that one" if len(others) == 1 else "one of those"
+            found.append(f"{name} was taken from {used} and has another value in {' and '.join(others)}. If the app goes by {which}, export it")
+    return ". ".join(found)
 
 
 def _endpoint_key(name: str, provider: str = "custom") -> str | None:
@@ -1070,7 +1141,7 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
         if _on_left_out is not None and not steers:
             _on_left_out(
                 name,
-                f"was not taken: its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
+                f"in .env was not taken: its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
                 f"settings only as the file holds them. If {name} is needed, write its value in .env or export it.",
             )
     refused, provider = _not_taken(values)
@@ -1081,7 +1152,7 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
             if on_refused is not None:
                 on_refused(name)
             if why and _on_left_out is not None and takes[name] and (value or "").strip():
-                _on_left_out(name, f"was not taken: {why}")
+                _on_left_out(name, f"in .env was not taken: {why}")
             if name.upper() != "AWS_REGION":
                 continue
         if why or not file_may_set(name):
@@ -1119,7 +1190,7 @@ def load_nearest_env() -> None:
 
 
 def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] | None = None) -> None:
-    """Read ``<project>/.env``, once per process (see :func:`load_env_file`).
+    """Read ``<project>/.env``, once per process (see :func:`load_env_file`), and for a sign-in the files beside it.
 
     Model and agent keys and ``[auth]`` test credentials can live there. The keys and ``CONTEXER_TEST_*``
     go into Contexer's environment, which the coding agent inherits; the rest is the app's.
@@ -1130,6 +1201,49 @@ def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] 
     """
     if _first_read("project", project_dir):
         load_env_file(Path(project_dir) / ".env", on_refused, own=True)
+        _read_for_a_sign_in(Path(project_dir))
+
+
+def _read_for_a_sign_in(project: Path) -> None:
+    """Note what ``project``'s environment files hold, for :func:`for_a_sign_in` and what goes with it. Nothing else reads it."""
+    from contexer.config.envfile import before_env, file_values  # it imports this module
+
+    global _env_is_given
+    _BY_FILE.clear()  # another project's
+    _BESIDE_ENV.clear()
+    try:
+        settings = load_project_config(project)
+    except ProjectConfigError:
+        settings = ProjectConfig()  # whoever uses the file says what is wrong with it
+    _env_is_given = settings.app.pass_env
+    signs_in_with = settings.auth.as_check().secrets() if settings.auth is not None else []
+    refused: dict[str, tuple[str, str]] = {}
+    known = with_app_values()  # what a file here may refer to
+    for file in (".env", *before_env(project)):
+        path = project / file
+        try:
+            if not path.is_file():
+                continue
+            # The app reads a file with an accent of another encoding in a comment too.
+            values, left_out = file_values(path.read_bytes().decode("utf-8-sig", errors="replace").encode(), known)
+        except OSError:
+            continue
+        _BY_FILE[file] = {name: value for name, value in values.items() if value is not None}
+        if file == ".env":
+            continue
+        for name, value in _BY_FILE[file].items():
+            _BESIDE_ENV[name] = value
+            refused.pop(name, None)
+        for name, reference in left_out.items():
+            _BESIDE_ENV.pop(name, None)  # the app goes by this file, so a weaker one does not have its value
+            refused[name] = file, reference
+    for name, (file, reference) in refused.items():
+        if _on_left_out is not None and name in signs_in_with and not known.get(name):
+            _on_left_out(
+                name,
+                f"in {file} was not taken: its value refers to {reference}, and Contexer does not pass a key on under "
+                "another name. Write its value there or export it.",
+            )
 
 
 def load_project_config(project_dir: str | Path) -> ProjectConfig:

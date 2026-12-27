@@ -4,6 +4,21 @@
 
 ### Added
 
+- **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
+  to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
+  `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain
+  words: with no number, id or query in it, no word that does something ("empty", "place order", "abmelden"), nothing
+  under an API or a sign-in, no script or form behind it, and in Latin letters. What such a page sends is held back, and
+  one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
+  more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
+  requests. The report and `contexer look` name every page that was opened because of a link.
+- **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
+  `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
+  colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
+- **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
+  sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
+  opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
+  Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
@@ -25,6 +40,17 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **A sign-in finds a test account in `.env.local` (#449).** Many Next.js and Vite projects keep everything there, and
+  the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
+  `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
+  from there. When the files hold different values, a failed sign-in and `contexer doctor` say which files disagree, and
+  the passwords that are not typed are masked too.
+- **You are told before your app uses its live server (#406).** Many front ends fall back to the hosted server when a
+  variable is not set (`process.env.API_URL || "https://..."`), and a run then changed data there without a word.
+  `init` and `doctor` name the variable, the host and the file. `run`, `verify`, `replay`, `test` and `contract draft`
+  ask before they start the app. With `--yes`, `--json` or no terminal it is a warning and stands in the report; a draft
+  for an issue says it on the issue. `[app] allow_hosts` names a host that is meant. An address in `.env.local` counts
+  too, when your code uses its variable, a database always, and so does a Supabase project written into the code.
 - **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
   a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
   used one, and the form that was built had the amount and nothing else. The drafting model is
@@ -72,6 +98,10 @@
   the newest Playwright, no check passes any more because something was not found on it.
 - **A check on a name with a slash works (#475).** A row "Dentist 12/25/2026" or a button "Export CSV/PDF now" ended the
   expression that the browser is asked with, and the check failed whatever the app did. So since 0.11.0.
+- **A run whose agent used `git mv`, `git rm` or `git commit` itself is handed over (#357).** The checks passed, and the pull
+  request ended in git's own error: "pathspec did not match any files" for a file the agent had moved or removed with
+  git, and "nothing to commit" when it had committed all of its work. Its commits are now the change; what is read
+  before a push reads them as before.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
@@ -113,7 +143,7 @@
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
   now used, and the evidence says so. When a check fails after using one of several, the coding agent is told that the app may
-  be right.
+  be right. A page or a computer that is busy at that moment is waited for (#469).
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
@@ -131,6 +161,10 @@
   In a run, such a check is compared with the page as it was before the change. When that said the same, no coding turn is
   spent on the check, and a person is told both texts. A row that the change broke is repaired as before, also when an
   earlier run had broken it in the same way: the data is put back first.
+- **A command that hangs no longer uses up a repair round (#434).** Seen live: two of the coding agent's searches never
+  ended, each cost one of three attempts before a file was changed, and nothing was left to repair the one mistake in the
+  work. The agent still goes on in the same session, now without using a round, at most three times in a run. The summary
+  and the pull request say how many turns were stopped so.
 - **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
   and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
   own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen

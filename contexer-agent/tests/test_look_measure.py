@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -20,6 +21,7 @@ from contexer.browser.launch import chromium, close_browser
 from contexer.look import measure
 from contexer.look.measure import LookMeter, measure_pages, page_of
 from contexer.look.models import Decor, PageFacts, Used
+from contexer.look.world import World
 from contexer.verification.checks import Check, masking
 from contexer.verification.routes import Fixture, Route
 from contexer.workflow.app_server import StaticAppServer
@@ -510,6 +512,25 @@ async def test_the_numbers_of_each_problem(shared: Any) -> None:
     assert [(p.found, p.needed) for p in seen.problems] == [("2.84:1", "3:1")]
 
 
+@pytest.mark.parametrize(
+    ("css", "text", "ground"),
+    [
+        ("p{color:#999}", "#999999", "#ffffff"),
+        (".o{background:#0f6f74}p{color:#2c4a4f}", "#2c4a4f", "#0f6f74"),
+        # As they are on the screen: no style sheet of the page has these two.
+        (".o{opacity:.5;background:#000;color:#fff}", "#ffffff", "#808080"),
+    ],
+)
+async def test_a_text_that_is_too_pale_has_its_two_colours(css: str, text: str, ground: str, shared: Any) -> None:
+    seen = await facts(shared, "<div class=o><p>Kept</p></div>", css)
+    assert [p.colours for p in seen.problems] == [[text, ground]]
+
+
+async def test_what_is_no_matter_of_colours_has_none(shared: Any) -> None:
+    seen = await facts(shared, "<div class=w>One</div>", ".w{width:589px}")
+    assert [(p.rule, p.colours) for p in seen.problems] == [("sideways-scroll", [])]
+
+
 async def test_a_ratio_just_under_the_limit_is_not_rounded_up_to_it(shared: Any) -> None:
     # #777 on white is 4.478, which a rounded number would show as 4.48; #767676 is 4.54 and passes.
     seen = await facts(shared, "<p>Kept</p>", "p{color:#777}")
@@ -658,6 +679,15 @@ async def test_cards_in_cards_are_counted_by_their_depth(shared: Any) -> None:
     assert [d.group for d in decor(seen, "nested-card")] == [2, 3]
 
 
+async def test_a_card_without_words_in_a_card_is_a_drawing(shared: Any) -> None:
+    seen = await facts(
+        shared,
+        "<div class=c><div class='c sun'></div><div class='c hull'><i>\u2605</i></div><div class='c said'>From 45</div></div>",
+        ".c{border-radius:12px;padding:16px;background:#fff;box-shadow:0 9px 30px #0003}.sun,.hull{width:120px;height:90px;background:#f2b544}",
+    )
+    assert [(d.element.classes, d.group) for d in decor(seen, "nested-card")] == [(["c", "said"], 2)]
+
+
 # -- the page is not to be trusted ---------------------------------------------------------------------------------
 
 LIES = """<script>
@@ -729,6 +759,11 @@ async def test_a_name_is_masked_before_it_is_cut(shared: Any) -> None:
         assert all(len(c) <= 40 for c in element.classes)
 
 
+async def test_the_texts_of_a_page_are_what_a_person_reads_on_it_each_once(shared: Any) -> None:
+    html = "<h1>Notes</h1><p>Two <b>new</b> notes</p><p>Two <b>new</b> notes</p><p hidden>Gone</p><input value=typed><iframe srcdoc='<p>Framed</p>'></iframe>"
+    assert (await facts(shared, html)).texts == ["Notes", "Two notes", "new", "Framed"]
+
+
 async def test_a_secret_longer_than_what_the_script_returns_is_left_out(shared: Any) -> None:
     """The script cuts a text at 400 characters, and a masker knows a secret only whole."""
     secret = "Zq7" * 160
@@ -742,7 +777,7 @@ async def test_what_the_script_returns_is_short_whatever_the_page_calls_its_elem
     """300 elements with names of 100,000 letters were 40 MB, and took ten seconds."""
     long = "a" * 50_000
     await shared.set_content(document(f"<x-{long}>Pale</x-{long}>", f"x-{long}{{display:block;color:#ccc;font-family:'{long}'}}"))
-    raw = await measure._in_isolation(shared, measure._facts_js(), {"width": 375, "height": 812, "elements": 100, "text": 400})
+    raw = await (await World.of(shared)).call("facts", measure._options(375))
     assert raw["problems"] and len(json.dumps(raw)) < 20_000
 
 
@@ -999,7 +1034,7 @@ async def test_pages_are_opened_the_way_a_check_opens_them(tmp_path: Path) -> No
         (tmp_path / "site" / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / "site" / name).write_text(document(html), encoding="utf-8")
     meter = LookMeter(widths=[375])
-    who = Route("/api/who", "path", Fixture("who.json", 200, {"content-type": "application/json"}, json.dumps({"name": "Ada"}).encode()), measure.re.compile("/api/who"))
+    who = Route("/api/who", "path", Fixture("who.json", 200, {"content-type": "application/json"}, json.dumps({"name": "Ada"}).encode()), re.compile("/api/who"))
     with StaticAppServer(tmp_path / "site") as server:
         origin = server.url.rstrip("/")
         state = {"cookies": [], "origins": [{"origin": origin, "localStorage": [{"name": "me", "value": "signed in"}]}]}

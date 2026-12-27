@@ -42,6 +42,7 @@ from contexer.cli.gate_cli import (
     why_not_tried,
 )
 from contexer.cli.leftover import contract_left, left_line, use_leftover
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.run_approval import (
     ELSEWHERE_QUESTION,
     NOBODY_READ_THEM,
@@ -404,6 +405,7 @@ def run(
         refuse(*not_there)
     if not tries_draft:
         live_site.say_real(console, url)
+    settings.live_servers = settle_live_servers(console, project, url, ask=not yes and not json_output and is_interactive())
     draft_id: str | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
@@ -1265,10 +1267,13 @@ def attempts_line(outcome: RunOutcome) -> str:
     earlier check had gone away by itself. The attempt whose files are kept is the one that made them.
     """
     line = str(len(outcome.attempts))
+    hung = sum(1 for a in outcome.attempts if a.hung)
+    if hung:
+        line += f" ({hung} of them stopped in a command before a file changed)"
     best = outcome.best_attempt
     if best:
         line += f" · attempt {best} kept"
-    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not (a.changed_files or a.outside_changes)]
+    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not (a.changed_files or a.outside_changes or a.hung)]
     if not unchanged:
         return line
     line += f" · attempt{'s' if len(unchanged) > 1 else ''} {_listed(unchanged)} changed no file"
@@ -1291,7 +1296,8 @@ def _look_rows(outcome: RunOutcome, looks: list[ReviewNote]) -> list[tuple[str, 
     open_ = look is None or look.unclear or look.allowed or look.why or look.partly or (look.why_before and not look.new_app)
     if look is not None and look.pages and not (looks or look.found or open_):
         clear = "nothing broken or generated-looking" if look.new_app else "nothing new"
-        return [("Looks", f"{clear} on {look.pages} page{'' if look.pages == 1 else 's'} at {widths_said(look.widths)}")]
+        dark = ", and in dark mode" if look.dark else ""
+        return [("Looks", f"{clear} on {look.pages} page{'' if look.pages == 1 else 's'} at {widths_said(look.widths)}{dark}")]
     listed = sum(1 for found in look.found if not found.asked_for) + look.more if look is not None else 0
     total = max(len(looks), listed)
     shown = looks[: 4 if total <= 4 else 3]

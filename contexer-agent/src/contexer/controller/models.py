@@ -64,6 +64,8 @@ class RunSettings(BaseModel):
     # With a second coding agent given to the run: how many repair rounds in a row may fail to raise the
     # best score before the run switches to it ([agent] escalate_after).
     escalate_after: int = 2
+    # The servers outside this computer the app uses while the checks run, as sentences for the report (cli/live_server.py).
+    live_servers: list[str] = Field(default_factory=list)
 
 
 class Attempt(BaseModel):
@@ -92,6 +94,9 @@ class Attempt(BaseModel):
     reverted_to: int | None = None
     note: str = ""
     result_dir: str = ""
+    # The turn was stopped in a command that did not end, before it changed a file (#324): nothing was built and
+    # nothing was checked, so it is no repair round and is compared with no other attempt (#434).
+    hung: bool = False
     # Contexer's own [auth] sign-in failed after this attempt, so no check ran (#286). A repair turn that
     # follows was sent for that, and what it changed is named in the review.
     could_not_sign_in: bool = False
