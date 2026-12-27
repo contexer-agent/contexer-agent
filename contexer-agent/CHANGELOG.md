@@ -12,6 +12,8 @@
   one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
   more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
   requests. The report and `contexer look` name every page that was opened because of a link.
+- **`contexer look --plain`** prints without colour and with its marks as words, for a CI log, a pipe or a screen reader,
+  as `contexer run --plain` does (#514).
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
@@ -72,6 +74,61 @@
 
 ### Fixed
 
+- **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
+  `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
+  error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
+  approved before runs as it did.
+- **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
+  descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
+  It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
+  that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
+- **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,
+  drafted checks typed into `"Loan amount" in listitem "Car loan"` and no app could pass them. The model that drafts is told
+  what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
+  and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
+  "Save loan" of another form then.
+- **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
+  has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
+  performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even
+  hidden, the one row of that name is looked for, and its own button or link is pressed. The result says so, and so does
+  the answer to an agent that presses it. Two such rows, two such buttons, a longer name, or a button that may belong to
+  something in the row (a payment of the loan): the step cannot be performed, as before. An expectation still goes by the
+  whole name. A step that runs out of time now names the same time in each replay.
+- **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
+  and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
+  still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
+  heading is known again now when no other item there had the name in it and it still says all it said before. A longer
+  name in a list where the item was never seen is still another item.
+- **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
+  as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
+  missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked
+  once to add it, and is told the rule before it writes. Its answer is taken only when the check still says all that it said,
+  and code can tell that a right app still shows what it adds: an element that the page has by that role and that whole name,
+  or whose name the goal quotes where the page is not known, and no list or region, which is not visible once it is empty.
+  Otherwise the flag stays. Contexer adds no expectation itself, and
+  refuses no approval for it. The name of a row, or of another item typed into the same field, is no longer flagged as held
+  before in a check that expects something else to be gone.
+- **A check that expects an empty list to be visible is flagged (#476).** A check that adds a task, removes it and expects
+  `list "Tasks" is visible` fails on an app that does just that, because an empty list takes no space on the page, and the
+  repairs would go into an app that is right. It is flagged when the page as read shows the list empty and the steps leave
+  nothing in it, and the drafting model is asked once for the heading of the list in its place.
+- **Two things that a draft does check are no longer said to be missing (#477).** The "Cancel" of a question such as "Delete
+  this note?" was asked for a check that types a text and cancels it, where nothing can be typed, and the drafting model then
+  wrote a check that holds on every app. And a check that saves two notes one after the other was not seen as "save" done to
+  two items.
+- **The warning about a name that is part of a longer one is said once (#478).** It stood under every check that pressed
+  "Delete", once for each longer name: twelve times under seven checks in a live draft. It now stands under the first such
+  check only. It is not said at all where the shorter name is looked for in an item and no check looks for the longer one in
+  an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
+- **A check that "Cancel" keeps an item is no longer flagged as saying nothing (#481).** After "Delete Buy milk" and "Cancel",
+  that `text "Buy milk" is visible` was said to hold before the steps ran. That it still does is what such a check asks.
+- **A text that is cut off is found also in a card with a round light in its corner (#494).** Any gradient over a box
+  counted as a preview that fades out on purpose. So the text said nothing, and a change that took only the light away
+  was told that the cut-off text came with it. A fade is now what hides the text at the edge where it is cut: a bar of
+  colour, a sheen or stripes are none.
+- **A folded text whose fade lies over it from beside its box is no longer reported as cut off (#506).** Nor is one with
+  the fade in a wrapper inside the box.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
@@ -126,12 +183,38 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **An app in an endless loop no longer holds a run up for ever (#471).** A page whose script never gives the browser back
+  answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
+  report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
+  and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
+- **A draft for a page behind a sign-in stops in seconds when there is no `[auth]` (#407).** Without a sign-in set up, the
+  checks were drafted from the sign-in page. That took minutes, and none of them could work. `contract draft`,
+  `verify "GOAL"` and `run "GOAL"` now stop before a model is called and print the `[auth]` section to add, with the
+  address and the fields of the app's own sign-in page. `--signed-out` drafts all the same. A page that is still loading
+  on a dev server is waited for up to 60 seconds before it is read, as its first answer is.
+- **A draft says what it is doing while it does it (#270).** With its output in a file, a pipe or an editor, `contract draft`
+  printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
+  signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
+  live line says the same. `contexer run` does it too when it drafts without its own agents.
+- **A check that loads the page again before it reads a value is not flagged any more (#344).** "Fill, save, open the page
+  again, the field has the value" was said to pass whatever the app does. It is the check "still there after reloading" needs.
+- **"No flag is left" is said only when none is shown (#497).** After its one redraft a draft could say so right under a check
+  with a flag: only what goes back to the model was counted.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
   failed its first replay. A check now waits for the answer to what its steps made the page send, at most 10 seconds, and
   does the same before it asks the server itself. A page that polls costs only a short pause. A request that never got its
   answer is named in the evidence. Approved checks profit without a change.
+- **A page that still loads is no proof that something is gone (#325).** "Is hidden", "at most 2", "is not ticked" and "is
+  empty" are true for a page that has not drawn its data yet, so a check on a slow app passed before the wrong item came
+  up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
+  what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
+  evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
+- **A click on a link no longer fails because the next page is slow (#482).** A click had 3 seconds, and the page it opens
+  had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
+  server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
+  a `goto` has. When it does not come, the check says which page the step asked for.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
@@ -413,6 +496,13 @@
   - `contexer verify` and the MCP replay name the browser too, and end as an error (exit code 3). A browser that started
     for the page and not for the checks was "needs action" (exit code 2) before.
   - An app that does not answer is handled as before.
+- **The end of a run that needs you is a few lines, not a page of running text (#492).** Seen live: a run ended with 45
+  lines in one paragraph. The same doubt was written out for each check it was true of, and the one thing to do stood in it
+  twice. When a run did not succeed and its reason is longer than 500 characters, the terminal now shows the outcome in a
+  sentence, each cause once with its checks by their titles, the earlier checks as a count, and what to do. That run ends in
+  14 lines. The whole reason is in the report, which is named there, and in `run.json`, `--json`, the commit message and
+  the pull request, as before. A short reason, every success, a run that was stopped and one that replayed no check are
+  printed as they were.
 
 ## 0.11.1 — 2026-12-25
 

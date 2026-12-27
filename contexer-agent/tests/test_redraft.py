@@ -349,6 +349,8 @@ def test_contract_draft_saves_the_right_placeholder_and_says_it_was_redrafted(tm
     assert "Redrafted once: 1 step named what the page does not have. The redraft is kept: every step found its target." in out
     assert f'placeholder "{WRONG}"' not in out.split("Definition of done", 1)[1]  # the checks shown are the ones kept
     assert "could not run" not in out and "flag:" not in out
+    said = [out.find(step) for step in ("Asking the model for the checks", "Trying ", "Asking the model once more", "Trying the new draft", "Drafted from")]
+    assert -1 not in said and said == sorted(said)  # each is said when it begins (#270)
     # The second turn was given the line that failed and what the page has instead: the search field.
     assert len(llm.prompts) == 2
     assert f'fill field with placeholder "{WRONG}" with "react"' in llm.prompts[1]
@@ -389,3 +391,14 @@ def test_a_run_with_no_model_of_its_own_redrafts_too(tmp_path: Path, monkeypatch
     [saved] = [ContractStore(project).load(c.id) for c in ContractStore(project).list()]
     [filters] = [c.check for c in saved.criteria if c.id == "filters" and c.check is not None]
     assert filters.steps[0].target is not None and filters.steps[0].target.placeholder == REAL
+
+
+def test_the_second_question_to_the_model_is_said_before_it_is_asked(fake_llm: Any) -> None:
+    """It takes as long as the first one, and a log would be silent for all of it (#270)."""
+    first, preview = _first()
+    llm, said = fake_llm(_corrected(finds=_search(REAL), none=_search(REAL, "zzzz", "No roles match"))), []
+    _redraft(GoalAnalyzer(llm_provider=llm), first, preview, _Trials(lambda c: _tried(c, {})), on_ask=lambda: said.append(len(llm.prompts)))
+    assert said == [0] and len(llm.prompts) == 1
+    _redraft(GoalAnalyzer(llm_provider=None), first, preview, _Trials(), on_ask=lambda: said.append(1))
+    _redraft(GoalAnalyzer(llm_provider=fake_llm()), *(lambda c: (c, _tried(c, {})))(_contract(finds=_search(REAL))), _Trials(), on_ask=lambda: said.append(1))
+    assert said == [0]  # nothing is asked, so nothing is said

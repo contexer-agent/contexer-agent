@@ -35,6 +35,7 @@ from dataclasses import dataclass
 
 from contexer.contract import Contract
 from contexer.contract.drafted import as_drafted
+from contexer.contract.lint import approval_flags
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
 from contexer.pagefacts import PageRow, rows_in
@@ -176,22 +177,24 @@ async def redraft_once(
     ui_snapshot: str = "",
     secrets: Sequence[str] = (),
     origin: str = "",
+    on_ask: Callable[[], None] = lambda: None,
 ) -> Tried:
     """``contract`` and its replay ``preview``, or the redraft and its replay when that one is better.
 
     ``trial`` replays a draft on the app as it is (``None`` when it could not). ``ui_snapshot`` is what the
     draft was given of the app's pages, ``secrets`` what is masked in what the model is sent, ``origin`` where
-    a goal nobody typed came from. Nothing here raises: a redraft must never cost
-    a person their draft.
+    a goal nobody typed came from. ``on_ask`` is called before the model is asked. Nothing here raises: a redraft
+    must never cost a person their draft.
     """
     missed = missed_steps(contract, preview, ui_snapshot)
     if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
         return Tried(contract, preview)
     if not missed:
-        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin)
+        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin, on_ask=on_ask)
     said = f"Redrafted once: {_steps(len(missed))} named what the page does not have."
     checks = {c.id: c.check for c in contract.criteria if c.check is not None}
     asked = [(m.criterion_id, checks[m.criterion_id], m.line, m.near) for m in missed]
+    on_ask()
     try:
         answered = await analyzer.correct_targets(contract.goal, asked, ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
@@ -227,6 +230,7 @@ async def _flags_once(
     ui_snapshot: str,
     secrets: Sequence[str],
     origin: str,
+    on_ask: Callable[[], None],
 ) -> Tried:
     """The one redraft, spent on what code read in the draft: an expectation that cannot fail, a shape no check has."""
     seen = ui_snapshot or None
@@ -235,6 +239,7 @@ async def _flags_once(
     if not asked:
         return Tried(contract, preview)
     said = f"Redrafted once: {_flag_count(len(asked))} said what the checks cannot see."
+    on_ask()
     try:
         answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts, page_data), ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
@@ -243,7 +248,6 @@ async def _flags_once(
     # ``settle`` takes only what closes something. The number of flags does not say it: a check that closes one may reveal another (#326).
     if settled == drafts:
         return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")
-    left = len(notes(contract.goal, settled, seen))
     checks = {check_id: check for check_id, _d, check in settled}
     known = {c.id for c in contract.criteria}
     criteria = [c.model_copy(update={"check": checks[c.id]}) if c.id in checks else c for c in contract.criteria]
@@ -261,4 +265,6 @@ async def _flags_once(
             again = None
         if again is None or again.decision.outcome == "error":
             return _not_kept(contract, preview, said, "it could not be tried on the app")
+    # What the person is shown, also what goes back to no model (#497), and the fields no check changes, which are said apart.
+    left = len(approval_flags(redrafted, seen)) + sum(note.of_the_page for note in notes(contract.goal, settled, seen))
     return Tried(redrafted, again, f"{said} The redraft is kept: {'no flag is' if not left else _flag_count(left) + (' is' if left == 1 else ' are')} left.")

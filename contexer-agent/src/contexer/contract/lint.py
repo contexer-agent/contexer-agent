@@ -40,16 +40,22 @@ another placeholder, in four of five checks. Both are read from the check and th
 Two more are read from the names alone. A role's name that is whole words of another name the contract uses
 (``button "Save"`` beside ``button "Save draft"``): the runner takes the element called exactly that first,
 and where there is none the longer one stands for it (#298). Names the runner tells apart ("Save A" and
-"Unsave A": it never matches inside a word) are no pair. And a ``visible`` text that is in the name of what
-a step of the same check acts on, or of what the check also expects (#299): seen live, ``text "Frontend
-Developer 2" is visible`` in three checks that press ``button "Save Frontend Developer 2"``. It held before
-the steps ran, so it is said in words that claim that much and no more.
+"Unsave A": it never matches inside a word) are no pair. Nor is "Delete" in the card of a note, beside a "Delete
+note" that no check looks for in an item. It is said once for a contract, by the first check that has it (#478).
+And a ``visible`` text that is in the name of what a step of the same check acts on, or of what the check also
+expects (#299): seen live, ``text "Frontend Developer 2" is visible`` in three checks that press ``button "Save
+Frontend Developer 2"``. It held before the steps ran, so it is said in words that claim that much and no more.
 
 A mark on one item is the same mistake from further away (#299): ``text "Hidden" is visible`` for a badge on a
 card, on a page with a "Show hidden" button and a heading "Hidden and niche matches". The badge was taken off
 and the check passed. A bare text the goal itself uses, which a longer name of the contract or of the page the
 draft read also holds, is flagged with the form that says where the mark is: a ``count`` of it ``within`` the
 item. A text the goal does not use is left alone: "Card B is still there" is expected to hold before and after.
+
+One is of the whole check again (#381, ``gone.py``): everything it expects is that something is gone, which an empty page
+passes. What it lacks is something that must still be there, and that held before the steps like all that stays. So a text
+that names a row of the page, or another item typed into the same field, is not flagged for it in a check that expects
+something else to be gone. And one that expects a list to be visible when nothing is left in it is flagged (#476).
 
 Three flags are for a check no correct app can pass: a step inside an item while a filter the check turned on
 hides it (#312, ``filters.py``), a word of the check's own data counted as the mark it looks for (#321), and an
@@ -66,14 +72,23 @@ from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
-from contexer.contract.gaps import gap_flags, opened_after_a_save, saves_nothing
-from contexer.contract.gone import held_all_the_time
+from contexer.contract.gaps import TAKES_AWAY, gap_flags, opened_after_a_save, saves_nothing
+from contexer.contract.gone import (
+    ONLY_GONE,
+    ONLY_SAYS_GONE,
+    another_stays,
+    empty_lists,
+    held_all_the_time,
+    only_says_gone,
+)
 from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
+from contexer.contract.plainrow import item_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
-from contexer.pagefacts import rows_in
+from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
+from contexer.verification.under import ITEM_ROLES
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
 UNDONE = "its steps put the control back as it began and it reads only that control, so nothing the steps did in between is looked at"
@@ -101,8 +116,6 @@ OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until 
 _VERDICTS = frozenset("true false valid invalid sorted unsorted ascending descending asc desc ok yes no pass passed correct".split())
 _VALUE_WORD = re.compile(r"[a-z0-9]+")
 _TEST_ID_IN_CSS = re.compile(r"""data-testid\s*=\s*["']?([^"'\]\s]+)""")
-# Where a page's text was cut at its size limit (observer/playwright.py, gate/grounding.py): what is not in it may be on the page.
-_CUT_SHORT = re.compile(r"\(truncated\)|- \.\.\. \(\d+ lines? left out\)")
 # One line of the ARIA tree a page is read as (observer/playwright.py): its indent, its role and its name.
 _TREE_LINE = re.compile(r'^(\s*)- (\w+)(?: "((?:[^"\\]|\\.)*)")?')
 _QUOTE = r"""["'`“”‘’]?"""
@@ -133,8 +146,10 @@ def check_flags(
     whole words of another.
     """
     reads = [e for e in check.expect if e.kind != "no_errors"]
-    # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py).
-    absent = _steps_not_seen(check.steps, seen, goal) + _names_in_another(check, others) + hidden_item_flags(check, goal)
+    # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py), and one inside an item
+    # that the page does not have, when the work leaves its rows as they are (plainrow.py).
+    absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
+    absent += item_flags(check, seen)
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)] + order_already_flags(check, goal)  # owndata.py
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
@@ -150,10 +165,13 @@ def check_flags(
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
     flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)] + form_flags(goal, check, seen)
-    flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
+    flags += [flag for _e, flag in held_all_the_time(check, seen, goal) + empty_lists(check, goal, seen)]
     if (saved := saves_nothing(check, seen)) is not None:
         flags.append(f"{saved.describe()} is pressed {SAVES_NOTHING}")
-    flags += [flag for flag in (_held_before(check, e) or _held_elsewhere(check, e, seen, goal, others) for e in reads) if flag]
+    # That a row is still there is the point in a check that expects something to be gone (#381).
+    flags += [flag for e in reads if not another_stays(check, e, seen) and (flag := _was_there(check, e, seen, goal, others))]
+    if flag := nothing_stays(check, seen, goal):
+        flags.append(flag)
     return list(dict.fromkeys(flags + absent))
 
 
@@ -174,10 +192,25 @@ def cannot_fail(
             if len(back) < len(reads) and not all(e in back or _undone(check.steps, e) for e in reads):
                 found.append((expectation, f'"{expectation.describe()}" {READS_BACK_ONE}'))
             continue
-        flag = _held_before(check, expectation) or _held_elsewhere(check, expectation, seen, goal, others)
+        flag = _was_there(check, expectation, seen, goal, others)
         if flag:
             found.append((expectation, flag))
     return found
+
+
+def nothing_stays(check: Check, seen: str | None, goal: str) -> str:
+    """The flag for a check that an empty page passes, because it only says what is gone (#381); '' for any other.
+
+    Not beside ``gone.py: ONLY_GONE``, which asks for the same and for more: something the page did not have before.
+    """
+    if not only_says_gone(check) or any(ONLY_GONE in flag for _e, flag in held_all_the_time(check, seen, goal)):
+        return ""
+    return ONLY_SAYS_GONE
+
+
+def _was_there(check: Check, expectation: Expectation, seen: str | None, goal: str, others: Sequence[Locator]) -> str:
+    """The flag for a text that was on the page before the steps, or that another element holds; '' for any other."""
+    return _held_before(check, expectation) or _held_elsewhere(check, expectation, seen, goal, others)
 
 
 def values_nobody_changes(check: Check, seen: str | None, goal: str = "") -> list[tuple[Expectation, OtherValue, str]]:
@@ -238,28 +271,33 @@ def _targets(check: Check) -> list[Locator]:
     return [t for t in found if t is not None]
 
 
-def _names_in_another(check: Check, others: Sequence[Locator]) -> list[str]:
-    """A flag for each role and name of ``check`` that is whole words of a longer name of the same role (#298).
+def _names_in_another(check: Check, others: Sequence[Locator]) -> dict[tuple[str, str], str]:
+    """A flag for each role and name of ``check`` that is whole words of longer names of the same role (#298), by that role and name.
 
-    The longer name is one of this check's own or of ``others``. A name is compared as the runner matches it
+    The longer names are of this check's own or of ``others``. A name is compared as the runner matches it
     (``whole_words``), so "Save A" beside "Unsave A" is no pair: the runner does not take one for the other.
-    Each pair once. A ``count`` or an ``order`` is over every element that holds the name, on purpose: its
-    target is never the shorter name of a pair.
+    A ``count`` or an ``order`` is over every element that holds the name, on purpose: its target is never the
+    shorter name of a pair. Nor is a name looked for in an item, where no check looks for the longer one in an item (#478).
     """
     own = [t for t in _targets(check) if t.role and t.name]
     one = [s.target for s in check.steps] + [e.target for e in check.expect if e.kind not in ("count", "order")]
-    flags: list[str] = []
+    found: dict[tuple[str, str], str] = {}
     for short in (t for t in one if t is not None and t.role and t.name):
-        wanted = whole_words(short.name or "")
-        for long in [*own, *others]:
-            name = " ".join((long.name or "").split())
-            if long.role != short.role or name.casefold() == " ".join((short.name or "").split()).casefold():
-                continue
-            if wanted.search(name):
-                flags.append(f"{short.describe()} is whole words of {long.describe()}, {NAME_IN_ANOTHER}")
-    return list(dict.fromkeys(flags))
+        name, wanted = " ".join((short.name or "").split()).casefold(), whole_words(short.name or "")
+        longer = [t for t in [*own, *others] if t.role == short.role and " ".join((t.name or "").split()).casefold() != name and wanted.search(t.name or "")]
+        said = list(dict.fromkeys(t.describe() for t in longer if _in_an_item(t) or not _in_an_item(short)))
+        if said:
+            found.setdefault((short.role or "", name), f"{short.describe()} is whole words of {' and '.join(said[:_MAX_LONGER])}, {NAME_IN_ANOTHER}")
+    return found
 
 
+def _in_an_item(target: Locator) -> bool:
+    """Whether ``target`` is looked for within one item of a list. A dialog or a region is none."""
+    return target.within is not None and (not target.within.role or target.within.role in ITEM_ROLES)
+
+
+# How many of the longer names one flag lists.
+_MAX_LONGER = 3
 # A text shorter than this is in too many names to say anything of.
 _MIN_HELD_TEXT = 3
 
@@ -269,14 +307,15 @@ def _held_before(check: Check, expectation: Expectation) -> str:
 
     The text is in the name of what a step of this check acts on: the step needs that element, so its name
     was there first. Or it is in the longer name of what the check also expects to see. Not said after a
-    ``dismiss_dialog``: "cancelling keeps the item" is a check that the text stays.
+    ``dismiss_dialog``: "cancelling keeps the item" is a check that the text stays. Nor for a step that begins to
+    take the item away ("Delete Buy milk", then the page's own "Cancel"): that it is there still says something (#481).
     """
     target = expectation.target
     text = _folded((target.text if target is not None else "") or "")
     if expectation.kind != "visible" or len(text) < _MIN_HELD_TEXT or any(s.action == "dismiss_dialog" for s in check.steps):
         return ""
     for step in check.steps:
-        if step.target is not None and text in _folded(_name(step)) and not step.target.test_id:
+        if step.target is not None and text in _folded(_name(step)) and not step.target.test_id and not _takes_away(step, text):
             return f'"{expectation.describe()}": {step.describe()} {HELD_BEFORE}'
     for other in check.expect:
         held = other.target
@@ -286,6 +325,12 @@ def _held_before(check: Check, expectation: Expectation) -> str:
         if text in name and text != name:
             return f'"{expectation.describe()}": {held.describe()}, {ADDS_NOTHING}'
     return ""
+
+
+def _takes_away(step: Step, item: str) -> bool:
+    """Whether ``step`` presses a control that is named after taking ``item`` away: "Delete Buy milk"."""
+    verb, _, rest = _folded(_name(step)).partition(" ")
+    return step.action == "click" and verb in TAKES_AWAY and item in rest
 
 
 def _order_over_one(expectation: Expectation, seen: str | None) -> str:
@@ -301,7 +346,7 @@ def _order_over_one(expectation: Expectation, seen: str | None) -> str:
     if target.text:
         return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
     pages = (seen or "").strip().lower()
-    if not target.test_id or not pages or _CUT_SHORT.search(pages):
+    if not target.test_id or not pages or was_cut(pages):
         return ""
     once = pages.count(f'data-testid="{target.test_id}"'.lower()) == 1
     return f'"{expectation.describe()}": {ORDER_OVER_ONE_SEEN}' if once else ""
@@ -321,7 +366,7 @@ def _steps_not_seen(steps: list[Step], seen: str | None, goal: str) -> list[str]
     Each target once: three steps on one missing field are one flag.
     """
     pages = _folded((seen or "").strip())
-    if not pages or _CUT_SHORT.search(pages):
+    if not pages or was_cut(pages):
         return []
     said = _folded(goal)
     flags: list[str] = []
@@ -397,7 +442,7 @@ def _option_not_seen(steps: list[Step], expectation: Expectation, seen: str | No
     certain = f'"{expectation.describe()}": {OPTION_CANNOT_PASS}: {count_option(" ".join(said.split()))}'
     if listed:
         return "" if (drawn if by_role else shown) else certain
-    if drawn or shown or (pages and not _CUT_SHORT.search(pages) and not of_select):
+    if drawn or shown or (pages and not was_cut(pages) and not of_select):
         return ""
     likely = certain.replace(OPTION_CANNOT_PASS, OPTION_MAY_NOT_PASS, 1)
     if by_role:
@@ -432,7 +477,7 @@ def _states_its_verdict(expectation: Expectation, seen: str | None, goal: str) -
         return ""
     subject = f'attribute "{expectation.attribute}" expected to say "{said}"'
     pages = (seen or "").strip()
-    if not pages or _CUT_SHORT.search(pages):
+    if not pages or was_cut(pages):
         return "" if _named(attribute, pages) else f"{subject}: {MAY_BE_WRITTEN}"
     test_id = _test_id(expectation)
     missing = [] if _named(attribute, pages) else ["the attribute"]
@@ -455,11 +500,16 @@ def _test_id(expectation: Expectation) -> str:
 
 
 def _reads_back(steps: list[Step], expectation: Expectation) -> bool:
-    """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave."""
+    """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave.
+
+    Not when a ``goto`` after it loads the page again: the value has to come from what was saved then (#344).
+    """
     if expectation.kind not in ("value", "text") or expectation.changed is not None:
         return False
     given = [(at, s.value) for at, s in enumerate(steps) if s.action in ("fill", "select") and s.target == expectation.target]
-    if not given or opened_after_a_save(steps, given[-1][0]):
+    if not given or any(s.action == "goto" for s in steps[given[-1][0] + 1 :]):
+        return False
+    if opened_after_a_save(steps, given[-1][0]):
         return False  # saved and opened again to edit: the app put the text there, and one that opens empty fails (#326)
     return given[-1][1] is not None and expectation.compare(given[-1][1])
 
@@ -495,17 +545,24 @@ def _name(step: Step) -> str:
 
 
 def contract_flags(contract: Contract, seen: str | None = None) -> dict[str, list[str]]:
-    """The flagged checks of ``contract``: criterion id -> its flags. A check with none is not in it.
+    """The flagged checks of ``contract``: criterion id -> its flags, as they are shown. A check with none is not in it.
 
+    A name that is whole words of another is said under the first check that has it, and not again (#478).
     ``seen``: the text of the pages the contract was just drafted from, when it was (see ``check_flags``).
     """
     names = named_targets(contract)
-    found = {
-        c.id: check_flags(c.check, c.description, seen=seen, goal=contract.goal, others=names)
-        for c in contract.criteria
-        if c.check is not None
-    }
-    return {criterion: flags for criterion, flags in found.items() if flags}
+    found: dict[str, list[str]] = {}
+    told: set[tuple[str, str]] = set()
+    for c in contract.criteria:
+        if c.check is None:
+            continue
+        pairs = _names_in_another(c.check, names)
+        again = {flag for name, flag in pairs.items() if name in told}
+        told |= pairs.keys()
+        flags = [flag for flag in check_flags(c.check, c.description, seen=seen, goal=contract.goal, others=names) if flag not in again]
+        if flags:
+            found[c.id] = flags
+    return found
 
 
 def contract_gaps(contract: Contract, seen: str | None = None) -> list[str]:
@@ -516,12 +573,12 @@ def contract_gaps(contract: Contract, seen: str | None = None) -> list[str]:
 def flagged_lines(contract: Contract, seen: str | None = None) -> list[str]:
     """``Contract.describe_lines`` with each flag on a ``flag:`` line under the check it is about."""
     lines: list[str] = []
-    names = named_targets(contract)
+    flags = contract_flags(contract, seen)
     for criterion in contract.criteria:
         lines.append(f"[{criterion.id}] {criterion.description} ({'check' if criterion.check else 'judged'})")
         if criterion.check is not None:
             lines.extend(f"    {line}" for line in criterion.check.describe_lines())
-            lines.extend(f"    {FLAG_LABEL}{flag}" for flag in check_flags(criterion.check, criterion.description, seen=seen, goal=contract.goal, others=names))
+            lines.extend(f"    {FLAG_LABEL}{flag}" for flag in flags.get(criterion.id, []))
     # After the last check, and each begins "across these checks": it is about none of them alone.
     lines.extend(f"    {FLAG_LABEL}{flag}" for flag in contract_gaps(contract, seen))
     return lines

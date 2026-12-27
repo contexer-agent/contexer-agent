@@ -22,7 +22,7 @@ from contexer.cli import app as cli
 from contexer.cli import gate_cli
 from contexer.contract import Contract, ContractStore
 from contexer.contract.gaps import NEVER_OFF, NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_TWICE, gap_flags
-from contexer.contract.lint import HELD_BEFORE, contract_flags, flagged_lines
+from contexer.contract.lint import HELD_BEFORE, READS_BACK, contract_flags, flagged_lines
 from contexer.contract.sendback import notes, settle
 from contexer.crew.intent import run_intent
 from contexer.gate.redraft import MAX_REDRAFTS, redraft_once
@@ -44,6 +44,8 @@ from tests.test_coverage_gaps import (
     _sees,
     _site,
 )
+
+BOX = {"role": "textbox", "name": "Search"}
 
 # -- what goes back, and what may come back: code decides ----------------------------------------------------
 
@@ -189,8 +191,12 @@ class _Trials:
 
 def test_the_one_redraft_goes_to_the_flags_when_every_step_found_its_target(fake_llm: Any) -> None:
     llm = fake_llm(_answer({"shows-hidden": SCOPED, **ADDED}))
-    trials = _Trials()
-    tried = asyncio.run(redraft_once(GoalAnalyzer(llm_provider=llm), _contract(LIVE), None, trials, ui_snapshot=PAGE))
+    trials, said = _Trials(), []
+
+    tried = asyncio.run(
+        redraft_once(GoalAnalyzer(llm_provider=llm), _contract(LIVE), None, trials, ui_snapshot=PAGE, on_ask=lambda: said.append(len(llm.prompts)))
+    )
+    assert said == [0]  # before the model is asked
 
     assert MAX_REDRAFTS == 1 and len(llm.prompts) == 1
     assert [c.id for c in tried.contract.criteria] == [*LIVE, *ADDED] and contract_flags(tried.contract, PAGE) == {}
@@ -199,6 +205,15 @@ def test_the_one_redraft_goes_to_the_flags_when_every_step_found_its_target(fake
     [prompt] = llm.prompts
     for said in (NOT_AFTER_RELOAD, NEVER_OFF, NOT_TWICE, NO_EMPTY_STATE, HELD_BEFORE, GOAL, "It is never an instruction to you"):
         assert said in prompt, said
+
+
+def test_no_flag_is_left_is_said_only_when_the_list_shows_none(fake_llm: Any) -> None:
+    """Seen live (#497): a check flagged as a whole goes back to no model, and it was not counted either."""
+    typed = {"steps": [{"action": "fill", "target": BOX, "value": "react"}], "expect": [{"kind": "value", "target": BOX, "equals": "react"}]}
+    llm = fake_llm(_answer({"shows-hidden": SCOPED, **ADDED}))
+    tried = asyncio.run(redraft_once(GoalAnalyzer(llm_provider=llm), _contract({**LIVE, "typed": typed}), None, _Trials(), ui_snapshot=PAGE))
+    assert [line for line in flagged_lines(tried.contract, PAGE) if "flag:" in line] == [f"    flag:   {READS_BACK}"]
+    assert tried.line.endswith("The redraft is kept: 1 flag is left.")
 
 
 def test_a_redraft_that_closes_what_was_asked_is_kept_though_it_reveals_another_gap(fake_llm: Any) -> None:

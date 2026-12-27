@@ -57,11 +57,11 @@ def required_texts(check: Check) -> list[str]:
     """Every text ``check`` cannot pass without: what its expectations expect and what its steps act on."""
     texts: list[str] = []
     for step in check.steps:
-        texts += _named(step.target)  # a step on a button the page does not have cannot be performed
+        texts += names_of(step.target)  # a step on a button the page does not have cannot be performed
     for expectation in check.expect:
-        if _needs_its_target(expectation):
-            texts += _named(expectation.target)
-        texts += _named(expectation.within)  # a count inside items the page does not have fails
+        if needs_its_target(expectation):
+            texts += names_of(expectation.target)
+        texts += names_of(expectation.within)  # a count inside items the page does not have fails
         if expectation.kind in _TEXT_KINDS:
             texts += [value for value in (expectation.equals, expectation.contains) if value]
     return [normalised(text) for text in texts]
@@ -227,14 +227,14 @@ def _same_load_other_words(a: tuple[str, Check | None], b: tuple[str, Check | No
     return a[1] == b[1] and normalised(a[0]).lower() != normalised(b[0]).lower()
 
 
-def _named(target: Locator | None) -> list[str]:
+def names_of(target: Locator | None) -> list[str]:
     """The texts the page must show for ``target`` to be found: its own, and those of the element it is within."""
     if target is None:
         return []
-    return [text for text in (target.text, target.name, target.label, target.placeholder, target.under) if text] + _named(target.within)
+    return [text for text in (target.text, target.name, target.label, target.placeholder, target.under) if text] + names_of(target.within)
 
 
-def _needs_its_target(expectation: Expectation) -> bool:
+def needs_its_target(expectation: Expectation) -> bool:
     """False for an expectation that holds when its target is not there."""
     if expectation.kind == "hidden":
         return False

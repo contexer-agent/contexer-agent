@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 HEADING = "What a program read of the lists and forms of this page. Each line is one row of a list, or the fields that stand together:"
 # How much of it a draft is given of one page, and of one text.
 MAX_FACT_CHARS = 4_000
+_LEFT_OUT = re.compile(r"^\(\d+ more are not listed\)$", re.MULTILINE)
 _MAX_TEXT_CHARS = 160
 
 _NAME = r'"(?:[^"\\]|\\.)*"'
@@ -29,6 +30,8 @@ _ROW = re.compile(rf"- list under ({_NAME}), row ({_NAME}): (\[.*\])")
 _FIELDS = re.compile(rf"- fields together under ({_NAME}): (\[.*)")
 _ALSO = ", also found as "
 _WORD = re.compile(r"\w+")
+# Where a page's text was cut at its size limit (observer/playwright.py, gate/grounding.py).
+_CUT_SHORT = re.compile(r"\(truncated\)|- \.\.\. \(\d+ lines? left out\)")
 
 
 class PageRow(BaseModel):
@@ -47,6 +50,16 @@ class PageFields(BaseModel):
     names: list[str] = Field(default_factory=list)
     # What else a check may find a field by, its placeholder or its test id: of those that have such a name.
     also: dict[str, list[str]] = Field(default_factory=dict)
+
+
+def was_cut(page: str) -> bool:
+    """Whether the text of a page was cut at its size limit: what is not in it may be on the page."""
+    return _CUT_SHORT.search(page) is not None
+
+
+def rows_left_out(page: str) -> bool:
+    """Whether the facts of a page were cut at their limit: it may have rows that are not in them."""
+    return _LEFT_OUT.search(page) is not None
 
 
 def fact_lines(rows: Sequence[PageRow], fields: Sequence[PageFields], goal: str, limit: int = MAX_FACT_CHARS) -> list[str]:

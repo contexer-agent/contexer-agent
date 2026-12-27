@@ -23,6 +23,7 @@ from contexer.cli import app as cli
 from contexer.cli import run_cli
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
+from contexer.contract.gone import ONLY_SAYS_GONE
 from contexer.contract.lint import (
     ADDS_NOTHING,
     HELD_BEFORE,
@@ -40,6 +41,7 @@ from contexer.contract.lint import (
     STEP_NOT_ON_PAGE,
     UNDONE,
     WRITES_IT,
+    approval_flags,
     check_flags,
     contract_flags,
     flagged_lines,
@@ -104,6 +106,29 @@ def test_the_sort_shape_is_flagged_however_the_last_value_is_read_back() -> None
         assert _flags({**LAST_SORT_SELECTED, "expect": [expectation]}) == [READS_BACK]
 
 
+AMOUNT = {"role": "textbox", "name": "Loan amount"}
+SAVED = [{"action": "goto", "value": "/profile"}, {"action": "fill", "target": AMOUNT, "value": "4321"}, {"action": "click", "target": {"role": "button", "name": "Save"}}]
+AGAIN = {"action": "goto", "value": "/profile"}
+EDITED = {"action": "click", "target": {"role": "button", "name": "Open"}}
+
+
+@pytest.mark.parametrize(("steps", "flagged"), [
+    ([*SAVED, AGAIN], False),  # the value has to come from what was saved
+    ([*SAVED, AGAIN, EDITED], False),
+    ([*SAVED, {"action": "goto", "value": "/profile#loans"}], False),  # the runner loads the page again for that too
+    (SAVED, True),
+    ([*SAVED, EDITED], True),
+    ([AGAIN, *SAVED], True),
+    ([*SAVED, AGAIN, *SAVED[1:]], True),  # typed again on the page that was loaded
+])
+def test_a_value_read_after_the_page_was_loaded_again_is_not_a_read_back(steps: list[dict[str, Any]], flagged: bool) -> None:
+    """Seen live (#344): the check a goal that says "still there after reloading" needs was said to pass whatever the app does."""
+    value = {"kind": "value", "target": AMOUNT, "equals": "4321"}
+    assert _flags({"steps": steps, "expect": [value, NO_ERRORS]}) == ([READS_BACK] if flagged else [])
+    beside = _flags({"steps": steps, "expect": [value, {"kind": "visible", "target": {"text": "Loans"}}]})
+    assert any(READS_BACK_ONE in flag for flag in beside) is flagged
+
+
 def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
     assert _flags({"steps": [{"action": "click", "target": CHIP}], "expect": [NO_ERRORS]}) == [ONLY_NO_ERRORS]
     assert _flags({"expect": [NO_ERRORS, NO_ERRORS]}) == [ONLY_NO_ERRORS]
@@ -123,11 +148,6 @@ def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
         {"steps": [{"action": "fill", "target": BOX, "value": "react"}], "expect": [{"kind": "text", "target": {"role": "list"}, "contains": "react"}]},
         # The value read is not the value typed: the app has to have changed it.
         {"steps": [{"action": "fill", "target": BOX, "value": "  react "}], "expect": [{"kind": "value", "target": BOX, "equals": "REACT"}]},
-        # Two presses of "Next" are two pages on, not a press and a release.
-        {
-            "steps": [{"action": "click", "target": {"role": "button", "name": "Next"}}] * 2,
-            "expect": [{"kind": "hidden", "target": {"role": "button", "name": "Next"}}],
-        },
         {"expect": [{"kind": "visible", "target": {"role": "heading", "name": "Opportunities"}}, NO_ERRORS]},
         # The app empties the field, no step does: a todo app that keeps the text after Enter fails this.
         {
@@ -135,10 +155,16 @@ def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
             "expect": [{"kind": "value", "target": BOX, "equals": ""}],
         },
     ],
-    ids=["cards-counted-after-chip", "empty-state-read", "one-press", "read-elsewhere", "changed-by-the-app", "next-twice", "heading", "emptied-by-the-app"],
+    ids=["cards-counted-after-chip", "empty-state-read", "one-press", "read-elsewhere", "changed-by-the-app", "heading", "emptied-by-the-app"],
 )
 def test_a_check_that_reads_anything_else_is_not_flagged(check: dict[str, Any]) -> None:
     assert _flags(check) == []
+
+
+def test_two_presses_of_next_are_two_pages_on_and_not_a_press_and_a_release() -> None:
+    next_page = {"role": "button", "name": "Next"}
+    twice = {"steps": [{"action": "click", "target": next_page}] * 2, "expect": [{"kind": "hidden", "target": next_page}]}
+    assert _flags(twice) == [ONLY_SAYS_GONE]  # an empty page passes it (#381), and that is all there is to say
 
 
 def test_a_page_load_that_says_it_is_one_is_not_flagged() -> None:
@@ -492,7 +518,7 @@ def test_a_goal_that_calls_it_an_option_is_not_enough_on_a_page_with_no_select()
 
 def test_the_other_flags_and_the_other_kinds_are_as_they_were() -> None:
     hidden = {"expect": [{"kind": "hidden", "target": {"text": "Newest"}}]}
-    assert _seen_flags(hidden, SELECT_PAGE) == []
+    assert _seen_flags(hidden, SELECT_PAGE) == [ONLY_SAYS_GONE]
     both = {"expect": [{"kind": "visible", "target": {"text": "Newest"}}, _says("data-sort-order", "company-asc")]}
     flags = _seen_flags(both, SELECT_PAGE)
     assert len(flags) == 2 and NO_PAGE_HAS in flags[0] and OPTION_CANNOT_PASS in flags[1]
@@ -706,6 +732,41 @@ def test_the_pair_is_named_within_one_check_and_once() -> None:
     assert 'button "Upload" is whole words of button "Cancel upload"' in flag
 
 
+def _in(item: str, name: str, role: str = "article") -> dict[str, Any]:
+    return {"action": "click", "target": {"role": "button", "name": name, "within": {"role": role, "name": item}}}
+
+
+def _pairs(*checks: dict[str, Any]) -> dict[str, int]:
+    found = contract_flags(_contract(*checks))
+    return {name: count for name, flags in found.items() if (count := sum(NAME_IN_ANOTHER in flag for flag in flags))}
+
+
+def test_a_name_that_is_looked_for_in_an_item_is_no_part_of_one_that_no_check_has_in_an_item() -> None:
+    """Seen live: twelve such flags under seven checks, for "Delete" in the card of a note and "Delete note" in the dialog it opens (#478)."""
+    asks = {"steps": [_in("q1 alpha", "Delete")], "expect": [_shows("Delete note"), _shows("Cancel")]}
+    deletes = {"steps": [_in("q2 beta", "Delete"), _press("Delete note")], "expect": [{"kind": "visible", "target": {"role": "article", "name": "q2 alpha"}}]}
+    by_name = {"steps": [_press("Delete q7 beta kept"), _press("Cancel")], "expect": [_shows("Notes", "heading")]}
+    in_dialog = {"steps": [_in("q3 alpha", "Delete"), _in("Delete this note?", "Delete note", "dialog")], "expect": [_shows("Notes", "heading")]}
+    assert _pairs(asks, deletes, by_name, in_dialog) == {}
+    # A longer name in an item may be in this one, and a dialog is no item.
+    in_card = {"steps": [_in("q4 alpha", "Delete for good")], "expect": [_shows("Notes", "heading")]}
+    assert _pairs(asks, deletes, in_card) == {"c1": 1}
+    assert _pairs({"steps": [_in("Edit", "Save", "dialog")], "expect": [_shows("Save draft")]}) == {"c1": 1}
+
+
+def test_a_shorter_name_is_said_once_for_the_contract_wherever_the_flags_are_read() -> None:
+    presses = [{"steps": [_press("Delete")], "expect": [_shows(name)]} for name in ("Delete all", "Undo", "Delete old ones", "Redo")]
+    contract = _contract(*presses, {"steps": [_press("Save")], "expect": [_shows("Save draft")]})
+    flags = contract_flags(contract)
+    assert list(flags) == ["c1", "c5"] and all(len(of_check) == 1 for of_check in flags.values())  # "Save" is another name
+    assert flags["c1"][0].startswith('button "Delete" is whole words of button "Delete all" and button "Delete old ones", which')
+
+    out = io.StringIO()
+    print_checklist(Console(file=out, width=400, color_system=None), contract)
+    for read in (out.getvalue(), "\n".join(flagged_lines(contract)), "\n".join(approval_flags(contract))):
+        assert read.count(NAME_IN_ANOTHER) == 2 and read.count('button "Delete" is whole words') == 1
+
+
 def test_names_the_runner_tells_apart_are_not_a_pair() -> None:
     # "Save A" is not found in "Unsave A" (the runner matches whole words), so a do-and-undo contract has no flag.
     undo = {"steps": [_press("Save A"), _press("Unsave A")], "expect": [_shows("Save A"), {"kind": "hidden", "target": {"role": "button", "name": "Unsave A"}}]}
@@ -737,13 +798,29 @@ def test_a_text_that_is_in_a_name_the_check_also_expects_is_flagged_as_adding_no
 
 
 def test_what_the_steps_could_have_put_on_the_page_is_not_flagged() -> None:
-    gone = {"kind": "hidden", "target": {"text": "Frontend Developer 2"}}  # it fails when the item stays
+    gone = Check.model_validate({"steps": [_press("Save Frontend Developer 2")], "expect": [{"kind": "hidden", "target": {"text": "Frontend Developer 2"}}]})
+    assert check_flags(gone) == [ONLY_SAYS_GONE]  # it fails when the item stays
     kept = {"steps": [{"action": "dismiss_dialog"}, _press("Delete Buy milk")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
     typed = {"steps": [{"action": "fill", "target": {"label": "New task"}, "value": "Buy milk"}, _press("Add")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
     short = {"steps": [_press("Save A")], "expect": [{"kind": "visible", "target": {"text": "A"}}]}  # too short to say anything of
-    for check in ({"steps": [_press("Save Frontend Developer 2")], "expect": [gone]}, kept, typed, short):
+    for check in (kept, typed, short):
         assert check_flags(Check.model_validate(check)) == [], check
     assert [check_flags(Check.model_validate(c["check"]), c["description"]) for c in contract_checks()] == [[] for _ in contract_checks()]
+
+
+def test_an_item_that_a_step_begins_to_delete_and_that_stays_is_not_flagged() -> None:
+    """Seen live (#481): "Cancel keeps the note", asked by the page's own question and not by one of the browser."""
+
+    def flags(*presses: str) -> list[str]:
+        return check_flags(Check.model_validate({"steps": [_press(name) for name in presses], "expect": [{"kind": "visible", "target": {"text": "q4 alpha"}}]}))
+
+    for name in ("Delete q4 alpha", "Remove q4 alpha", 'Delete "q4 alpha"'):
+        assert flags(name, "Cancel") == [] and flags(name) == [], name  # nor when it only has to ask first
+    for others in (["Save q4 alpha"], ["Open q4 alpha", "Delete q4 alpha", "Cancel"], ["Undelete q4 alpha"]):
+        [flag] = flags(*others)
+        assert HELD_BEFORE in flag and others[0] in flag
+    [verb] = check_flags(Check.model_validate({"steps": [_press("Delete q4 alpha")], "expect": [{"kind": "visible", "target": {"text": "Delete"}}]}))
+    assert HELD_BEFORE in verb  # the word on the button is no item
 
 
 def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_nothing_already_true() -> None:
@@ -774,6 +851,7 @@ def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() 
     from contexer.crew.intent import _PROMPT
     from contexer.workflow.criteria import CHECK_DSL_GUIDE
 
-    # And 550 for the heading an item is under and the name of a control in a plain row (#350).
-    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550
-    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550
+    # And 550 for the heading an item is under and the name of a control in a plain row (#350). 180 for what must still be there (#381).
+    # And 220 for a list item that the page does not have (#501).
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550 + 180 + 220
+    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550 + 180 + 220

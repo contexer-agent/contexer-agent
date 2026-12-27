@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,7 +17,7 @@ from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import UNTRUSTED_RULE, quoted_goal, untrusted
 from contexer.llm.base import LLMProvider
 from contexer.llm.structured import parse_json_object
-from contexer.verification.checks import DRAFTED, Check, Expectation, Locator
+from contexer.verification.checks import DRAFTED, Check, Expectation, Locator, UnreadKey, lost_its_not
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 from contexer.workflow.inspector import RepositoryContext
 
@@ -52,6 +53,8 @@ heading once and nothing but the list follows it:
 If the goal adds a control to rows that are no list items or table rows, put the row's own name in its name, which
 the implementer will use: {"role": "button", "name": "Edit Car loan"}. Then expect a text only that row has.
 A control already on the page keeps its name, as does one the goal names.
+A row is a list item only where the page shows a listitem, row or article with its name: look for nothing "within" one
+that is not there. A field of a form that a step opens is named by itself.
 
 Steps:
   {"action": "click" | "hover" | "check" | "uncheck", "target": <locator>}
@@ -118,7 +121,8 @@ Rules (a program flags a check that breaks many of these):
   instead: the text of the first and last items, a count, a sentence on the page.
 - Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
 - Never expect what was already true before the steps ran (a text that is in the name of the button the check
-  presses, a heading the page had): expect what the steps changed.
+  presses, a heading the page had): expect what the steps changed. One exception: a check that something is gone also
+  expects what must still be there, another row or the list's heading by its role. Without it an empty page passes.
 - An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
   say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
   To say what choosing it does, select it by its label and expect what the page then shows.
@@ -166,6 +170,9 @@ class GoalAnalyzer:
         self.drafted_by: str | None = None
         # What a person is told when the draft was drafted once more after its replay (``gate/redraft.py``); '' when not.
         self.redraft_line: str = ""
+        # The checks of the last reply with a key that nothing reads: criterion id -> why, and what was written.
+        self._unread: dict[str, tuple[str, Any]] = {}
+        self._asked_for_unread = False
 
     async def analyze(
         self,
@@ -187,12 +194,14 @@ class GoalAnalyzer:
         ``start_data`` is what the project puts in the app's data before every check (``appserver/reset.py: starting_data``).
         """
         best: GoalAnalysis | None = None
+        self._asked_for_unread = False
         self.last_error = None if self.llm_provider else NO_DRAFTING_MODEL
         for attempt in range(1, MAX_ANALYSIS_ATTEMPTS + 1) if self.llm_provider else ():
             try:
                 # First ask for JSON mode (routers drop it for models without support);
                 # the retry goes without it in case a provider rejects the parameter.
                 candidate = await self._analyze_with_llm(goal, repo_context, ui_snapshot, attempt == 1, secrets, origin, start_data)
+                await self._ask_for_unread(candidate, ui_snapshot, secrets, origin)
             except Exception as exc:
                 err_msg = str(exc)
                 self.last_error = (err_msg.splitlines()[0] if err_msg else type(exc).__name__)[:300]
@@ -294,10 +303,13 @@ class GoalAnalyzer:
         data = parse_json_object(response.text, expect_key="acceptance_criteria")
 
         criteria: list[AcceptanceCriterion] = []
+        self._unread = {}
         for i, item in enumerate(data.get("acceptance_criteria", [])):
             if not isinstance(item, dict) or not item.get("description"):
                 continue
             criterion_id = str(item.get("id") or f"crit-{i + 1}")
+            if why := _unread_key(item.get("check")):
+                self._unread[criterion_id] = why, item["check"]
             criteria.append(
                 AcceptanceCriterion(
                     id=criterion_id,
@@ -312,6 +324,34 @@ class GoalAnalyzer:
             acceptance_criteria=criteria,
             generated_by="llm",
         )
+
+    async def _ask_for_unread(self, analysis: GoalAnalysis, ui_snapshot: str, secrets: Sequence[str], origin: str) -> None:
+        """One more turn for the checks with a key that nothing reads; one that does not come back right stays out.
+
+        Before #498 the key was dropped and the check kept, which said the opposite then. Without this turn the check would be
+        gone, and nothing on the screen says so. Other invalid checks are left out as they were. It is asked once for a goal: a turn
+        may take minutes, and a draft with too few checks is drafted again. Not for two checks of one id: whose answer is it?
+        """
+        ids = Counter(criterion.id for criterion in analysis.acceptance_criteria)
+        self._unread = {check_id: found for check_id, found in self._unread.items() if ids[check_id] == 1}
+        if not self._unread or self._asked_for_unread:
+            return
+        self._asked_for_unread = True
+        listed = "\n".join(f"- id: {json.dumps(check_id)}\n  why: {why}\n  check: {json.dumps(raw)}" for check_id, (why, raw) in self._unread.items())
+        found = (
+            "These checks cannot be used as they are written. Return each with the same id, saying the same thing in the check "
+            f"language below. Return no other check. One that does not come back is left out:\n{listed}"
+        )
+        try:
+            answered = await self.answer_flags(analysis.goal, found, ui_snapshot, secrets, origin)
+        except Exception as exc:  # the draft is there without it
+            logger.warning("The checks with a key nothing reads were not corrected (%s)", type(exc).__name__)
+            return
+        corrected = {check_id: check for check_id, _description, check in reversed(answered) if check_id in self._unread}
+        for criterion in analysis.acceptance_criteria:
+            check = corrected.get(criterion.id)
+            if check is not None and not lost_its_not(self._unread[criterion.id][1], check):
+                criterion.check = check
 
     async def correct_targets(
         self,
@@ -516,6 +556,15 @@ class GoalAnalyzer:
             required_text=[text for text, _ in quoted],
             generated_by="rules",
         )
+
+
+def _unread_key(raw: Any) -> str:
+    """Why ``raw`` is no check, when that is a key which nothing reads; else ''."""
+    try:
+        Check.model_validate(raw, context=DRAFTED)
+    except ValidationError as exc:
+        return next((str(found) for error in exc.errors() if isinstance(found := error.get("ctx", {}).get("error"), UnreadKey)), "")
+    return ""
 
 
 def _parse_check(criterion_id: str, raw: Any) -> Check | None:

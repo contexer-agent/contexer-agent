@@ -11,7 +11,8 @@ Four facts, each read from the checks and nothing else:
   turned on, and no earlier step did anything to that item;
 * ``sibling_hidden``: another check of the same contract ends where that step begins and expects the item
   hidden (or none of its kind);
-* ``contradicts``: another check has the same steps and expects hidden what this one expects visible;
+* ``contradicts``: another check has the same steps and expects the opposite of one element, as hidden what this one
+  expects visible (``contract/filters.py: opposed``, which the approval asks too);
 * ``own_name``: an expectation counts, inside an item, a text or a control that the item's own name holds, so the
   item's name is counted too (#321; the rule is ``contract/owndata.py``).
 
@@ -45,8 +46,19 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from contexer.contract.owndata import held_by_own_name
-from contexer.verification.checks import UNTOLD, Check, CheckResult, Expectation, Locator, Step
+from contexer.contract.filters import opposed
+from contexer.contract.owndata import NO_APP_PASSES, held_by_own_name
+from contexer.verification.checks import (
+    NOTHING_BEFORE,
+    SAME_AT_FIRST,
+    SAME_SINCE,
+    UNTOLD,
+    Check,
+    CheckResult,
+    Expectation,
+    Locator,
+    Step,
+)
 
 # Siblings shown for one failing check, the lines of each, and the length of a line.
 MAX_SIBLINGS = 3
@@ -64,6 +76,25 @@ _MIN_ID_CHARS = 4
 FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told", "never_said"]
 # The facts a replay saw and no comparison of steps shows: an app that is wrong can look the same.
 SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told", "never_said"})
+
+# What each fact says of every check it is true of, whatever the check is about: the facts below are written with it.
+_NO_PAGE = "no page meets both."
+_HIDES = 'a filter named "... only" would hide an item nothing was done to.'
+_LONGER = "all that holds that name is an element with a longer one, which was there before the check's steps"
+_WHICH = "the page has that heading and does not tell which item is meant"
+_UNTOUCHED = "a value in a row that none of its steps acts on"
+# The same in a few words, for one line over all the checks a fact is true of (``cli/ending.py``).
+_IN_SHORT = {
+    _NO_PAGE: "another check expects the opposite, and no page meets both",
+    _HIDES: 'a step acts in an item that an "... only" filter has just hidden',
+    NO_APP_PASSES: "the item's own name is counted too, and no correct app passes",
+    _LONGER: "what still holds the name has a longer one, and was there before the steps",
+    _WHICH: "the page may be right, and does not tell which item is meant",
+    _UNTOUCHED: "the page said another value before the change too, in a row no step touches",
+    NOTHING_BEFORE: "the page may be right: nothing to compare with was read before the steps",
+    SAME_SINCE: "the page may be right: the steps changed nothing in what one of them brought up",
+    SAME_AT_FIRST: "the page may be right: it said the same before the steps",
+}
 
 
 @dataclass(frozen=True)
@@ -185,7 +216,7 @@ def _hidden_by_only(check: Check) -> list[CheckFact]:
                 CheckFact(
                     "hidden_by_only",
                     f"step {n} ({step.describe()}) acts inside {item} after step {at} turned on {control}, and no earlier "
-                    f'step did anything to that item: a filter named "... only" would hide an item nothing was done to.',
+                    f"step did anything to that item: {_HIDES}",
                     step=n,
                     item=item,
                     names=_names(check, n),
@@ -223,7 +254,7 @@ def _sibling_hidden(check_id: str, check: Check, others: Mapping[str, Check]) ->
                     CheckFact(
                         "sibling_hidden",
                         f"check {other_id} expects {gone[0].describe()} after the same {n - 1} step(s) that come before step {n} "
-                        f"here, and step {n} ({step.describe()}) acts inside {item}: no page meets both.",
+                        f"here, and step {n} ({step.describe()}) acts inside {item}: {_NO_PAGE}",
                         step=n,
                         item=item,
                         names=_names(check, n),
@@ -233,34 +264,19 @@ def _sibling_hidden(check_id: str, check: Check, others: Mapping[str, Check]) ->
     return facts
 
 
-_OPPOSITE = {"visible": "hidden", "hidden": "visible"}
-
-
 def _contradicts(check_id: str, check: Check, others: Mapping[str, Check]) -> list[CheckFact]:
-    mine = _steps(check, check_id)
-    facts: list[CheckFact] = []
-    for expectation in check.expect:
-        if expectation.kind not in _OPPOSITE or expectation.target is None or not mine:
+    """Each expectation that another check says is not so, after the same steps from the same start (``contract/filters.py: opposed``)."""
+    facts: dict[str, CheckFact] = {}
+    for other_id, other in others.items():
+        if other_id == check_id or not check.steps:
             continue
-        wanted = _said(expectation.target.describe(), check_id)
-        for other_id, other in others.items():
-            if other_id == check_id or _steps(other, other_id) != mine:
-                continue
-            against = [
-                e for e in other.expect
-                if e.kind == _OPPOSITE[expectation.kind] and e.target is not None and _said(e.target.describe(), other_id) == wanted
-            ]  # fmt: skip
-            if against:
-                facts.append(
-                    CheckFact(
-                        "contradicts",
-                        f"check {other_id} expects {against[0].describe()} after the same steps, and this check expects "
-                        f"{expectation.describe()}: no page meets both.",
-                        expectation=expectation.describe(),
-                    )
-                )
-                break
-    return facts
+        for expectation, against in opposed(check_id, check, other_id, other):
+            line = (
+                f"check {other_id} expects {against.describe()} after the same steps, and this check expects "
+                f"{expectation.describe()}: {_NO_PAGE}"
+            )
+            facts.setdefault(expectation.describe(), CheckFact("contradicts", line, expectation=expectation.describe()))
+    return list(facts.values())
 
 
 def _own_name(check: Check, goal: str) -> list[CheckFact]:
@@ -270,6 +286,11 @@ def _own_name(check: Check, goal: str) -> list[CheckFact]:
         for held in held_by_own_name(check, goal)
         if held.impossible
     ]
+
+
+def in_short(fact: str) -> str:
+    """The few words for the kind of ``fact``, a line made here; '' for a line that is not (a run of another version)."""
+    return next((short for words, short in _IN_SHORT.items() if words in fact), "")
 
 
 def check_facts(check_id: str, check: Check, others: Mapping[str, Check], *, goal: str = "") -> list[CheckFact]:
@@ -307,21 +328,20 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     if not_told:
         return CheckFact(
             "not_told",
-            f"{not_told}, and the page has that heading and does not tell which item is meant (the evidence of the check says "
-            "why). The page may be right and laid out in another way.",
+            f"{not_told}, and {_WHICH} (the evidence of the check says why). The page may be right and laid out in another way.",
         )
     if failed and not result.failed_step and all(o.held_before for o in failed):
         return CheckFact(
             "held_before",
-            f"it expects {failed[0].description}, and all that holds that name is an element with a longer one, which was there "
-            "before the check's steps, and no step of the check acted on it. What the check is about may be gone. When it means only "
+            f"it expects {failed[0].description}, and {_LONGER}, and no step of the check acted on it. "
+            "What the check is about may be gone. When it means only "
             'the one called exactly that, `"exactly": true` on that expectation says so.',
             expectation=failed[0].description,
         )
     if failed and not result.failed_step and result.page_said_as_found:
         return CheckFact(
             "never_said",
-            f"it expects {failed[0].description}, a value in a row that none of its steps acts on. The page has another value there, "
+            f"it expects {failed[0].description}, {_UNTOUCHED}. The page has another value there, "
             "and said the same before the change (the evidence of the check has both texts).",
             expectation=failed[0].description,
         )

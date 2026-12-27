@@ -236,7 +236,8 @@ async def test_intent_is_scored_on_checks_that_validate_and_begin_on_something_t
         "description": "Removing everything leaves an empty list",
         "check": {
             "steps": [{"action": "click", "target": {"role": "button", "name": "Remove everything"}}],
-            "expect": [{"kind": "count", "target": {"role": "listitem"}, "max": 0}],
+            # With something that stays: a check that only says what is gone is sent back, and that is another call (#381).
+            "expect": [{"kind": "count", "target": {"role": "listitem"}, "max": 0}, {"kind": "visible", "target": {"role": "heading", "name": "Todo"}}],
         },
     }
     invalid = {"id": "teleports", "description": "The app teleports", "check": {"steps": [{"action": "teleport"}], "expect": []}}

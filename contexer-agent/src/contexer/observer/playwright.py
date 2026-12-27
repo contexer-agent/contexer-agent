@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from contexer.addresses import with_credentials_of, without_credentials, without_credentials_in
 from contexer.browser.launch import BrowserStartError, chromium
+from contexer.browser.stuck import PageStuck, answering
 from contexer.observer.browser import did_not_start
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, site, watch_requests
@@ -156,9 +157,9 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
 
 # The longest a page is waited on to stop asking the app for things, before it is read as it is.
 SETTLE_LIMIT_MS = 6000
-# The same for a page a draft is made from, in seconds from the start. What one slow answer leads to can be another
-# page (#342), and a dev server compiles both the first time they are asked for.
-DRAFT_LIMIT = 30.0
+# The same for a page a draft is made from, in seconds from the start: as long as a dev server has for its first answer
+# (#407). What one slow answer leads to can be another page (#342), and it compiles both the first time they are asked for.
+DRAFT_LIMIT = 60.0
 # How long after that first limit a page that already shows something is waited for: what is open then is a stream, and a
 # draft reads up to four pages.
 _SHOWN_LIMIT = 10.0
@@ -333,12 +334,16 @@ class PlaywrightObserver:
         network_errors: list[str] = []
 
         try:
-            async with chromium(self.headless) as browser:
-                context = await browser.new_context(
-                    viewport={"width": 1280, "height": 800},
-                    ignore_https_errors=True,
-                    storage_state=cast(Any, storage_state),
-                )
+            async with (
+                chromium(self.headless) as browser,
+                answering(
+                    await browser.new_context(
+                        viewport={"width": 1280, "height": 800},
+                        ignore_https_errors=True,
+                        storage_state=cast(Any, storage_state),
+                    )
+                ) as context,
+            ):
                 if self.routes:
                     from contexer.verification.routes import install_routes  # verification/ imports this module
 
@@ -487,11 +492,11 @@ class PlaywrightObserver:
             return seen.model_copy(update={"url": without_credentials(url), "address": url, "error": failed})
         except BrowserStartError as exc:
             return BrowserObservation(url=url, success=False, error=did_not_start(exc), no_browser=True)
-        except PlaywrightError as exc:
+        except (PlaywrightError, PageStuck) as exc:
             return BrowserObservation(
                 url=url,
                 success=False,
-                error=f"Playwright navigation failed: {without_credentials_in(str(exc))}",
+                error=str(exc) if isinstance(exc, PageStuck) else f"Playwright navigation failed: {without_credentials_in(str(exc))}",
                 console_errors=console_errors,
                 page_errors=page_errors,
                 network_errors=network_errors,

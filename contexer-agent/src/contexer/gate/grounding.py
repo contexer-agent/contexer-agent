@@ -35,6 +35,7 @@ from urllib.parse import urljoin, urlsplit
 
 from contexer.addresses import credential_values, with_credentials_of
 from contexer.appserver import RunningApp
+from contexer.gate.behind_sign_in import SignInPage
 from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
 from contexer.observer.models import BrowserObservation
@@ -311,6 +312,8 @@ class Grounding:
     warning: str = ""
     # That page is a step somebody has to finish, so the checks are not approved or passed unread.
     held: bool = False
+    # That page is the app's sign-in, and there is no [auth]: nothing is drafted then, unless a person says so (#407).
+    sign_in: SignInPage | None = None
 
     @property
     def line(self) -> str:
@@ -322,20 +325,21 @@ def drafted_from(pages: Sequence[str]) -> str:
     return f"Drafted from: {', '.join(pages)}" if pages else GOAL_ALONE
 
 
-def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str, *, signed_in: bool, app_seen: bool) -> tuple[str, bool]:
-    """What is said when the page ``name`` was answered with ``to``, and whether a person has to read the checks first.
+def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str, *, signed_in: bool, app_seen: bool) -> tuple[str, bool, bool]:
+    """What is said when the page ``name`` was answered with ``to``, whether a person has to read the checks first, and
+    whether it is a sign-in that nobody was told how to do.
 
     ``app_seen``: the app's first page was no such step. An app sends whoever is not signed in to its sign-in from a
     page it does not have yet, too, so that alone holds nothing.
     """
     given = pages_in_goal(goal)
     if same_page(asked, landed) or any(same_page(app_url.rstrip("/") + path, landed) for path in given):
-        return "", False  # also when the goal names the page it ended on
+        return "", False, False  # also when the goal names the page it ended on
     found = step(asked, landed)
     # Whoever is signed in and is sent to the sign-in is not where the goal is, whatever it says of signing in or out.
     unfinished = bool(found) and ((found == SIGN_IN and signed_in) or not about(goal, found, landed))
     if not unfinished and (urlsplit(asked).path not in given or below(asked, landed)):
-        return "", False
+        return "", False, False
     held = unfinished and (found != SIGN_IN or signed_in or not app_seen or not same_site(asked, landed))
     said = f"These checks were not made from {name}: the app sent the browser to {to}"
     if held:
@@ -347,7 +351,7 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
         said += f". That is expected when {name} is not there yet, or when the goal is about being sent there."
     if found == SIGN_IN and not signed_in:
         said += " For a page behind a sign-in, set up [auth] in contexer.toml."
-    return said + (f" If {to} is the page you mean, name it in the goal." if pages_in_goal(to) == [to] else ""), held
+    return said + (f" If {to} is the page you mean, name it in the goal." if pages_in_goal(to) == [to] else ""), held, unfinished and found == SIGN_IN and not signed_in
 
 
 async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: str, *, first_only: bool = False) -> Grounding:
@@ -376,6 +380,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         extra["timeout"] = DEV_SERVER_LOAD_TIMEOUT  # a dev server compiles a page the first time it is asked for
     parts = [session.page_said + _whole(load, goal, []) if load.outline else load.ui_snapshot]
     read = [(place(began, app.url, mask), began, home, load.loading)]
+    shows = [load.outline or load.ui_snapshot]
     for path, url in [] if first_only else opening[:MAX_GOAL_PAGES]:
         try:
             with masking(session.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
@@ -395,9 +400,11 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         shown = _whole(seen, goal, parts) if seen.outline else seen.ui_snapshot
         parts.append(f"{said}, which is shown above." if above else f"{said}:\n{shown}")
         read.append((name, url, landed, page.loading))
+        shows.append(seen.outline or seen.ui_snapshot)
 
     pages: list[str] = []
     missed: list[tuple[str, bool]] = []
+    sign_ins: list[SignInPage] = []
     for n, (name, asked, landed, loading) in enumerate(read):
         to = place(landed, app.url, mask)
         notes = ["after sign-in"] if n == 0 and state is not None else []
@@ -405,7 +412,9 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         notes += ["it was still loading"] if loading else []
         pages.append(f"{name} ({'; '.join(notes)})" if notes else name)
         if n > 0 or len(read) == 1 or urlsplit(began).path in given:  # else the first page is only where the browser started
-            missed.append(_missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home)))
+            said, held, behind = _missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home))
+            missed.append((said, held))
+            sign_ins += [SignInPage(name, to, shows[n])] if behind and session.auth is None else []
     left = (
         f"The data was not put back before the page was read, so a check may expect what an earlier run left there ([app] reset "
         f"in contexer.toml: {session.data_left.rstrip('.')})."
@@ -415,5 +424,5 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     return Grounding(
         ui_snapshot="\n\n".join(parts), pages=tuple(pages),
         warning=" ".join(said for said in (*(said for said, _ in missed), left, app.install_problem) if said),
-        held=any(held for _, held in missed),
+        held=any(held for _, held in missed), sign_in=sign_ins[0] if sign_ins else None,
     )  # fmt: skip

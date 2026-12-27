@@ -249,6 +249,6 @@ def test_a_saved_field_opened_again_by_its_own_edit_is_read(steps: list[dict[str
 @pytest.mark.parametrize("unit", ["edit ", "'edit' ", "no edit ", "can edit, ", "not a private ", "\n", "can a, "])
 def test_a_long_goal_is_read_in_a_moment(unit: str) -> None:
     goal = unit * (40_000 // len(unit))
-    began = time.perf_counter()
+    began = time.process_time()
     _edit_gaps(goal, SAVES)
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < 5

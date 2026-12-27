@@ -6,7 +6,7 @@ same first steps and expected that item hidden. In the worst run the repair loop
 until the check passed, and the run said Succeeded. And in four contracts in a row every expectation of the
 toggle check was read after the toggle was off again, so a toggle that does nothing passed.
 
-Three things are read here, from the checks and the goal, by code:
+Four things are read here, from the checks and the goal, by code:
 
 - ``contradictions``: two checks that cannot both pass. The steps of one are the first steps of the other,
   it expects something hidden (or a count of none) there, and the other's next step acts on or inside it.
@@ -14,6 +14,8 @@ Three things are read here, from the checks and the goal, by code:
   ("star-while-filtered alpha", "starred-only-empty alpha"), and that is the only difference allowed. A tag that
   is not the check's id may be a value the app is asked about ("q1", "2026-01-01"): ``data_tag`` says when it is
   taken for one, and then the item the two disagree on has to hold it.
+- ``opposite_flags``: two checks with the same steps, one of which expects what the other says is not so (#499). Only a
+  person is shown it.
 - ``hidden_item_flags``: one check, no sibling needed. A step acts inside an item while a filter the check
   turned on is still on, and no earlier step of the check did anything inside that item that was not taken
   back. Nothing gave the item what the filter keeps, so a filter that works hides it. Said only where a
@@ -46,6 +48,7 @@ from contexer.verification.checks import Check, Expectation, Locator, Step
 # The start of every line that is about the checks together, so it is told from a flag about one check.
 ACROSS = "across these checks, "
 CANNOT_BOTH = "cannot both pass"
+OPPOSITE = "expect the opposite of each other"
 HIDDEN_BY_FILTER = "a filter that works hides it"
 NOT_READ_ON = "nothing is read while"
 
@@ -72,6 +75,7 @@ class Gap:
     """One thing the checks together get wrong or leave out: the line a person reads, and what the model is asked for.
 
     ``check_id``: the check that has to change for the line to go away; '' when a new check is what is missing.
+    ``ask`` is '' when only a person can say what is right: the line is shown, and no model is asked.
     """
 
     flag: str
@@ -173,6 +177,11 @@ def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]
     return found
 
 
+def ends_filtered(check: Check, goal: str) -> bool:
+    """Whether a filter that ``check`` turned on is still on when its expectations are read."""
+    return bool(_walk(check, goal)[-1][2])
+
+
 def _given(before: Sequence[Step], scope: Locator) -> bool:
     """Whether a step of ``before`` did something inside ``scope`` that no later one of them took back."""
     standing: list[str] = []
@@ -233,7 +242,8 @@ HIDDEN_ASK = (
 )
 
 
-def _gone(expectation: Expectation) -> bool:
+def is_gone(expectation: Expectation) -> bool:
+    """Whether ``expectation`` says that something is not there: ``hidden``, or a count of none."""
     return expectation.target is not None and (expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0))
 
 
@@ -258,7 +268,7 @@ def unread_filters(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 if name not in at_end and check_id not in off_again.setdefault(name, []):
                     off_again[name].append(check_id)
         for name, toggle in at_end.items():
-            if any(_gone(e) for e in check.expect) and any(_there(e, toggle) for e in check.expect):
+            if any(is_gone(e) for e in check.expect) and any(_there(e, toggle) for e in check.expect):
                 read.add(name)
     gaps: list[Gap] = []
     for name, toggle in turned_on.items():
@@ -360,7 +370,7 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
             for expectation in first.expect:
                 if not by_id and not _holds_tag(expectation, theirs):
                     continue  # the two are alike only without their tags, and this says nothing of what is named with one
-                where = _acts_on(step, expectation, mine, theirs) if _gone(expectation) else ""
+                where = _acts_on(step, expectation, mine, theirs) if is_gone(expectation) else ""
                 if not where:
                     continue
                 at = len(first.steps) + 1
@@ -376,3 +386,61 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 )
                 break
     return gaps
+
+
+_NOT_SO = {"visible": "hidden", "checked": "unchecked"}
+
+
+def opposite_flags(checks: Sequence[tuple[str, Check]]) -> list[str]:
+    """A line for each two checks that do the same and expect the opposite of one element. Which of the two is wrong is not known
+    to code, and a model that is asked could keep the wrong one, so a person reads it and no model is asked."""
+    return [
+        f'{ACROSS}[{first_id}] and [{second_id}] {OPPOSITE}: after the same steps [{first_id}] expects "{found[0][0].describe()}" and '
+        f'[{second_id}] expects "{found[0][1].describe()}". Both pass only on what is shown for a moment'
+        for at, (first_id, first) in enumerate(checks)
+        for second_id, second in checks[at + 1 :]
+        if (found := opposed(first_id, first, second_id, second))
+    ]
+
+
+def opposed(first_id: str, first: Check, second_id: str, second: Check) -> list[tuple[Expectation, Expectation]]:
+    """What the two expect of one element that no page meets, after the same steps from the same start.
+
+    The approval and the repair (``crew/checkfacts.py``) both ask this, and in a repair the answer ends the run: a failure is then
+    the check's and not the app's. So the steps are compared as they are written, a capital letter too: "secret" and "Secret" are
+    two passwords. All that is left out is the check's own id where the check names its data with it ("Buy milk adds-task").
+    """
+    if len(first.steps) != len(second.steps) or (first.login is False, first.data) != (second.login is False, second.data):
+        return []
+    theirs, mine = _typed_id(first_id, first), _typed_id(second_id, second)
+    if [_without(step.describe(), theirs) for step in first.steps] != [_without(step.describe(), mine) for step in second.steps]:
+        return []
+    return [
+        (one, other)
+        for one in first.expect
+        for other in second.expect
+        if one.target is not None and other.target is not None
+        if _without(one.target.describe(), theirs) == _without(other.target.describe(), mine)
+        if _says_no(one, other) or _says_no(other, one)
+    ]
+
+
+def _typed_id(check_id: str, check: Check) -> str:
+    """The id of ``check`` where it types it as the name of its data: an id of several words, "adds-task", in a field.
+
+    '' for one word: "overdue" in "overdue invoices" is what the check is about. And for two that are all a check types: "in-progress"
+    may be a state it looks for. Three words with dashes between them are nobody's text.
+    """
+    typed = [(step.value or "").strip() for step in check.steps if step.action == "fill"]
+    named = "-" in check_id and any(_without(said, check_id) != said and (said != check_id or _WORDY_SLUG.fullmatch(check_id)) for said in typed)
+    return check_id if named else ""
+
+
+def _without(said: str, own: str) -> str:
+    return re.sub(rf"(?<![\w-]){re.escape(own)}(?![\w-])", "§", said) if own else said
+
+
+def _says_no(there: Expectation, other: Expectation) -> bool:
+    if there.kind == "visible" and other.kind == "count":  # a text is counted otherwise than it is seen (verification/runner.py: _counted)
+        return other.max == 0 and other.within is None and there.target is not None and not there.target.text
+    return _NOT_SO.get(there.kind) == other.kind and not other.exactly
