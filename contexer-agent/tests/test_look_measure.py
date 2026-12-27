@@ -512,6 +512,25 @@ async def test_the_numbers_of_each_problem(shared: Any) -> None:
     assert [(p.found, p.needed) for p in seen.problems] == [("2.84:1", "3:1")]
 
 
+@pytest.mark.parametrize(
+    ("css", "text", "ground"),
+    [
+        ("p{color:#999}", "#999999", "#ffffff"),
+        (".o{background:#0f6f74}p{color:#2c4a4f}", "#2c4a4f", "#0f6f74"),
+        # As they are on the screen: no style sheet of the page has these two.
+        (".o{opacity:.5;background:#000;color:#fff}", "#ffffff", "#808080"),
+    ],
+)
+async def test_a_text_that_is_too_pale_has_its_two_colours(css: str, text: str, ground: str, shared: Any) -> None:
+    seen = await facts(shared, "<div class=o><p>Kept</p></div>", css)
+    assert [p.colours for p in seen.problems] == [[text, ground]]
+
+
+async def test_what_is_no_matter_of_colours_has_none(shared: Any) -> None:
+    seen = await facts(shared, "<div class=w>One</div>", ".w{width:589px}")
+    assert [(p.rule, p.colours) for p in seen.problems] == [("sideways-scroll", [])]
+
+
 async def test_a_ratio_just_under_the_limit_is_not_rounded_up_to_it(shared: Any) -> None:
     # #777 on white is 4.478, which a rounded number would show as 4.48; #767676 is 4.54 and passes.
     seen = await facts(shared, "<p>Kept</p>", "p{color:#777}")
