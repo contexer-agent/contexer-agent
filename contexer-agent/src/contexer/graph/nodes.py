@@ -217,6 +217,7 @@ from contexer.graph.replays import (
 )
 from contexer.graph.restyle import (
     at_the_end,
+    gone_already,
     keeps_its_look,
     measure_whatever_is_set,
     refused,
@@ -1252,7 +1253,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if left:
                 updates["review"] = [note.model_dump(mode="json") for note in left]
             if blocking_notes(left):
-                updates.update(_one_more_turn(ctx, state, restyle_repair_prompt(left, [], own=keeps_its_look(ctx))))
+                updates.update(_one_more_turn(ctx, state, restyle_repair_prompt(left, [], gone=gone_already(ctx, n), own=keeps_its_look(ctx))))
             return updates
         snapshots = state["snapshots"]
         passed = snapshots[str(n)]
@@ -1375,7 +1376,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if to_fix:
             others = [note for note in found.notes if note not in left]
             asked = blocking_notes(left)
-            prompt = restyle_repair_prompt(asked, others, own=keeps_its_look(ctx)) if asked else review_repair_prompt(found.notes)
+            own, gone = keeps_its_look(ctx), gone_already(ctx, n)
+            prompt = restyle_repair_prompt(asked, others, gone=gone, own=own) if asked else review_repair_prompt(found.notes)
             if turn := _one_more_turn(ctx, state, prompt):
                 updates.update(turn, review_proofs=[note.model_dump(mode="json") for note in proven_notes(found.notes)])
         return updates

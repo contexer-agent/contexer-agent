@@ -189,6 +189,21 @@ async def test_the_repair_that_removes_it_ends_the_run_well(project: Path) -> No
     assert outcome.terminal == "succeeded" and outcome.best_attempt == 2, outcome.reason
 
 
+async def test_the_repair_is_told_what_is_gone_already_and_has_to_stay_gone(project: Path) -> None:
+    """In a live run it read "what was not on the list: put it back" beside a list of what was left, and put 12 gradients back."""
+    glow = "main { box-shadow: 0 0 60px 20px #f2b544; }\n"
+    (project / "style.css").write_text(SLOP_CSS + glow, encoding="utf-8")
+    approved = [THE_GRADIENT, Item(rule="glow", path="/", said="A coloured glow, #f2b544.", seen="/: main")]
+    agent = ScriptedAgent([{"style.css": OWN_CSS + glow}, RESTYLED])
+    outcome = await _graph(project, agent).run(_contract(project, remove=approved))
+
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 2, outcome.reason
+    left, gone = agent.prompts[1].split("gone now", 1)
+    assert "A coloured glow" in left and "purple gradient" not in left
+    assert THE_GRADIENT.said in gone and "coloured glow" not in gone.split("\n\n")[0]
+    assert "What was not on the list" not in agent.prompts[1]  # which list
+
+
 async def test_a_gradient_that_moved_to_another_element_is_not_gone(project: Path) -> None:
     moved = {"style.css": OWN_CSS + f"main {{ {GRADIENT} }}\n"}
     agent = ScriptedAgent([moved, moved])

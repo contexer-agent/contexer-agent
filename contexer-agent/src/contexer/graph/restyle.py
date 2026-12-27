@@ -704,6 +704,12 @@ def what_became_of_it(ctx: RunContext, n: int | None) -> RestyleSummary | None:
     )
 
 
+def gone_already(ctx: RunContext, n: int) -> list[str]:
+    """What of the approved list was seen to be gone after attempt ``n``, for the turn that repairs the rest."""
+    now = what_became_of_it(ctx, n)
+    return [item.said for item in now.items if item.state == "gone"] if now is not None else []
+
+
 def left_by_a_cut_short_run(ctx: RunContext, n: int | None) -> tuple[LookSummary | None, str]:
     """For a run that did not reach its own end: the list in the files it leaves (attempt ``n``), and what to say of it. Never fails the stop.
 
