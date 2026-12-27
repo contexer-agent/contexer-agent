@@ -67,7 +67,7 @@ UrlOption = typer.Option(None, "--url", "-u", help="Use an app you already run i
 SignedOutOption = typer.Option(
     False,
     "--signed-out",
-    help="Draft the checks for somebody who is not signed in, though the app answers with its sign-in page and contexer.toml has no [auth].",
+    help="Draft the checks for somebody who is not signed in, though the app answers with its sign-in page and contexer.toml has no \\[auth].",
 )
 JudgedOption = typer.Option(
     None,
