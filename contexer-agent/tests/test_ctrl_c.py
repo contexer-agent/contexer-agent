@@ -7,6 +7,7 @@ this process and, at the end of the file, in a `contexer` of its own on a consol
 from __future__ import annotations
 
 import asyncio
+import gc
 import io
 import json
 import logging
@@ -60,6 +61,7 @@ COMMANDS = {
     "replay": ["replay"],
     "test": ["test", "The page says hello"],
     "look": ["look"],
+    "deslop": ["deslop", "--dry-run"],
     "contract draft": ["contract", "draft", "The page says hello"],
     "doctor --start": ["doctor", "--start"],
 }
@@ -299,6 +301,48 @@ def test_a_second_press_does_not_wait_for_what_does_not_end(tmp_path: Path) -> N
     with pytest.raises(typer.Exit) as ended, ends_at_ctrl_c(Console(file=io.StringIO()), tmp_path) as stop:
         stop.run(hangs())
     assert ended.value.exit_code == 130 and time.monotonic() - began < 30
+
+
+def test_what_complains_after_the_press_is_not_heard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Playwright's futures and pipes are thrown away as the program ends, and each says so in a traceback of its own."""
+    heard: list[Any] = []
+    monkeypatch.setattr(sys, "unraisablehook", heard.append)
+    left: list[Any] = []
+
+    class Pipe:
+        def __del__(self) -> None:
+            raise ValueError("I/O operation on closed pipe")
+
+    async def is_stopped() -> None:
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(ValueError("Target closed"))
+        left.extend([failed, Pipe()])
+        raise KeyboardInterrupt
+
+    with pytest.raises(typer.Exit), ends_at_ctrl_c(Console(file=io.StringIO()), tmp_path) as stop:
+        stop.run(is_stopped())
+    left.clear()
+    gc.collect()
+    assert not heard and not [record for record in caplog.records if record.name == "asyncio"]
+
+
+@pytest.mark.parametrize("command", ["look", "deslop"])
+def test_a_press_while_pages_are_measured_ends_it_where_it_waits(command: str, page: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not in the middle of a line: what runs is cancelled at its next wait, and closes what it opened."""
+    seen: list[str] = []
+
+    async def measures(*_a: Any, **_k: Any) -> None:
+        signal.raise_signal(signal.SIGINT)
+        seen.append("goes on")
+        try:
+            await asyncio.sleep(60)
+        finally:
+            seen.append("closes")
+
+    monkeypatch.setattr(f"contexer.cli.{command}_cli._measure", measures)
+    result = CliRunner().invoke(cli, [*COMMANDS[command], "--dir", str(page)], env={"COLUMNS": "300"})
+    _stopped(result, page)
+    assert seen == ["goes on", "closes"]
 
 
 def test_a_press_at_a_question_leaves_the_question(tmp_path: Path) -> None:

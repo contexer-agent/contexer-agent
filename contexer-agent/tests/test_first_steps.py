@@ -16,7 +16,11 @@ from contexer.cli import app as cli
 from contexer.cli import demo_cli, init_cli
 from contexer.contract.models import Contract
 from contexer.demo import DEMO_ROOT, create_demo_project
+from contexer.verification.checks import CheckResult, ExpectationOutcome
+from contexer.verification.models import CriterionResult
 from tests.fakes import AgentScript, calls, submit
+from tests.test_flaky_in_gate import _rendered
+from tests.test_flaky_in_gate import _run as _result_of
 from tests.test_test_cli import EXPLORE
 
 
@@ -157,6 +161,21 @@ def test_a_failed_check_is_seen_to_fail_and_not_proven(tmp_path: Path) -> None:
     failed, passed = [row for row in rows if "✗" in row], [row for row in rows if "✓" in row]
     assert failed and all(row.rstrip().endswith("· seen to fail") for row in failed)
     assert passed and all(row.rstrip().endswith("· proven") for row in passed)
+
+
+@pytest.mark.parametrize(
+    "result, said",
+    [
+        (CheckResult(criterion_id="add", passed=False, failed_step="click button 'Add'", blocked=True), "not decided"),
+        (CheckResult(criterion_id="add", passed=False, outcomes=[ExpectationOutcome(description="it is there", passed=False, actual="not found")]), "seen to fail"),
+        (CheckResult(criterion_id="add", passed=True, outcomes=[ExpectationOutcome(description="it is there", passed=True, actual="not found")]), "proven"),
+    ],
+    ids=["a step could not act", "failed", "passed"],
+)
+def test_a_check_that_could_not_be_tried_is_not_said_to_have_failed(result: CheckResult, said: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = CriterionResult(criterion_id="add", description="Adds a task", passed=result.passed, method="assertion", check_result=result)
+    [line] = [line for line in _rendered(_result_of([row]), monkeypatch).splitlines() if "Adds a task" in line and " · add · " in line]
+    assert _plain(line).rstrip().endswith(f"· {said}")
 
 
 @pytest.mark.parametrize("command", [["look"], ["deslop", "--yes"]])

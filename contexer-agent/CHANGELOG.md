@@ -147,7 +147,8 @@
   - The demo ends with its folder first, then `contexer setup` when no model is configured, `contexer test`, and only then
     `contexer demo --fix`, which removes the bug that `test` is to find.
   - `contexer init` names a coding agent or a model that is missing on this computer before it names `contexer run`.
-  - A failed check says "seen to fail" in the terminal, as in the report. It said "proven".
+  - A failed check says "seen to fail" in the terminal, as in the report, and one that could not be decided says "not
+    decided". Both said "proven".
   - `look` and `deslop` name `contexer doctor --start`: `contexer doctor` alone starts nothing.
   - An `index.html` beside a `package.json` that only names tools such as Prettier, ESLint or a test runner is served as it
     is, when every other file is one a page can use and no page or script asks for something that is no file there, such as
@@ -158,8 +159,8 @@
   with an install when one is due.
 - **Ctrl+C ends a command without a traceback (#539).** During `contexer verify` it ended in `ValueError: I/O operation on
   closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
-  draft` and `doctor --start` now close the app and the browser, say "Stopped" with what is left on disk, and exit 130.
-  An error that is not from the press is shown as before.
+  draft`, `doctor --start` and, while it opens the app, `deslop` now close the app and the browser, say "Stopped" with what
+  is left on disk, and exit 130. An error that is not from the press is shown as before.
 - **The docs show a check written by hand (#542).** Without a model you can still write the checks yourself, and no page
   showed how. [Write the checks yourself](docs/usage.md#write-the-checks-yourself) has a contract for the demo's app that
   runs as it stands, with the commands to approve and verify it. `contexer doctor` and `contexer run` name that page when no

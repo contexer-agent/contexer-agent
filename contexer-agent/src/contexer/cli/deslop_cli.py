@@ -27,6 +27,7 @@ from rich.console import Console
 from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import live_site, run_cli, term
+from contexer.cli.ctrl_c import ends_at_ctrl_c
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.look_cli import (
@@ -311,9 +312,10 @@ def _read_the_app(
 
     known = list(asked) or _known_pages(project)
     wanted, counts = links_wanted(linked, asked, settings)
-    run, looks, by_link, address = asyncio.run(
-        _measure(project, url, known, wanted, counts, (), config.checks.pause, settings.widths, console, meter_for=partial(SaidMeter, again=True), then=keep)
-    )
+    with ends_at_ctrl_c(console, project, url) as stop:
+        run, looks, by_link, address = stop.run(
+            _measure(project, url, known, wanted, counts, (), config.checks.pause, settings.widths, console, meter_for=partial(SaidMeter, again=True), then=keep)
+        )
     if not any(look.pages and not look.missing for look in looks.looks):
         problem = looks.why or next((look.problem for look in looks.looks if look.problem), "")
         if (missing := [look.path for look in looks.looks if look.missing]) and not looks.why:
