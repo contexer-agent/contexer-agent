@@ -113,33 +113,39 @@ async def label_to_click(box: ElementHandle, action: str, ends: float) -> tuple[
     began = time.monotonic()
     until = ends - min(1.0, (ends - began) / 3)
     while True:
-        asking = await answered(box.evaluate(_SPOT_JS, action))
-        if asking.done():
-            if asking.exception():
-                return None  # it is gone; the driver says how
-            spot: dict[str, Any] = asking.result()
-            if not spot:
-                return None
-            if "index" in spot:
-                named = await answered(box.evaluate_handle("(el, index) => el.labels[index]", spot["index"]))
-                label = named.result().as_element() if named.done() and not named.exception() else None
-                if label is not None:
-                    return label, {"x": spot["x"], "y": spot["y"]}
+        # A busy page may take longer for one answer than another question has time, so each has all that is left.
+        asking = await answered(box.evaluate(_SPOT_JS, action), until - time.monotonic())
+        if not asking.done() or asking.exception():
+            return None  # another page is on its way, or the box is gone; the driver says how
+        spot: dict[str, Any] = asking.result()
+        if not spot:
+            return None
+        if "index" in spot:
+            named = await answered(box.evaluate_handle("(el, index) => el.labels[index]", spot["index"]), until - time.monotonic())
+            label = named.result().as_element() if named.done() and not named.exception() else None
+            if label is not None:
+                return label, {"x": spot["x"], "y": spot["y"]}
         if time.monotonic() >= until:
             return None
         await asyncio.sleep(0.1)
 
 
 async def by_their_labels(found: PWLocator) -> list[int]:
-    """Which of the elements ``found`` are boxes that a person sees by their label; the box itself may have no size at all."""
-    asking = await answered(found.evaluate_all(_BY_THEIR_LABELS_JS))
-    return asking.result() if asking.done() and not asking.exception() else []
+    """Which of the elements ``found`` are boxes that a person sees by their label; the box itself may have no size at all.
+
+    With no limit of its own, as the driver's ``count``: an answer that is late is not "none", and the step would take
+    another box, whose name only holds this one's.
+    """
+    return await found.evaluate_all(_BY_THEIR_LABELS_JS)
 
 
 async def wait_until_drawn(box: PWLocator, timeout: float) -> None:
     """Wait until a person sees ``box``, or its label. ``timeout`` in ms, and what a time that ran out raises: as the driver has it."""
     ends = time.monotonic() + timeout / 1000
-    while not await by_their_labels(box):
+    while True:
+        asking = await answered(by_their_labels(box))
+        if asking.done() and not asking.exception() and asking.result():
+            return
         left = (ends - time.monotonic()) * 1000
         try:
             return await box.wait_for(state="visible", timeout=max(1.0, min(left, 200.0)))

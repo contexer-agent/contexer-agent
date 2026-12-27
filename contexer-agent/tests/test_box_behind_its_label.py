@@ -274,6 +274,8 @@ PAGES = {
     "row": f"<ul><li>Car {SWITCH}</li><li>Bike {SWITCH}</li></ul>{SAYS}",
     "later": f"<div id='late'></div>{SAYS}<script>setTimeout(() => {{ document.getElementById('late').innerHTML = `{SWITCH}`; }}, 700)</script>",
     "beside": f"<label><input type='checkbox'> Paid in cash</label>{SWITCH}{SAYS}",
+    # Each answer of this page takes 0.8 s: it is busy again as soon as it has given one.
+    "busy": f"<label><input type='checkbox'> Paid in cash</label>{SWITCH}{SAYS}<script>const busy = () => {{ const until = performance.now() + 800; while (performance.now() < until); setTimeout(busy); }}; setTimeout(busy, 100)</script>",
     "twice": f"<div style='display: none'>{SWITCH}</div>{SWITCH}{SAYS}",
     "nobody": f"<input type='checkbox' aria-label='Paid' style='opacity: 0; width: 0; height: 0'><span class='track'></span>{SAYS}",
 }
@@ -288,9 +290,9 @@ def app_url(tmp_path_factory: pytest.TempPathFactory):
         yield server.url
 
 
-async def judged(app_url: str, on: str, action: str, target: dict[str, Any], *expect: dict[str, Any]) -> Any:
+async def judged(app_url: str, on: str, action: str, target: dict[str, Any], *expect: dict[str, Any], seconds: float = 4.0) -> Any:
     check = Check.model_validate({"steps": [{"action": "goto", "value": f"/{on}.html"}, {"action": action, "target": target}], "expect": list(expect)})
-    (result,) = await CheckRunner(action_timeout=4.0, expect_timeout=2.0, replay_failed=False).run(app_url, [("paid", check)])
+    (result,) = await CheckRunner(action_timeout=seconds, expect_timeout=seconds / 2, replay_failed=False).run(app_url, [("paid", check)])
     return result
 
 
@@ -303,6 +305,13 @@ GONE = {"kind": "hidden", "target": {"role": "button", "name": "Save"}}
 @pytest.mark.parametrize("action", ["check", "click"])
 async def test_a_box_that_has_no_size_is_ticked_whatever_the_check_expects(app_url: str, on: str, action: str, expect: dict[str, Any]) -> None:
     result = await judged(app_url, on, action, PAID, expect, TEXT)
+    assert result.passed, (result.failed_step, result.outcomes)
+
+
+@pytest.mark.parametrize("action", ["check", "click"])
+async def test_a_page_that_answers_late_has_no_other_box_ticked(app_url: str, action: str) -> None:
+    """An answer that did not come was taken for "none is seen by its label", and "Paid in cash" was ticked."""
+    result = await judged(app_url, "busy", action, PAID, TEXT, seconds=20.0)
     assert result.passed, (result.failed_step, result.outcomes)
 
 
