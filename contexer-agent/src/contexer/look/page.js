@@ -5,7 +5,7 @@
 // looked at.
 //
 // The world stays as long as the document, so what is kept here is there for the next call. The page cannot see it.
-(facts) => {
+(facts, ground) => {
   "use strict";
   if (globalThis.contexer) return;
 
@@ -65,7 +65,7 @@
     return all;
   };
   const height = () => (document.scrollingElement || document.documentElement).scrollHeight;
-  let then = { happened: 0, rules: 0, height: 0, state: "", at: 0 };
+  let then = { happened: 0, rules: 0, height: 0, state: "", at: 0, done: 0 };
 
   // Ends what moves: an animation that ends is ended, one that never does is taken off, as Playwright does for a
   // screenshot. How many there were.
@@ -227,9 +227,20 @@
       still();
     }
     eyes.takeRecords();
-    then = { happened, rules: rules(), height: height(), state: state(false), at };
+    then = { happened, rules: rules(), height: height(), state: state(false), at, done: performance.now() };
     return slow;
   };
+
+  // Another number each time something was written, loaded or moved since it was asked before. What moved is ended.
+  let quiet = { as: "", since: 0 };
+  const stirred = () => {
+    happened += still() + eyes.takeRecords().length;
+    const as = `${happened} ${rules()}`;
+    if (as !== quiet.as) quiet = { as, since: as === `${then.happened} ${then.rules}` ? then.done : performance.now() };
+    return as;
+  };
+  // For how many ms nothing did.
+  const calmFor = () => (stirred(), performance.now() - quiet.since);
 
   // Whether the page is another one than `settle` left: nothing that was measured since counts then. It is asked `after`
   // that many ms since the page was given its size, because some answer late.
@@ -554,9 +565,12 @@
   };
 
   globalThis.contexer = {
+    unread: new Map(), // by width and scheme: the texts `facts.js` could not judge (`ground.js`)
     settle, moved, found, still, links, keepPlaces, putBack,
     asLight, answersDark, calm: calmly, beforeFocus, lookTheSame, waysTo, onScreen, samePixels,
+    ...ground({ dom, up, roots, frames, stirred, calmFor, unseen }),
+    stirred,
     facts,
-    look: async ({ whole, ...options }) => ({ slow: await settle(whole), seen: await facts(options), unfinished }),
+    look: async ({ whole, ...options }) => ({ slow: await settle(whole), seen: await facts(options), unfinished, scrolled: revealing > 0 }),
   };
 }

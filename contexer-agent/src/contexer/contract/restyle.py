@@ -124,6 +124,9 @@ class Today(BaseModel):
         return value
 
 
+BEFORE_THAT = "; before that: "  # stands between the words of a wish that was typed in several goes, the last ones first
+
+
 class Restyle(BaseModel):
     """What was approved: these things go, this look comes, and nothing the pages do or say changes."""
 

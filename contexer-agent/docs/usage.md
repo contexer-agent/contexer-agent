@@ -474,6 +474,15 @@ goal means it, add a check or say so in the goal. If not, approve: it is a note,
 it changes no result, and the pull request says it too. The contract then has the
 key `unused_fields`, and the line above about a pinned merge gate holds for it.
 
+The coding agent is told the same line. When every check has passed, Contexer opens
+the new form and compares it with that one, and the result then says, for example,
+`A program opened "Edit Car loan" and saw no field for "Monthly payment". The form
+"Quick add loan" has it. Look there yourself: it may be missing, or come later or after
+a click.` Whether the goal means it is yours to say: the run still ends
+as succeeded, and no coding turn is spent on it. The first line stays when Contexer
+cannot tell, for example when the form has a choice, a tab or a button that may show
+more fields.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:
@@ -604,7 +613,7 @@ takes all of it, not the lines the run changed. When the run changed such a
 file, Contexer names it and asks once at a terminal whether to push it; with
 `--yes`, `--json` or no terminal it does not push: the work is committed on
 the local branch, and the note says how to go on (push the branch yourself, or
-take the file out of the commit; before the next run, commit the file or add
+take the file out with the commands it gives; before the next run, commit the file or add
 it to `.gitignore`). A file the coding agent created during the run is
 committed as before. The checks are replayed in your working folder, not on a
 clean checkout of the commit. When untracked files remain there that the
@@ -641,7 +650,14 @@ named at the top of the pull request and in what Contexer prints.
 Stopped a run with Ctrl+C? The agent is stopped at once, the project goes back
 to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
-and `--undo` reverses a restore.
+and `--undo` reverses a restore. A local database (`*.db`, `*.sqlite`) is not put
+back, unless your `.gitignore` takes it back in (`!seed.db`): when one was written
+to since then, by a migration for instance, it is named, and undoing that is up to you.
+A restore deletes and writes over only what a snapshot holds. When something else stands
+where a file goes, a folder git ignores for instance, it stays and is named: move it away
+and restore again. When a program has a file open and keeps it from being replaced, the other
+files are put back and the command says so: close the program, run it with `--undo`, and
+restore again.
 
 Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
 copies them outside the project before its first coding turn. One the agent
@@ -890,6 +906,13 @@ reset that fails ends the run there, with nothing spent on the coding agent.
 The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset. Without one, a check that fails and then passes may stay
 failed ([Flaky checks](#flaky-checks)).
+
+One thing `contexer run` tries only with an `[app] reset`: once every check has
+passed, it clears one number in the form your checks save, saves, and reads what
+the app made of it. An app that turns an interest rate of 6% into 0% gets a note.
+Some apps drop an item with an empty quantity, so without a reset that puts the
+data back nothing is cleared, and you are not told how the app takes it. When the
+reset fails after that, the result says so: run it by hand.
 
 ## Flaky checks
 
@@ -1476,9 +1499,29 @@ At the widest width it also looks at what the pointer and the keyboard change, a
 the page's own dark mode, at the app's own frames, and at parts that show only when
 they are scrolled to.
 
+Whether a text is too pale is read from the styles. Where these do not tell what lies
+behind it, such as a coloured band under the words of a hero, it is read from the
+screen, when most of the text stands on one plain colour or on a faint gradient. The
+page is scrolled for that when all else is measured, to the places where such texts
+stand, so it may ask for a picture then that it would otherwise load later. It goes on
+until every such text was looked at, for up to three seconds at each width, and once more
+in the dark; when that was not enough, or no picture of the page could be read, it is
+said. A background that stays on the screen while the page is scrolled counts for the whole
+page. A pale text on it, or on something the page's own background shows through, is looked
+at in the very middle of the screen too, because such a background often changes with the
+part of the page that is there. Under a veil that fills the screen, such as one behind a
+question about cookies, nothing is scrolled to: all of it is covered.
+
 What it does not see: menus no check opened, frames of another site, what is loaded
-only on scrolling, and text over an image or a gradient (its contrast is counted
-as not judged, and that is said). It has no opinion on whether a layout is good.
+only on scrolling, and whether a text can be read over a photo or a strong gradient or
+where something lies over it. Where the styles do not tell what lies behind a text, one
+with a shadow or an outline around its letters is left out too, and so is one behind
+which a photo is still to come, or whose words changed or faded while the page was looked
+at. The data a page asks your server for gets no answer while it is measured. When it asks
+for some on being scrolled, nobody can say what the page would show then, and no text is
+read from the screen after that, at any width.
+All of these are counted as not judged, and that is said: such a text is neither
+called new nor gone. It has no opinion on whether a layout is good.
 While a page is measured, the data it asks your server for is held back: measuring a
 page that a check opened uses up no request limit and changes nothing. The pages
 opened before the first turn are requests of their own, at most ten and ten more for
@@ -1512,9 +1555,18 @@ contexer deslop --like "a printed timetable"
    in `.contexer/runs/<id>/looks.html`; the command prints the path. One of Contexer's
    agents proposes them from what the app is about; code checks that every text can be
    read and that the fonts need no download. `--like`, or a sentence instead of a number,
-   says in your own words what you want. Without a model the looks come from a fixed list
-   of Contexer's own, chosen by the kind of app, and your words do not change them: that
-   is said, and `--yes --like` is refused.
+   says in your own words what you want. Your words come before Contexer's taste: a cream
+   page with a terracotta accent is refused as one of today's defaults, but not when you
+   asked for paper labels and brown bags. Text that cannot be read is still refused, and
+   so is purple. Inter comes back only when you ask for it and your app loads it. You can
+   also name a look that you see: "the third one, but with a green button". After your
+   words you may get fewer than three looks, and Enter takes the first that was made from
+   them. `--pick 3`
+   takes no other look when there is no third: with `--yes` nothing is changed then, and
+   at a terminal you are asked. Without a model, or when none of its looks can be used,
+   they come from a fixed list of Contexer's own, chosen by the kind of app. Your words did
+   not choose them then: that is said, the approval does not show them as yours, and
+   `--yes --like` is refused.
 3. **Your approval.** Before you approve, you see what goes, what comes and what
    stays. What stays is checks: each page opens without errors and still has its main
    heading and controls. They were replayed on the app as it is; one that did not pass
@@ -1539,7 +1591,10 @@ runs at `--url`, it did not start, or it showed the change still, from a build f
 a database that git ignores), when `own` was chosen and the app has another heading font
 or page colour than before (or nobody could compare them), or when a new look was chosen
 and its page colour is on no page or most headings are not in its font. A text or a
-picture that is no longer there is named and holds the pull request as a draft. A text
+picture that is no longer there is named and holds the pull request as a draft. With
+`own`, boxes whose corners are not as they were are named too, for the coding agent to put
+back in its repair turn; they hold nothing. A box is known by its text, or else by its
+classes: one that has neither any more is not compared. A text
 that is new on a page is named too and holds nothing: only you can say whether it is
 true. The report and the pull request list what you approved to go, and what became of
 each thing. After Ctrl+C the report lists it too, and says what nobody had measured by

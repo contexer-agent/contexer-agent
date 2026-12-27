@@ -177,7 +177,13 @@ class PageFacts(BaseModel):
     tried: list[Literal["hover", "focus", "dark"]] = Field(default_factory=list)
     elements: int = 0  # visible elements looked at
     truncated: bool = False  # the page has more elements than are looked at
-    unknown_contrast: int = 0  # texts over an image, a gradient or a see-through layer: not judged, never failed
+    unknown_contrast: int = 0  # texts over an image, a gradient or another layer: not judged, never failed
+    # Those texts, whatever the reason: a photo lies there, something covers them, a hair decides, or the time was over
+    # (`cut_short`). Any of them may be as pale here as it is in another look. With fewer names than `unknown_contrast` it can be
+    # any text of the page. Whoever compares two looks asks `compare.py: Contrast`.
+    unread: list[Element] = Field(default_factory=list)
+    cut_short: bool = False  # it would have taken too long to look at each of them in a picture of the screen (ground.py)
+    no_picture: bool = False  # such a picture could not be taken or read: a fault, and no matter of time
     frames_left_out: int = 0  # frames of another site: not the app's, so not looked at
     problems: list[Problem] = Field(default_factory=list)
     used: list[Used] = Field(default_factory=list)
@@ -201,6 +207,18 @@ class Ground(BaseModel):
     area: float = 0.0  # of all of them together, in px²
     count: int = 1
     nested: bool = False  # one of them stands in another panel, or another panel in it
+    behind: str = ""  # the colour it stands on itself. "" on a gradient or a picture
+    element: Element = Field(default_factory=Element)
+
+
+class Box(BaseModel):
+    """What a person sees as a box, by its fill, its edge or its shadow, and the corners it has."""
+
+    corner: str  # as the page has it: "18px", "0px" for a square one, "8%", "pill" for one that is all round at any size
+    radius: float = 0.0  # px, as it is drawn: no more than half of its shorter side
+    round: bool = False  # it is drawn all round, by whatever value
+    area: float = 0.0  # px²
+    says: str = ""  # a number made from its text, to find it again under another class. No text: see `parts.js`
     element: Element = Field(default_factory=Element)
 
 
@@ -220,6 +238,8 @@ class Parts(BaseModel):
     text_font: str = ""  # the font most letters outside headings are set in, as the page writes it: page text
     page: str = ""  # the colour the page itself stands on; "" where that is a gradient or a picture
     grounds: list[Ground] = Field(default_factory=list)
+    low: list[Ground] = Field(default_factory=list)  # what is too low or too small for a panel, and may have been one
+    boxes: list[Box] = Field(default_factory=list)
     pictures: list[Picture] = Field(default_factory=list)
 
 
@@ -278,8 +298,8 @@ class Looks(BaseModel):
         return any(look.pages for look in self.looks)
 
 
-# Whether the change made it: "new"; "before": the app had it already; "unclear": seen in a state nobody measured
-# before the change, on an element the change does not name, so nothing says which.
+# Whether the change made it: "new"; "before": the app had it already; "unclear": seen in a state nobody measured before the
+# change, or on a text nobody could judge then, and the change does not name the element, so nothing says which.
 Origin = Literal["new", "before", "unclear"]
 
 

@@ -761,8 +761,9 @@ def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     Counted for each check on its own (#250): seen live, attempt 1 had six failures and attempts 2 and 3 the
     same one, and a count of whole attempts that failed alike never reached three. The same way: the same
     signature (``controller/shared.py: signatures``), so the same check, the same failed expectations and the
-    same values. A repair that changed no file is no second try of anything, so a count ends before it. A turn that
-    hung is no try at all, and is passed over.
+    same values. A repair that changed no file is no second try of anything, so a count ends before it. Nor is one
+    after which only a local database is another one: the running app writes to it by itself, while the coding agent
+    works too (#373). A turn that hung is no try at all, and is passed over.
     """
     attempts = checked(attempts)
     if not attempts:
@@ -771,7 +772,7 @@ def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     for signature in attempts[-1].signatures:
         seen = 1
         for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-            if not (later.changed_files or later.outside_changes) or signature not in earlier.signatures:
+            if not (later.changed_files or not all(map(is_database, later.outside_changes))) or signature not in earlier.signatures:
                 break
             seen += 1
         runs[signature] = seen

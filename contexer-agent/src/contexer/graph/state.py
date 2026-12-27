@@ -184,6 +184,11 @@ class LoopState(_Always, total=False):
     review_check: dict[str, Any]
     # The fields of the form that no check changes and code has tried, as lines for a person (graph/other_fields.py).
     tried_fields: list[str]
+    # What the form the checks open has no field for, as a sentence (contract/leftout.py, #509), and the lines of #409 for the
+    # fields it says nothing of. `compared_on` is the attempt they are of: of another one the contract's own lines stand.
+    no_field: str
+    unused_now: list[str]
+    compared_on: int
     # Those of them that lost what was typed into them: the look after the repair has to say what became of each.
     lost_fields: list[str]
     # The attempt whose pass stands when a later one was undone.

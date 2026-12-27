@@ -65,7 +65,7 @@ the external coding agent (Claude Code, Codex, OpenCode), unchanged.
 | Tester | Uses the running app like a user: clicks, types, signs in, tries edge cases, reads console and network errors | browser tools, run a check, record a finding | findings with replayable steps |
 | Reviewer | Reads the coding agent's diff against the intent: wrong logic, missing cases, secrets, weakened tests | diff, read file, grep, run tests / lint / typecheck | findings with file, line and the line's own text; code looks for the quoted line, and a finding about code that is not there stays low |
 | Diagnoser | Works out the likely cause of each confirmed failure, or says that it is not in the code, and writes the fix prompt | failure evidence (failed requests and console errors too), the checks that pass, diff, server log, read file | quoted lines code looks up, where the cause is, repair prompt |
-| Designer | Only in `contexer deslop`: proposes three looks for the app, from what it is about. A person chooses one | none | colours, fonts, sizes; code checks each and fills up from a list made by hand |
+| Designer | Only in `contexer deslop`: proposes three looks for the app, from what it is about. A person chooses one | none | colours, fonts, sizes; code checks each and fills up from a list made by hand, but not beside a look that follows the person's own words |
 | Triage | Picks the next move from a fixed menu | none | one validated decision |
 
 Triage's menu: repair in the same session, start a fresh approach, roll back

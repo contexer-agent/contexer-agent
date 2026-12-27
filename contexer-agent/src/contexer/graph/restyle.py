@@ -64,7 +64,7 @@ from contexer.graph.replays import _app_answers
 from contexer.graph.state import LoopState
 from contexer.look import drawn
 from contexer.look.arrived import Arrived, Part, arrived, first_font
-from contexer.look.compare import not_measured_again, seen_whole, still_there
+from contexer.look.compare import not_measured_again, only_unread, seen_whole, still_there
 from contexer.look.directions import as_a_look, font_stack
 from contexer.look.keep import newly_said, no_longer_said, worded
 from contexer.look.measure import PAGE_SECONDS, VIEWPORT, LookMeter, measure_pages
@@ -128,7 +128,8 @@ def refused(ctx: RunContext, state: LoopState, updates: dict[str, Any]) -> dict[
         return {}
     before = _looks(ctx, 0)
     unknown = not_measured_again(restyle.remove, before or Looks(), before=before)
-    if len(unknown) == len(restyle.remove):
+    unread = only_unread(unknown, before or Looks(), before=before)  # another slide may be on top after the change
+    if len(unknown) == len(restyle.remove) and not unread:
         why = str((updates.get("look_before") or state.get("look_before") or {}).get("why") or "").rstrip(".")
         reason = (
             f"The pages could not be measured{f' ({why})' if why else ''}, so nobody could say afterwards whether anything on the list is gone. "
@@ -140,17 +141,20 @@ def refused(ctx: RunContext, state: LoopState, updates: dict[str, Any]) -> dict[
         reason = "Nothing of what was approved to go is on the pages any more, so there is nothing to do. No coding turn was spent."
         return {"terminal": "needs_human", "reason": reason}
     if unknown:
-        ctx.event("strategy", _not_seen_yet(unknown, len(restyle.remove), before))
+        ctx.event("strategy", _not_seen_yet(unknown, unread, len(restyle.remove), before))
     return {}
 
 
-def _not_seen_yet(unknown: Sequence[Item], of: int, before: Looks) -> str:
+def _not_seen_yet(unknown: Sequence[Item], unread: Sequence[Item], of: int, before: Looks) -> str:
     """Why some things of the list were not seen when the run began. A page that took too long is not a page with a fault."""
-    whys = {look.problem.rstrip(".") for look in before.looks if look.problem and look.as_opened and look.path in {item.path for item in unknown}}
+    paths = {item.path for item in unknown if item not in unread}
+    whys = {look.problem.rstrip(".") for look in before.looks if look.problem and look.as_opened and look.path in paths}
     why = f" ({whys.pop()})" if len(whys) == 1 else ""
+    because = [f"{_pages(item.path for item in unknown if item not in unread)} not measured in full{why}"] if paths else []
+    because += [f"{NOT_JUDGED}{_where(unread)}"] if unread else []
     one = len(unknown) == 1
     return (
-        f"{_things(len(unknown), of)} could not be looked for before the change, because {_pages(item.path for item in unknown)} not measured in full{why}. "
+        f"{_things(len(unknown), of)} could not be looked for before the change, because {' and '.join(because)}. "
         f"{'It stays' if one else 'They stay'} on the list and {'is' if one else 'are'} looked for again after the change."
     )
 
@@ -165,6 +169,7 @@ class _Compared:
     of: int = 0
     there: list[tuple[Item, Finding]] = field(default_factory=list)
     unknown: list[Item] = field(default_factory=list)  # their page was not measured again
+    unjudged: list[Item] = field(default_factory=list)  # those of them whose page was, and nobody could tell whether the text can be read
     # Gone at the usual widths. At one that was drawn there is something of the kind, and the app as it was found did not settle whose.
     unsure: list[tuple[Item, Finding]] = field(default_factory=list)
     why_unsure: str = ""  # as a part of a sentence, like the next one
@@ -232,23 +237,26 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
     there += other.there
     known = [item for item, _ in there]
     unknown = [item for item in unknown if item not in known]
+    unjudged = only_unread(unknown, after, before=before)
     unsure = [(item, finding) for item, finding in other.unsure if item not in unknown]
     known += [*unknown, *(item for item, _ in unsure)]
     dark = {look.path for look in before.looks for page in look.pages if page.scheme == "dark"}
     left = [item for item in restyle.remove if between and item not in known and item.rule != "new-size"]  # a size is not asked after there
     missed = [(item, _missed(there_too, item.path, item.when, dark=item.path in dark)) for item in left]
     unseen = [(item, widths) for item, widths in missed if widths or not there_too.widths]
+    unread = [(item, widths) for item, widths in other.unread if item in left and not any(item == one for one, _ in unseen)]
     other_data = set(_read(after)) - {look.path for look in after.looks if look.as_opened and look.texts and not look.after_checks}
     return _Compared(
         of=len(restyle.remove),
         there=there,
         unknown=unknown,
+        unjudged=unjudged,
         unsure=unsure,
         why_unsure=_why_unsure(untouched, unsure),
         ask=other.ask if there_too.as_found is None else {},
         about=other.about,
-        unseen=unseen,
-        why_unseen=_why_unseen(there_too, [item.path for item, _ in unseen]),
+        unseen=[*unseen, *unread],
+        why_unseen="; ".join(filter(None, [_why_unseen(there_too, [item.path for item, _ in unseen]), f"{NOT_JUDGED}{_where([item for item, _ in unread])}" if unread else ""])),
         own=other.own,
         lost=_lost(before, after),
         added=_added(before, after, but=other_data),
@@ -280,6 +288,8 @@ def _missed(there: Looks, path: str, when: str = "", *, dark: bool = False) -> l
 
 # Of a page of the app as it was found that does not show again what was approved to go.
 ANOTHER_APP = "it did not show what was approved to go"
+# Of a text that something lies over now, that stands on a photo, or that nobody got to in time.
+NOT_JUDGED = "nobody could tell whether the text can be read"
 
 
 def _why_unsure(untouched: Looks, unsure: Sequence[tuple[Item, Finding]]) -> str:
@@ -412,7 +422,11 @@ def _notes(found: _Compared) -> list[ReviewNote]:
 
     notes = [note(f"This was approved to go and is still there: {explain(finding)}", seen(finding)) for _, finding in found.there]
     notes += [
-        note(f"This was approved to go, and its page was not measured again, so nobody can say whether it is gone: {item.said}", item.path, for_person=True)
+        note(
+            f"This was approved to go, and {NOT_JUDGED if item in found.unjudged else 'its page was not measured'} again, so nobody can say whether it is gone: {item.said}",
+            item.path,
+            for_person=True,
+        )
         for item in found.unknown
     ]
     notes += [
@@ -426,7 +440,7 @@ def _notes(found: _Compared) -> list[ReviewNote]:
     ]
     notes += [
         note(
-            f"This was approved to go and is gone at {widths_said(found.widths)}. Its page was not measured at other widths, so nobody can say whether it "
+            f"This was approved to go and is gone at {widths_said(found.widths)}. It could not be looked for at other widths, so nobody can say whether it "
             f"is gone there: {item.said}",
             item.path,
             for_person=True,
@@ -585,7 +599,8 @@ def _of_the_list(seen: Looks, known_by: Mapping[str, Mapping[int, Any]], widths:
         elif its and not drawn.shows(seen, path, shown):
             usual = [look for look in its if not look.pages or any(page.width in shown for page in look.pages)]
             whole = {page.width for look in usual if not look.problem for page in look.pages}
-            its = [Look(path=path, problem=ANOTHER_APP if whole >= shown.keys() else next((look.problem for look in reversed(usual) if look.problem), ""))]
+            another = NOT_JUDGED if drawn.not_judged(seen, path, shown) else ANOTHER_APP
+            its = [Look(path=path, problem=another if whole >= shown.keys() else next((look.problem for look in reversed(usual) if look.problem), ""))]
         found.looks += [look for look in its if not look.pages or any(page.width in widths for page in look.pages)]
     return found
 
@@ -829,7 +844,7 @@ def _line(found: _Compared) -> str:
     lost = found.lost_its_look
     kept = [f"The app's own look was to stay, and it did not: {_named(lost)}."] if lost else []
     kept += _not_come(found) if found.look is not None else _nobody_can_say(found.uncompared, too=bool(lost))
-    items, unknown = found.items, found.unknown
+    items, unknown = found.items, [item for item in found.unknown if item not in found.unjudged]
     if not found.open:
         return " ".join([f"{_things(found.of, found.of)} approved to go {'is' if found.of == 1 else 'are'} gone.", *kept])
     said = []
@@ -839,6 +854,11 @@ def _line(found: _Compared) -> str:
         said.append(f"{_things(len(items), found.of)} approved to go {_is(items)} still there{_where(items)}: {'; '.join([*named, *more])}.")
     if unknown:
         said.append(f"{_things(len(unknown), found.of)} approved to go {_is(unknown)} on a page that was not measured again{_where(unknown)}, so nobody can say whether {'it is' if len(unknown) == 1 else 'they are'} gone.")
+    if unjudged := found.unjudged:
+        said.append(
+            f"{_things(len(unjudged), found.of)} approved to go could not be looked for again{_where(unjudged)}: {NOT_JUDGED} now, so nobody can say whether "
+            f"{'it is' if len(unjudged) == 1 else 'they are'} gone."
+        )
     if found.unsure:
         seen_there = _at_their_widths([finding for _, finding in found.unsure])
         said.append(
