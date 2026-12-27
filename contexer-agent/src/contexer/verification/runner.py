@@ -264,6 +264,9 @@ SignInAgain = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 # What looks at the page of a check that passed, while it is still open: the criterion's id, the check, the page and
 # the folder of its evidence. The verdict is made by then and nothing this does can change it (look/measure.py).
 Judged = Callable[[str, Check, "Page", "Path | None"], Awaitable[None]]
+# Called before each step with its number, from 1, and the page as the steps before it left it.
+BeforeStep = Callable[[int, "Page"], Awaitable[None]]
+_BEFORE_STEP_SECONDS = 5.0
 # Seconds it may take. It keeps a shorter limit of its own; this one is for a page that stops answering.
 JUDGED_SECONDS = 30.0
 
@@ -527,6 +530,7 @@ class CheckRunner:
         self.sign_in_page = ""
         self.sign_in_again: SignInAgain | None = None
         self.on_judged: Judged | None = None
+        self.before_step: BeforeStep | None = None
         self.headless = headless
         self.navigation_timeout = navigation_timeout
         self.action_timeout = action_timeout
@@ -1283,6 +1287,9 @@ class CheckRunner:
                     firsts.update(known)
                     await self._first_texts(page, compared, None, asked_for, firsts, at_once=True)
 
+                if self.before_step is not None:
+                    with contextlib.suppress(Exception):  # a look, which is no part of the check
+                        await asyncio.wait_for(self.before_step(n, page), _BEFORE_STEP_SECONDS)
                 if told is not None and acting and n == acting[-1]:
                     held = [(await self._probe(page, exp, _First()))[0] for exp in check.expect if exp.kind != "no_errors"]
                     told.begin()

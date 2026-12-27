@@ -483,6 +483,15 @@ goal means it, add a check or say so in the goal. If not, approve: it is a note,
 it changes no result, and the pull request says it too. The contract then has the
 key `unused_fields`, and the line above about a pinned merge gate holds for it.
 
+The coding agent is told the same line. When every check has passed, Contexer opens
+the new form and compares it with that one, and the result then says, for example,
+`A program opened "Edit Car loan" and saw no field for "Monthly payment". The form
+"Quick add loan" has it. Look there yourself: it may be missing, or come later or after
+a click.` Whether the goal means it is yours to say: the run still ends
+as succeeded, and no coding turn is spent on it. The first line stays when Contexer
+cannot tell, for example when the form has a choice, a tab or a button that may show
+more fields.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:
@@ -613,7 +622,7 @@ takes all of it, not the lines the run changed. When the run changed such a
 file, Contexer names it and asks once at a terminal whether to push it; with
 `--yes`, `--json` or no terminal it does not push: the work is committed on
 the local branch, and the note says how to go on (push the branch yourself, or
-take the file out of the commit; before the next run, commit the file or add
+take the file out with the commands it gives; before the next run, commit the file or add
 it to `.gitignore`). A file the coding agent created during the run is
 committed as before. The checks are replayed in your working folder, not on a
 clean checkout of the commit. When untracked files remain there that the
@@ -650,7 +659,14 @@ named at the top of the pull request and in what Contexer prints.
 Stopped a run with Ctrl+C? The agent is stopped at once, the project goes back
 to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
-and `--undo` reverses a restore.
+and `--undo` reverses a restore. A local database (`*.db`, `*.sqlite`) is not put
+back, unless your `.gitignore` takes it back in (`!seed.db`): when one was written
+to since then, by a migration for instance, it is named, and undoing that is up to you.
+A restore deletes and writes over only what a snapshot holds. When something else stands
+where a file goes, a folder git ignores for instance, it stays and is named: move it away
+and restore again. When a program has a file open and keeps it from being replaced, the other
+files are put back and the command says so: close the program, run it with `--undo`, and
+restore again.
 
 Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
 copies them outside the project before its first coding turn. One the agent
@@ -905,6 +921,13 @@ If a reset or a data command fails, its check is not run: it is unverified
 reset that fails ends the run there, with nothing spent on the coding agent.
 The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset.
+
+One thing `contexer run` tries only with an `[app] reset`: once every check has
+passed, it clears one number in the form your checks save, saves, and reads what
+the app made of it. An app that turns an interest rate of 6% into 0% gets a note.
+Some apps drop an item with an empty quantity, so without a reset that puts the
+data back nothing is cleared, and you are not told how the app takes it. When the
+reset fails after that, the result says so: run it by hand.
 
 ## Flaky checks
 
@@ -1541,7 +1564,10 @@ runs at `--url`, it did not start, or it showed the change still, from a build f
 a database that git ignores), when `own` was chosen and the app has another heading font
 or page colour than before (or nobody could compare them), or when a new look was chosen
 and its page colour is on no page or most headings are not in its font. A text or a
-picture that is no longer there is named and holds the pull request as a draft. A text
+picture that is no longer there is named and holds the pull request as a draft. With
+`own`, boxes whose corners are not as they were are named too, for the coding agent to put
+back in its repair turn; they hold nothing. A box is known by its text, or else by its
+classes: one that has neither any more is not compared. A text
 that is new on a page is named too and holds nothing: only you can say whether it is
 true. The report and the pull request list what you approved to go, and what became of
 each thing. After Ctrl+C the report lists it too, and says what nobody had measured by
