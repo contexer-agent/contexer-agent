@@ -5,6 +5,7 @@ The app, the browser and the run are real; the coding agent is scripted and no m
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -465,6 +466,35 @@ def test_when_there_are_no_more_looks_the_designer_is_not_asked_again(project: P
     assert _plain(result.output).count("There are no more looks") == 3
     [made] = _contracts(project)
     assert made.restyle is not None and made.restyle.direction is not None and made.restyle.direction.name == CURATED[1].name
+
+
+class _OneLoop:
+    """A model whose connection belongs to the event loop that used it first, as one of langchain-openai has it since 1.8.11."""
+
+    def __init__(self) -> None:
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    async def ask(self) -> None:
+        self.loop = self.loop or asyncio.get_running_loop()
+        if self.loop is not asyncio.get_running_loop():
+            raise RuntimeError("Event loop is closed")
+
+
+def test_the_designer_can_be_asked_again_and_the_run_can_still_ask_its_model(project: Path, tmp_path: Path, asked: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen live in a new installation: after "more" or a wish "the designer agent could not be reached", each time."""
+    given: list[Any] = []
+
+    async def design(model: _OneLoop, **_k: Any) -> DesignResult:
+        await model.ask()
+        return DesignResult(list(CURATED[:3]), "ok")
+
+    monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: _OneLoop())
+    monkeypatch.setattr(deslop_cli, "design", design)
+    monkeypatch.setattr(deslop_cli, "drive", lambda _console, ready, *_a, **_k: given.append(ready.model))
+    result = _built(project, tmp_path, "--style", "fresh", input="\nmore\nlike a bus ticket\n1\ny\n")
+    assert result.exit_code == 0, (result.output, result.exception)
+    [model] = given
+    asyncio.run(model.ask())
 
 
 @pytest.mark.parametrize(("typed", "wish"), [("brutalist", "brutalist"), ("like a bus ticket", "like a bus ticket")])

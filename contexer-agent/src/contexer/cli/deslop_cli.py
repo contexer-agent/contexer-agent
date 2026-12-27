@@ -26,7 +26,7 @@ from rich.console import Console
 
 from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
-from contexer.cli import live_site, term
+from contexer.cli import live_site, run_cli, term
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.look_cli import (
@@ -629,7 +629,8 @@ def _from_a_sheet(
         with console.status("[dim]Making three looks...[/dim]"):
             made = asyncio.run(
                 design(
-                    ready.model,
+                    # A model of its own each time: its connection ends with this event loop, and the run needs one too.
+                    run_cli.crew_model(ready.project) if ready.model is not None else None,
                     app_name=ready.project.name,
                     kind=kind,
                     words=found.words,
