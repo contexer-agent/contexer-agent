@@ -346,7 +346,7 @@ class LookMeter:
                     continue
                 if width != widest:
                     await page.set_viewport_size({"width": width, "height": _height(width)})
-                await world.call("settle", seen.late)
+                await world.call("settle", seen.late and width != widest)  # that one has been so all along
                 await self._read_grounds(world, seen.pages[width])
         finally:
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):

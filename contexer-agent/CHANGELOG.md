@@ -31,8 +31,8 @@
   has the very colour of what it stands on. Over a photo or a strong gradient, or where something covers it, a text is not
   judged, as before; nor is one of these with a shadow or an outline around its letters. Each text that is not judged is
   kept by its name, so none is called new that may have been as pale before, and none gone that may still be so. The
-  screen is read when all else is measured. That takes a few tenths of a second for each width that has such texts, and
-  never more than a second and a half for a width, or for the page in the dark. When that is not enough, it is said.
+  screen is read when all else is measured. That takes a few tenths of a second for each width that has such texts, and as
+  long again for the page in the dark. After a second and a half at one width no more are read, and that is said.
 - **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.

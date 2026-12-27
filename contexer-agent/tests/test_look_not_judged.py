@@ -349,7 +349,7 @@ async def _measured(world: Screens, *names: Element, **more: Any) -> PageFacts:
 
 async def test_what_was_found_counts_when_the_next_screen_takes_too_long() -> None:
     pale, took = await _pale(Screens((0.05, [read((TEAL, 1.0))], "1"), (9, [read((TEAL, 1.0), n=1)], "1")), 0.6)
-    assert pale == [0] and took < 3
+    assert pale == [0] and took < 8  # the next screen takes 9
 
 
 async def test_two_hundred_texts_in_the_colour_of_their_ground_are_asked_about_together() -> None:

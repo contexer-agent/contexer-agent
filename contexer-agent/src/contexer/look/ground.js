@@ -76,9 +76,9 @@
       waiting.delete(n); // it is looked at now or never
       const { el } = texts[n];
       for (let one = up(el); one; one = up(one)) if (!places.has(one)) places.set(one, [dom.left(one), dom.top(one)]);
-      // To the upper middle of the screen: where it is read, and with room for what comes after it.
+      // To where the middle of the screen begins (`inMiddle`): there it is read, and with room for what comes after it.
       dom.show(el, { block: "start", inline: "nearest", behavior: "instant" });
-      scrollBy({ top: dom.box(el).top - innerHeight / 3, behavior: "instant" });
+      scrollBy({ top: dom.box(el).top - innerHeight / 4, behavior: "instant" });
       scrolled = performance.now();
       await frames();
       stirred();
