@@ -46,8 +46,8 @@ def busy_when_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     find = runner_module._expected
 
-    async def and_then_it_is_busy(page: Any, loc: Any) -> Any:
-        found = await find(page, loc)
+    async def and_then_it_is_busy(page: Any, loc: Any, **options: Any) -> Any:
+        found = await find(page, loc, **options)
         await found.page.evaluate("void setTimeout(() => busy(1200))")
         return found
 

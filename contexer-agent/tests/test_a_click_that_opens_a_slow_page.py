@@ -43,7 +43,8 @@ NEXT = """<!doctype html><title>Reports</title><h1>Reports</h1><label><input typ
 <label><input type="checkbox">Paid</label>"""
 ROWS = """<!doctype html><title>List</title><h1>Opened TIMES times</h1><ul><li>Bike <a href="/next/list">Open</a>
 <label><input type="checkbox" TICKED onchange="location.href = '/next/list'">Done</label>
-<label><input type="checkbox" onchange="location.href = '/next/list'">Lost</label></li></ul>"""
+<label><input type="checkbox" onchange="location.href = '/next/list'">Lost</label>
+<label><input type="checkbox" TICKED style="position: absolute; width: 1px; height: 1px; opacity: 0" onchange="location.href = '/next/list'">Drawn</label></li></ul>"""
 
 # A list whose buttons do not say their row (#435), and a page that opens a moment after a press.
 LOANS = """<!doctype html><title>Loans</title><h1>Loans</h1><button onclick="setTimeout(() => { location.href = '/next/WHERE' }, 300)">Later</button>
@@ -151,7 +152,9 @@ def _opened(url: str) -> str:
         return re.findall("<h1>(.+?)</h1>", answer.read().decode())[0]
 
 
-@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done"), _in_the_list("check", "Done", in_a_row=True)], ids=["a link", "a link in a row", "a box", "a box in a row"])
+@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done"), _in_the_list("check", "Done", in_a_row=True),
+                                  _in_the_list("check", "Drawn"), {**_in_the_list("check", "Drawn"), "action": "click"}],
+                         ids=["a link", "a link in a row", "a box", "a box in a row", "a box its label draws", "a click on such a box"])
 async def test_a_click_is_made_once_though_the_next_page_has_the_same_link(slow: Callable[..., str], step: dict[str, Any]) -> None:
     url = slow(4.0)
     result = await _run(url, THE_LIST, step, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
