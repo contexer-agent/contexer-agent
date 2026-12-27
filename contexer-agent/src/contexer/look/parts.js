@@ -71,12 +71,13 @@
   }
 
   // -- pictures ---------------------------------------------------------------------------------------------------
+  const fades = (image) => /transparent|rgba\([^)]*,\s*0\)|\/\s*0\)/.test(image);
   // A shape somebody sees: not a blurred spot of light, and not a gradient that fades out into what is behind it.
   const shape = (el) => {
     const { style, box } = of(el);
     if (box.width < 2 || box.height < 2 || /blur/.test(style.filter) || PICTURES.includes(dom.tag(el))) return false;
     if (painted(style.backgroundColor)[3] >= 10) return true;
-    if (/gradient/.test(style.backgroundImage) && !/transparent|rgba\([^)]*,\s*0\)|\/\s*0\)/.test(style.backgroundImage)) return true;
+    if (/gradient/.test(style.backgroundImage) && !fades(style.backgroundImage)) return true;
     return ["Top", "Right", "Bottom", "Left"].some((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10);
   };
   const drawn = (el) => {
@@ -118,6 +119,36 @@
     grounds.set(key, one);
   }
 
+  // -- boxes ------------------------------------------------------------------------------------------------------
+  // What a person sees as a box: it has a fill, a shadow or an edge around it. No box is a line under something, a spot of
+  // light that fades out into what is behind it, or a gradient that only letters are painted in.
+  const edged = (el) => {
+    const { style } = of(el);
+    if (/blur/.test(style.filter)) return false;
+    if (!/text/.test(style.backgroundClip) && (painted(style.backgroundColor)[3] >= 10 || (!plain(el) && !fades(style.backgroundImage)))) return true;
+    if (style.boxShadow !== "none" && !/inset/.test(style.boxShadow)) return true;
+    return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10).length >= 3;
+  };
+  const cornerOf = (el) => {
+    const { style, box } = of(el), shorter = Math.min(box.width, box.height);
+    const read = (value) => (parseFloat(value) || 0) * (/^[\d.]+%/.test(value) ? shorter / 100 : 1);
+    const most = Math.max(...["TopLeft", "TopRight", "BottomRight", "BottomLeft"].map((at) => read(style[`border${at}Radius`])));
+    return most > 0 && most >= shorter / 2 - 1 ? "pill" : `${Math.round(most * 10) / 10}px`;
+  };
+  const boxes = new Map(), boxed = new Map();
+  for (const el of all) {
+    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || dom.closest(el, CONTROL) || within(el, drawings)) continue;
+    const { box } = of(el);
+    if (box.width >= 0.9 * innerWidth || box.width * box.height < 8000 || box.height < 60 || PICTURES.includes(dom.tag(el)) || !edged(el)) continue;
+    const corner = cornerOf(el), key = [corner, dom.tag(el), ...[...dom.classes(el)].slice(0, 8)].join(" ");
+    const one = boxes.get(key) || { corner, area: 0, count: 0, nested: false, element: describe(el) };
+    one.area += Math.round(box.width * box.height);
+    one.count += 1;
+    for (let at = dom.parent(el); at; at = dom.parent(at)) if (boxed.has(at)) one.nested = boxed.get(at).nested = true;
+    boxes.set(key, one);
+    boxed.set(el, one);
+  }
+
   // -- letters ----------------------------------------------------------------------------------------------------
   const HEADING = "h1, h2, h3, h4, h5, h6, [role=heading]";
   const headings = [], fonts = new Map();
@@ -140,6 +171,7 @@
     text_font: text ? text[0].slice(0, letters) : "",
     page,
     grounds: [...grounds.values()].sort((one, other) => other.area - one.area).slice(0, most),
+    boxes: [...boxes.values()].sort((one, other) => other.area - one.area).slice(0, most),
     pictures,
   };
 }

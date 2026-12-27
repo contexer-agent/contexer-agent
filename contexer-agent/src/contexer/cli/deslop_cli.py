@@ -833,6 +833,6 @@ def _print_contract(console: Console, contract: Contract, found: _Found | None =
         console.print(
             f"  [dim]{dropped} name{' was' if dropped == 1 else 's were'} left out: not there when the app was opened a second time.[/]", highlight=False
         )
-    also = ", and so are the fonts, the size of the headings and what the pages stand on" if restyle is not None and restyle.style == "own" else ""
+    also = ", and so are the fonts, the size of the headings, the corners and what the pages stand on" if restyle is not None and restyle.style == "own" else ""
     console.print(f"  [dim]The texts and the pictures of the pages are compared too{also}. What is not as it was is said at the end.[/]", highlight=False)
     console.print()

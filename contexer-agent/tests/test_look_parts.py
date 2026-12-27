@@ -16,9 +16,10 @@ from typing import Any
 import pytest
 
 from contexer.contract.restyle import Item
-from contexer.look.models import Decor, Element, Ground, Heading, Look, Looks, PageFacts, Parts, Picture
-from contexer.look.parts import changed, values_of_today
+from contexer.look.models import Box, Decor, Element, Ground, Heading, Look, Looks, PageFacts, Parts, Picture
+from contexer.look.parts import SAME_CORNER, changed, steady, values_of_today
 from contexer.look.said import SaidMeter, read_pages
+from contexer.look.strays import NEAR_CORNER_PX
 from contexer.verification.checks import MASK, masking
 
 RIVER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>River</title><style>
@@ -111,6 +112,35 @@ async def test_a_form_whose_fields_are_named_like_the_dom_is_read_all_the_same(s
     assert {one.element.tag for one in parts.grounds} == {"div", "form", "footer"}
     [said] = await read_pages(served, ["/"])
     assert "Paddle safe" in said.texts, said.problem
+
+
+BOXES = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Boxes</title><style>
+body { margin: 0; background: #0b0f14; color: #fff; } main { display: grid; gap: 12px; width: 600px; }
+main > * { width: 400px; height: 120px; }
+.glass { background: rgba(255, 255, 255, 0.05); border-radius: 18px; } .faded { background: linear-gradient(#234, #123); border-radius: 18px 18px 0 0; }
+.line { border: 1px solid #567; border-radius: 6px; } .shadow { box-shadow: 0 4px 12px #000; } .pill { background: #234; border-radius: 999px; }
+.half { background: #234; border-radius: 50%; } .plain { border-radius: 30px; } .under { border-bottom: 1px solid #567; border-radius: 9px; }
+.small { background: #234; width: 60px; height: 60px; border-radius: 14px; } button { border-radius: 25px; background: #345; }
+.outer { background: #234; border-radius: 12px; } .outer div { background: #345; height: 60px; width: 300px; border-radius: 8px; }
+.wide { width: 100vw; background: #345; border-radius: 40px; } .low { background: #234; border-radius: 16px; height: 50px; }
+.light { background: radial-gradient(#f2b544, transparent); filter: blur(30px); border-radius: 50%; }
+.fades { background: radial-gradient(#f2b544, transparent); border-radius: 21px; }
+.letters { background: linear-gradient(#f2b544, #d8952a); -webkit-background-clip: text; background-clip: text; color: transparent; border-radius: 22px; }
+</style></head><body><main><div class="glass">A</div><div class="glass">B</div><div class="faded">C</div><div class="line">D</div><div class="shadow">E</div>
+<div class="pill">F</div><div class="half">G</div><div class="plain">H</div><div class="under">I</div><div class="small">J</div><button>K</button>
+<div class="outer"><div>L</div></div><a class="low" href="/">N</a><div class="light"></div><div class="fades"></div><h2 class="letters">O</h2></main><div class="wide">M</div></body></html>"""
+
+
+@pytest.mark.anyio
+async def test_the_corners_of_what_is_seen_as_a_box_are_read(served: str, tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(BOXES, encoding="utf-8")
+    parts = await _parts(served)
+    # Not what has no edge and no fill, a line under it only, what is small, a button or a link as low as one, a band as wide
+    # as the page, a spot of light, or letters that a gradient is painted in.
+    assert {(" ".join(one.element.classes), one.corner, one.count, one.nested) for one in parts.boxes} == {
+        ("glass", "18px", 2, False), ("faded", "18px", 1, False), ("line", "6px", 1, False), ("shadow", "0px", 1, False), ("pill", "pill", 1, False),
+        ("half", "pill", 1, False), ("outer", "12px", 1, True), ("", "8px", 1, True),
+    }  # fmt: skip
 
 
 # -- what a change took away ---------------------------------------------------------------------------------------
@@ -306,6 +336,73 @@ def test_a_page_at_two_addresses_is_said_once() -> None:
     after.looks += _looks(_parts_of(pictures=[]), "/index.html").looks
     [one] = changed(before, after, (), own=True)
     assert "/index.html" in one.seen and one.seen.count("hero-card") == 1 and one.said.startswith("A picture or drawing")
+
+
+# -- the corners of boxes (#518) ------------------------------------------------------------------------------------
+
+
+def _box(name: str, corner: str, area: float = 60_000, *, nested: bool = False) -> Box:
+    return Box(corner=corner, area=area, count=3, nested=nested, element=Element(tag="div", classes=[name]))
+
+
+NESTED = Item(rule="nested-cards", path="/", said="Cards inside cards.")
+
+
+@pytest.mark.parametrize(
+    ("then", "now", "said"),
+    [
+        (["18px", "10px"], ["10px", "10px"], ["Boxes that had corners of 18px have corners of 10px now."]),  # seen live
+        (["18px", "12px"], ["10px", "10px"], ["Boxes that had corners of 18px have corners of 10px now."]),  # 2 px less is no change to an eye
+        (["18px"], ["0px"], ["Boxes that had corners of 18px have square corners now."]),
+        (["0px"], ["12px"], ["Boxes that had square corners have corners of 12px now."]),
+        (["pill"], ["8px"], ["Boxes that had fully round corners have corners of 8px now."]),
+        (["12px"], ["pill"], ["Boxes that had corners of 12px have fully round corners now."]),
+        (["18px"], ["18px"], []),
+        (["18px"], ["16px"], []),
+        (["pill"], ["pill"], []),
+    ],
+)
+def test_corners_that_are_not_as_they_were_are_said(then: list[str], now: list[str], said: list[str]) -> None:
+    before, after = ([_box(f"card-{n}", corner) for n, corner in enumerate(some)] for some in (then, now))
+    found = changed(_looks(_parts_of(boxes=before)), _looks(_parts_of(boxes=after)), (), own=True)
+    assert [one.said for one in found] == said and not any(one.decides or one.unsure for one in found)
+    assert all(one.kind == "corner" and "card-0" in one.seen and one.paths == ("/",) for one in found)
+    assert _kinds(_parts_of(boxes=before), _parts_of(boxes=after), own=False) == []  # a new look brings its own
+
+
+def test_corners_are_looked_for_under_another_name_and_a_part_of_them_is_no_news() -> None:
+    renamed = [_box("ticket", "18px")]
+    assert _kinds(_parts_of(boxes=[_box("card", "18px")]), _parts_of(boxes=renamed)) == []
+    half = [_box("card", "10px", 60_000), _box("panel", "18px", 40_000)]
+    assert _kinds(_parts_of(boxes=[_box("card", "18px"), _box("panel", "18px", 40_000)]), _parts_of(boxes=half)) == []
+    assert _kinds(_parts_of(boxes=[_box("tag", "18px", 20_000)]), _parts_of(boxes=[_box("tag", "4px", 20_000)])) == []  # small things
+    [gone] = changed(_looks(_parts_of(boxes=[_box("card", "18px")])), _looks(_parts_of(boxes=[])), (), own=True)
+    assert gone.said == "No box has corners of 18px any more."
+
+
+def test_corners_may_go_with_what_was_on_the_list() -> None:
+    before = _parts_of(boxes=[_box("outer", "18px", nested=True), _box("inner", "12px", nested=True)])
+    flat = _parts_of(boxes=[_box("outer", "18px")])
+    square = _parts_of(boxes=[_box("outer", "18px"), _box("inner", "0px")])
+    assert _kinds(before, flat, (NESTED,)) == _kinds(before, square, (NESTED,)) == []
+    assert _kinds(before, flat) == [("corner", False)] and _kinds(before, flat, (NESTED.model_copy(update={"path": "/other"}),)) == [("corner", False)]
+    # The box that stays is no part of that: nobody approved another corner for it.
+    [said] = changed(_looks(before), _looks(_parts_of(boxes=[_box("outer", "6px")])), (NESTED,), own=True)
+    assert said.said == "Boxes that had corners of 18px have corners of 6px now." and "inner" not in said.seen
+    assert NEAR_CORNER_PX <= SAME_CORNER  # so a near-copy that was on the list says nothing when it is put right
+    # A box that was one only by what was to go: a gradient, a glow. With other corners it is still a box, and that is news.
+    faded, blue = Item(rule="gradient", path="/", said="A gradient."), [(20, 60, 90, 1.0), (30, 90, 140, 1.0)]
+    decor = [Decor(kind="gradient", element=Element(tag="div", classes=["card"]), area=60_000, stops=blue)]
+    assert _kinds(_parts_of(boxes=[_box("card", "18px")]), _parts_of(boxes=[]), (faded,), decor=decor) == []
+    assert _kinds(_parts_of(boxes=[_box("card", "18px")]), _parts_of(boxes=[_box("card", "0px")]), (faded,), decor=decor) == [("corner", False)]
+    row = Item(rule="feature-cards", path="/", said="3 cards alike in a row.")
+    decor = [Decor(kind="feature-card", element=Element(tag="div", classes=["card"]))]
+    assert _kinds(_parts_of(boxes=[_box("card", "18px")]), _parts_of(boxes=[]), (row,), decor=decor) == []
+
+
+def test_a_box_that_came_late_was_not_there_before() -> None:
+    first, second = _parts_of(boxes=[_box("card", "18px")]), _parts_of(boxes=[_box("card", "18px"), _box("late", "9px")])
+    assert steady(second, first).boxes == first.boxes
 
 
 # -- the values of today -------------------------------------------------------------------------------------------

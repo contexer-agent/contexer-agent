@@ -199,6 +199,16 @@ class Ground(BaseModel):
     element: Element = Field(default_factory=Element)
 
 
+class Box(BaseModel):
+    """Boxes of one kind that a person sees as boxes, by their fill, their edge or their shadow, and the corners they have."""
+
+    corner: str  # "18px", "0px" for square ones, "pill" for a side that is all round
+    area: float = 0.0  # of all of them together, in px²
+    count: int = 1
+    nested: bool = False  # one of them stands in another box, or another box in it
+    element: Element = Field(default_factory=Element)
+
+
 class Picture(BaseModel):
     """Something to look at: a picture, or a block without a word in it that shapes are drawn in."""
 
@@ -215,6 +225,7 @@ class Parts(BaseModel):
     text_font: str = ""  # the font most letters outside headings are set in, as the page writes it: page text
     page: str = ""  # the colour the page itself stands on; "" where that is a gradient or a picture
     grounds: list[Ground] = Field(default_factory=list)
+    boxes: list[Box] = Field(default_factory=list)
     pictures: list[Picture] = Field(default_factory=list)
 
 

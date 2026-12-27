@@ -6,7 +6,8 @@ no text is gone, and nothing on the page looks generated. So the parts of each p
 (``parts.js``, together with its texts: ``said.py``) and compared here.
 
 What is compared is what a person would name first, and only what is large: the font of the headings and of the text, the
-size of a heading that still says the same, the colour the page, its sections and its panels stand on, and its pictures.
+size of a heading that still says the same, the colour the page, its sections and its panels stand on, the corners of its
+boxes, and its pictures.
 What the list itself is about may change (:func:`_may_go`), and a colour or a font of it on every page: pages share a
 stylesheet. What a page stands on is asked more closely (:func:`_of_its_ground`), because a page with nothing on the list has
 nothing else that would show it. For a new look only the pictures are compared: that look may change all the rest, and a
@@ -31,12 +32,12 @@ from typing import Any, Literal
 from contexer.contract.restyle import Item, Today
 from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.keep import worded
-from contexer.look.models import Element, Ground, Look, Looks, Parts, Picture
-from contexer.look.rules import PURPLE_TINT_HUES, is_purple
+from contexer.look.models import Box, Element, Ground, Look, Looks, Parts, Picture
+from contexer.look.rules import PURPLE_TINT_HUES, every_signal, is_purple
 from contexer.look.values import ANOTHER_FONT, font_key, font_name, px, written_font
 from contexer.look.world import World
 
-Kind = Literal["heading-font", "text-font", "heading-size", "page-ground", "ground", "picture"]
+Kind = Literal["heading-font", "text-font", "heading-size", "page-ground", "ground", "corner", "picture"]
 
 MOST_PARTS = 200  # headings, grounds and pictures of one page, each
 MAX_WORDS, MAX_FONT, MAX_NAMED = 120, 60, 4  # characters of a heading and of a font's name, and things a note names
@@ -45,7 +46,9 @@ MAX_RESIZED = 1.15
 # Two colours closer than this are one to somebody who sees them one after the other (an eye tells 2.3 side by side).
 SAME_GROUND = 3.0
 MIN_GROUND = 40_000.0  # px²: a card of 250 x 160. Under it a coloured box is a label or a button
-LEFT_OF_A_GROUND = 1 / 3  # a colour that keeps more of its area than this is still there
+LEFT_OF_A_GROUND = 1 / 3  # a colour that keeps more of its area than this is still there, and so is a corner
+# px: 12 and 10 are one corner to somebody who sees them one after the other. More than a near-copy on the list is off (strays.py).
+SAME_CORNER = 2.0
 # A tint is white with a little purple in it. Without that it is about as light (oklch, 0 to 1): white, a cream, a pale grey.
 AS_LIGHT = 0.15
 _TINT_FROM = 0.85  # a purple this light is a tint: the ground of a page or a badge, and no purple to an eye
@@ -77,6 +80,8 @@ _STANDS_ON = {
     "eyebrow-pill": "eyebrow",
     "purple-accent": "filled-control",
 }
+# With these a box may lose its round corners too: what was a card is a row now.
+_CARDS = frozenset({"nested-cards", "feature-cards"})
 _ICONS = frozenset({"icon-tiles", "feature-cards", "emoji-icons"})
 _LARGEST_ICON = 96  # px
 
@@ -103,7 +108,7 @@ async def read_parts(world: World, mask: Callable[[str], str]) -> Parts:
     def element(one: dict[str, Any]) -> dict[str, Any]:
         return {**{key: text(one[key], 60) for key in ("tag", "role", "name", "id")}, "classes": [cut for name in one["classes"] if (cut := text(name, 40))]}
 
-    for part in ("grounds", "pictures"):
+    for part in ("grounds", "boxes", "pictures"):
         for one in given.get(part, []):
             one["element"] = element(one["element"])
     for heading in given.get("headings", []):
@@ -169,7 +174,7 @@ def changed(before: Looks, after: Looks, remove: Sequence[Item], *, own: bool) -
     return [_said(one, pages, decides=decides) for one in sorted(news, key=lambda one: _ORDER.index(one[0]))]
 
 
-_ORDER: tuple[str, ...] = ("page-ground", "heading-font", "picture", "ground", "text-font", "heading-size")
+_ORDER: tuple[str, ...] = ("page-ground", "heading-font", "picture", "ground", "corner", "text-font", "heading-size")
 
 
 def _on_page(
@@ -205,6 +210,8 @@ def _on_page(
         on.add("page-ground", was.page, now.page, verdict, about=[])
     for (colour, kind, verdict), about in _grounds_gone(look, was, now, listed, moved).items():
         on.add("ground", kind, colour, verdict, about=about)
+    for (corner, since), about in _corners_gone(look, was, now, listed).items():
+        on.add("corner", corner, since, about=about)
     return on, weights
 
 
@@ -252,6 +259,34 @@ def _grounds_gone(
         if area >= MIN_GROUND and kept < area * LEFT_OF_A_GROUND:
             gone[colour, kind, verdict] = list(dict.fromkeys(one.element.describe() for one in those))
     return gone
+
+
+def _corners_gone(look: Look, was: Parts, now: Parts, listed: Sequence[Item]) -> dict[tuple[str, str], list[str]]:
+    """The boxes by the corners they had and those they have now, "" when they are no boxes any more."""
+    rules = {item.rule for item in listed if item.path == look.path}
+    # What the list is about: such a box may be none any more, once its gradient, its glow or its blur is gone.
+    about = {(signal.rule, *_key(signal.element)) for page in look.pages for signal in every_signal(page) if signal.rule in rules}
+    held: dict[str, list[tuple[Box, str]]] = {}
+    for box in was.boxes:
+        same = [one for one in now.boxes if _key(one.element) == _key(box.element)]
+        since = max(same, key=lambda one: one.area).corner if same else ""
+        its = {rule for rule in rules if (rule, *_key(box.element)) in about} | ({"nested-cards"} & rules if box.nested else set[str]())
+        if not (its and since == "") and not (its & _CARDS and since == "0px"):
+            held.setdefault(box.corner, []).append((box, since))
+    gone: dict[tuple[str, str], list[str]] = {}
+    for corner, those in held.items():
+        area = sum(box.area for box, _ in those)
+        kept = sum(one.area for one in now.boxes if _one_corner(one.corner, corner))
+        if area >= MIN_GROUND and kept < area * LEFT_OF_A_GROUND:
+            for box, since in those:
+                if not _one_corner(corner, since):
+                    gone.setdefault((corner, since), []).append(box.element.describe())
+    return {news: list(dict.fromkeys(names)) for news, names in gone.items()}
+
+
+def _one_corner(one: str, other: str) -> bool:
+    first, second = px(one), px(other)
+    return one == other or (first is not None and second is not None and abs(first - second) <= SAME_CORNER)
 
 
 def _ways(was: Parts, now: Parts) -> list[tuple[str, str]]:
@@ -350,6 +385,9 @@ def _said(news: tuple[str, ...], pages: dict[str, _On], *, decides: bool) -> Cha
     elif kind == "ground":
         said = f"The {_PLACES[values[0]]} that stood on {values[1]} do not any more"
         said += _UNSURE if values[2] else ""
+    elif kind == "corner":
+        was, now = values
+        said = f"Boxes that had {_corners(was)} have {_corners(now)} now" if now else f"No box has {_corners(was)} any more"
     else:
         said = f"{'A picture or drawing' if many == 1 else f'{many} pictures or drawings'} that {_was(many)} on the page {_is(many)} gone"
     paths = tuple(path for path, on in pages.items() if news in on.found)
@@ -360,6 +398,10 @@ def _said(news: tuple[str, ...], pages: dict[str, _On], *, decides: bool) -> Cha
 
 def _named(font: str) -> str:
     return "a font of the project's own" if font == ANOTHER_FONT else font
+
+
+def _corners(corner: str) -> str:
+    return {"0px": "square corners", "pill": "fully round corners"}.get(corner, f"corners of {corner}")
 
 
 def _few(about: Sequence[str]) -> str:
@@ -386,11 +428,13 @@ def steady(parts: Parts, first: Parts) -> Parts:
     said = {(worded(one.words), one.font, one.size) for one in first.headings}
     late = _without(parts.pictures, first.pictures)
     stood = {(one.colour, one.kind) for one in first.grounds}
+    cornered = {(one.corner, *_key(one.element)) for one in first.boxes}
     return parts.model_copy(
         update={
             "headings": [one for one in parts.headings if (worded(one.words), one.font, one.size) in said],
             "pictures": [one for one in parts.pictures if one not in late],
             "grounds": [one for one in parts.grounds if (one.colour, one.kind) in stood],
+            "boxes": [one for one in parts.boxes if (one.corner, *_key(one.element)) in cornered],
             "page": parts.page if parts.page == first.page else "",
             "text_font": parts.text_font if parts.text_font == first.text_font else "",
         }
