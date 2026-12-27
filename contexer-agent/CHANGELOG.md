@@ -57,6 +57,13 @@
   now told of such fields once. What no check changes then is said beside the checks at the approval, in the result, the
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
+- **A run says which values the new form has no field for (#509).** Seen live: "Edit" was to open the values of a loan in a
+  form, the form that was built had two of the five, every check passed, and the run said "Succeeded". The coding agent is
+  now told of the fields no check fills before it starts. After a pass Contexer compares the form a check opens with the
+  page's own, and the result, the report, `--json` and the pull request say `The form that "Edit Car loan" opens has no field
+  for "Loan name", "Monthly payment" and a date.` in place of the old line. The Reviewer is asked whether the goal means
+  them. When the goal speaks of all the values ("its values", "every field"), the coding agent is asked for them once. It
+  changes no result. The pull request now also names the fields a program tried without a check.
 
 - **A run finds a field that loses what is typed into it, when no check changes that field (#446).** Seen live: a form to edit
   a loan had five fields, the server dropped two of them without a word, all ten checks passed, and the run said "Succeeded".

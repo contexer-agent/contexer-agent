@@ -61,6 +61,7 @@ class Way:
     typed: Step
     saves: Step
     login: bool | None = None
+    ends: bool = True  # nothing more is filled in after the save: it was the form's last step
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,9 @@ def way_in(goal: str, checks: Sequence[tuple[str, Check]]) -> Way | None:
             if opened is None and not any(e.kind == "value" and e.target == typed.target for e in check.expect):
                 continue
             opens = check.steps[: first + 1] if opened is not None else before
-            ways.append(Way(check_id, opens, typed, check.steps[saves_at], check.login))
+            after = next((step for step in check.steps[saves_at + 1 :] if step.action != "wait"), None)
+            ends = after is None or after.action == "goto" or opens_an_edit(after)
+            ways.append(Way(check_id, opens, typed, check.steps[saves_at], check.login, ends))
     return next((way for way in ways if _number(way.typed.value or "") is not None), ways[0] if ways else None)
 
 

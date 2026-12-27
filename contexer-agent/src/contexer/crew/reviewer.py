@@ -72,8 +72,9 @@ Severity = Literal["low", "medium", "high"]
 # What a model may call its note; `look` is for what a program measured on the page (graph/look.py).
 ModelCategory = Literal["security", "tests", "debug", "logic", "convention", "other"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other", "look"]
-# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py).
-Source = Literal["scan", "command", "reviewer", "browser", "form"]
+# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input, `no_field`: one that is not in the
+# form (graph/other_fields.py).
+Source = Literal["scan", "command", "reviewer", "browser", "form", "no_field"]
 CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
@@ -239,7 +240,7 @@ def found_by(note: ReviewNote) -> str:
     For a model's ``high`` note it also says what that means for the pull request: held because no program
     checked it, or not held because its own test ran and did not support it (``holding_notes``).
     """
-    if note.source in ("browser", "form"):
+    if note.source in ("browser", "form", "no_field"):
         return "a program, in the browser"
     if note.source != "reviewer":
         return "a program"
@@ -1487,6 +1488,7 @@ async def review(
     assumed: Sequence[str] = (),
     known: Sequence[ReviewNote] = (),
     uncovered: Sequence[str] = (),
+    no_field: str = "",
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1508,6 +1510,8 @@ async def review(
     shown it with the rest, and it comes back among the notes.
     ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
     the Reviewer reads the code for each (#327).
+    ``no_field`` says which fields of the page's own form the new form has not (``contract/leftout.py``): the Reviewer is asked
+    whether the goal means them (#509).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1551,7 +1555,7 @@ async def review(
         spec,
         model,
         tools,
-        _task(diff, intent, checks, result, sources, assumed=assumed, uncovered=uncovered),
+        _task(diff, intent, checks, result, sources, assumed=assumed, uncovered=uncovered, no_field=no_field),
         run_dir=run_dir,
         secrets=list(secrets),
         budget=budget,
@@ -1858,6 +1862,7 @@ def _task(
     *,
     assumed: Sequence[str] = (),
     uncovered: Sequence[str] = (),
+    no_field: str = "",
 ) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
@@ -1876,6 +1881,14 @@ def _task(
     if uncovered:
         # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
         parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
+    if no_field:
+        parts += [
+            "## What the new form has no field for",
+            "A program opened the form in the browser and compared it with another form of the page. Does the goal mean these "
+            "fields too? If its words do, hand that part of the goal in under `not_done`. If they do not, say nothing of it.",
+            untrusted("page", no_field),
+            "",
+        ]
     if found.notes:
         parts += ["## Already found by a program (do not repeat these)"]
         parts += [f"- {_where(n) or 'the project'}: {n.explanation}" for n in found.notes]
@@ -2085,6 +2098,12 @@ _LOST = (
     "these had their old values. Find where they are lost between the form and the place they are stored (a name the server does "
     "not know is one cause) and fix it there. The fields, as the page names them:"
 )
+_NO_FIELD = (
+    "The goal speaks of all the values of the thing that is edited. A program opened the form in the browser and compared it with "
+    "another form of the page: yours has no field for some of the values. Add those the goal means. Each shows the value that is "
+    "stored now, and is saved with the others. Leave out one the goal does not mean, and say why in your reply. The forms and the "
+    "fields, as the page names them:"
+)
 
 
 def review_section(notes: Sequence[ReviewNote]) -> str:
@@ -2095,8 +2114,8 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
     lines = ["A program read your change and found this. Each point is a fact about the files as they are now:", ""]
     for number, note in enumerate(todo, 1):
         where = _where(note)
-        if note.source == "form":  # its explanation names fields as the page does (graph/other_fields.py)
-            lines += [f"{number}. {_LOST}", untrusted("page", note.evidence)]
+        if note.source in ("form", "no_field"):  # its explanation names fields as the page does (graph/other_fields.py)
+            lines += [f"{number}. {_LOST if note.source == 'form' else _NO_FIELD}", untrusted("page", note.evidence)]
             continue
         lines.append(f"{number}. {f'`{where}`: ' if where else ''}{note.explanation}")
         proof = note.proof

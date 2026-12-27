@@ -12,10 +12,10 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `reading.py` | `Narrowed`: the smaller reading of a goal |
 | `history.py` | What a commit holds |
 | `keys.py` | The keys a contract file may hold |
-| `coverage.py` | `unchecked_sentences`, `hollow_checks`: do checks expect what the goal quotes |
+| `coverage.py` | Do checks expect what the goal quotes |
 | `claims.py` | A part of the goal no check shows |
 | `lint.py` | `check_flags`, `contract_flags`: what always passes, or cannot pass. Never a refusal |
-| `gaps.py` | `coverage_gaps`: what the checks leave out |
+| `gaps.py` | What the checks leave out |
 | `filters.py` | Checks no correct app passes |
 | `owndata.py` | A check that finds its own test data, or an order against the goal |
 | `untouched.py` | A value of an untouched row the page does not say |
@@ -24,7 +24,8 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `gone.py` | Checks on what is gone |
 | `unused.py` | A form field no check changes: a note |
 | `otherfields.py` | The check code makes to change those fields |
-| `drafted.py` | `mended`: what code does to a draft |
+| `leftout.py` | Those the new form has not |
+| `drafted.py` | What code does to a draft |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
 | `runrecord.py` | A run's record in `~/.contexer/runs/`, for a resume |
 | `unproven.py` | Approved contracts that never passed: a later run keeps only what works |
@@ -59,5 +60,6 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`, `tests/test_coverage_gaps.py`,
 `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`, `tests/test_goal_reading.py`,
 `tests/test_untouched_row.py`, `tests/test_checks_beside_a_form.py`, `tests/test_unused_form_field.py`, `tests/test_values_of_an_open_form.py`,
-`tests/test_gone_from_a_draft.py`, `tests/test_only_gone.py`, `tests/test_other_fields_of_the_form.py`.
+`tests/test_gone_from_a_draft.py`, `tests/test_only_gone.py`, `tests/test_other_fields_of_the_form.py`,
+`tests/test_values_left_out.py`.
 Reference: `docs/architecture.md` (Contract).

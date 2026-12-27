@@ -2697,7 +2697,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   checks, in the result (`run.json`, `result.json`, the last `--json` event,
   the report) and in the pull request: `The form "Quick add loan" on the page
   also has a date field without a name. No check changes it.` It changes no
-  verdict and adds no check: the goal may not mean that field.
+  verdict and adds no check: the goal may not mean that field. The coding agent
+  is told the same line with the checks (`controller/prompts.py: _UNUSED`, quoted
+  as text of the page), and that the goal decides whether its form has them.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
   of drafted checks missed, read from the names the checks press and
@@ -3227,6 +3229,32 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     the contract. Known limits: a form that only adds things is not
     tried, as it is empty after a reload, and neither is one that a
     check opens in more steps than a page and an edit.
+
+  - **the values the form has no field for** (`contract/leftout.py`,
+    #509). Seen live: "Edit" was to open the values of a loan in a
+    form, a loan has five, the form that was built had two, and the
+    run ended "Succeeded" with the line of #409 about the form that
+    adds a loan. The first replay above only opens the form, so all
+    that is in it is read there (`formfields.py: form_as_built`):
+    fields, buttons, texts, until two looks are alike. Its fields are
+    compared with the contract's `unused_fields`, and what is missing
+    is said of it: `The form that "Edit Car loan" opens has no field
+    for "Loan name", "Monthly payment" and a date. The form "Quick Add
+    Loan" has them.` That takes the place of the old line (`no_field`,
+    `unused_now` in the run's state); a field the new form does have
+    is in neither. A wrong one costs a paid turn, so the old line
+    stays whenever code cannot tell: the forms are not about one
+    thing, a field of the new form is none of the old one's (it may
+    be the missing one, renamed), a button goes on, opens or folds
+    (a wizard, a tab), the value is shown as text or in a field that
+    is read-only, the goal says that it stays, or the page's own form
+    is not there any more. The Reviewer runs after this and is asked
+    whether the goal means those fields. When the goal speaks of all
+    the values (`_speaks_of_all`: "its values", "every field", in a
+    sentence about editing) and the form has no choice that may show
+    more fields, they are asked for in the one repair. After it the
+    sentence stays beside the result and the run still ends
+    "Succeeded": which values the goal means is for a person to say.
 
   A note from the first two is `backed`: code saw it. So is one about a
   lost field. A note from the

@@ -1284,7 +1284,8 @@ def pull_request_body(
     if not_checked:
         # The same for what was never a check: no "proven" above covers these.
         lines += ["", f"⚠️ **{unobservable_line(len(not_checked))}**", "", *[f"- {_md(line)}" for line in not_checked]]
-    for line in contract.unused_lines():  # a note: the goal may not mean that field (#409)
+    # A note: the goal may not mean that field (#409). What the run found of it stands in its place (#509).
+    for line in outcome.unused_fields if outcome.terminal == "succeeded" else outcome.unused_fields or contract.unused_lines():
         lines += ["", f"ℹ️ {_md(line)}"]
     lines += ["", "### Goal", "", _quote(contract.goal), ""]
     assumed = smaller_choices(intent.assumptions, contract.narrowed) if intent is not None else []  # the readings are said above

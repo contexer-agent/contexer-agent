@@ -464,6 +464,13 @@ goal means it, add a check or say so in the goal. If not, approve: it is a note,
 it changes no result, and the pull request says it too. The contract then has the
 key `unused_fields`, and the line above about a pinned merge gate holds for it.
 
+The coding agent is told the same line. When every check has passed, Contexer opens
+the new form and compares it with that one, and the result then says, for example,
+`The form that "Edit Car loan" opens has no field for "Monthly payment". The form
+"Quick add loan" has it.` When your goal speaks of all the values ("its values",
+"every field"), the coding agent is asked for them once. Whether the goal means them
+stays yours to say: the run still ends as succeeded.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:

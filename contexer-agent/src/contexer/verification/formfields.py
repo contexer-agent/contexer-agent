@@ -1,4 +1,5 @@
-"""The fields of the form that is open at the end of a check, with what is in them (#446, ``contract/otherfields.py``)."""
+"""The form that is open at the end of a check: its fields with what is in them (#446, ``contract/otherfields.py``), and all else
+that is in it, for what it has no field for (#509, ``contract/leftout.py``)."""
 
 from __future__ import annotations
 
@@ -6,24 +7,26 @@ from typing import Any
 
 from playwright.async_api import Page
 
+from contexer.contract.leftout import BuiltForm
 from contexer.contract.otherfields import FormField, Way
+from contexer.verification.readfacts import read_fields
 from contexer.verification.runner import control_of
 
 # The fields of the form of `save`, the button that saves it, and `proved`, the field a check has proved it saves: those of the
 # <form> or dialog that has both. Else the form is the smallest part of the page that has both, and when a press opened it, only
 # what came with that press: a field beside the form is never saved with it, and would be called lost. Nothing of a form with a
 # password or a card in it. A field that cannot be changed is left out.
-_FIELDS = """(save, proved) => {
+_THE_FORM = """
   const clean = (text) => (text || '').replace(/\\s+/g, ' ').trim();
   const seen = (el) => el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0;
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=radio]), textarea, select';
   const fieldsIn = (part) => [...part.querySelectorAll(FIELD)].filter((el) => seen(el));
+  const opened = !!window.__contexerJustCame && window.__contexerJustCame(proved);
   let part = save.closest('form, dialog, [role=dialog], [role=form]'), came = () => true;
   if (!part || !part.contains(proved)) {
-    const opened = !!window.__contexerJustCame && window.__contexerJustCame(proved);
     if (opened) came = (el) => window.__contexerJustCame(el);
-    if (save === proved && !opened) return [];
-    for (part = save === proved ? document.body : save; part && !part.contains(proved);) part = part.parentElement;
+    if (save === proved && !opened) part = null;
+    else for (part = save === proved ? document.body : save; part && !part.contains(proved);) part = part.parentElement;
   }
   const fields = part ? fieldsIn(part).filter(came) : [];
   const byId = (ids) => clean((ids || '').split(/\\s+/).map((id) => (id && document.getElementById(id) || {}).textContent || '').join(' '));
@@ -32,6 +35,8 @@ _FIELDS = """(save, proved) => {
   }).join(' '));
   const secret = (el) => el.type === 'password' || /password|cc-|one-time-code/.test(el.getAttribute('autocomplete') || '')
     || /\\b(card number|cvv|cvc|security code|iban|account number)\\b/i.test([labelOf(el), el.getAttribute('aria-label'), el.placeholder, el.name].join(' '));
+"""
+_FIELDS = f"""(save, proved) => {{{_THE_FORM}""" + """
   if (fields.some(secret)) return [];
   const LONG = 160;
   const KINDS = { text: 'text', number: 'number', date: 'date', checkbox: 'checkbox', textarea: 'text', 'select-one': 'select' };
@@ -46,6 +51,51 @@ _FIELDS = """(save, proved) => {
       least: el.min || '', most: el.max || '', step: el.step === 'any' ? '' : el.step || '', longest: el.maxLength > 0 ? el.maxLength : 0 };
   }).slice(0, 60);
 }"""
+_PART = f"(save, proved) => {{{_THE_FORM} return part; }}"
+# All that is in the form, and what came with it. A button counts where it stands with the form: when a press opened that, in the
+# largest part of the page around it in which no control was there before; else in the form alone, as the page around it is not
+# told from it then. A text and a field of the page count further: the value may be shown or changed there.
+_ALL_OF_IT = f"""(save, proved) => {{{_THE_FORM}""" + """
+  if (!fields.length || fields.some(secret)) return null;
+  const MOST = 200, LONG = 160;
+  const TYPED = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=radio]):not([type=checkbox]),'
+    + 'textarea, select, [role=textbox], [role=combobox], [role=spinbutton], [role=searchbox], [role=listbox], [role=slider], [contenteditable=""], [contenteditable=true]';
+  const SWITCH = 'select, input[type=radio], input[type=checkbox], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]';
+  const BUTTON = 'button, input[type=submit], input[type=button], input[type=reset], input[type=image], [role=button], a, [role=link], [role=tab],'
+    + '[role=menuitem], summary, [aria-expanded]';
+  const isNew = opened ? (el) => window.__contexerJustCame(el) : () => true;
+  let around = part;
+  if (opened) while (around.parentElement && ![...around.parentElement.querySelectorAll(`${TYPED}, ${BUTTON}`)].some((el) => seen(el) && !isNew(el))) around = around.parentElement;
+  const page = opened ? around : document.body;
+  const KINDS = { date: 'date', 'datetime-local': 'date', month: 'month', week: 'week', time: 'time', color: 'color', file: 'file', email: 'email', tel: 'phone' };
+  const words = (name) => clean((name || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\\p{L}\\p{N}]+/gu, ' '));
+  const control = (el) => ({ kind: KINDS[el.type] || '', names: [byId(el.getAttribute('aria-labelledby')), clean(el.getAttribute('aria-label')), labelOf(el),
+    clean(el.getAttribute('placeholder')), clean(el.getAttribute('title')), words(el.getAttribute('name')), words(el.getAttribute('data-testid'))]
+    .filter(Boolean).map((name) => name.slice(0, LONG)) });
+  // A list that opens under a field ("combobox" and its "listbox") is one field: the outer one counts.
+  const typed = (box) => [...box.querySelectorAll(TYPED)].filter((el) => !(el.parentElement && el.parentElement.closest(TYPED)));
+  const open = (el) => seen(el) && !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' && el.getAttribute('aria-readonly') !== 'true';
+  const inside = typed(around).filter((el) => part.contains(el) ? !seen(el) || came(el) : opened);
+  const near = typed(document).filter((el) => seen(el) && !inside.includes(el) && !part.contains(el) && isNew(el));
+  const called = (el) => byId(el.getAttribute('aria-labelledby')) || clean(el.getAttribute('aria-label')) || clean(el.innerText) || clean(el.value) || clean(el.title);
+  // Of a `summary` it is not noted when it came (opened.py: CONTROLS): one inside the form counts.
+  const noted = (el) => !!el.closest('input, textarea, select, button, a[href], label, [contenteditable], [role]');
+  const buttons = [...around.querySelectorAll(BUTTON)].filter((el) => el !== save && !el.matches(TYPED) && seen(el) && (part.contains(el) ? came(el) || !noted(el) : opened));
+  const texts = [], walk = document.createTreeWalker(page, 4);  // 4: texts. The page may have a `NodeFilter` of its own.
+  for (let node = walk.nextNode(); node && texts.length <= MOST; node = walk.nextNode()) {
+    const box = node.parentElement, text = clean(node.data), label = box && box.closest('label');
+    if (!text || !box || (label && label.control) || box.closest(`${BUTTON}, option, script, style, template, noscript, title`) || !seen(box)) continue;
+    texts.push(text.slice(0, LONG));
+  }
+  const odd = [...around.querySelectorAll('*')].some((el) => el.localName.includes('-') || el.shadowRoot || /^(iframe|object|embed)$/.test(el.localName)
+    || el.getAttribute('aria-busy') === 'true' || el.localName === 'progress' || el.getAttribute('role') === 'progressbar');
+  return { fields: inside.filter(open).map(control), shut: inside.filter((el) => !open(el)).map(control), near: near.map(control), buttons: buttons.map((el) => called(el).slice(0, LONG)),
+    texts, switches: [...around.querySelectorAll(SWITCH)].some((el) => part.contains(el) ? came(el) : opened),
+    unread: odd || inside.length + near.length + buttons.length > MOST || texts.length > MOST || (!opened && !!document.querySelector('[role=tab]')) };
+}"""
+# A form is read again until two looks are alike: its fields can come one after the other.
+_LOOKS = 4
+_BETWEEN_MS = 700
 
 
 async def fields_of_the_form(page: Page, way: Way) -> list[FormField]:
@@ -56,3 +106,27 @@ async def fields_of_the_form(page: Page, way: Way) -> list[FormField]:
         return []
     read: list[dict[str, Any]] = await button.evaluate(_FIELDS, await proved.element_handle(timeout=2000), timeout=2000)
     return [FormField.model_validate(one) for one in read]
+
+
+async def form_as_built(page: Page, way: Way, opened_from: str) -> BuiltForm | None:
+    """All that is in the form ``way`` opens, open on ``page`` now, and the other forms of that page.
+
+    None when there is none, when it has a password or a card in it, or when it does not come to rest. ``opened_from`` is the
+    address the page had before the form was opened.
+    """
+    proved = await control_of(page, way.typed)
+    button = await control_of(page, way.saves) if way.saves.target is not None else proved
+    if button is None or proved is None:
+        return None
+    field, last = await proved.element_handle(timeout=2000), None
+    for _look in range(_LOOKS):
+        read: dict[str, Any] | None = await button.evaluate(_ALL_OF_IT, field, timeout=2000)
+        if read is None:
+            return None
+        if read == last:
+            beside = await read_fields(page, await button.evaluate_handle(_PART, field, timeout=2000))
+            elsewhere = bool(opened_from) and page.url.split("#")[0] != opened_from.split("#")[0]
+            return BuiltForm.model_validate({**read, "beside": beside, "elsewhere": elsewhere})
+        last = read
+        await page.wait_for_timeout(_BETWEEN_MS)
+    return None

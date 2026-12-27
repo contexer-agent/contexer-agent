@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 from contexer.contract.gaps import says_kept
+from contexer.contract.leftout import Compared
 from contexer.contract.otherfields import (
     FormField,
     Judged,
@@ -38,6 +39,7 @@ from contexer.verification.checks import Check
 Replay = Callable[[Check, Way], Awaitable[list[FormField] | None]]
 _MOST_ALONE = 6
 _MOST_NAMED = 6
+_MOST_ASKED = 20
 _MOST_CHARS = 60
 
 
@@ -118,6 +120,24 @@ def unsettled_note(lost_before: Sequence[str], tried: Tried, goal: str, mask: Ca
         for_person=not asked,
         explanation=f"The app lost what was typed into {_named(open_still, mask)} before the repair, and after it a program could not tell whether a "
         "new value is kept there: the form has no such field any more, or the save was refused.",
+    )
+
+
+def no_field_note(compared: Compared, mask: Callable[[str], str] = str) -> ReviewNote | None:
+    """What the form has no field for, as a note that asks for it; None when the goal does not speak of all the values (#509).
+
+    It is made for the one repair a review has. Which values the goal means is for a person to say: after that repair, or
+    without one, the sentence stands beside the result, and nothing of it is left in the review.
+    """
+    if not compared.missing or not compared.asked:
+        return None
+    return ReviewNote(
+        severity="medium",
+        category="logic",
+        source="no_field",
+        backed=True,
+        explanation=f"{compared.sentence(mask)} The goal speaks of all the values, so they were asked for once.",
+        evidence=compared.sentence(mask, most=_MOST_ASKED),
     )
 
 

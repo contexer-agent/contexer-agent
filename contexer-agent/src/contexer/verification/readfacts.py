@@ -17,7 +17,7 @@ from contexer.verification import rows as row_rule
 from contexer.verification.checks import Check, mask_here
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page
+    from playwright.async_api import JSHandle, Page
 
     from contexer.contract.untouched import OtherValue
 
@@ -39,7 +39,7 @@ _JOINED_CHARS = 400
 # The fields a person sees, in groups: those of one form (or dialog) under one heading. A group with a password field is
 # a sign-in or a change of password and is left out, and so is a search box. One walk through the page, headings and fields
 # as they come, and no more than `most` fields. A box to tick is no value a form could lose: it is left out.
-_FIELDS_JS = """(most) => {
+_FIELDS_JS = """([most, besides]) => {
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image])'
     + ':not([type=radio]):not([type=checkbox]), textarea, select, [role=textbox], [role=combobox], [role=spinbutton]';
   const clean = (text) => (text || '').replace(/\\s+/g, ' ').trim();
@@ -59,7 +59,7 @@ _FIELDS_JS = """(most) => {
   let head = null, read = 0;
   for (const el of document.querySelectorAll(`${HEAD}, ${FIELD}`)) {
     if (el.matches(HEAD)) { if (isShown(el) && clean(el.textContent)) head = el; continue; }
-    if (!isShown(el) || el.disabled || el.type === 'search' || el.closest('[role=search], search')) continue;
+    if (!isShown(el) || el.disabled || el.type === 'search' || el.closest('[role=search], search') || (besides && besides.contains(el))) continue;
     if (++read > most) break;
     const form = el.closest('form, dialog, [role=dialog], [role=form]');
     if (!groups.has(form)) groups.set(form, new Map());
@@ -77,7 +77,6 @@ _FIELDS_JS = """(most) => {
 async def read_facts(page: Page) -> tuple[list[PageRow], list[PageFields]]:
     """The rows of ``page`` and the fields that stand together. A page that cannot be asked has none: nothing is said then."""
     found: list[PageRow] = []
-    groups: list[PageFields] = []
     try:
         elements = await asyncio.wait_for(page.evaluate("() => document.getElementsByTagName('*').length"), _MAX_SECONDS)
         for section in await asyncio.wait_for(row_rule.inventory(page, _ROW_SECONDS), _MAX_SECONDS) if elements <= _MAX_ELEMENTS else ():
@@ -85,8 +84,14 @@ async def read_facts(page: Page) -> tuple[list[PageRow], list[PageFields]]:
             found += [row for row in rows if row.name and not _hides_a_secret(row.texts, mask_here())]
     except Exception as exc:  # noqa: BLE001 - a page that hangs or goes on to another
         logger.debug("The rows of the page could not be read: %s", type(exc).__name__)
+    return found[:_MAX_ROWS], await read_fields(page)
+
+
+async def read_fields(page: Page, besides: JSHandle | None = None) -> list[PageFields]:
+    """The fields of ``page`` that stand together. Those in ``besides``, a part of the page, are left out."""
+    groups: list[PageFields] = []
     try:
-        for heading, names in await asyncio.wait_for(page.evaluate(_FIELDS_JS, _MAX_FIELDS), _MAX_SECONDS):
+        for heading, names in await asyncio.wait_for(page.evaluate(_FIELDS_JS, [_MAX_FIELDS, besides]), _MAX_SECONDS):
             said, also = list[str](), dict[str, list[str]]()
             for called, test_id, kind in names:
                 name, *others = _all(called) or [_without_a_name(kind)]
@@ -97,7 +102,7 @@ async def read_facts(page: Page) -> tuple[list[PageRow], list[PageFields]]:
                 groups.append(PageFields(heading=_whole(heading), names=said, also=also))
     except Exception as exc:  # noqa: BLE001
         logger.debug("The fields of the page could not be read: %s", type(exc).__name__)
-    return found[:_MAX_ROWS], groups[:_MAX_GROUPS]
+    return groups[:_MAX_GROUPS]
 
 
 def _whole(text: str) -> str:
