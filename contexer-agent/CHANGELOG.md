@@ -72,6 +72,9 @@
 
 ### Fixed
 
+- **A text that is cut off is found also in a card with a round light in its corner (#494).** Any gradient over a box
+  counted as a preview that fades out on purpose. So the text said nothing, and a change that took only the light away
+  was told that the cut-off text came with it. A fade is now a straight gradient in the direction of the cut.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person

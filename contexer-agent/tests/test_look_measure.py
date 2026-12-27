@@ -169,6 +169,20 @@ BROKEN: dict[str, tuple[str, str, str, str]] = {  # name: (rule, css, html, how 
         f"<p class=n>{WORDS}</p>",
         f'p "{WORDS}"',
     ),
+    # The same text without the light was a finding, so a change that took the light away got the blame for it.
+    "text cut off at the side of a card with a round light in its corner": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;top:-60px;right:-60px;width:160px;height:160px;background:radial-gradient(circle,rgba(242,181,68,.35),transparent 60%)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card that gets darker downwards": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}.c i{position:absolute;inset:0;background:linear-gradient(transparent,rgba(0,0,0,.1))}",
+        f"<div class=c><i></i><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
     "text cut through a line": ("clipped-text", ".n{width:200px;height:34px;overflow:hidden}", f"<div class=n>{WORDS}</div>", f'div "{WORDS}"'),
     "an ellipsis asked for where none is drawn": (
         "clipped-text",
@@ -377,6 +391,14 @@ SILENT: dict[str, tuple[str, str]] = {  # name: (css, html)
     "a preview that fades out": (
         ".r{position:relative;height:34px;width:200px;overflow:hidden}.r::after{content:'';position:absolute;inset:0;background:linear-gradient(transparent,#fff)}",
         f"<div class=r>{WORDS}</div>",
+    ),
+    "a line that fades out at its end": (
+        ".r{position:relative;width:120px;overflow:hidden;white-space:nowrap}.r::after{content:'';position:absolute;inset:0 0 0 60%;background:linear-gradient(to right,transparent,#fff)}",
+        f"<div class=r>{WORDS}</div>",
+    ),
+    "a line that fades out at its end, by an angle": (
+        ".r{position:relative;width:120px;overflow:hidden;white-space:nowrap}.r i{position:absolute;inset:0 0 0 60%;background:linear-gradient(270deg,#fff,transparent)}",
+        f"<div class=r>{WORDS}<i></i></div>",
     ),
     "a box cut exactly between two lines": (".n{width:200px;height:48px;overflow:hidden}", f"<div class=n>{WORDS}</div>"),
     "a drawing of the product on its own front page": (".n{width:120px;overflow:hidden;white-space:nowrap}", f"<div class=n aria-hidden=true><p>{WORDS}</p></div>"),

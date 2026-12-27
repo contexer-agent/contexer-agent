@@ -668,13 +668,20 @@ async (options) => {
 
   // -- clipped-text -----------------------------------------------------------------------------------------------
 
-  // A preview that fades out is cut on purpose.
-  const fades = memo((el) => {
+  // Whether a straight gradient changes in that direction, so that it can hide a side of its box, or the lower end. A
+  // round light in a corner hides neither. The browser leaves the direction out where it is the usual one, downwards.
+  const runs = (image, across) =>
+    [...image.matchAll(/linear-gradient\((?:(?:to )?((?:left|right|top|bottom)[a-z ]*)|(-?[\d.e-]+)deg)?/g)].some(([, side, angle]) => {
+      if (side) return (across ? /left|right/ : /top|bottom/).test(side);
+      const turned = ((angle || 180) * Math.PI) / 180;
+      return Math.abs(across ? Math.sin(turned) : Math.cos(turned)) > 0.3;
+    });
+  // A preview that fades out where it is cut is cut on purpose.
+  const fades = (el, across) => {
     const s = styleOf(el);
     if ((s.maskImage || s.webkitMaskImage || "none") !== "none") return true;
-    if (layersBehind(el).some((l) => laidOver(l) && /gradient/.test(l.backgroundImage))) return true;
-    return childrenOf(el).some((c) => laidOver(styleOf(c)) && /gradient/.test(styleOf(c).backgroundImage));
-  });
+    return [...layersBehind(el), ...childrenOf(el).map(styleOf)].some((l) => laidOver(l) && runs(l.backgroundImage, across));
+  };
   const clampedIn = (el, edge) => {
     for (let n = el; n; n = up(n)) {
       if ((styleOf(n).webkitLineClamp || "none") !== "none") return true;
@@ -715,7 +722,7 @@ async (options) => {
     // What is hidden from a screen reader and shown is a drawing, such as a piece of the product on its front page.
     if (!e.lines.length || e.moving || e.hidden || !readable(e.text)) continue;
     const cut = cutText(e);
-    if (!cut || (cut.edge.el && fades(cut.edge.el)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
+    if (!cut || (cut.edge.el && fades(cut.edge.el, cut.across)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
     if (!cut.across || !scrolledByScript(e.el, cut.edge)) problem("clipped-text", e.el, cut.found);
   }
 
