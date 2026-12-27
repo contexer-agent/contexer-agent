@@ -609,8 +609,23 @@ def test_enter_stays_with_the_new_looks_when_words_or_more_bring_nothing(project
     result = _built(project, tmp_path, input="\nbrown bags\nmore\nstill browner\n\nn\n")
     # At first the app as it is, and after words nobody read. Others that were asked for are the new ones, and stay it.
     assert re.findall(r"Which one\? \[(\d)\]", _plain(result.output)) == ["1", "1", "2", "2"], result.output
-    assert [(one["wish"], one["anew"]) for one in asked.given] == [("", False), ("brown bags", True), ("brown bags", False), ("still browner", True)]
+    assert [(one["wish"], one["anew"]) for one in asked.given] == [
+        ("", False), ("brown bags", True), ("brown bags", False), ("still browner; before that: brown bags", True),
+    ]  # fmt: skip
     assert [[look.name for look in one["sheet"]] for one in asked.given[:2]] == [[], [own.name, *(look.name for look in CURATED[:3])]]
+
+
+def test_what_was_said_before_is_not_forgotten_with_the_next_words(project: Path, tmp_path: Path, asked: _Asked) -> None:
+    """Seen live: "the third one, but with a green button" was all that the coding agent and the Designer were told, and the
+    old grocer's shop was gone."""
+    asked.answers(*(DesignResult(_by_a_model(*CURATED[n : n + 3]), "ok") for n in (0, 3, 6, 9)))
+    result = _built(project, tmp_path, "--like", "a grocer's shop", input="\nwarmer\nmore\nthe third one, but green\n1\nn\n")
+    all_of_it = "the third one, but green; before that: warmer; before that: a grocer's shop"
+    assert asked.wishes == ["a grocer's shop", "warmer; before that: a grocer's shop", "warmer; before that: a grocer's shop", all_of_it], result.output
+    [made] = _contracts(project)
+    assert made.restyle is not None and made.restyle.wish == all_of_it
+    brief = restyle_brief(made.restyle)
+    assert all_of_it in brief and "while they chose among several looks" in brief
 
 
 @pytest.mark.parametrize("json_too", [(), ("--json",)])

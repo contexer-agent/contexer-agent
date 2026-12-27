@@ -71,6 +71,7 @@ def test_the_persons_words_come_before_the_list_of_what_to_stay_away_from() -> N
     wish = told.index("When the person asked for something, their words come before everything on this page, also before the list below.")
     assert wish < told.index("## What to stay away from") and "in `paper` and in `accent` first" in told
     assert "Only purple stays out, whoever asks" in told  # code refuses it, so to ask for it would only cost a look
+    assert "they said last stands first, and counts where the two differ" in told
     assert wish < told.index("Then the first of your three is that look, value for value, with what they said changed") < told.index("## What to stay away from")
 
 

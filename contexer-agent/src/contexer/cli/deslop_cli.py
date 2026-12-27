@@ -630,6 +630,7 @@ def _from_a_sheet(
     sheets = 0
     first = 1  # the one that Enter stands for
     anew = False  # the person looked at a sheet and then said something
+    said = [wish] if wish.strip() else []
     while True:
         with console.status("[dim]Making three looks...[/dim]"):
             made = asyncio.run(
@@ -686,7 +687,11 @@ def _from_a_sheet(
             _stopped(console, found, "you chose none of the looks")
         if isinstance(answer, int):
             return _with_its_words(choice[answer - 1], wish)
-        wish, anew = answer or wish, bool(answer)
+        anew = bool(answer)
+        if answer:
+            # "The third one, but green" alone forgets the old grocer's shop, and tells a coding agent nothing.
+            said.append(answer)
+            wish = "; before that: ".join(reversed(said))
 
 
 def _with_its_words(look: Direction, wish: str) -> tuple[Direction, str]:
