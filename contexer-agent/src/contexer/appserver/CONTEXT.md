@@ -43,7 +43,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - `RunningApp.restart`: stop the app, install when due beside the services, services and app again: all ran old code
   (#341). A failed install is made once more the other way round, then the app is started without it.
 - A service that outlives its command (a container) is kept at a restart, and that is said. Nothing is ended by its
-  port, and a port held at the first start is refused.
+  port, and a port held at the first start is refused. An app whose port Contexer picked then starts on another (#504).
 - An error that is `quick` (a process ended) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it.
 - A reset must leave the `[auth]` account in place.

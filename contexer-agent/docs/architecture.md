@@ -1335,6 +1335,14 @@ always stopped on exit.
   through the shell (`cmd.exe /d /s /c` or `/bin/sh -c`), `PORT` set.
 - Else `package.json`: the first of the `dev`, `start`, `serve`, `preview`
   scripts. A port already pinned in the script is used as is.
+- A port Contexer picked (`StartPlan.picked`) can be taken before the app
+  starts on it: the install and the services come first. When another program
+  has it by then, or the app ends and its log says that this port is in use,
+  the first start is planned anew on another port and made once more, and a
+  line names both (`RunningApp._start_on_a_free_port`, #504). A log that names
+  another port as in use changes nothing: the app opened that one by itself.
+  A port the project chose keeps the error, and a restart keeps the address:
+  the checks and the coding agent were told that one.
 - Framework (from the script, then dependencies): Next.js (`-p N -H
   127.0.0.1`), Astro and Nuxt (`--port N --host 127.0.0.1`), Vite (`--port N
   --strictPort --host 127.0.0.1`), CRA and others (environment only). npm puts

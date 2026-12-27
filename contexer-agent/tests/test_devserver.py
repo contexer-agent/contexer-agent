@@ -154,7 +154,10 @@ def test_restart_reinstalls_when_dependencies_changed(tmp_path: Path) -> None:
     plan.install_argv = [str(NODE), "-e", "require('fs').appendFileSync('installs.txt', 'x')"]
     server = DevServer(plan)
     try:
-        server.start()
+        try:
+            server.start()
+        except DevServerError as exc:  # it failed once on a busy machine, and nothing said why (#504)
+            pytest.fail(f"{exc}\n{exc.log_tail}")
         assert not marker.exists()  # dependencies were already installed
         server.stop()
         server.install()

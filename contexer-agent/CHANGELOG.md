@@ -72,6 +72,11 @@
 
 ### Fixed
 
+- **An app whose port was taken just before its start gets another one (#504).** Contexer picks a free port, then installs
+  and starts the services, and only then the app. When another program took the port in those minutes, `run`, `verify`, the
+  merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
+  start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
+  that ends for a reason of its own is not started again.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
   `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
   error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you

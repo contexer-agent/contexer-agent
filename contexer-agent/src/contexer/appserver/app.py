@@ -11,7 +11,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from contexer.addresses import without_credentials
-from contexer.appserver.detect import StartPlanError, plan_start
+from contexer.appserver.detect import StartPlan, StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.appserver.installs import being_made, linked_to
 from contexer.appserver.services import ServiceError, Services, StartedServices, services_of
@@ -89,6 +89,9 @@ class RunningApp:
     # What the logs of this app and its services say about a variable of `.env` it was not given (`[app] pass_env`), as a
     # sentence for the person; '' when they name none. An app can start without it and show nothing.
     lacks_of_env: Callable[[], str] = field(default=lambda: "", repr=False)
+    # Plans the start on another port; None when the project chose the port, and after the first start: the checks of a run and
+    # what its agent was told are about one address.
+    plan_again: Callable[[], StartPlan] | None = field(default=None, repr=False)
     # The error of an install that also failed the second time. The next one that ends with it is not made twice.
     _fails_anyway: str = field(default="", repr=False)
 
@@ -131,7 +134,10 @@ class RunningApp:
         due = self._install_is_due()
         failed, missing = self._install_beside_the_services() if due else (None, False)
         self._start_services(failed)
-        return self._start_server(self._install_with_all(failed) if missing else failed)
+        try:
+            return self._start_server(self._install_with_all(failed) if missing else failed)
+        finally:
+            self.plan_again = None
 
     def _install_is_due(self) -> bool:
         """Whether an install has to be made now. Never through a link: it could empty the folder of another project."""
@@ -234,7 +240,7 @@ class RunningApp:
             if failed is not None:
                 self.server.on_status(f"The install failed ({failed}). The app may run without it, so it is started all the same")
             try:
-                self.url = self.server.restart(install=False)
+                self.url = self._start_on_a_free_port(self.server)
             except DevServerError as exc:
                 if failed is None:
                     raise
@@ -247,6 +253,23 @@ class RunningApp:
                 )
         self.files_changed = False
         return self.url
+
+    def _start_on_a_free_port(self, server: DevServer) -> str:
+        """Start ``server``. The port Contexer picked for it can be taken since, in the minutes an install takes: it is then
+        started once more on another (#504). An app that ends for a reason of its own would only end again."""
+        try:
+            return server.restart(install=False)
+        except DevServerError as exc:
+            if self.plan_again is None or not exc.taken:
+                raise
+            was, plan = server.plan.port, self.plan_again()
+        server.on_status(f"The app cannot start on port {was}, which Contexer had picked for it: an address is in use. It is started once more, on port {plan.port}")
+        server.plan, self.command = plan, plan.display
+        try:
+            return server.restart(install=False)
+        except DevServerError as exc:
+            exc.args = (f"{exc} (tried twice: on port {was}, where an address was in use, and on port {plan.port})",)
+            raise
 
     @property
     def shown_url(self) -> str:
@@ -337,6 +360,8 @@ def open_app(
                 app.server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
                 stack.callback(app.server.stop)
                 app.log_tail, app.command = app.server.log_tail, plan.display
+                if plan.picked:
+                    app.plan_again = lambda: plan_start(project, app_settings)
         if not app_settings.pass_env:
             app.lacks_of_env = lambda: pass_env_hint(app.printed(), project)
         elif on_status is not None and (said := overruled(app_settings, project)):
