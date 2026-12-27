@@ -19,7 +19,7 @@
   are: cards of 18 px that have 10 px now are named, and the coding agent is asked to put them back (#518).
   A mark that told the items of a list apart, such as a coloured edge on the urgent ones, may not go with the old look:
   where the code chose a class by a value of an item and nothing shows that value any more, the coding agent is asked to
-  bring it back, also on a page nobody opened (#554).
+  bring it back, also on a page nobody opened (#554). The end of a run says how many linked pages were not opened (#555).
 - **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
   to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
   `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain

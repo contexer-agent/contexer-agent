@@ -1573,7 +1573,7 @@ mark that told the items of a list apart, such as a coloured edge on the urgent 
 where the code chose a class or a style by a value of an item, and nothing shows that
 value any more, the coding agent is asked to bring it back in its repair turn, and what
 it did not bring back is named. That is read from the change, so it is found on pages
-nobody opened too. With
+nobody opened too. How many of those others link to is said at the end. With
 `own`, boxes whose corners are not as they were are named too, for the coding agent to put
 back in its repair turn; they hold nothing. A box is known by its text, or else by its
 classes: one that has neither any more is not compared. A text

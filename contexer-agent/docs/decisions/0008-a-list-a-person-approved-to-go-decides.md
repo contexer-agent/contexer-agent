@@ -146,7 +146,8 @@ nothing said so.
   there, and nobody could see which notes were urgent. That was on a page nobody had
   opened, so it is read from the change (`look/marks.py`): a value of an item that
   chose a class or a style, and that nothing in the code shows any more. In doubt it
-  is there still. It starts the one repair and decides nothing.
+  is there still. It starts the one repair and decides nothing. How many pages others
+  link to and nobody opened is said at the end, because the change may have been to them.
 - **One repair, as for any review.** What is left starts the one repair turn a
   review may start, within the same limits, and the turn is undone when a check
   breaks, when the app lost more of its own look or of the chosen one, or when

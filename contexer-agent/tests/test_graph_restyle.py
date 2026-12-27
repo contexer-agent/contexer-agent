@@ -245,6 +245,15 @@ async def test_a_mark_that_stays_away_is_said_at_the_end(with_notes: Path) -> No
     assert note.file == "notes.js" and note.severity == "high"
 
 
+async def test_a_page_that_is_linked_to_and_was_not_opened_is_said_at_the_end(project: Path) -> None:
+    (project / "notes.html").write_text(PAGE, encoding="utf-8")
+    (project / "index.html").write_text(WITH_BANNER.replace("<main>", '<a href="notes.html">Notes</a>\n  <main>'), encoding="utf-8")
+    outcome = await _graph(project, ScriptedAgent([RESTYLED])).run(_contract(project))
+    assert outcome.terminal == "succeeded", outcome.reason
+    [caveat] = outcome.caveats
+    assert caveat.startswith("1 page that others link to was not opened") and "--linked" in caveat
+
+
 async def test_a_gradient_that_moved_to_another_element_is_not_gone(project: Path) -> None:
     moved = {"style.css": OWN_CSS + f"main {{ {GRADIENT} }}\n"}
     agent = ScriptedAgent([moved, moved])

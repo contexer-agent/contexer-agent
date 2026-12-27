@@ -786,6 +786,23 @@ async def test_the_change_is_read_once_for_each_attempt() -> None:
     assert _end(ctx).caveat == _end(ctx).caveat and asked == [("commit-0", "commit-1", True)]
 
 
+# -- pages nobody opened -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("many", "said"),
+    [
+        (0, ""),
+        (1, "1 page that others link to was not opened, so nobody saw what the change did to it: open it yourself, or name it or add --linked the next time."),
+        (3, "3 pages that others link to were not opened, so nobody saw what the change did to them: open them yourself, or name them or add --linked the next time."),
+    ],
+)
+async def test_the_end_says_how_many_linked_pages_nobody_looked_at(many: int, said: str) -> None:
+    before = _looks(_look(decor=[VIOLET], parts=_parts()), not_opened=many)
+    end = _end(_ctx(before, _looks(_look(parts=_parts()))))
+    assert end.done and end.caveat == said
+
+
 def test_the_coding_agent_is_told_what_stays_of_a_thing_that_holds_words() -> None:
     """Three live runs of three: "a small pill of text" was to go, the agent deleted the sentence in it, and a second turn brought it back."""
     going = [

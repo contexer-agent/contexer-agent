@@ -26,7 +26,7 @@ decides. This module holds what is different (docs/decisions/0008):
   they do where it does not show again what was approved to go: a build folder that no snapshot holds has the change in it still.
 * What told one item of a list from another may go with the old look: every text is there, and nobody sees any more which of
   them is urgent. That is read from the change (``look/marks.py``), because a coding agent restyles pages nobody opens, and it is
-  a note like a text that is gone.
+  a note like a text that is gone. How many pages are linked to and were not opened is said at the end.
 * A page that was read only after the checks had changed the app's data (``Look.after_checks``) may miss a text for that, and
   show another. Neither starts a turn.
 
@@ -199,6 +199,7 @@ class _Compared:
     one_way: list[str] = field(default_factory=list)  # pages that were seen at the usual widths only
     widths: list[int] = field(default_factory=list)  # those
     marks: list[Mark] = field(default_factory=list)  # what told items of a list apart in the code, and does not any more
+    not_opened: int = 0  # pages that others link to and nobody looked at
 
     @property
     def items(self) -> list[Item]:
@@ -279,6 +280,7 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
         one_way=[path for path in pages if between and (_missed(there_too, path) or not there_too.widths)],
         widths=after.widths,
         marks=_marks(ctx, n),
+        not_opened=max(before.not_opened, after.not_opened),
     )
 
 
@@ -863,6 +865,11 @@ def _caveat(found: _Compared) -> str:
         said.append(f"This is {_at(one)} with the files from before the change too, so it counts as your app's own: {_lower(one.said)}.")
     elif found.own:
         said.append(f"These are there with the files from before the change too, so they count as your app's own: {_at_their_widths(found.own)}.")
+    if many := found.not_opened:
+        was, it = ("page that others link to was", "it") if many == 1 else ("pages that others link to were", "them")
+        said.append(
+            f"{many} {was} not opened, so nobody saw what the change did to {it}: open {it} yourself, or name {it} or add --linked the next time."
+        )
     return " ".join(said)
 
 
