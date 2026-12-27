@@ -49,10 +49,11 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
-from contexer.contract.leftout import BuiltForm, compare
+from contexer.contract.leftout import compare
 from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
-from contexer.contract.otherfields import FormField, Way, speaks_of_empty
+from contexer.contract.otherfields import look as opens_it
+from contexer.contract.otherfields import way_in
 from contexer.contract.reading import Narrowed, smaller_choices
 from contexer.contract.store import open_readings, settled_readings
 from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
@@ -96,7 +97,6 @@ from contexer.crew.reviewer import (
     CommandRun,
     ProjectCommand,
     ReviewNote,
-    ReviewResult,
     check_kept_tests,
     command_caveats,
     commands_before,
@@ -203,7 +203,7 @@ from contexer.graph.other_fields import (
     lost_line,
     lost_note,
     names_of,
-    no_field_note,
+    replays,
     tried_lines,
     try_other_fields,
     unsettled_note,
@@ -232,7 +232,7 @@ from contexer.graph.untouched_rows import doubt_what_it_always_said, read_before
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
-from contexer.verification.formfields import fields_of_the_form, form_as_built
+from contexer.verification.formfields import form_as_built
 from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import BeforeStep, CheckRunner, Judged, ReplayProgress
 from contexer.verification.verifier import Verifier
@@ -1249,13 +1249,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         snapshots = state["snapshots"]
         passed = snapshots[str(n)]
         contract = _contract(ctx)
+        # The form is compared with the page's own before the Reviewer reads: it is asked whether the goal means what is missing (#509).
+        updates.update(await _what_the_form_lacks(ctx, state, contract))
         ctx.event("phase-quiet", "Reading the change before it is handed over", **_crew(ctx, "reviewer"))
         # All of it: the scans look for a secret in it. ``review`` masks and cuts what a model reads.
         change = ctx.shadow.diff(snapshots["0"], passed, max_chars=None)
-        # What the checks leave unchanged in the form they save is changed once, by code (#446), and the form is compared with
-        # the page's own (#509). Before the Reviewer reads: it is asked whether the goal means what the form has no field for.
-        by_code = ReviewResult()
-        updates.update(await _other_fields(ctx, state, contract, by_code))
         found = await review(
             change,
             ctx.project,
@@ -1264,8 +1262,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             checks=[c.description for c in contract.criteria],
             uncovered=[*contract.unchecked_lines(), *contract.unobservable_lines()],
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
-            assumed=[*(reading.line() for reading in contract.narrowed), *updates["unused_now"], *ctx.assumed(state)],
-            no_field=updates["no_field"],
+            assumed=[*(reading.line() for reading in contract.narrowed), *updates.get("unused_now", contract.unused_lines()), *ctx.assumed(state)],
+            no_field=updates.get("no_field", ""),
             # A text of the app that a repair took out after a failure that named it: by code, for a person (#355).
             known=taken_out(
                 _repair_turns(ctx, state),
@@ -1329,7 +1327,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]
-        found.notes = [*by_code.notes, *found.notes]
+        # What the checks leave unchanged in the form they save is changed once, by code (#446).
+        updates.update(await _other_fields(ctx, state, contract, found))
         # One note that quotes the goal and has no test is put to the browser, once in a run (#314).
         updates.update(await _review_check(ctx, state, contract, found))
         if found.status != "scan_only":
@@ -1388,8 +1387,6 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 prompt=review_repair_prompt(found.notes),
                 fresh=not state.get("session_id"),
             )
-        else:  # nothing is asked for: the sentence stands beside the result (`no_field`), once
-            updates["review"] = [note for note in updates["review"] if note["source"] != "no_field"]
         return updates
 
     # -- triage: what next ------------------------------------------------------------------------
@@ -2284,69 +2281,73 @@ async def _replay_alone(
 
 
 def _unused_lines(ctx: RunContext, state: LoopState, best: int | None) -> list[str]:
-    """The fields no check fills, said of the form that has none for them where the delivered attempt was compared (#509)."""
-    now = state.get("unused_now")
-    if now is None or best is None or state.get("reviewed") != best:
+    """The fields no check fills, said of the form that has none for them where the attempt that stands was compared (#509)."""
+    if best is None or state.get("compared_on") != best:
         return ctx.contract.unused_lines() if ctx.contract is not None else []
-    return [*filter(None, [state.get("no_field")]), *now]
+    return [*filter(None, [state.get("no_field")]), *state.get("unused_now", [])]
+
+
+def _page_mask(ctx: RunContext) -> Callable[[str], str]:
+    return ctx.runner.masker(ctx.app.url if ctx.app is not None else "") if ctx.runner is not None else CheckRunner().masker()
+
+
+def _with_checks(contract: Contract) -> list[tuple[str, Check]]:
+    return [(c.id, c.check) for c in contract.criteria if c.check is not None]
+
+
+async def _what_the_form_lacks(ctx: RunContext, state: LoopState, contract: Contract) -> dict[str, Any]:
+    """What the form the checks open has no field for (``contract/leftout.py``). It is only opened, and nothing is saved in it."""
+    unused = contract.still_unused()
+    way = way_in(contract.goal, _with_checks(contract)) if unused else None
+    if way is None or ctx.elapsed() >= ctx.settings.wall_clock:
+        return {}
+    opened_from, built = "", None
+
+    async def before(step: int, page: Any) -> None:
+        nonlocal opened_from
+        if step == len(way.opens):
+            opened_from = page.url
+
+    async def read(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
+        nonlocal built
+        built = await form_as_built(page, way, opened_from)
+
+    say = "Opening the form to see which values it has fields for"
+    await _replay_alone(ctx, contract, opens_it(way), OTHER_FIELDS_FOLDER, "The form that the checks open", say, read, before)
+    compared = compare(contract.goal, way, built, unused, state.get("drafted_seen"))
+    if line := compared.sentence(_page_mask(ctx)):
+        ctx.event("strategy", line)
+    return {"compared_on": state["n"], "no_field": line, "unused_now": unused_lines(compared.untold)}
 
 
 async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
-    """Try the fields of the form that no check changes; what is lost is a note of the review, the rest a line (``tried_fields``).
+    """Try the fields of the form that no check changes; what is lost is a note of the review, the rest a line (``tried_fields``)."""
+    told = False
 
-    The first of these replays only opens the form. All that is in it is read there, for the fields it has not (``no_field``).
-    """
-    told, opened_from, unused = False, "", contract.still_unused()
-    way_there: Way | None = None
-    built: BuiltForm | None = None
-
-    async def replay(check: Check, way: Way) -> list[FormField] | None:
+    async def run(check: Check, on_judged: Judged, before: BeforeStep) -> CheckResult | None:
         nonlocal told
         if ctx.elapsed() >= ctx.settings.wall_clock:
             return None
-        read: list[list[FormField]] = []
-
-        texts: list[str] = []  # the page before the form, before the save, right after it, and before it is opened again
-        saves_at = next((at for at, step in enumerate(check.steps, 1) if at > len(way.opens) and step == way.saves), 0)
-
-        async def before(step: int, page: Any) -> None:
-            nonlocal opened_from
-            if step == len(way.opens):
-                opened_from = page.url
-            if way.clears and (step == len(way.opens) or saves_at <= step < saves_at + 3):
-                texts.append(await page.locator("body").inner_text(timeout=2000))
-
-        async def look(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
-            nonlocal built, way_there
-            read.append(await fields_of_the_form(page, way))
-            if unused and way_there is None:
-                way_there = way
-                built = await form_as_built(page, way, opened_from)
-
         say = "" if told else "Trying the fields of the form that no check changes"
         told = True
-        ran = await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, "The fields of the form that no check changes", say, look, before)
-        if way.clears and (ran is None or ran.dialogs or len(texts) != 4 or speaks_of_empty(texts[:2], texts[2:])):
-            return None  # the app says what it makes of the empty field, or it is not known whether it does
-        return read[-1] if read else None
+        return await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, "The fields of the form that no check changes", say, on_judged, before)
 
-    tried = await try_other_fields(contract.goal, [(c.id, c.check) for c in contract.criteria if c.check is not None], replay)
-    mask = ctx.runner.masker(ctx.app.url if ctx.app is not None else "") if ctx.runner is not None else CheckRunner().masker()
-    compared = compare(contract.goal, way_there, built, unused, state.get("drafted_seen"))
-    lines, no_field = tried_lines(tried, mask), compared.sentence(mask)
-    for line in filter(None, [no_field, *lines]):
+    config = ctx.config()
+    resets = config is not None and bool(config.app.reset)
+
+    async def put_back() -> None:
+        problem = await VerificationSession(ctx.project, ctx.run, config=config).put_data_back(ctx.app) if ctx.app is not None else None
+        if problem:
+            ctx.event("strategy", f"The data was not put back after a number in it was cleared: {problem}.")
+
+    tried = await try_other_fields(contract.goal, _with_checks(contract), replays(run), put_back=put_back if resets else None)
+    mask = _page_mask(ctx)
+    lines = tried_lines(tried, mask)
+    for line in lines:
         ctx.event("strategy", line)
-    said = [lost_note(tried, contract.goal, mask), unsettled_note(state.get("lost_fields", []), tried, contract.goal, mask)]
-    said.append(cleared_note(tried, mask))
-    if state.get("review_repairs", 0) < MAX_REVIEW_REPAIRS:
-        said.append(no_field_note(compared, mask))
+    said = [lost_note(tried, contract.goal, mask), unsettled_note(state.get("lost_fields", []), tried, contract.goal, mask), cleared_note(tried, mask)]
     found.notes = [*(note for note in said if note is not None), *found.notes]
-    return {
-        "tried_fields": lines,
-        "lost_fields": names_of([one.name for one in tried.lost], mask),
-        "no_field": no_field,
-        "unused_now": unused_lines(compared.untold),
-    }
+    return {"tried_fields": lines, "lost_fields": names_of([one.name for one in tried.lost], mask)}
 
 
 async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:

@@ -72,9 +72,8 @@ Severity = Literal["low", "medium", "high"]
 # What a model may call its note; `look` is for what a program measured on the page (graph/look.py).
 ModelCategory = Literal["security", "tests", "debug", "logic", "convention", "other"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other", "look"]
-# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input, `no_field`: one that is not in the
-# form (graph/other_fields.py).
-Source = Literal["scan", "command", "reviewer", "browser", "form", "no_field"]
+# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py).
+Source = Literal["scan", "command", "reviewer", "browser", "form"]
 CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
@@ -240,7 +239,7 @@ def found_by(note: ReviewNote) -> str:
     For a model's ``high`` note it also says what that means for the pull request: held because no program
     checked it, or not held because its own test ran and did not support it (``holding_notes``).
     """
-    if note.source in ("browser", "form", "no_field"):
+    if note.source in ("browser", "form"):
         return "a program, in the browser"
     if note.source != "reviewer":
         return "a program"
@@ -2098,12 +2097,6 @@ _LOST = (
     "these had their old values. Find where they are lost between the form and the place they are stored (a name the server does "
     "not know is one cause) and fix it there. The fields, as the page names them:"
 )
-_NO_FIELD = (
-    "The goal speaks of all the values of the thing that is edited. A program opened the form in the browser and compared it with "
-    "another form of the page: yours has no field for some of the values. Add those the goal means. Each shows the value that is "
-    "stored now, and is saved with the others. Leave out one the goal does not mean, and say why in your reply. The forms and the "
-    "fields, as the page names them:"
-)
 
 
 def review_section(notes: Sequence[ReviewNote]) -> str:
@@ -2114,8 +2107,8 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
     lines = ["A program read your change and found this. Each point is a fact about the files as they are now:", ""]
     for number, note in enumerate(todo, 1):
         where = _where(note)
-        if note.source in ("form", "no_field"):  # its explanation names fields as the page does (graph/other_fields.py)
-            lines += [f"{number}. {_LOST if note.source == 'form' else _NO_FIELD}", untrusted("page", note.evidence)]
+        if note.source == "form":  # its explanation names fields as the page does (graph/other_fields.py)
+            lines += [f"{number}. {_LOST}", untrusted("page", note.evidence)]
             continue
         lines.append(f"{number}. {f'`{where}`: ' if where else ''}{note.explanation}")
         proof = note.proof

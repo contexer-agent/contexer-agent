@@ -297,8 +297,7 @@ async def test_the_fields_an_app_drops_are_found_and_the_others_are_not_named(tm
 @pytest.mark.anyio
 async def test_an_app_that_keeps_them_all_has_lost_nothing(tmp_path: Path) -> None:
     result, browser = await tried(tmp_path, app(ALL))
-    assert not result.lost and len(result.kept) == 5
-    assert len(browser.replayed) == 3 and result.cleared is None  # the third clears a number (#510), and it stays empty
+    assert not result.lost and len(result.kept) == 5 and len(browser.replayed) == 2
 
 
 @pytest.mark.anyio
@@ -487,11 +486,12 @@ async def test_no_replay_starts_when_the_time_of_the_run_is_up(monkeypatch: pyte
     for elapsed, expected in ((10.0, 1), (60.0, 0)):
         replayed.clear()
         ctx: Any = SimpleNamespace(
-            elapsed=lambda now=elapsed: now, settings=SimpleNamespace(wall_clock=60.0), runner=CheckRunner(), app=None, event=lambda *_a, **_k: None
+            elapsed=lambda now=elapsed: now, settings=SimpleNamespace(wall_clock=60.0), runner=CheckRunner(), app=None, event=lambda *_a, **_k: None,
+            config=lambda: None,
         )
         found = SimpleNamespace(notes=[])
         said = await nodes._other_fields(ctx, {}, contract, found)
-        assert said == {"tried_fields": [], "lost_fields": [], "no_field": "", "unused_now": []} and not found.notes
+        assert said == {"tried_fields": [], "lost_fields": []} and not found.notes
         assert len(replayed) == expected
 
 

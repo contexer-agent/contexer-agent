@@ -38,7 +38,8 @@ _JOINED_CHARS = 400
 
 # The fields a person sees, in groups: those of one form (or dialog) under one heading. A group with a password field is
 # a sign-in or a change of password and is left out, and so is a search box. One walk through the page, headings and fields
-# as they come, and no more than `most` fields. A box to tick is no value a form could lose: it is left out.
+# as they come, and no more than `most` fields. A box to tick is no value a form could lose: it is left out, and so is a field
+# nobody can type into (a total the page works out).
 _FIELDS_JS = """([most, besides]) => {
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image])'
     + ':not([type=radio]):not([type=checkbox]), textarea, select, [role=textbox], [role=combobox], [role=spinbutton]';
@@ -59,7 +60,7 @@ _FIELDS_JS = """([most, besides]) => {
   let head = null, read = 0;
   for (const el of document.querySelectorAll(`${HEAD}, ${FIELD}`)) {
     if (el.matches(HEAD)) { if (isShown(el) && clean(el.textContent)) head = el; continue; }
-    if (!isShown(el) || el.disabled || el.type === 'search' || el.closest('[role=search], search') || (besides && besides.contains(el))) continue;
+    if (!isShown(el) || el.disabled || el.readOnly || el.getAttribute('aria-readonly') === 'true' || el.type === 'search' || el.closest('[role=search], search') || (besides && besides.contains(el))) continue;
     if (++read > most) break;
     const form = el.closest('form, dialog, [role=dialog], [role=form]');
     if (!groups.has(form)) groups.set(form, new Map());

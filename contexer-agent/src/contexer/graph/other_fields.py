@@ -4,7 +4,8 @@ A passed check shows how the form is opened and saved (``contract/otherfields.py
 takes it and keeps everything: once to read the fields, and once with all the others changed. What was lost is replayed twice
 more: typed without a save, as a value that was never in the field was not lost, and once again whole, as a loss that does not
 happen twice is not said. When the app refuses the save, the fields are tried alone, a few of them. When nothing was lost, one
-number is cleared and saved, in one replay more (#510).
+number is cleared and saved, in one replay more (#510): only with a ``[app] reset``, which puts the data back, as an app may drop
+an item with an empty quantity.
 
 What was lost is a fact a browser showed, and no model had a part in it. So it is asked for in the one repair a review has,
 when the goal says that changes are kept, and a run does not end as succeeded with it. With a goal that says nothing of that,
@@ -16,9 +17,10 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
 
 from contexer.contract.gaps import says_kept
-from contexer.contract.leftout import Compared
 from contexer.contract.otherfields import (
     Cleared,
     FormField,
@@ -33,18 +35,23 @@ from contexer.contract.otherfields import (
     look,
     new_value,
     not_changed,
+    says_more,
     to_clear,
     typed_only,
     way_in,
 )
 from contexer.crew.reviewer import ReviewNote
-from contexer.verification.checks import Check
+from contexer.verification.checks import Check, CheckResult
+from contexer.verification.formfields import fields_of_the_form
+from contexer.verification.runner import BeforeStep
+from contexer.verification.runner import Judged as OnJudged
 
 # Replays one check on the delivered code, from the start data. The fields of the form at its end; None when it did not get there.
 Replay = Callable[[Check, Way], Awaitable[list[FormField] | None]]
+# One replay of a check in the browser. It gives the page the check ended on to the first function, and the page of each step to the second.
+Run = Callable[[Check, OnJudged, BeforeStep], Awaitable[CheckResult | None]]
 _MOST_ALONE = 6
 _MOST_NAMED = 6
-_MOST_ASKED = 20
 _MOST_CHARS = 60
 
 
@@ -56,8 +63,47 @@ class Tried:
     cleared: Cleared | None = None  # a number that was emptied and came back as another one (#510)
 
 
-async def try_other_fields(goal: str, checks: Sequence[tuple[str, Check]], replay: Replay, today: dt.date | None = None) -> Tried:
-    """Change what no check of ``checks``, which have all passed, changes in the form one of them saves."""
+def replays(run: Run) -> Replay:
+    """The fields of the form at the end of each replay that ``run`` makes.
+
+    After a number was emptied there are none when the page says more than after the same save with a number (``says_more``).
+    """
+    shown: dict[str, list[str]] = {}  # what the page said after a save, by the fields that were typed into
+
+    async def replay(check: Check, way: Way) -> list[FormField] | None:
+        read, texts = list[list[FormField]](), list[str]()
+        saves_at = next((at for at, step in enumerate(check.steps, 1) if at > len(way.opens) and step == way.saves), len(check.steps) + 1)
+
+        async def before(step: int, page: Any) -> None:
+            if saves_at <= step <= saves_at + 2:  # before the save, right after it, and before the page is opened again
+                texts.append(await page.locator("body").inner_text(timeout=2000))
+
+        async def look(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
+            read.append(await fields_of_the_form(page, way))
+
+        ran = await run(check, look, before)
+        if ran is None or not read:
+            return None
+        said, typed = [*texts, "\n".join(ran.dialogs)], repr([(step.action, step.target) for step in check.steps])
+        if way.clears and says_more(said, shown.get(typed)):
+            return None
+        shown[typed] = said
+        return read[-1]
+
+    return replay
+
+
+async def try_other_fields(
+    goal: str,
+    checks: Sequence[tuple[str, Check]],
+    replay: Replay,
+    today: dt.date | None = None,
+    put_back: Callable[[], Awaitable[None]] | None = None,
+) -> Tried:
+    """Change what no check of ``checks``, which have all passed, changes in the form one of them saves.
+
+    ``put_back`` gives the app the data it had. Without one no number is cleared.
+    """
     way, day = way_in(goal, checks), today or dt.date.today()
     before = await replay(look(way), way) if way is not None else None
     if way is None or not before:
@@ -83,8 +129,13 @@ async def try_other_fields(goal: str, checks: Sequence[tuple[str, Check]], repla
         again = {one.name for one in (await once(doubted)).lost} if doubted else set[str]()
         found.lost = [one for one in found.lost if one.name in again]
     # The app keeps what is typed. What it makes of nothing is tried on one number, once.
-    empty = to_clear(way, before, found.kept, checks, goal) if not found.lost else None
-    cleared = changed_itself(way, before, empty, await replay(clearing(way, empty), replace(way, clears=True)) or [], day) if empty is not None else None
+    empty, cleared = to_clear(way, before, found.kept, checks) if put_back is not None and not found.lost else None, None
+    if empty is not None and put_back is not None:
+        try:
+            back = await replay(clearing(way, can if found.saved else [empty], empty, day), replace(way, clears=True))
+        finally:
+            await put_back()
+        cleared = changed_itself(way, before, empty, back or [], day, goal)
     told = {*found.kept, *(one.name for one in found.lost)}
     not_told = [one.name or f"a {one.kind} field without a name" for one in others if one.name not in told]
     return Tried(found.lost, found.kept, not_told, cleared)
@@ -122,8 +173,8 @@ def cleared_note(tried: Tried, mask: Callable[[str], str] = str) -> ReviewNote |
         source="form",
         backed=True,
         for_person=True,
-        explanation=f'An empty {_named([one.name], mask)} is saved as "{_short(one.after, mask)}": it had "{_short(one.before, mask)}", a program '
-        "cleared it and saved, and that was there after the page was opened again. The app took the save and said nothing of the empty field.",
+        explanation=f'{_named([one.name], mask)} had "{_short(one.before, mask)}"; a program cleared it and saved, and it had '
+        f'"{_short(one.after, mask)}" after the page was opened again.',
         evidence=f'"{_short(one.name, mask)}": had "{_short(one.before, mask)}", was cleared and saved; after the page was opened again it had "{_short(one.after, mask)}"',
     )
 
@@ -147,24 +198,6 @@ def unsettled_note(lost_before: Sequence[str], tried: Tried, goal: str, mask: Ca
         for_person=not asked,
         explanation=f"The app lost what was typed into {_named(open_still, mask)} before the repair, and after it a program could not tell whether a "
         "new value is kept there: the form has no such field any more, or the save was refused.",
-    )
-
-
-def no_field_note(compared: Compared, mask: Callable[[str], str] = str) -> ReviewNote | None:
-    """What the form has no field for, as a note that asks for it; None when the goal does not speak of all the values (#509).
-
-    It is made for the one repair a review has. Which values the goal means is for a person to say: after that repair, or
-    without one, the sentence stands beside the result, and nothing of it is left in the review.
-    """
-    if not compared.missing or not compared.asked:
-        return None
-    return ReviewNote(
-        severity="medium",
-        category="logic",
-        source="no_field",
-        backed=True,
-        explanation=f"{compared.sentence(mask)} The goal speaks of all the values, so they were asked for once.",
-        evidence=compared.sentence(mask, most=_MOST_ASKED),
     )
 
 

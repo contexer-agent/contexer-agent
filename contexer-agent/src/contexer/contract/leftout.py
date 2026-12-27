@@ -4,14 +4,17 @@ Seen live: "Edit" was to open the values of a loan in a form. A loan has five, t
 ended with "Succeeded". The line of #409 (``unused.py``) named the other three for the form that adds a loan.
 
 After a passed run a program opens the new form (``graph/other_fields.py``). Here its fields are compared with those of the
-page's own form for such a thing, and the ones it lacks are said of it. That can cost a coding turn, so a field is called
-missing only when all of this holds, and keeps its old line otherwise:
+page's own form for such a thing, and the ones it lacks are said of it. No turn is spent on it: whether the goal means them, the
+Reviewer is asked and a person decides. A wrong sentence costs trust, so a field is called missing only when all of this holds,
+and keeps its old line otherwise:
 
 - the two forms are about one thing: the control that opens the new one, or the list it stands in, has a word of the page's form,
   the field the check saves is a field of both, and so is every other field of the new form. One that is not may be the
   missing one under another name;
-- the new form is all there is of it: its buttons save it or close it, no tab, step or closed part, nothing that was not read, and
-  nothing more is filled in after the save (:func:`_is_all_of_it`);
+- no other form has all the fields of the new one too: a calculator or a filter may be the one with a field more
+  (:func:`_is_in_another`);
+- the new form is all there is of it: its buttons save it or close it, no choice, tab, step or closed part, nothing that was not
+  read, and nothing more is filled in after the save (:func:`_is_all_of_it`);
 - the value is nowhere else in it, as a field that cannot be changed or as a text (:func:`_is_shown`);
 - the goal does not say that it stays as it is (:func:`_stays`).
 """
@@ -36,24 +39,16 @@ _MOST_CHARS = 60
 _ASIDE = re.compile(r"\s*\([^()]*(?:\)|…$)")
 _SENTENCE = re.compile(r"[^.!?;\n]+")
 _IN_QUOTES = re.compile(r"\"[^\"]*\"|“[^”]*”")
-# A button that ends the form or empties it. "×" is one, and a button without a name is not.
-_ENDS = re.compile(r"\W*(?:cancel|close|dismiss|discard|never ?mind|delete|remove|clear|reset|undo)\b.*|\W*(?:save|update|apply)(?: \w+)?\W*|[x×✕✖✗]", re.IGNORECASE | re.DOTALL)
+# A button that ends the form or empties it. "×" is one; a button without a name is not, and "Update payment" may open that one.
+_ENDS = re.compile(r"\W*(?:cancel|close|dismiss|discard|never ?mind|delete|remove|clear|reset|undo)\b.*|\W*(?:save|update|apply)\W*|[x×✕✖✗]", re.IGNORECASE | re.DOTALL)
 _GOES_ON = re.compile(r"\b(?:next|continue|proceed|step)\b", re.IGNORECASE)
 _STEP = re.compile(r"\bstep\s+\d|\b\d+\s*(?:of|/)\s*\d+\b", re.IGNORECASE)
 _MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
 _A_DATE = re.compile(rf"\b\d{{4}}-\d{{2}}-\d{{2}}\b|\b\d{{1,2}}[./]\d{{1,2}}[./]\d{{2,4}}\b|\b(?:{_MONTHS})\w*\.? \d|\b\d{{1,2}}\.? (?:{_MONTHS})|\b(?:date|due|day)\b", re.IGNORECASE)
 _NAMES_IT = frozenset({"name", "title"})
 _EDIT = re.compile(r"\b(?:edit|chang|correct|updat|modif|adjust)\w*", re.IGNORECASE)
-# The goal speaks of every value of the thing. Short on purpose: "edit the loan" alone does not say which values.
-_ALL = re.compile(
-    r"\b(?:its|all(?: of)?(?: the| its)?|every)\s+(?:saved |current |own )?(?:values?|details?|fields?)\b", re.IGNORECASE
-)
 _NO = re.compile(r"\b(?:not|never|without|cannot|no|but|except|unless|besides|other than|apart from|instead of|read-?only)\b|n['’]t\b", re.IGNORECASE)
-# "All fields are required", "clear every field": about what is in the fields, not about which there are.
-_ABOUT_INPUT = re.compile(r"\b(?:required|mandatory|empty|blank|valid|invalid|missing|errors?|clears?|resets?|search|filter|sort)\b", re.IGNORECASE)
 _AS_IT_IS = re.compile(r"\b(?:stays?|remains?|keeps?|fixed|locked|unchanged|immutable|only)\b", re.IGNORECASE)
-_ONLY = re.compile(r"\b(?:only|just)\b", re.IGNORECASE)
-_FORM = re.compile(r"\b(?:forms?|fields?|dialog)\b", re.IGNORECASE)
 
 
 class Control(BaseModel):
@@ -71,7 +66,8 @@ class BuiltForm(BaseModel):
     shut: list[Control] = Field(default_factory=list)
     # Fields that came with the form or stand on its page, and are not in it.
     near: list[Control] = Field(default_factory=list)
-    buttons: list[str] = Field(default_factory=list)  # without the one that saves
+    # Without the one that saves. On a page of its own, those beside the form too.
+    buttons: list[str] = Field(default_factory=list)
     texts: list[str] = Field(default_factory=list)
     # Something of it was not read, or was still being drawn.
     unread: bool = False
@@ -89,15 +85,13 @@ class Compared:
     missing: list[UnusedField] = field(default_factory=list)
     untold: list[UnusedField] = field(default_factory=list)
     opener: str = ""
-    # The goal speaks of all the values, so the missing ones are asked for.
-    asked: bool = False
 
-    def sentence(self, mask: Callable[[str], str] = str, most: int = _MOST_SAID) -> str:
+    def sentence(self, mask: Callable[[str], str] = str) -> str:
         """What is missing, of the form it is missing from; '' when nothing is."""
         if not self.missing:
             return ""
         names = _said_names(self.missing, mask)
-        names = [*names[:most], *([f"{len(names) - most} more"] if len(names) > most else [])]
+        names = [*names[:_MOST_SAID], *([f"{len(names) - _MOST_SAID} more"] if len(names) > _MOST_SAID else [])]
         said = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
         heading = _short(self.missing[0].form, mask)
         own = f'The form "{heading}"' if heading else "Another form of the app"
@@ -116,7 +110,7 @@ def compare(goal: str, way: Way | None, built: BuiltForm | None, unused: Sequenc
     if way is None or built is None or not built.fields or not way.opens or way.opens[-1].target is None:
         return Compared(untold=list(unused))
     opened = way.opens[-1].target
-    missing, here, asked = list[UnusedField](), list[UnusedField](), True
+    missing, here = list[UnusedField](), list[UnusedField]()
     for heading in dict.fromkeys(one.form for one in unused):
         mine = [one for one in unused if one.form == heading]
         own = _own_form(heading, built, seen)
@@ -126,7 +120,7 @@ def compare(goal: str, way: Way | None, built: BuiltForm | None, unused: Sequenc
         found = [_which(one, names) for one in built.fields]
         here += [one for one in mine if one.field in found]
         witness = _said_by(way, names)
-        if own is None or witness not in found or not _all_known(found, own) or not _is_all_of_it(way, built):
+        if own is None or witness not in found or not _all_known(found, own) or not _is_all_of_it(way, built) or _is_in_another(own, built, seen):
             continue
         tell = telling(heading, names)
         shown = _item(opened.name or opened.text or "")
@@ -139,11 +133,10 @@ def compare(goal: str, way: Way | None, built: BuiltForm | None, unused: Sequenc
             and not _is_shown(one, built, names, shown)
             and not _stays(goal, tell.get(one.field, set()))
         ]
-        asked = asked and _speaks_of_all(goal, list(tell.values()))
     if len({one.form for one in missing}) > 1:
         missing = []  # it edits one thing, and which of the two forms is for that is not known
     untold = [one for one in unused if one not in missing and one not in here]
-    return Compared(missing, untold, opened.name or opened.text or "", bool(missing) and asked and not built.switches)
+    return Compared(missing, untold, opened.name or opened.text or "")
 
 
 def _own_form(heading: str, built: BuiltForm, seen: str | None) -> PageFields | None:
@@ -194,11 +187,17 @@ def _all_known(found: Sequence[str | None], own: PageFields) -> bool:
     return all(name is not None and count <= has[name] for name, count in Counter(found).items())
 
 
+def _is_in_another(own: PageFields, built: BuiltForm, seen: str | None) -> bool:
+    """Whether a form beside ``own`` has every field of the built one as well: which of the two is for the thing is not known then."""
+    others = [*built.beside, *(fields_in(seen or "") if built.elsewhere else [])]
+    return any(one.heading != own.heading and _all_known([_which(field, _names_of(one)) for field in built.fields], one) for one in others)
+
+
 def _is_all_of_it(way: Way, built: BuiltForm) -> bool:
-    """Whether the form shows all it has: no next step, no tab, nothing folded away, and one press saves it."""
+    """Whether the form shows all it has: no choice, next step or tab, nothing folded away, and one press saves it."""
     saves = way.saves.target
     called = " ".join(one for one in (saves.name, saves.text, saves.label) if one) if saves is not None else ""
-    if built.unread or not way.ends or _GOES_ON.search(called) or any(_STEP.search(text) for text in built.texts):
+    if built.unread or built.switches or not way.ends or _GOES_ON.search(called) or any(_STEP.search(text) for text in built.texts):
         return False
     return all(_ENDS.fullmatch(name) and not _GOES_ON.search(name) for name in built.buttons)
 
@@ -235,22 +234,6 @@ def _stays(goal: str, tells: set[str]) -> bool:
 def _said_in(sentence: str) -> set[str]:
     """The words of a sentence of the goal, with those in brackets: "its values (the amount and the rate)"."""
     return stems(sentence.replace("(", " ").replace(")", " "))
-
-
-def _speaks_of_all(goal: str, of_fields: Sequence[set[str]]) -> bool:
-    """Whether ``goal`` says that all the values of the thing are edited, and does not say which these are.
-
-    ``of_fields`` has the words that tell each of its fields from the others.
-    """
-    says = False
-    for whole in _SENTENCE.findall(goal):
-        said, named = _IN_QUOTES.sub(" ", whole), sum(1 for words in of_fields if words & _said_in(whole))
-        of_all = _ALL.search(said) is not None and _EDIT.search(whole) is not None
-        # "Only the amount can be changed", "its values (amount and rate)", "The form has the amount and the rate".
-        if named and (_ONLY.search(said) or of_all or (named > 1 and (_EDIT.search(whole) or _FORM.search(said)))):
-            return False
-        says = says or (of_all and not _NO.search(said) and not _ABOUT_INPUT.search(said))
-    return says
 
 
 def _said_names(fields: Sequence[UnusedField], mask: Callable[[str], str]) -> list[str]:

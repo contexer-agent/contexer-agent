@@ -3237,7 +3237,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     the field out of the form settles nothing), the run ends
     `needs_human`. The fields that kept their value, and
     those code could not try, are said beside the result
-    (`tried_fields`). It takes two replays, or four with a loss (three with the next point), their pictures
+    (`tried_fields`). It takes two replays, or four with a loss, their pictures
     are in `other-fields/` of the run folder, and it adds nothing to
     the contract. Known limits: a form that only adds things is not
     tried, as it is empty after a reload, and neither is one that a
@@ -3246,43 +3246,53 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   - **a number that is cleared** (`otherfields.py: to_clear`, `clearing`,
     #510). Seen live: `Number(rate || 0)` made 0% of a cleared rate of
     6%, and the app said "Loan updated". When the fields above were
-    tried and none was lost, one replay more clears one of them beside
-    the witness, saves and reads it after the page was opened again:
-    the first number field that had a number other than 0, that no
-    check empties, and whose name and the goal do not say what an
-    empty one means ("0 if deferred"). A number that was neither there
-    nor typed is a note for a person (`cleared_note`: medium, with what
-    was there and what came back) and starts no repair, as the goal
-    says nothing of it. A refusal, the old number and an empty field
-    are fine, and so is an app that says what it makes of an empty
-    field: the texts before the save are compared with those after it
-    (`speaks_of_empty`), read through the runner's `before_step`.
+    tried and none was lost, the same save is made once more with one of
+    them emptied: the first number field that had a number other than 0,
+    that no check empties, and whose name does not say what an empty one
+    means ("0 if deferred"). Only with an `[app] reset`, which is run
+    again right after it: an app may drop an item with an empty
+    quantity. A number that was neither there nor typed is a note for a
+    person (`cleared_note`: medium, with what was there and what came
+    back) and starts no repair, as the goal says nothing of it. A
+    refusal, the old number and an empty field are fine, and so is an
+    app that says what it makes of an empty one. That is decided without
+    a word list, as an app may speak any language: a hint of the form,
+    the field's own label or placeholder, or the goal's sentence on that
+    field has the number that came back; or the page says something else than after
+    the save before it, numbers aside (`says_more`, on the page texts
+    `graph/other_fields.py: replays` reads through the runner's
+    `before_step`). An app that shows a changing text after each save (a
+    tip, "2 seconds ago") therefore gets no note.
 
   - **the values the form has no field for** (`contract/leftout.py`,
     #509). Seen live: "Edit" was to open the values of a loan in a
     form, a loan has five, the form that was built had two, and the
     run ended "Succeeded" with the line of #409 about the form that
-    adds a loan. The first replay above only opens the form, so all
-    that is in it is read there (`formfields.py: form_as_built`):
-    fields, buttons, texts, until two looks are alike. Its fields are
-    compared with the contract's `unused_fields`, and what is missing
-    is said of it: `The form that "Edit Car loan" opens has no field
-    for "Loan name", "Monthly payment" and a date. The form "Quick Add
-    Loan" has them.` That takes the place of the old line (`no_field`,
-    `unused_now` in the run's state); a field the new form does have
-    is in neither. A wrong one costs a paid turn, so the old line
-    stays whenever code cannot tell: the forms are not about one
-    thing, a field of the new form is none of the old one's (it may
-    be the missing one, renamed), a button goes on, opens or folds
-    (a wizard, a tab), the value is shown as text or in a field that
-    is read-only, the goal says that it stays, or the page's own form
-    is not there any more. The Reviewer runs after this and is asked
-    whether the goal means those fields. When the goal speaks of all
-    the values (`_speaks_of_all`: "its values", "every field", in a
-    sentence about editing) and the form has no choice that may show
-    more fields, they are asked for in the one repair. After it the
-    sentence stays beside the result and the run still ends
-    "Succeeded": which values the goal means is for a person to say.
+    adds a loan. When the contract has `unused_fields`, one replay opens
+    the form, before the Reviewer reads and without a save
+    (`_what_the_form_lacks`), and all that is in it is read
+    (`formfields.py: form_as_built`): fields, buttons, texts, until two
+    looks are alike. What it has no field for is said of it: `The form
+    that "Edit Car loan" opens has no field for "Loan name", "Monthly
+    payment" and a date. The form "Quick Add Loan" has them.` That takes
+    the place of the old line wherever the run's end is shown
+    (`no_field`, `unused_now` in the run's state, for the attempt in
+    `compared_on`: an undone repair leaves what was said of the attempt
+    that stands); a field the new form does have is in neither. No turn
+    is spent on it: "its values" is also in "Cancel changes none of its
+    values", so the Reviewer is asked whether the goal means those
+    fields, and a person decides. The old line stays whenever code
+    cannot tell: the forms are not about one thing, a field of the new
+    form is none of the old one's (it may be the missing one, renamed),
+    another form of the page has all its fields too (a calculator, a
+    filter), it has a choice, a tab, a next step, a folded part or a
+    button nobody knows (also a `div` with a pointer), the value is
+    shown as text or in a field that is read-only, the goal says that it
+    stays, or the page's own form is not there any more. On a page of
+    its own every other button and link counts as one that may lead to
+    more, a menu too, so of such a form it is seldom said. Known limits:
+    a part that opens on a press and has no pointer, a value that is
+    shown without its name, and word lists that are English.
 
   A note from the first two is `backed`: code saw it. So is one about a
   lost field. A note from the

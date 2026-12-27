@@ -37,8 +37,16 @@ _THE_FORM = """
     || /\\b(card number|cvv|cvc|security code|iban|account number)\\b/i.test([labelOf(el), el.getAttribute('aria-label'), el.placeholder, el.name].join(' '));
 """
 _FIELDS = f"""(save, proved) => {{{_THE_FORM}""" + """
-  if (fields.some(secret)) return [];
+  if (!part || fields.some(secret)) return [];
   const LONG = 160;
+  // The numbers of the form's hints, and of a field's own label and placeholder: "Leave empty for 0%". Not those of another's label, nor "B0" in a word.
+  const numbersIn = (texts) => texts.join(' ').match(/(?<![\\p{L}\\d])\\d+(?:[.,]\\d+)*/gu) || [], hints = [], walk = document.createTreeWalker(part, 4);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const box = node.parentElement, label = box.closest('label');
+    if (!(label && label.control) && !box.closest('script, style, template') && seen(box)) hints.push(node.data);
+  }
+  const saidOf = (el) => [labelOf(el), ...['aria-label', 'placeholder', 'title', 'aria-description'].map((name) => el.getAttribute(name)),
+    byId(el.getAttribute('aria-labelledby')), byId(el.getAttribute('aria-describedby'))];
   const KINDS = { text: 'text', number: 'number', date: 'date', checkbox: 'checkbox', textarea: 'text', 'select-one': 'select' };
   return fields.filter((el) => !el.disabled && !el.readOnly).map((el) => {
     const label = byId(el.getAttribute('aria-labelledby')) || clean(el.getAttribute('aria-label')) || labelOf(el), hint = clean(el.getAttribute('placeholder'));
@@ -48,14 +56,16 @@ _FIELDS = f"""(save, proved) => {{{_THE_FORM}""" + """
     const others = kind === 'select' ? [...el.options].filter((option) => !option.disabled && option.value && !option.selected).map(shown) : [];
     const value = kind === 'checkbox' ? String(el.checked) : kind === 'select' ? (el.selectedOptions[0] ? shown(el.selectedOptions[0]) : '') : kind === 'other' ? '' : el.value;
     return { name: name.slice(0, LONG), by: label ? 'label' : hint ? 'placeholder' : '', kind, value, options: others.filter((one) => one.length <= LONG).slice(0, 20),
-      least: el.min || '', most: el.max || '', step: el.step === 'any' ? '' : el.step || '', longest: el.maxLength > 0 ? el.maxLength : 0 };
+      least: el.min || '', most: el.max || '', step: el.step === 'any' ? '' : el.step || '', longest: el.maxLength > 0 ? el.maxLength : 0,
+      numbers: [...new Set(numbersIn([...hints, ...saidOf(el)]))].slice(0, 200) };
   }).slice(0, 60);
 }"""
 _PART = f"(save, proved) => {{{_THE_FORM} return part; }}"
 # All that is in the form, and what came with it. A button counts where it stands with the form: when a press opened that, in the
 # largest part of the page around it in which no control was there before; else in the form alone, as the page around it is not
-# told from it then. A text and a field of the page count further: the value may be shown or changed there.
-_ALL_OF_IT = f"""(save, proved) => {{{_THE_FORM}""" + """
+# told from it then. All of the page count when the form has a page of its own (`away`): a link there may lead to its other part.
+# A text and a field of the page count further: the value may be shown or changed there.
+_ALL_OF_IT = f"""(save, [proved, away]) => {{{_THE_FORM}""" + """
   if (!fields.length || fields.some(secret)) return null;
   const MOST = 200, LONG = 160;
   const TYPED = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=radio]):not([type=checkbox]),'
@@ -70,6 +80,7 @@ _ALL_OF_IT = f"""(save, proved) => {{{_THE_FORM}""" + """
   const KINDS = { date: 'date', 'datetime-local': 'date', month: 'month', week: 'week', time: 'time', color: 'color', file: 'file', email: 'email', tel: 'phone' };
   const words = (name) => clean((name || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\\p{L}\\p{N}]+/gu, ' '));
   const control = (el) => ({ kind: KINDS[el.type] || '', names: [byId(el.getAttribute('aria-labelledby')), clean(el.getAttribute('aria-label')), labelOf(el),
+    clean((el.querySelector(':scope > legend') || {}).textContent),
     clean(el.getAttribute('placeholder')), clean(el.getAttribute('title')), words(el.getAttribute('name')), words(el.getAttribute('data-testid'))]
     .filter(Boolean).map((name) => name.slice(0, LONG)) });
   // A list that opens under a field ("combobox" and its "listbox") is one field: the outer one counts.
@@ -80,16 +91,25 @@ _ALL_OF_IT = f"""(save, proved) => {{{_THE_FORM}""" + """
   const called = (el) => byId(el.getAttribute('aria-labelledby')) || clean(el.getAttribute('aria-label')) || clean(el.innerText) || clean(el.value) || clean(el.title);
   // Of a `summary` it is not noted when it came (opened.py: CONTROLS): one inside the form counts.
   const noted = (el) => !!el.closest('input, textarea, select, button, a[href], label, [contenteditable], [role]');
-  const buttons = [...around.querySelectorAll(BUTTON)].filter((el) => el !== save && !el.matches(TYPED) && seen(el) && (part.contains(el) ? came(el) || !noted(el) : opened));
+  const root = away ? document.body : around, stands = (el) => seen(el) && (part.contains(el) ? came(el) || !noted(el) : opened || away);
+  // A part without a role that a pointer can press ("More options" as a `div`) is a button nobody knows; what lies in one is the same press.
+  const pointed = (el) => getComputedStyle(el).cursor === 'pointer';
+  const pressed = [...root.querySelectorAll('*')].filter((el) => !el.closest(`${TYPED}, ${BUTTON}, input, label`) && pointed(el) && !pointed(el.parentElement)
+    && !el.contains(save) && !el.contains(proved) && stands(el) && (clean(el.textContent) || el.matches('svg, img') || el.querySelector('svg, img')));
+  const buttons = [...root.querySelectorAll(BUTTON)].filter((el) => el !== save && !el.matches(TYPED) && stands(el)).concat(pressed);
+  // Buttons for a choice are one field, called as their group is.
+  const choices = [...around.querySelectorAll('fieldset, [role=radiogroup]')].filter((el) => stands(el) && !el.querySelector(TYPED) && el.querySelector('input[type=radio], [role=radio]'));
+  const headOf = (cell) => { const head = cell && cell.closest('table')?.rows[0]?.cells[cell.cellIndex]; return head && head.localName === 'th' ? clean(head.textContent) : ''; };
   const texts = [], walk = document.createTreeWalker(page, 4);  // 4: texts. The page may have a `NodeFilter` of its own.
   for (let node = walk.nextNode(); node && texts.length <= MOST; node = walk.nextNode()) {
     const box = node.parentElement, text = clean(node.data), label = box && box.closest('label');
     if (!text || !box || (label && label.control) || box.closest(`${BUTTON}, option, script, style, template, noscript, title`) || !seen(box)) continue;
-    texts.push(text.slice(0, LONG));
+    const head = headOf(box.closest('td'));  // what stays a text in a row that is edited in its place is called as its column
+    texts.push(...(head ? [head.slice(0, LONG)] : []), text.slice(0, LONG));
   }
   const odd = [...around.querySelectorAll('*')].some((el) => el.localName.includes('-') || el.shadowRoot || /^(iframe|object|embed)$/.test(el.localName)
     || el.getAttribute('aria-busy') === 'true' || el.localName === 'progress' || el.getAttribute('role') === 'progressbar');
-  return { fields: inside.filter(open).map(control), shut: inside.filter((el) => !open(el)).map(control), near: near.map(control), buttons: buttons.map((el) => called(el).slice(0, LONG)),
+  return { fields: inside.filter(open).concat(choices).map(control), shut: inside.filter((el) => !open(el)).map(control), near: near.map(control), buttons: buttons.map((el) => called(el).slice(0, LONG)),
     texts, switches: [...around.querySelectorAll(SWITCH)].some((el) => part.contains(el) ? came(el) : opened),
     unread: odd || inside.length + near.length + buttons.length > MOST || texts.length > MOST || (!opened && !!document.querySelector('[role=tab]')) };
 }"""
@@ -119,13 +139,13 @@ async def form_as_built(page: Page, way: Way, opened_from: str) -> BuiltForm | N
     if button is None or proved is None:
         return None
     field, last = await proved.element_handle(timeout=2000), None
+    elsewhere = bool(opened_from) and page.url.split("#")[0] != opened_from.split("#")[0]
     for _look in range(_LOOKS):
-        read: dict[str, Any] | None = await button.evaluate(_ALL_OF_IT, field, timeout=2000)
+        read: dict[str, Any] | None = await button.evaluate(_ALL_OF_IT, [field, elsewhere], timeout=2000)
         if read is None:
             return None
         if read == last:
             beside = await read_fields(page, await button.evaluate_handle(_PART, field, timeout=2000))
-            elsewhere = bool(opened_from) and page.url.split("#")[0] != opened_from.split("#")[0]
             return BuiltForm.model_validate({**read, "beside": beside, "elsewhere": elsewhere})
         last = read
         await page.wait_for_timeout(_BETWEEN_MS)
