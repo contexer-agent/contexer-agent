@@ -17,7 +17,8 @@ from __future__ import annotations
 import re
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +225,33 @@ def duration(seconds: float) -> str:
         return f"{seconds:.1f}s"
     minutes, secs = divmod(int(round(seconds)), 60)
     return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
+
+
+@contextmanager
+def working(console: Console, first: str) -> Iterator[Callable[[str], None]]:
+    """What a command does in the minutes before its result, step by step: yields what to call with each next step (#270).
+
+    On a terminal it is one live line. In a log, a pipe or an editor nothing can be drawn over, and silence looks like a
+    program that hangs: there each step is a line of its own, printed when it begins.
+    """
+
+    def shown(step: str) -> str:
+        return f"[dim]{escape(step)}...[/]"
+
+    if console.is_terminal:
+        with console.status(shown(first)) as line:
+            yield lambda step: line.update(shown(step))
+        return
+    now = ""
+
+    def say(step: str) -> None:
+        nonlocal now
+        if step != now:
+            console.print(shown(step))
+        now = step
+
+    say(first)
+    yield say
 
 
 class Activity:

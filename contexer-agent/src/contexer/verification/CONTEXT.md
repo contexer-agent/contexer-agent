@@ -11,6 +11,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
+| `grown.py` | That item when it says more after a step |
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The fields of the open form |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |

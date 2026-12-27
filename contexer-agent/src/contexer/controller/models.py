@@ -46,6 +46,8 @@ class RunSettings(BaseModel):
     # [gate] flaky: "fail" ends a run whose checks all pass, one of them only on a second replay, as failed.
     flaky_policy: FlakyPolicy = "pass"
     replay_others: bool = True
+    # Draft the checks for somebody who is not signed in, though the goal's page is behind a sign-in and there is no [auth].
+    signed_out: bool = False
     # Read the project before the first coding turn and add a brief to the first instruction (crew/planner.py).
     plan: bool = True
     # Read the diff of a passing attempt before the run ends (crew/reviewer.py).
