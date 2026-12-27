@@ -1391,7 +1391,7 @@ class CheckRunner:
             if time.monotonic() - at >= self.navigation_timeout:
                 return f"the page it opens did not come within {self.navigation_timeout:g} s: {asked} had no answer"
             await asyncio.sleep(0.05)
-        while sent.in_parts and time.monotonic() - sent.came_at < self.navigation_timeout and not page.is_closed():
+        while sent.in_parts and time.monotonic() < min(ends, sent.came_at + self.navigation_timeout) and not page.is_closed():
             await asyncio.sleep(0.05)
         return ""
 

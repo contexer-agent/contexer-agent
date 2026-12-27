@@ -345,10 +345,23 @@ async def test_what_the_page_that_comes_draws_later_has_the_time_of_an_expectati
     assert result.passed, result.summary()
 
 
-async def test_a_page_that_always_opens_another_is_not_followed_for_ever() -> None:
-    """Whenever it is looked at, the next one has just been asked for."""
-    runner, page = CheckRunner(navigation_timeout=0.5), SimpleNamespace(is_closed=lambda: False)
-    sent = SimpleNamespace(coming=lambda _mask: ("GET /again", time.monotonic()), in_parts=False)
+class _Again:
+    """A page that opens another whenever it is looked at: the next has just been asked for, or has just begun to come."""
+
+    def __init__(self, asked: bool) -> None:
+        self.asked, self.in_parts = asked, not asked
+
+    def coming(self, _mask: Any) -> tuple[str, float] | None:
+        return ("GET /again", time.monotonic()) if self.asked else None
+
+    @property
+    def came_at(self) -> float:
+        return time.monotonic()
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked for", "in parts"])
+async def test_a_page_that_always_opens_another_is_not_followed_for_ever(asked: bool) -> None:
+    runner, page, sent = CheckRunner(navigation_timeout=0.5), SimpleNamespace(is_closed=lambda: False), _Again(asked)
     waits = asyncio.ensure_future(runner._page_is_here(cast(Any, page), cast(Any, sent)))
     done, _ = await asyncio.wait({waits}, timeout=20)
     waits.cancel()
