@@ -630,6 +630,8 @@ def test_what_faded_out_does_not_become_a_full_colour_and_texts_on_it_can_still_
     assert own is not None
     for said in (for_the_coder(own, dark=False), " ".join(OWN_LOOK_RULES)):
         assert "keep it as pale as it was, or take it out" in said and "Every text that stands on something you change" in said
+        # Seen live too: a soft light behind a form became a flat disc with an edge, in the same see-through yellow.
+        assert "fades out on every side is a light" in said and "a shape with an edge" in said
 
 
 def test_whatever_was_measured_the_result_may_be_used() -> None:
