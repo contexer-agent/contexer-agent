@@ -358,11 +358,15 @@ one that was gone until its time was over, and a correct page failed.
   everything it reads first, and looks again only when the driver says that
   this element had left the page before anything was done to it. A time that
   ran out says no such thing: the click may have gone through and its page be
-  slow to open. A box is clicked once, and is then read in the row as it is
-  drawn now until it is as wanted or the time is over; the driver's own
-  `check` clicks a second time when the first click drew the row anew with
-  the box not ticked yet. A box that is as wanted already is not clicked, so
-  it may be locked.
+  slow to open. A box is clicked once, and is then read until it is as
+  wanted or the time is over, one that is drawn anew in the row as it is drawn
+  now; the driver's own `check` clicks a second time when the first click drew
+  the row anew with the box not ticked yet. A box that is as wanted already is not clicked, so
+  it may be locked. A box in no row is ticked the same way (`_click_box`, #387),
+  and only one that had its click is said to have been clicked (`_Unticked`).
+  The element that was clicked is the one that is read, as long as it is on the
+  page: its name may say what the next click does ("Unselect row"), and another
+  box may have the old name now.
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two
@@ -936,10 +940,9 @@ into.
   made when the driver's log says it was (`_was_made`), and is never made twice.
   A step that only looked for its target while a page was on its way is tried
   once more on that page, after the same look whether it still is a page of the
-  app. When it cannot be told, the step has failed, as before. A box is looked at
-  again on the page that came, as the driver does when that page is fast; one in
-  a row (`within`) gets one click at most, so there the step fails when the page
-  needs longer than the step has. An expectation has its time
+  app. When it cannot be told, the step has failed, as before. A box that was
+  clicked is read again on the page that came, and gets no second click. An
+  expectation has its time
   again on a page that comes while it is looked at, at most 15 s in all, and a
   look that began before that page was here does not count (`came_since`). A page
   whose answer has ended is on its way until the browser opens it, for 5 s at
