@@ -95,7 +95,7 @@ _FRAMEWORK = re.compile(
 # The same with less care: whatever follows the first word. Good enough for a class in the markup, and not for one that
 # a style sheet of the change defines (".form-hint").
 _UTILITY = re.compile(
-    r".*[:/\[\].!@]|-?(?:[mp][trblxyse]?|[wh]|min|max|size|gap|space|inset|top|right|bottom|left|z|text|font|leading|tracking|bg|border|rounded"
+    r".*[:/\[\].!@].*|-?(?:[mp][trblxyse]?|[wh]|min|max|size|gap|space|inset|top|right|bottom|left|z|text|font|leading|tracking|bg|border|rounded"
     r"|shadow|ring|outline|divide|flex|grid|cols?|row|order|items|justify|self|content|place|overflow|object|opacity|cursor|select|transition"
     r"|duration|ease|delay|animate|scale|rotate|translate|origin|whitespace|break|line|list|table|align|float|aspect|from|via|to|fill|stroke"
     r"|backdrop|blur|sr|not|d|fs|fw|g|btn|form|is|has)(?:-.*)?"

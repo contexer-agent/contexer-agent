@@ -9,8 +9,9 @@ import shutil
 import signal
 import sys
 import webbrowser
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -47,6 +48,7 @@ from contexer.cli.gate_cli import (
 )
 from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.live_server import settle_live_servers
+from contexer.cli.restyle_view import refuse_a_bad_look
 from contexer.cli.run_approval import (
     ELSEWHERE_QUESTION,
     NOBODY_READ_THEM,
@@ -90,6 +92,7 @@ from contexer.cli.test_cli import GET_A_MODEL, ask_reading, is_interactive
 from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
+    ProjectConfig,
     ProjectConfigError,
     load_project_config,
     load_project_env,
@@ -108,6 +111,7 @@ from contexer.crew.to_read import A_MODELS
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
+from contexer.evidence.test_report import AgentUsage
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.behind_sign_in import SignInNeeded
 from contexer.gate.decision import flaky_policy, running_in_ci
@@ -274,6 +278,116 @@ def run(
             "--json cannot stop to ask for an approval",
             "add --yes, or approve the checks first (`contexer contract approve ID`) and pass --contract ID.",
         )
+    pr = pr or issue is not None  # work on an issue ends in a pull request that closes it
+    ready = prepare(
+        console, project_dir, refuse,
+        agent_name=agent_name, model=model, attempts=attempts, rounds=rounds, budget=budget, max_usd=max_usd, lean=lean, resume=resume,
+        pr=pr, allow_write_token=allow_write_token, no_replay=no_replay, no_review=no_review, no_plan=no_plan, signed_out=signed_out,
+    )  # fmt: skip
+    project, store, model_for_crew, handoff_plan = ready.project, ready.store, ready.model, ready.handoff_plan
+    drafting: Any = None
+    if (goal or issue is not None) and model_for_crew is None:
+        # No model for the Intent agent: the drafting model alone writes the checks, the 0.4 way. With neither,
+        # nothing can: said now, before the issue is read, the app is started or a browser opened. Such a run
+        # used to save checks from fixed rules and ask for them to be approved.
+        drafting = compiler_llm(project)
+        if drafting is None:
+            refuse(
+                "no model is configured, so nothing can draft checks from the goal",
+                f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
+                "`contexer run --contract ID`.",
+            )
+    tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
+    contract: Contract | None = None
+    if contract_id:
+        try:
+            contract = store.load(contract_id)
+        except ContractError as exc:
+            refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
+    # With --yes nobody reads the checks that are drafted or not approved yet; a resume can have some to approve too.
+    unread = yes and (contract is None or contract.status != "approved")
+    # An approved contract, or a person at the prompt: only an address that cannot be read is refused.
+    not_there = live_site.refusal(url, allow_remote) if tries_draft else live_site.unread_refusal(url, allow_remote or not unread)
+    if not_there:
+        refuse(*not_there)
+    if not tries_draft:
+        live_site.say_real(console, url)
+    ready.settings.live_servers = settle_live_servers(console, project, url, ask=not yes and not json_output and is_interactive())
+    draft_id: str | None = None
+    graph_preview: RunResult | None = None
+    graph_analyzer: GoalAnalyzer | None = None
+    grounding: Grounding | None = None  # what a draft made here was grounded on
+    if issue is not None:
+        goal, draft_id = issue_goal(console, handoff_plan, issue, store)
+    if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
+        found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output)
+        contract = _from_issue(store, found, issue) if found is not None else None
+    if goal and contract is None and model_for_crew is None:
+        # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
+        check_free_quota(console, drafting, ready.agent, yes)
+        from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
+        read: list[Grounding] = []
+        try:
+            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, read, signed_out)
+        except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
+            say_auth_example(console, exc)
+            refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
+        grounding = read[0] if read else Grounding()
+        if not contract.nothing_tests_the_goal():
+            contract = _from_issue(store, contract, issue)
+    if contract is not None and contract.nothing_tests_the_goal():
+        # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
+        refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
+    say_quota(console, ready, yes, drafts=contract is None and not resume)
+    if contract is not None and contract.status != "approved":
+        # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
+        term.fields(console, [("Agent", agent_line(ready.agent, ready.agent_note))])
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding)
+    drive(
+        console, ready, contract, url=url, yes=yes, goal=goal, draft_id=draft_id, resume=resume, correct=correct, issue=issue, pr=pr,
+        json_output=json_output, verbose=verbose, headed=headed, open_report=open_report, screenshots=screenshots, draft_anyway=draft_anyway,
+    )  # fmt: skip
+
+
+@dataclass
+class Ready:
+    """What a run needs before anything is spent, for every command that starts one: who builds, within which limits."""
+
+    project: Path
+    config: ProjectConfig
+    store: ContractStore
+    agent: CodingAgentAdapter
+    agent_note: str
+    settings: RunSettings
+    stronger: CodingAgentAdapter | None  # the second coding model, when one is set
+    budget: Budget
+    model: Any  # of Contexer's own agents; None without one
+    models: dict[str, Any]
+    called: list[Any]  # the models Contexer's agents may call
+    handoff_plan: HandoffPlan | None  # with --pr
+
+
+def prepare(
+    console: Console,
+    project_dir: Path,
+    refuse: Callable[[str, str], NoReturn],
+    *,
+    agent_name: str | None = None,
+    model: str | None = None,
+    attempts: int | None = None,
+    rounds: int | None = None,
+    budget: float | None = None,
+    max_usd: float | None = None,
+    lean: bool | None = None,
+    resume: str | None = None,
+    pr: bool = False,
+    allow_write_token: bool = False,
+    no_replay: bool = False,
+    no_review: bool = False,
+    no_plan: bool = False,
+    signed_out: bool = False,
+) -> Ready:
+    """Settle who builds and what may be spent, and ``refuse`` what cannot work, before anything is drafted, opened or paid for."""
     project = project_dir.resolve()
     if shutil.which("git") is None:
         refuse(
@@ -285,7 +399,6 @@ def run(
         refuse(unsafe, "run Contexer in your app's folder, or pass --dir PATH.")
     for risk in scan_project(project):  # before anything is spent; a warning, never a refusal
         term.note(console, "warn", escape(risk.message))
-    pr = pr or issue is not None  # work on an issue ends in a pull request that closes it
     handoff_plan: HandoffPlan | None = None
     if pr:
         try:
@@ -385,77 +498,55 @@ def run(
     if cannot_keep:
         why, _, remedy = cannot_keep.partition(". ")  # the sentence that says what, then the one that says what to do
         refuse(why, remedy or "remove the limit, or set what it needs, and run again.")
-    drafting: Any = None
-    if (goal or issue is not None) and model_for_crew is None:
-        # No model for the Intent agent: the drafting model alone writes the checks, the 0.4 way. With neither,
-        # nothing can: said now, before the issue is read, the app is started or a browser opened. Such a run
-        # used to save checks from fixed rules and ask for them to be approved.
-        drafting = compiler_llm(project)
-        if drafting is None:
-            refuse(
-                "no model is configured, so nothing can draft checks from the goal",
-                f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
-                "`contexer run --contract ID`.",
-            )
-    tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
-    contract: Contract | None = None
-    if contract_id:
-        try:
-            contract = store.load(contract_id)
-        except ContractError as exc:
-            refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
-    # With --yes nobody reads the checks that are drafted or not approved yet; a resume can have some to approve too.
-    unread = yes and (contract is None or contract.status != "approved")
-    # An approved contract, or a person at the prompt: only an address that cannot be read is refused.
-    not_there = live_site.refusal(url, allow_remote) if tries_draft else live_site.unread_refusal(url, allow_remote or not unread)
-    if not_there:
-        refuse(*not_there)
-    if not tries_draft:
-        live_site.say_real(console, url)
-    settings.live_servers = settle_live_servers(console, project, url, ask=not yes and not json_output and is_interactive())
-    draft_id: str | None = None
-    graph_preview: RunResult | None = None
-    graph_analyzer: GoalAnalyzer | None = None
-    grounding: Grounding | None = None  # what a draft made here was grounded on
-    if issue is not None:
-        goal, draft_id = issue_goal(console, handoff_plan, issue, store)
-    if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
-        found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output)
-        contract = _from_issue(store, found, issue) if found is not None else None
-    if goal and contract is None and model_for_crew is None:
-        # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
-        check_free_quota(console, drafting, agent, yes)
-        from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
-        read: list[Grounding] = []
-        try:
-            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, read, signed_out)
-        except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
-            say_auth_example(console, exc)
-            refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
-        grounding = read[0] if read else Grounding()
-        if not contract.nothing_tests_the_goal():
-            contract = _from_issue(store, contract, issue)
-    if contract is not None and contract.nothing_tests_the_goal():
-        # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
-        refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
-    if model_for_crew is not None:
-        # The estimate's count of model calls, against what is left of a free daily allowance.
-        ceiling = _estimate(settings, crew_budget, True, contract is None and not resume, project=project).model_calls
-        check_free_quota(console, None, agent, yes, crew=model_for_crew, needed=ceiling)
-    if contract is not None and contract.status != "approved":
-        # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
-        term.fields(console, [("Agent", agent_line(agent, agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding)
+    return Ready(
+        project=project, config=config, store=store, agent=agent, agent_note=agent_note, settings=settings, stronger=stronger,
+        budget=crew_budget, model=model_for_crew, models=models_for_crew, called=called, handoff_plan=handoff_plan,
+    )  # fmt: skip
+
+
+def say_quota(console: Console, ready: Ready, yes: bool, *, drafts: bool) -> None:
+    """The estimate's count of model calls, against what is left of a free daily allowance."""
+    if ready.model is not None:
+        ceiling = _estimate(ready.settings, ready.budget, True, drafts, project=ready.project).model_calls
+        check_free_quota(console, None, ready.agent, yes, crew=ready.model, needed=ceiling)
+
+
+def drive(
+    console: Console,
+    ready: Ready,
+    contract: Contract | None,
+    *,
+    url: str | None,
+    yes: bool,
+    goal: str | None = None,
+    draft_id: str | None = None,
+    resume: str | None = None,
+    correct: str | None = None,
+    issue: int | None = None,
+    pr: bool = False,
+    json_output: bool = False,
+    verbose: bool = False,
+    headed: bool = False,
+    open_report: bool = False,
+    screenshots: bool = False,
+    draft_anyway: bool = False,
+    spent: Sequence[AgentUsage] = (),
+) -> None:
+    """Run it, show it and hand it over. It ends the command with the run's exit code.
+
+    ``spent``: what an agent used for this run before it began, such as the designer of ``contexer deslop``.
+    """
+    store = ready.store
     outcome = execute_graph(
         console,
-        project,
-        agent,
+        ready.project,
+        ready.agent,
         store,
-        settings,
+        ready.settings,
         url,
-        model=model_for_crew,
-        models=models_for_crew,
-        budget=crew_budget,
+        model=ready.model,
+        models=ready.models,
+        budget=ready.budget,
         yes=yes,
         contract=contract,
         goal=goal,
@@ -466,17 +557,18 @@ def run(
         origin=ISSUE_ORIGIN.format(number=issue) if issue is not None else "",
         json_output=json_output,
         verbose=verbose,
-        escalation=stronger,
-        agent_note=agent_note,
+        escalation=ready.stronger,
+        agent_note=ready.agent_note,
         headed=headed,
+        spent=spent,
     )
     from contexer.llm.agent_cli import ClaudeCodeChatModel
 
-    outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in called)
+    outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in ready.called)
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
     _finish(
-        console, outcome, final, handoff_plan, pr, issue, open_report, json_output,
-        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway, project=project,
+        console, outcome, final, ready.handoff_plan, pr, issue, open_report, json_output,
+        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway, project=ready.project,
     )  # fmt: skip
 
 
@@ -839,12 +931,17 @@ class _CtrlC:
             term.note(
                 self.console,
                 "warn",
-                "Still stopping, and the project is put back. Ctrl+C does not cut that short, so the project is never left half restored.",
+                "Still stopping. Ctrl+C does not cut that short, so the project is never left half restored.",
             )
             return
         self.stopping = True
         self.activity.stop()
-        term.note(self.console, "warn", "Stopping: the agent is stopped, its unfinished work is kept, and the project is put back.")
+        # What the project is left as is known at the end, and said there: here both are possible.
+        term.note(
+            self.console,
+            "warn",
+            "Stopping: the agent is stopped and its unfinished work is kept. What stays in the project is the best attempt so far, or the project as it was.",
+        )
         self._loop.call_soon_threadsafe(self._task.cancel)
         procutil.STOPPING.set()  # a wait for the app holds the loop: it looks here (procutil.leave_if_stopping)
 
@@ -874,6 +971,7 @@ def execute_graph(
     escalation: CodingAgentAdapter | None = None,
     agent_note: str = "",
     headed: bool = False,
+    spent: Sequence[AgentUsage] = (),
 ) -> RunOutcome:
     """One run: it can wait for an approval or an answer, be stopped, and be resumed.
 
@@ -962,6 +1060,7 @@ def execute_graph(
         models=models,
         escalation=escalation,
         runner=CheckRunner(trace="on-failure", headless=not headed),
+        spent=spent,
     )
     held = _take_lock(console, activity, agent, project, resume or "")
     stop.install()
@@ -1208,9 +1307,15 @@ def _approve(
             print_checklist(console, contract, seen=seen)
             console.print()
             say_flagged(console, len(contract_flags(contract, seen)))
+    return record_approval(console, store, contract, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
+
+
+def record_approval(console: Console, store: ContractStore, contract: Contract, *, by: str | None = None) -> Contract:
+    """Write down that ``contract`` was approved, by the person at the terminal when ``by`` is None, and say so."""
+    refuse_a_bad_look(console, contract, store.path_for(contract.id))
     if not approved_in_last_commit(store.project_dir, contract.id):  # approved, and not built yet (#319)
         note_approval(store.project_dir, contract, IntentStore(store.project_dir).digest(contract.goal))
-    approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
+    approved = store.approve(contract.id, by=by)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     for line in drop_replaced(store, approved):
         term.note(console, "info", escape(line))

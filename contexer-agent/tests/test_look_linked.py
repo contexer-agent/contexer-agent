@@ -8,6 +8,7 @@ session or that empties a cart is tried here too.
 from __future__ import annotations
 
 import asyncio
+import io
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
@@ -15,10 +16,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from rich.console import Console
 
 import contexer.graph.look as graph_look
 import contexer.graph.nodes as graph_nodes
 from contexer.agents import ScriptedAgent
+from contexer.cli import look_cli
+from contexer.contract import ContractStore
+from contexer.contract.restyle import Item, Restyle
 from contexer.controller import RunSettings
 from contexer.look.models import Finding, Look, Looks, PageFacts
 from contexer.look.pages import SENDS
@@ -85,9 +90,9 @@ def _ctx(tmp_path: Path, *, linked: int = 4, pause: float = 0.0, **more: Any) ->
 
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """How a run opens its pages: with no sign-in, no routes and no reset, until a test says otherwise."""
+    """How a run opens its pages: with no sign-in, no routes and a reset that works, until a test says otherwise."""
     made = SimpleNamespace(auth=None, routes=[], routes_error=None, verifier=SimpleNamespace(runner=SimpleNamespace(secrets=[], pause=0.0)))
-    made.resets, made.reset_says = 0, None
+    made.reset, made.resets, made.reset_says = "npm run reset", 0, None
 
     async def reset() -> str | None:
         made.resets += 1
@@ -352,6 +357,22 @@ async def test_nobody_signs_in_for_it_and_a_page_that_ends_the_session_is_the_la
     # What it showed is no page of the app. The next replay signs in by itself, and a sign-in more could be the one too many.
     assert [look.path for look in ctx.looks[1].looks] == ["/", "/a", "/b"] and "/bye" not in ctx.looks[1].opened
     assert session.sign_ins == 0 and ctx.signed_in_state is None
+
+
+async def test_a_run_that_replaces_the_look_signs_in_again_after_a_page_that_ended_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: SimpleNamespace
+) -> None:
+    """It opens pages again right after this one, and no replay comes in between that would sign in."""
+    session.auth = SimpleNamespace(url="/login")
+
+    async def ends(_url: str, paths: Iterable[str], meter: Any, **_options: Any) -> None:
+        for path in paths:
+            meter.looks.append(_look(path, lost_cookies=["sid"] if path == "/b" else []))
+
+    monkeypatch.setattr(graph_look, "measure_pages", ends)
+    ctx = _ran(tmp_path, signed_in_state={"cookies": []}, contract=SimpleNamespace(restyle=Restyle(pages=["/"], remove=[Item(rule="glow")]), criteria=[]))
+    await graph_look.look_at_the_rest(ctx, STATE)
+    assert session.sign_ins == 1 and ctx.signed_in_state == {"cookies": [{"name": "sid", "value": "new"}]}
 
 
 async def test_a_session_that_ended_before_the_first_turn_is_not_used_again_and_costs_no_sign_in(
@@ -730,6 +751,36 @@ async def test_a_link_that_ends_the_session_under_another_name_costs_the_run_not
     assert outcome.look is not None and outcome.look.not_opened == 1 and why in outcome.look.why_not_opened and outcome.look.linked == ["/the-door"]
     # The run's own and the replay's, and none to look at more pages: an app that allows few would have none left for a repair.
     assert (tmp_path / "sign-ins.txt").read_text(encoding="utf-8") == "xx"
+
+
+async def test_the_checks_that_follow_a_look_from_the_terminal_are_signed_in(tmp_path: Path) -> None:
+    """``contexer deslop`` replays the checks of what has to stay in the session its pages were measured in."""
+    project = _says_goodbye(tmp_path, True)
+    contract = _made(project, {"in": _shows("/", "Welcome")})
+    passed: list[bool] = []
+
+    async def then(session: Any, app: Any, _meter: Any, _pages: Any) -> None:
+        result = await session.verify(app, [contract], require_approval=False)
+        passed.append(result.decision.exit_code == 0 and session.signed_in_again == 0)  # and no check had to find out
+
+    console = Console(file=io.StringIO())
+    _run, looks, linked, _address = await look_cli._measure(project, None, ["/"], 5, False, (), 0.0, [375], console, then=then)
+    assert passed == [True]
+    assert [look.path for look in looks.looks] == ["/"] and not linked and "ended the session" in looks.why_not_opened
+
+
+async def test_a_run_that_replaces_the_look_opens_only_the_pages_a_person_named(tmp_path: Path) -> None:
+    """They are opened again after the change, signed in, and a link can end that."""
+    project = _says_goodbye(tmp_path, True)
+    sale = "<div style='background:linear-gradient(90deg,#6366f1,#a855f7);color:#111;height:200px'>Sale</div>"
+    (project / "part.html").write_text(sale + GOODBYE % "old", encoding="utf-8")
+    goes = Restyle(pages=["/"], style="own", remove=[Item(rule="purple-gradient", path="/", said="A gradient", seen="/")])
+    contract = _made(project, {"in": _shows("/", "Welcome")}).model_copy(update={"restyle": goes}).approved_by("tester")
+    ContractStore(project).save(contract)
+    agent = ScriptedAgent([{"part.html": "<div>Sale</div>" + GOODBYE % "old"}])
+    outcome = await _graph(project, agent).run(contract)
+    assert len(outcome.attempts) == 1 and "/the-door" not in (tmp_path / "asked.txt").read_text(encoding="utf-8"), outcome.reason
+    assert outcome.terminal == "succeeded", outcome.reason
 
 
 async def test_a_run_that_fails_opens_no_page_more(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

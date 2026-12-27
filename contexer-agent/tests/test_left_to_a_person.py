@@ -894,7 +894,7 @@ async def test_files_that_cannot_be_put_back_are_named_with_the_command_and_a_re
     outcome = await controller.resume(run)
     assert outcome.terminal == "needs_human" and outcome.not_judged == [KEEPS] and _text(project) == "new"
     [told] = [message for message in heard if "was ended while" in message]
-    assert "the code as it was found" in told and "attempt 1" in told
+    assert "the code as it was found, to compare the attempt with it" in told and "attempt 1" in told  # which may have been a page
     assert not (project / ".contexer" / "runs" / run / ASKING).exists()
 
 
@@ -908,7 +908,7 @@ def test_a_new_run_does_not_take_the_code_a_killed_one_left_for_the_projects_own
     controller = GraphController(project, agent, RunSettings(max_repair_rounds=0, review=False), runner=runner())
 
     for start in (lambda: controller.run(contracts[0], [contracts[1]]), lambda: controller.run_goal("Greet", draft=contracts[0])):
-        with pytest.raises(Exception, match="was ended while the project held the code as it was found"):
+        with pytest.raises(Exception, match="was ended while the project held the code as it was found, to compare"):
             asyncio.run(start())
     # Nothing was started: no folder and no snapshot of its own, no turn, and what was saved is still there.
     assert [folder.name for folder in (project / ".contexer" / "runs").iterdir()] == [run] and agent.prompts == []
@@ -944,7 +944,7 @@ def test_a_new_run_is_refused_only_while_the_files_are_as_the_killed_one_left_th
     mark = project / ".contexer" / "runs" / run / ASKING
 
     if not starts:
-        with pytest.raises(Exception, match="was ended while the project held the code as it was found"):
+        with pytest.raises(Exception, match="was ended while the project held the code as it was found, to compare"):
             asyncio.run(_run(project, contracts, [{"greets.txt": "new"}]))
         assert mark.is_file() and [folder.name for folder in mark.parent.parent.iterdir()] == [run]
         return

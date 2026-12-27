@@ -110,7 +110,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
-| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. |
+| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. For `contexer deslop` also the looks that may come (`directions.py`) and what has to stay (`keep.py`, `parts.py`) |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
@@ -1761,6 +1761,9 @@ the attempt (`ask_the_found_code`):
   cannot be, the run ends on that and names `contexer restore RUN --attempt N`.
   A database that a program opened in the meantime is named with that command,
   and the run goes on.
+- **Who else asks**: a run that replaces how the pages look opens a few of them on
+  that code, by the same function (`on_the_found_code`; decision 0008). It starts
+  the app again on the attempt's files at once, for the build that start makes.
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
   changed and removed when they are back. `runs show` reads it and names the
@@ -5035,6 +5038,7 @@ and is not checked again.
 | Challenger | none (only `submit`) | No. It can only set a confirmed bug aside, with a reason |
 | Triage | none (only `submit`) | No. It chooses one of the moves code lists as legal; no move ends a run as succeeded |
 | Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more. A path that is not there is answered with up to 10 names of the nearest folder, none of them one the tools would refuse to open |
+| Designer | none | No. It is given words from the pages and hands in values. Code checks each colour, font and size (`look/directions.py: problems_of`); its name for a look and its sentence are shown to the person only and never reach the coding agent |
 | Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
@@ -6086,6 +6090,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
   `contexer runs` reads each run's `run.json`.
 - How a page looks is measured where a check ends or a page opens, and never
   decides (decision 0006): no menu no check opened, no frame of another site.
+  Only a list a person approved to go holds a run (decision 0008).
 - `sessionStorage` sign-ins are not carried over.
 - Draft quality depends on the model (33/40 seeded bugs from one-line goals on
   the pinned free model on 2026-10-26; 46/46 with hand-written contracts on

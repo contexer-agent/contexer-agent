@@ -4,6 +4,16 @@
 
 ### Added
 
+- **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
+  generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
+  choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's
+  own words (`--like "a printed timetable"` says in words what you want). After your approval the coding agent does the
+  work. Checks made from the untouched pages prove that headings and controls are still there, and the pages are
+  measured again, also at four widths from 320 to 2560 px that are drawn by chance once the work is done. A run ends
+  Needs human when something on the approved list is left, a page could not be measured again, or the look you chose is
+  on no page. What is there at one of the four widths is compared with your app as it was found, which is started once
+  more for that. Texts that are new on a page are named, for you to say whether they are true. `--dry-run` only lists.
+  What a run may not say, and why a list you approved can hold it: decision 0008.
 - **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
   to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
   `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain
@@ -42,6 +52,16 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **What sticks out of its card is found (#511).** On a phone a row of buttons is often wider than the card it stands in.
+  The last button then runs over the card's border, and nothing said so: the page does not scroll sideways, and nothing is
+  cut off. A control or a text that runs over an edge of its card is now named, with how many px, at each width. So are a
+  long address that does not break, and the last lines of a text under a card with a fixed height. A card is a box with a
+  border or a shadow, or a rounded one with another colour than the page, and it may be a link as a whole. Of each card it
+  is one finding for each side, for what is out furthest. When that is put right, the next one at that side is not called
+  new: it was out before. What is put there on purpose is left alone: a badge or a close button on the corner, a button
+  pulled over the edge, a round button that rises out of a low bar, an open menu, a strip that scrolls. A pull explains as
+  many px as it pulls and no more, so a row with `margin: 0 -8px` does not hide a button that is 30 px out.
+  `allow = ["sticks-out"]` turns it off.
 - **A sign-in finds a test account in `.env.local` (#449).** Many Next.js and Vite projects keep everything there, and
   the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
   `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
@@ -83,6 +103,8 @@
 
 ### Fixed
 
+- **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
+  the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
   `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
   error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you

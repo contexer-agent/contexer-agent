@@ -100,6 +100,8 @@ def test_one_ctrl_c_stops_the_agent_puts_the_project_back_and_says_how_to_resume
     run = _run_json(project)
     assert run["terminal"] == "cancelled"
     assert "Stopping" in out  # said at once, before the files are back
+    # Which files are left is only known at the end: with an attempt that passed it is not the project as it was.
+    assert "the best attempt so far, or the project as it was" in out and "the project is put back" not in out
     assert f"contexer run --resume {run['run_id']}" in out and f"contexer restore {run['run_id']} --stopped" in out
     assert not _lock_file(project).exists()
 

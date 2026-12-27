@@ -65,6 +65,7 @@ from contexer.controller.prompts import (
     port_held,
     repair_prompt,
     restated_prompt,
+    restyle_brief,
     stopped_commands_note,
     with_brief,
 )
@@ -94,6 +95,7 @@ from contexer.crew.reviewer import (
     CommandRun,
     ProjectCommand,
     ReviewNote,
+    blocking_notes,
     check_kept_tests,
     command_caveats,
     commands_before,
@@ -104,6 +106,7 @@ from contexer.crew.reviewer import (
     is_test_path,
     name_agents_files,
     proven_notes,
+    restyle_repair_prompt,
     review,
     review_repair_prompt,
     settle_proofs,
@@ -190,7 +193,6 @@ from contexer.graph.look import (
     look_notes,
     look_summary,
     looks_alone,
-    looks_worse,
     measured,
     undo_look_repair,
     with_style,
@@ -214,6 +216,18 @@ from contexer.graph.replays import (
     _sign_in_scale,
     _what_changed,
     _without,
+)
+from contexer.graph.restyle import (
+    at_the_end,
+    for_the_repair,
+    measure_whatever_is_set,
+    refused,
+    restyle_of,
+    still_open,
+    taken_as_said,
+    what_became_of_it,
+    without_what_is_open,
+    worse_after_repair,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
@@ -252,6 +266,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         correction = (state.get("correction") or "").strip()
         contract_id = state.get("contract_id") or ""
         existing = _stored_contract(ctx, contract_id)
+        if said := taken_as_said(ctx, state, existing, correction):
+            return said
         if existing is not None and not correction:
             return {}  # a contract was given; nothing to draft
         intent_model = ctx.model_for("intent")
@@ -517,6 +533,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         planner_model = ctx.model_for("planner")
         if not ctx.settings.plan or planner_model is None or (ctx.budget is not None and ctx.budget.exhausted()):
             return {}  # the instruction goes out as code wrote it
+        if restyle_of(ctx.contract) is not None:
+            return {}  # the checks pass already, so a plan for them is a plan to do nothing: the approved list is the plan
         approved = state.get("approved_hash") or ""
         updates: dict[str, Any] = {}
         if state.get("planned") == approved:
@@ -556,6 +574,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     async def baseline(state: LoopState) -> dict[str, Any]:
         # With how the pages look measured beside it (graph/look.py).
         updates = await before_first_turn(ctx, state, earlier_checks, _before_spending_problem, _start_to_look)
+        updates.update(refused(ctx, state, updates))  # with nothing to remove, or no page to measure it on
         found = updates.get("baseline") or {}
         # Those of a contract that never passed too (#319): one of them may have passed before an earlier run all the same.
         failing = [*found.get("failing", []), *found.get("never_passed", [])]
@@ -1099,7 +1118,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         to_judge = sorted(set(result.decision.fails_as_found) - set(asked_on.decision.fails_as_found)) if asked_on is not None else []
         if result.decision.outcome == "pass" and not to_judge:
             updates.update(best=n, terminal="succeeded", reason="Every check proven in the browser.")
-            if worse := looks_worse(ctx, state):
+            if worse := await worse_after_repair(ctx, state):
                 updates.update(undo_look_repair(ctx, state, attempt, worse, _go_back, _restart_if_dependencies_changed))
             updates["attempts"] = _dump(attempts)
             return updates
@@ -1238,8 +1257,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         n = state["n"]
         updates: dict[str, Any] = {"reviewed": n}
         await look_at_the_rest(ctx, state)  # the pages no check ended on, once the checks are done with the app
-        looks = look_notes(ctx, state)  # said here, with the review off too
+        left = await still_open(ctx, state, _run_as_for_a_replay)  # of what a person approved to go from the pages, when the run is for that
+        looks = [*left, *without_what_is_open(look_notes(ctx, state), left)]  # said here, with the review off too
         if not ctx.settings.review:
+            if left:
+                updates["review"] = [note.model_dump(mode="json") for note in left]
+            if blocking_notes(left):
+                updates.update(_one_more_turn(ctx, state, restyle_repair_prompt(left, [], **for_the_repair(ctx, n))))
             return updates
         snapshots = state["snapshots"]
         passed = snapshots[str(n)]
@@ -1361,26 +1385,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 high=len(holding_notes(found.notes)),
             )
 
-        cost = state.get("cost_usd", 0.0)
-        # Both budgets, as `coder_turn` asks them: a turn it would refuse ends the run, and the pass with it.
-        budget_left = (ctx.settings.budget_usd is None or ctx.settings.budget_usd - cost > 0) and not ctx.spent(cost)
-        if (
-            to_fix
-            and state.get("review_repairs", 0) < MAX_REVIEW_REPAIRS
-            and n - hung_turns(_attempts(state)) <= ctx.settings.max_repair_rounds
-            and budget_left
-            and ctx.elapsed() < ctx.settings.wall_clock
-        ):
-            # Not a failure: the pass is set aside for one turn, and comes back if that turn breaks anything.
-            updates.update(
-                terminal="",
-                reason="",
-                review_repairs=state.get("review_repairs", 0) + 1,
-                review_passed=n,
-                review_proofs=[note.model_dump(mode="json") for note in proven_notes(found.notes)],
-                prompt=review_repair_prompt(found.notes),
-                fresh=not state.get("session_id"),
-            )
+        if to_fix:
+            others = [note for note in found.notes if note not in left]
+            asked = blocking_notes(left)
+            prompt = restyle_repair_prompt(asked, others, **for_the_repair(ctx, n)) if asked else review_repair_prompt(found.notes)
+            if turn := _one_more_turn(ctx, state, prompt):
+                updates.update(turn, review_proofs=[note.model_dump(mode="json") for note in proven_notes(found.notes)])
         return updates
 
     # -- triage: what next ------------------------------------------------------------------------
@@ -1651,6 +1661,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         undecided = left if left is not None and left.decision.fails_as_found and terminal == "succeeded" else None
         if refuted and terminal == "succeeded":
             terminal, reason = "needs_human", f"{reason} {refuted}".strip()
+        # What a person approved to go from the pages, on the files that are handed over (graph/restyle.py, decision 0008).
+        restyled = at_the_end(ctx, state, best) if terminal == "succeeded" else None
+        if restyled is not None:
+            terminal, reason = "succeeded" if restyled.done else "needs_human", f"{reason} {restyled.line}"
         if undecided is not None:
             terminal = "needs_human"
             why = [*undecided.decision.reasons, undecided.decision.to_judge_line()]
@@ -1710,6 +1724,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats += doubts
         elif doubts:
             reason = f"{reason} {' '.join(doubts)}".strip()
+        if restyled is not None and restyled.caveat:
+            caveats.append(restyled.caveat)
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
         # The Diagnoser's last lead doubted the check: a person reads that beside the failure. It is a model's
@@ -1746,6 +1762,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
         outcome.look = look_summary(ctx, state, best if best is not None else final_n)
+        if outcome.look is not None:
+            outcome.look.restyle = what_became_of_it(ctx, best)
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.doubted_checks = {label: str(seen.get("fact") or "") for label, seen in doubted.items()}
         outcome.unchecked = left_out
@@ -1815,6 +1833,7 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
 
     async def run(state: LoopState) -> dict[str, Any]:
         ctx.mirror = dict(state)
+        measure_whatever_is_set(ctx)  # a run that replaces how the pages look, whatever `[look] mode` says
         began = time.monotonic()
         # The pause between checks this run learned from the app's rate limit: the runner has it, and a run
         # resumed in another process gets it back from the state (#302).
@@ -1972,6 +1991,16 @@ def _start_to_look(ctx: RunContext, changed: list[str]) -> str | None:
     if why is not None:
         ctx.app_error = ctx.service_error = ""
     return why
+
+
+async def _run_as_for_a_replay(ctx: RunContext) -> str:
+    """Start the app where it does not run on the files as they are, and sign in to it, for pages that are opened with no replay
+    before them. Why that did not work, or ''."""
+    problem = _start_app(ctx, [])
+    if problem is not None:
+        return f"the app did not start ({problem.strip().splitlines()[0].rstrip('.')})" if problem.strip() else "the app did not start"
+    ctx.signed_in_checked = False  # an app that was started since may have forgotten who was signed in
+    return "the [auth] sign-in did not work" if await _sign_in_problem(ctx) is not None else ""
 
 
 def _started(ctx: RunContext, *, new: bool) -> None:
@@ -2205,6 +2234,23 @@ def _stored_contract(ctx: RunContext, contract_id: str) -> Contract | None:
     if ctx.contract is not None and ctx.contract.id == contract_id:
         return ctx.contract
     return None
+
+
+def _one_more_turn(ctx: RunContext, state: LoopState, prompt: str) -> dict[str, Any]:
+    """The one coding turn that may be spent on work that passed, sent ``prompt``; {} when it is used up or cannot be paid for."""
+    cost = state.get("cost_usd", 0.0)
+    # Both budgets, as `coder_turn` asks them: a turn it would refuse ends the run, and the pass with it.
+    budget_left = (ctx.settings.budget_usd is None or ctx.settings.budget_usd - cost > 0) and not ctx.spent(cost)
+    n, spent = state["n"], state.get("review_repairs", 0)
+    rounds = n - hung_turns(_attempts(state))
+    if spent >= MAX_REVIEW_REPAIRS or rounds > ctx.settings.max_repair_rounds or not budget_left or ctx.elapsed() >= ctx.settings.wall_clock:
+        return {}
+    fresh = not state.get("session_id")
+    restyle = restyle_of(ctx.contract)
+    if fresh and restyle is not None:  # a session that never heard which look was approved
+        prompt = f"{prompt}\n\n{restyle_brief(restyle)}"
+    # Not a failure: the pass is set aside for one turn, and comes back if that turn breaks anything.
+    return {"terminal": "", "reason": "", "review_repairs": spent + 1, "review_passed": n, "prompt": prompt, "fresh": fresh}
 
 
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
