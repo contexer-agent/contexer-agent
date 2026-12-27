@@ -203,6 +203,7 @@ from contexer.graph.other_fields import (
     lost_line,
     lost_note,
     names_of,
+    not_put_back_note,
     replays,
     tried_lines,
     try_other_fields,
@@ -2338,17 +2339,18 @@ async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, f
     config = ctx.config()
     resets = config is not None and bool(config.app.reset)
 
+    mask, not_put_back = _page_mask(ctx), list[ReviewNote]()
+
     async def put_back() -> None:
         problem = await VerificationSession(ctx.project, ctx.run, config=config).put_data_back(ctx.app) if ctx.app is not None else None
         if problem:
-            ctx.event("strategy", f"The data was not put back after a number in it was cleared: {problem}.")
+            not_put_back.append(not_put_back_note(problem, mask))
 
     tried = await try_other_fields(contract.goal, _with_checks(contract), replays(run), put_back=put_back if resets else None)
-    mask = _page_mask(ctx)
     lines = tried_lines(tried, mask)
-    for line in lines:
+    for line in [*(note.explanation for note in not_put_back), *lines]:
         ctx.event("strategy", line)
-    said = [lost_note(tried, contract.goal, mask), unsettled_note(state.get("lost_fields", []), tried, contract.goal, mask), cleared_note(tried, mask)]
+    said = [*not_put_back, lost_note(tried, contract.goal, mask), unsettled_note(state.get("lost_fields", []), tried, contract.goal, mask), cleared_note(tried, mask)]
     found.notes = [*(note for note in said if note is not None), *found.notes]
     return {"tried_fields": lines, "lost_fields": names_of([one.name for one in tried.lost], mask)}
 

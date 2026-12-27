@@ -71,12 +71,12 @@ def replays(run: Run) -> Replay:
     shown: dict[str, list[str]] = {}  # what the page said after a save, by the fields that were typed into
 
     async def replay(check: Check, way: Way) -> list[FormField] | None:
-        read, texts = list[list[FormField]](), list[str]()
+        read, texts = list[list[FormField]](), dict[int, str]()  # by the step they were read before: one can be taken again
         saves_at = next((at for at, step in enumerate(check.steps, 1) if at > len(way.opens) and step == way.saves), len(check.steps) + 1)
 
         async def before(step: int, page: Any) -> None:
             if saves_at <= step <= saves_at + 2:  # before the save, right after it, and before the page is opened again
-                texts.append(await page.locator("body").inner_text(timeout=2000))
+                texts[step] = await page.locator("body").inner_text(timeout=2000)
 
         async def look(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
             read.append(await fields_of_the_form(page, way))
@@ -84,7 +84,7 @@ def replays(run: Run) -> Replay:
         ran = await run(check, look, before)
         if ran is None or not read:
             return None
-        said, typed = [*texts, "\n".join(ran.dialogs)], repr([(step.action, step.target) for step in check.steps])
+        said, typed = [*texts.values(), "\n".join(ran.dialogs)], repr([(step.action, step.target) for step in check.steps])
         if way.clears and says_more(said, shown.get(typed)):
             return None
         shown[typed] = said
@@ -176,6 +176,18 @@ def cleared_note(tried: Tried, mask: Callable[[str], str] = str) -> ReviewNote |
         explanation=f'{_named([one.name], mask)} had "{_short(one.before, mask)}"; a program cleared it and saved, and it had '
         f'"{_short(one.after, mask)}" after the page was opened again.',
         evidence=f'"{_short(one.name, mask)}": had "{_short(one.before, mask)}", was cleared and saved; after the page was opened again it had "{_short(one.after, mask)}"',
+    )
+
+
+def not_put_back_note(problem: str, mask: Callable[[str], str] = str) -> ReviewNote:
+    """The app's data is what the save with the empty field made of it, as the ``[app] reset`` after it failed. ``problem`` has its command."""
+    return ReviewNote(
+        severity="medium",
+        category="other",
+        source="form",
+        backed=True,
+        for_person=True,
+        explanation=f"A program cleared a number in the form and saved, and the app's data was not put back after it: {mask(problem)}. Run the reset yourself.",
     )
 
 

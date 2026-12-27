@@ -85,9 +85,12 @@ class Compared:
     missing: list[UnusedField] = field(default_factory=list)
     untold: list[UnusedField] = field(default_factory=list)
     opener: str = ""
+    # The form that has them was read before the change and not after it: the new one opened on a page of its own.
+    earlier: bool = False
 
     def sentence(self, mask: Callable[[str], str] = str) -> str:
-        """What is missing, of the form it is missing from; '' when nothing is."""
+        """What was not seen in the form, and no more than that: a field can come late, or on a press nobody can tell for one.
+        '' when nothing is missing."""
         if not self.missing:
             return ""
         names = _said_names(self.missing, mask)
@@ -95,7 +98,10 @@ class Compared:
         said = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
         heading = _short(self.missing[0].form, mask)
         own = f'The form "{heading}"' if heading else "Another form of the app"
-        return f'The form that "{_short(self.opener, mask)}" opens has no field for {said}. {own} has {"it" if len(self.missing) == 1 else "them"}.'
+        one = len(self.missing) == 1
+        has, since = ("had", " before this change") if self.earlier else ("has", "")
+        look = f"Look there yourself: {'it' if one else 'they'} may be missing, or come later or after a click."
+        return f'A program opened "{_short(self.opener, mask)}" and saw no field for {said}. {own} {has} {"it" if one else "them"}{since}. {look}'
 
     def lines(self, mask: Callable[[str], str] = str) -> list[str]:
         """What takes the place of the lines of #409."""
@@ -136,7 +142,8 @@ def compare(goal: str, way: Way | None, built: BuiltForm | None, unused: Sequenc
     if len({one.form for one in missing}) > 1:
         missing = []  # it edits one thing, and which of the two forms is for that is not known
     untold = [one for one in unused if one not in missing and one not in here]
-    return Compared(missing, untold, opened.name or opened.text or "")
+    earlier = bool(missing) and all(cut_name(group.heading) != missing[0].form for group in built.beside)
+    return Compared(missing, untold, opened.name or opened.text or "", earlier)
 
 
 def _own_form(heading: str, built: BuiltForm, seen: str | None) -> PageFields | None:

@@ -45,6 +45,8 @@ _FIELDS = f"""(save, proved) => {{{_THE_FORM}""" + """
     const box = node.parentElement, label = box.closest('label');
     if (!(label && label.control) && !box.closest('script, style, template') && seen(box)) hints.push(node.data);
   }
+  // "Leave empty for an interest-free loan", "Optional": what the app makes of an empty one is its own affair.
+  const mayBeEmpty = (texts) => /\\b(?:empty|blank|optional|none|nothing)\\b/i.test(texts.join(' '));
   const saidOf = (el) => [labelOf(el), ...['aria-label', 'placeholder', 'title', 'aria-description'].map((name) => el.getAttribute(name)),
     byId(el.getAttribute('aria-labelledby')), byId(el.getAttribute('aria-describedby'))];
   const KINDS = { text: 'text', number: 'number', date: 'date', checkbox: 'checkbox', textarea: 'text', 'select-one': 'select' };
@@ -57,7 +59,7 @@ _FIELDS = f"""(save, proved) => {{{_THE_FORM}""" + """
     const value = kind === 'checkbox' ? String(el.checked) : kind === 'select' ? (el.selectedOptions[0] ? shown(el.selectedOptions[0]) : '') : kind === 'other' ? '' : el.value;
     return { name: name.slice(0, LONG), by: label ? 'label' : hint ? 'placeholder' : '', kind, value, options: others.filter((one) => one.length <= LONG).slice(0, 20),
       least: el.min || '', most: el.max || '', step: el.step === 'any' ? '' : el.step || '', longest: el.maxLength > 0 ? el.maxLength : 0,
-      numbers: [...new Set(numbersIn([...hints, ...saidOf(el)]))].slice(0, 200) };
+      numbers: [...new Set(numbersIn([...hints, ...saidOf(el)]))].slice(0, 200), may_be_empty: mayBeEmpty([...hints, ...saidOf(el)]) };
   }).slice(0, 60);
 }"""
 _PART = f"(save, proved) => {{{_THE_FORM} return part; }}"
@@ -113,9 +115,11 @@ _ALL_OF_IT = f"""(save, [proved, away]) => {{{_THE_FORM}""" + """
     texts, switches: [...around.querySelectorAll(SWITCH)].some((el) => part.contains(el) ? came(el) : opened),
     unread: odd || inside.length + near.length + buttons.length > MOST || texts.length > MOST || (!opened && !!document.querySelector('[role=tab]')) };
 }"""
-# A form is read again until two looks are alike: its fields can come one after the other.
-_LOOKS = 4
+# A form is read again until it has stayed the same for a while: its fields can come one after the other, or when the server
+# has answered.
+_LOOKS = 14
 _BETWEEN_MS = 700
+_RESTS_MS = 3500
 
 
 async def fields_of_the_form(page: Page, way: Way) -> list[FormField]:
@@ -138,15 +142,15 @@ async def form_as_built(page: Page, way: Way, opened_from: str) -> BuiltForm | N
     button = await control_of(page, way.saves) if way.saves.target is not None else proved
     if button is None or proved is None:
         return None
-    field, last = await proved.element_handle(timeout=2000), None
+    field, last, rests = await proved.element_handle(timeout=2000), None, 0
     elsewhere = bool(opened_from) and page.url.split("#")[0] != opened_from.split("#")[0]
     for _look in range(_LOOKS):
         read: dict[str, Any] | None = await button.evaluate(_ALL_OF_IT, [field, elsewhere], timeout=2000)
         if read is None:
             return None
-        if read == last:
+        if read == last and rests >= _RESTS_MS:
             beside = await read_fields(page, await button.evaluate_handle(_PART, field, timeout=2000))
             return BuiltForm.model_validate({**read, "beside": beside, "elsewhere": elsewhere})
-        last = read
+        last, rests = read, (rests if read == last else 0) + _BETWEEN_MS
         await page.wait_for_timeout(_BETWEEN_MS)
     return None

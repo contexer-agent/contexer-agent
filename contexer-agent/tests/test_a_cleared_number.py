@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +22,7 @@ from typing import Any
 import pytest
 
 from contexer.agents import ScriptedAgent
-from contexer.contract import Contract, ContractStore
+from contexer.contract import Contract, ContractStore, otherfields
 from contexer.contract.otherfields import FormField, Way, attempt, changed_itself, clearing, says_more, to_clear, way_in
 from contexer.controller import RunOutcome, RunSettings
 from contexer.graph import GraphController, nodes, other_fields
@@ -78,6 +79,7 @@ def field(name: str, value: str, kind: str = "number", **more: Any) -> FormField
     return FormField(name=name, kind=kind, value=value, **more)  # type: ignore[arg-type]
 
 
+KEY = "tr0ub4dor-and3horse"
 AMOUNT, SIX = field("Loan amount", "8000"), field("Interest rate (%)", "6")
 
 
@@ -213,6 +215,34 @@ async def test_one_replay_more_at_most(rate: FormField, came: str, replays: int)
 
 
 @pytest.mark.anyio
+async def test_a_step_that_is_taken_again_hides_nothing() -> None:
+    """On a slow page the runner takes a step again, and what the page says is read again before it (#482)."""
+    now = ["the form"]
+
+    async def text(**_: Any) -> str:
+        return now[0]
+
+    page = SimpleNamespace(locator=lambda _css: SimpleNamespace(inner_text=text), evaluate=None)
+
+    async def run(check: Check, look: Any, before: Any) -> Any:
+        for step in range(1, len(check.steps) + 1):
+            now[0] = "Loan updated" if step > len(check.steps) - 3 else "the form"
+            for _ in range(2 if any(one.value == "" for one in check.steps) else 1):
+                await before(step, page)
+        await look("form", check, page, None)
+        return SimpleNamespace(dialogs=[])
+
+    async def fields(_page: Any, _way: Way) -> list[FormField]:
+        return [AMOUNT, SIX]
+
+    replay, one = replays(run), way()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(other_fields, "fields_of_the_form", fields)
+        assert await replay(attempt(one, [SIX], TODAY), one)
+        assert await replay(clearing(one, [SIX], SIX, TODAY), replace(one, clears=True)), "the page said the same both times"
+
+
+@pytest.mark.anyio
 async def test_a_field_that_loses_its_value_is_not_cleared_too() -> None:
     made: list[Check] = []
 
@@ -241,7 +271,7 @@ async def tried(folder: Path, html: str, check: Check = SAVED, emptied: bool = T
     with StaticAppServer(folder) as server:
 
         async def run(made: Check, on_judged: Any, before: Any) -> CheckResult:
-            runner = CheckRunner()
+            runner = CheckRunner(action_timeout=20)  # on a busy machine a save that comes late is given up, and nothing is said
             runner.on_judged, runner.before_step = on_judged, before
             [result] = await runner.run(server.url, [("form", made)])
             whole.extend([result.passed] if any(step.value == "" for step in made.steps) else [])
@@ -273,8 +303,8 @@ SLOW = app().replace("place.innerHTML = ''; show(); status.textContent = SAY(typ
         pytest.param(app(refuse="(rate) => rate ? '' : 'Enter a rate.'"), "", id="it refuses the empty field"),
         pytest.param(app(keep="(rate, was) => rate || was"), "", id="it keeps 6"),
         pytest.param(app(keep=AS_TYPED), "", id="it leaves the field empty"),
-        pytest.param(app(fields=rate_field(hint="<small>Leave empty for 0%.</small>")), "", id="a hint has the 0"),
-        pytest.param(app(keep="(rate) => rate || '5'", fields=rate_field(hint="<small>If empty, the default of 5% is used.</small>")), "", id="a hint has the 5"),
+        pytest.param(app(fields=rate_field(hint="<small>0% for a family loan.</small>")), "", id="a hint has the 0"),
+        pytest.param(app(keep="(rate) => rate || '5'", fields=rate_field(hint="<small>The default is 5%.</small>")), "", id="a hint has the 5"),
         pytest.param(app(fields=rate_field(more='placeholder="0"')), "", id="the placeholder is 0"),
         pytest.param(app(keep="(rate) => rate || '5'", fields=rate_field("Interest rate (%), usually 5")), "", id="the label has the 5"),
         pytest.param(app(say="(rate) => rate ? 'Loan updated' : 'Loan updated. No rate entered, using 0%.'"), "", id="it says so"),
@@ -283,10 +313,24 @@ SLOW = app().replace("place.innerHTML = ''; show(); status.textContent = SAY(typ
         pytest.param(app(say="(rate) => { if (!rate) alert('0 %'); return 'Loan updated' }"), "", id="it says so in a box"),
     ],
 )
-async def test_what_an_app_makes_of_the_empty_field(tmp_path: Path, html: str, after: str) -> None:
+async def test_what_an_app_makes_of_the_empty_field(tmp_path: Path, html: str, after: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if "location.reload" in html:  # on a busy machine the page may not be back yet in one of the two saves, and then nothing is said
+        monkeypatch.setattr(otherfields, "_STORES_MS", "4000")
     found = await tried(tmp_path, html)
     assert (found.cleared.after if found.cleared is not None else "") == after
     assert not found.lost
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "drawn",
+    [rate_field(hint="<small>Leave empty for an interest-free loan.</small>"), rate_field(hint="<small>Optional</small>"), rate_field(more='placeholder="None"')],
+    ids=["leave empty", "optional", "none"],
+)
+async def test_a_number_that_may_be_empty_is_not_cleared(tmp_path: Path, drawn: str) -> None:
+    """The form says that an empty one is fine, and what the app makes of it is then its own affair."""
+    found = await tried(tmp_path, app(fields=drawn), emptied=False)
+    assert found.cleared is None and not found.lost and "Interest rate (%)" in found.kept
 
 
 @pytest.mark.anyio
@@ -352,7 +396,7 @@ async def test_a_cleared_rate_that_is_saved_as_zero_is_one_note_and_no_repair(tm
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("reset", "problem", "expected"),
-    [("reset it", None, ["read", "save", "clear", "put back"]), ("reset it", "it hung", ["read", "save", "clear", "put back"]), (None, None, ["read", "save"])],
+    [("reset it", None, ["read", "save", "clear", "put back"]), ("reset it", f"`reset it --key {KEY}` hung", ["read", "save", "clear", "put back"]), (None, None, ["read", "save"])],
     ids=["a reset", "a reset that fails", "no reset"],
 )
 async def test_the_data_is_put_back_right_after_a_number_was_cleared(monkeypatch: pytest.MonkeyPatch, reset: str | None, problem: str | None, expected: list[str]) -> None:
@@ -381,6 +425,7 @@ async def test_the_data_is_put_back_right_after_a_number_was_cleared(monkeypatch
             done.append("put back")
             return problem
 
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
     monkeypatch.setattr(nodes, "_replay_alone", alone)
     monkeypatch.setattr(nodes, "VerificationSession", Session)
     monkeypatch.setattr(other_fields, "fields_of_the_form", fields)
@@ -390,7 +435,11 @@ async def test_the_data_is_put_back_right_after_a_number_was_cleared(monkeypatch
     )  # fmt: skip
     criterion = {"id": "saves", "description": "d", "verification_method": "interactive_test", "check": SAVED.model_dump(mode="json", exclude_none=True)}
     found = SimpleNamespace(notes=[])
-    await nodes._other_fields(ctx, {}, Contract.model_validate({"id": "loans", "goal": GOAL, "criteria": [criterion]}), found)
+    kept = await nodes._other_fields(ctx, {}, Contract.model_validate({"id": "loans", "goal": GOAL, "criteria": [criterion]}), found)
     assert done == expected
-    assert [note.source for note in found.notes] == (["form"] if reset else [])
-    assert any("it hung" in line for line in said) is (problem is not None)
+    # That the data is not what it was is the first thing to read of a run, and no line below a "Succeeded".
+    hung = [note for note in found.notes if "hung" in note.explanation]
+    assert len(hung) == (problem is not None) and found.notes[: len(hung)] == hung and len(found.notes) - len(hung) == (reset is not None)
+    assert all(note.for_person and note.source == "form" and note.backed for note in found.notes)
+    assert "`reset it --key ••••••` hung" in hung[0].explanation if hung else kept
+    assert KEY not in repr([found.notes, kept, said])

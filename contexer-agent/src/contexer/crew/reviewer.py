@@ -1882,9 +1882,10 @@ def _task(
         parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
     if no_field:
         parts += [
-            "## What the new form has no field for",
-            "A program opened the form in the browser and compared it with another form of the page. Does the goal mean these "
-            "fields too? If its words do, hand that part of the goal in under `not_done`. If they do not, say nothing of it.",
+            "## What a program did not see in the new form",
+            "It opened the form in the browser and compared it with another form of the page. A field that comes late or after a "
+            "click it did not see: look in the code whether the form has it. If it has not, and the words of the goal mean it, "
+            "hand that part of the goal in under `not_done`. Else say nothing of it.",
             untrusted("page", no_field),
             "",
         ]

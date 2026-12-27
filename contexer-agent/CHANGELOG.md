@@ -60,16 +60,17 @@
 - **A run says which values the new form has no field for (#509).** Seen live: "Edit" was to open the values of a loan in a
   form, the form that was built had two of the five, every check passed, and the run said "Succeeded". The coding agent is
   now told of the fields no check fills before it starts. After a pass Contexer opens the form and compares it with the page's
-  own, and the last screen, the report, `--json`, the pull request and the comment on an issue say `The form that "Edit Car
-  loan" opens has no field for "Loan name", "Monthly payment" and a date.` in place of the old line. The Reviewer is asked
-  whether the goal means them, and you decide: it changes no result and starts no repair. The old line stays when the form may
+  own, and the last screen, the report, `--json`, the pull request and the comment on an issue say `A program opened "Edit
+  Car loan" and saw no field for "Loan name", "Monthly payment" and a date.` in place of the old line, and that you should
+  look there yourself, as a field can also come late or after a click. The Reviewer is asked to look in the code and whether
+  the goal means them, and you decide: it changes no result and starts no repair. The old line stays when the form may
   have more behind a choice, a tab or a button Contexer does not know. A field nobody can type into, such as a total the page
   works out, is not listed any more. The pull request now also names the fields a program tried without a check.
 - **A run says when a number that is cleared is saved as 0 (#510).** Seen live: a person clears an interest rate of 6% and
   presses "Save", and the app stores 0% and says "Loan updated". After a pass, when the fields no check changes were tried and
   kept, Contexer clears one number field, saves, opens the page again and reads it. A number nobody typed is a note to read
   before merging, with what was there and what came back. It starts no repair. Nothing is said when the app refuses the empty
-  field, keeps the number, leaves the field empty, has that number in a hint, or says anything after this save that it does not
+  field, keeps the number, leaves the field empty, says in a hint that it may be empty or has that number there, or says anything after this save that it does not
   say after the same save with a number. It is done only when `[app] reset` is set, which puts the data back, and takes one
   more replay.
 

@@ -39,6 +39,7 @@ from contexer.controller.prompts import implement_prompt
 from contexer.github.handoff import pull_request_body
 from contexer.graph import GraphController, nodes
 from contexer.pagefacts import PageFields, fact_lines
+from contexer.verification import formfields
 from contexer.verification.checks import Check, Step
 from contexer.verification.formfields import form_as_built
 from contexer.verification.readfacts import read_facts
@@ -52,7 +53,8 @@ FORM = "Quick Add Loan"
 NAME, PAYMENT, DATE = "Loan name (e.g. Student Loan)", "Monthly payment (0 if deferred)", "(a date field without a name)"
 UNUSED = [{"form": FORM, "field": name} for name in (NAME, PAYMENT, DATE)]
 OLD = f'The form "{FORM}" on the page also has "{NAME}", "{PAYMENT}" and a date field without a name. No check changes them.'
-NEW = f'The form that "Edit Car loan" opens has no field for "Loan name", "Monthly payment" and a date. The form "{FORM}" has them.'
+LOOK = "Look there yourself: they may be missing, or come later or after a click."
+NEW = f'A program opened "Edit Car loan" and saw no field for "Loan name", "Monthly payment" and a date. The form "{FORM}" has them. {LOOK}'
 
 GOAL = (
     'In "Saved loans", let me correct a loan I saved. Each saved loan has an "Edit" button that opens its values in a form with "Save" and "Cancel". '
@@ -132,6 +134,13 @@ OPENS, TRIES = "Opening the form to see which values it has fields for", "Trying
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def rests_soon(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """These forms are whole at once, but for those of the test that is about late ones."""
+    if "drawn_late" not in request.node.name:
+        monkeypatch.setattr(formfields, "_RESTS_MS", 700)
 
 
 # -- the coding task ------------------------------------------------------------------------------------------------------
@@ -247,7 +256,7 @@ async def test_a_form_with_all_of_them_has_neither_line(tmp_path: Path) -> None:
     outcome, agent, held = await ran(tmp_path, [page(ALL)])
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 1
     for where, text in everywhere(outcome, held).items():
-        assert "has no field for" not in text and "on the page also has" not in text, where
+        assert "saw no field for" not in text and "on the page also has" not in text, where
 
 
 @pytest.mark.anyio
@@ -257,7 +266,7 @@ async def test_the_reviewer_is_asked_whether_the_goal_means_them(tmp_path: Path)
     assert outcome.terminal == "succeeded"
     [told] = model.seen["reviewer"]
     said = str(told[-1].content)
-    assert NEW in said and OLD not in said and "`not_done`" in said
+    assert NEW in said and OLD not in said and "`not_done`" in said and "look in the code" in said
     before = said[: said.index(NEW)]
     assert before.rindex('<untrusted source="page">') > before.rfind("</untrusted>")  # the page's words, as data
 
@@ -283,7 +292,7 @@ async def test_a_known_key_in_a_label_is_in_nothing_the_run_leaves(tmp_path: Pat
     assert outcome.terminal == "succeeded", outcome.reason
     shown = everywhere(outcome, held)
     for where, text in shown.items():
-        assert 'has no field for "Monthly payment"' in text and 'No check changes "Rate ' in text, where
+        assert 'saw no field for "Monthly payment"' in text and 'No check changes "Rate ' in text, where
     [note] = outcome.review
     assert note.explanation.startswith('"Rate ') and 'had "4.5"' in note.explanation and 'it had "0"' in note.explanation
     left = {str(path): path.read_bytes().decode("utf-8", "replace") for path in Path(outcome.run_dir).rglob("*") if path.is_file()}
@@ -377,9 +386,10 @@ async def test_the_old_line_stays_when_code_cannot_tell(tmp_path: Path, drawn: s
 
 
 @pytest.mark.anyio
-async def test_a_form_that_is_drawn_late_is_read_when_it_is_there(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ms", [1000, 2800])
+async def test_a_form_that_is_drawn_late_is_read_when_it_is_there(tmp_path: Path, ms: int) -> None:
     rest = "".join(FIELDS[name] for name in ("name", "payment", "date"))
-    later = f"setTimeout(() => place.querySelector('.edit').insertAdjacentHTML('beforeend', `{rest}`), 1000);"
+    later = f"setTimeout(() => place.querySelector('.edit').insertAdjacentHTML('beforeend', `{rest}`), {ms});"
     drawn = page(TWO).replace("  place.innerHTML = FORM;\n", f"  place.innerHTML = FORM;\n  {later}\n")
     assert later in drawn
     said = await said_of(tmp_path, drawn)
@@ -580,14 +590,19 @@ def test_a_form_on_a_page_of_its_own_is_compared_with_what_the_draft_read() -> N
     away = built(*BOTH, beside=[], elsewhere=True)
     assert called(of_the_form(away, seen=seen).missing) == [NAME, PAYMENT, DATE]
     assert not of_the_form(away).missing and not of_the_form(built(*BOTH, beside=[]), seen=seen).missing
+    # Nobody looked at that form after the change, which may have taken the field out there too.
+    assert f'The form "{FORM}" had them before this change.' in of_the_form(away, seen=seen).sentence()
+    assert f'The form "{FORM}" has them.' in of_the_form(built(*BOTH), seen=seen).sentence()
 
 
 def test_the_sentence_is_short_and_masked() -> None:
     fields = [UnusedField(form=FORM, field=f"Field {n}") for n in range(6)]
-    assert Compared(fields[:1], [], "Edit").sentence() == f'The form that "Edit" opens has no field for "Field 0". The form "{FORM}" has it.'
+    assert Compared(fields[:1], [], "Edit").sentence() == (
+        f'A program opened "Edit" and saw no field for "Field 0". The form "{FORM}" has it. Look there yourself: it may be missing, or come later or after a click.'
+    )
     assert '"Field 3" and 2 more. The form' in Compared(fields, [], "Edit").sentence()
     long = Compared([UnusedField(form="F" * 200, field="x" * 300)], [], "Edit " + "y" * 300).sentence()
-    assert len(long) < 300 and "\n" not in Compared([UnusedField(form="a\nb", field="c\nd")], [], "e\nf").sentence()
+    assert len(long) < 340 and "\n" not in Compared([UnusedField(form="a\nb", field="c\nd")], [], "e\nf").sentence()
     hidden = Compared([UnusedField(form=FORM, field="Plan hunter2")], [], "Edit hunter2").sentence(lambda text: text.replace("hunter2", "***"))
     assert "hunter2" not in hidden and hidden.count("***") == 2
     two = Compared([UnusedField(form=FORM, field="Rate (first year)"), UnusedField(form=FORM, field="Rate (later)")], [], "Edit").sentence()

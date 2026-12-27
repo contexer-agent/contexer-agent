@@ -3338,10 +3338,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     6%, and the app said "Loan updated". When the fields above were
     tried and none was lost, the same save is made once more with one of
     them emptied: the first number field that had a number other than 0,
-    that no check empties, and whose name does not say what an empty one
-    means ("0 if deferred"). Only with an `[app] reset`, which is run
-    again right after it: an app may drop an item with an empty
-    quantity. A number that was neither there nor typed is a note for a
+    that no check empties, and whose name or hint does not say that it
+    may be empty or what an empty one means ("0 if deferred"). Only with
+    an `[app] reset`, which is run again right after it: an app may drop
+    an item with an empty quantity. When that reset fails, a note for a
+    person says so (`not_put_back_note`). A run that is stopped in that moment leaves the data as the
+    save left it, as it does in any check, and the next run puts it back
+    before its first. A number that was neither there nor typed is a note for a
     person (`cleared_note`: medium, with what was there and what came
     back) and starts no repair, as the goal says nothing of it. A
     refusal, the old number and an empty field are fine, and so is an
@@ -3361,11 +3364,16 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     adds a loan. When the contract has `unused_fields`, one replay opens
     the form, before the Reviewer reads and without a save
     (`_what_the_form_lacks`), and all that is in it is read
-    (`formfields.py: form_as_built`): fields, buttons, texts, until two
-    looks are alike. What it has no field for is said of it: `The form
-    that "Edit Car loan" opens has no field for "Loan name", "Monthly
-    payment" and a date. The form "Quick Add Loan" has them.` That takes
-    the place of the old line wherever the run's end is shown
+    (`formfields.py: form_as_built`): fields, buttons, texts, until
+    nothing of it has changed for 3.5 s. What was not there is said: `A
+    program opened "Edit Car loan" and saw no field for "Loan name",
+    "Monthly payment" and a date. The form "Quick Add Loan" has them.
+    Look there yourself: they may be missing, or come later or after a
+    click.` It says what was seen and not that the form lacks them: no
+    look at a page can tell that of a field that comes on a press or
+    when something is typed. When the form opened on a page of its own,
+    the other one was read before the change only, and the sentence
+    says "had them before this change". That takes the place of the old line wherever the run's end is shown
     (`no_field`, `unused_now` in the run's state, for the attempt in
     `compared_on`: an undone repair leaves what was said of the attempt
     that stands); a field the new form does have is in neither. No turn

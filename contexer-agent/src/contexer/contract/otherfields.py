@@ -58,6 +58,7 @@ class FormField(BaseModel):
     step: str = ""
     longest: int = 0  # how many characters fit; 0: any number
     numbers: list[str] = Field(default_factory=list)  # those its label, its placeholder and the hints of its form have
+    may_be_empty: bool = False  # one of those says so
 
     def target(self) -> Locator:
         return Locator(placeholder=self.name) if self.by == "placeholder" else Locator(label=self.name)
@@ -146,13 +147,13 @@ def attempt(way: Way, others: Sequence[FormField], today: dt.date) -> Check:
 def to_clear(way: Way, before: Sequence[FormField], kept: Sequence[str], checks: Sequence[tuple[str, Check]]) -> FormField | None:
     """The first number field of ``kept`` that has a number other than 0 and that no check empties; None when there is none.
 
-    Not one whose name says what an empty one means ("0 if deferred").
+    Not one whose name or hint says that it may be empty, or what an empty one means ("0 if deferred").
     """
     emptied = {id(_meant(step.target, before)) for _id, check in checks for step in check.steps if step.action == "fill" and not (step.value or "").strip()}
     witness = _meant(way.typed.target, before)
     for one in before:
         if one.kind == "number" and one.by and one.name in kept and one is not witness and id(one) not in emptied:
-            if _number(one.value) and not _MEANS_NONE.search(one.name):
+            if _number(one.value) and not one.may_be_empty and not _MEANS_NONE.search(one.name):
                 return one
     return None
 
