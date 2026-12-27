@@ -85,7 +85,7 @@ from contexer.verification.under import INNER_ITEMS, LAST_HEADING, OTHER_ABOVE, 
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, BrowserContext, ElementHandle, Page
+    from playwright.async_api import Browser, BrowserContext, ElementHandle, Page, Request
     from playwright.async_api import Locator as PWLocator
 
     from contexer.verification.routes import Route
@@ -970,12 +970,15 @@ class CheckRunner:
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
         sent: list[bool] = []  # of every page the check opens, also of one that stops answering; a stub stores nothing
-        context.on(
-            "request",
-            lambda request: sent.append(
-                may_store(request.method, request.url, request.resource_type) and not any(route.matches(request.url, url) for route in self.routes)
-            ),
-        )
+        looked_at = False
+
+        def note(request: Request) -> None:
+            stubbed = any(route.matches(request.url, url) for route in self.routes)
+            sent.append(may_store(request.method, request.url, request.resource_type) and not stubbed)
+
+        context.on("request", lambda request: None if looked_at else note(request))
+        # `on_judged` holds back what the page would store while it is looked at (look/measure.py), and that never ends.
+        context.on("requestfinished", lambda request: note(request) if looked_at else None)
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
         await context.add_init_script(NOTES_WHAT_COMES)
         # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
@@ -995,9 +998,10 @@ class CheckRunner:
                 with masking(self.secrets), masking(credential_values(url)), masking(_filled_in(check)):
                     out_of_sight = await sight.measured(page, awaited, partial(_seen_as, page))
                 result = result.model_copy(update={"out_of_sight": out_of_sight})
-            if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
-                await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
             unknown = self.data_stays and not any(sent) and not await self._all_told(context)
+            if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
+                looked_at = True
+                await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
         # Read once the context is closed: until then a page can send something.

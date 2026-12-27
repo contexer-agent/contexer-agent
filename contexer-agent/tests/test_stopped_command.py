@@ -171,7 +171,7 @@ def test_a_check_that_passes_on_the_same_files_is_flaky_also_after_a_turn_that_h
 ) -> None:
     """What the hung turn changed outside the snapshots counts: an install that hung can be why the check passes."""
     marked: list[str] = []
-    seen = {1: {"c/one": SimpleNamespace(verdict="refuted", evidence="0 rows")}, 3: {"c/one": SimpleNamespace(verdict="verified", check_result=None)}}
+    seen = {1: {"c/one": SimpleNamespace(verdict="refuted", evidence="0 rows", check_result=None)}, 3: {"c/one": SimpleNamespace(verdict="verified", check_result=None)}}
     monkeypatch.setattr(replays, "_flaky", lambda _found, first_failure: marked.append(first_failure))
     hung = _attempt(2, hung=True).model_copy(update={"outside_changes": outside})
     attempts = [_attempt(1), hung, _attempt(3, changed=False)]
