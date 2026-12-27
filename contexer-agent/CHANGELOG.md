@@ -59,7 +59,7 @@
   now told of such fields once. What no check changes then is said beside the checks at the approval, in the result, the
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
-- **A run says which values the new form has no field for (#509).** Seen live: "Edit" was to open the values of a loan in a
+- **A run says which fields it did not see in the form that was built (#509).** Seen live: "Edit" was to open the values of a loan in a
   form, the form that was built had two of the five, every check passed, and the run said "Succeeded". The coding agent is
   now told of the fields no check fills before it starts. After a pass Contexer opens the form and compares it with the page's
   own, and the last screen, the report, `--json`, the pull request and the comment on an issue say `A program opened "Edit
