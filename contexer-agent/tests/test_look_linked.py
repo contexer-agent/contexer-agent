@@ -90,9 +90,9 @@ def _ctx(tmp_path: Path, *, linked: int = 4, pause: float = 0.0, **more: Any) ->
 
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """How a run opens its pages: with no sign-in, no routes and no reset, until a test says otherwise."""
+    """How a run opens its pages: with no sign-in, no routes and a reset that works, until a test says otherwise."""
     made = SimpleNamespace(auth=None, routes=[], routes_error=None, verifier=SimpleNamespace(runner=SimpleNamespace(secrets=[], pause=0.0)))
-    made.resets, made.reset_says = 0, None
+    made.reset, made.resets, made.reset_says = "npm run reset", 0, None
 
     async def reset() -> str | None:
         made.resets += 1
