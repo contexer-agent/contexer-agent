@@ -56,6 +56,8 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
         disputed=outcome.disputed,
+        flagged=outcome.flagged_line,
+        approved_flags=list(outcome.approved_flags),
         narrowed=list(outcome.narrowed),
         approved_readings=list(outcome.approved_readings),
         assumed=list(outcome.assumed),

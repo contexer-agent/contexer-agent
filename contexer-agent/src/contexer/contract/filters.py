@@ -14,7 +14,7 @@ Four things are read here, from the checks and the goal, by code:
   ("star-while-filtered alpha", "starred-only-empty alpha"), and that is the only difference allowed. A tag that
   is not the check's id may be a value the app is asked about ("q1", "2026-01-01"): ``data_tag`` says when it is
   taken for one, and then the item the two disagree on has to hold it.
-- ``opposite_flags``: two checks with the same steps, one of which expects what the other says is not so (#499). Only a
+- ``opposites``: two checks with the same steps, one of which expects what the other says is not so (#499). Only a
   person is shown it.
 - ``hidden_item_flags``: one check, no sibling needed. A step acts inside an item while a filter the check
   turned on is still on, and no earlier step of the check did anything inside that item that was not taken
@@ -31,9 +31,10 @@ something. Its limits are the price of saying nothing when not sure: a filter wi
 goal describes in other words is not seen; neither is one whose name shares no word with the control that
 makes its state ("Favourites only" beside "Star"); an item touched earlier for another reason counts as given the
 property; an item the starting data already gives the property is not known, so a check that names its own
-starting data is never flagged; a step on the item itself (not inside it) is left to the replay; and after
-a ``goto`` nothing is taken to be on. A flag is shown and goes back to the drafting model once
-(``sendback.py``); it never refuses an approval.
+starting data is never flagged, and for an item the check did not make the flag says so (``HiddenItem.sure``); a
+step on the item itself (not inside it) is left to the replay; and after a ``goto`` nothing is taken to be on. A flag is
+shown and goes back to the drafting model once (``sendback.py``); it never refuses a person's approval. ``--yes`` stops
+on the ones no correct app can pass (``kinds.py``).
 """
 
 from __future__ import annotations
@@ -43,13 +44,15 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.verification.checks import Check, Expectation, Locator, Step
+from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
+from contexer.verification.under import ITEM_ROLES
 
 # The start of every line that is about the checks together, so it is told from a flag about one check.
 ACROSS = "across these checks, "
 CANNOT_BOTH = "cannot both pass"
 OPPOSITE = "expect the opposite of each other"
 HIDDEN_BY_FILTER = "a filter that works hides it"
+UNLESS_IT_HAS_THAT = "unless the item had that already"
 NOT_READ_ON = "nothing is read while"
 
 # Verbs that undo each other besides "x" and "unx". The first is the one that makes the state.
@@ -76,11 +79,13 @@ class Gap:
 
     ``check_id``: the check that has to change for the line to go away; '' when a new check is what is missing.
     ``ask`` is '' when only a person can say what is right: the line is shown, and no model is asked.
+    ``about``: the checks no correct app can pass together (``kinds.py``); empty when something is only left out.
     """
 
     flag: str
     ask: str
     check_id: str = ""
+    about: tuple[str, ...] = ()
 
 
 def _folded(text: str) -> str:
@@ -212,11 +217,53 @@ def alike_words(one: str, other: str) -> bool:
     return any(_alike(word, of_other) for word in _words(one) for of_other in _words(other))
 
 
-def hidden_item_flags(check: Check, goal: str) -> list[str]:
+@dataclass(frozen=True)
+class HiddenItem:
+    """An item that a filter hides from a step inside it. ``sure``: whatever the app's own data is, because the check made it."""
+
+    flag: str
+    sure: bool
+
+
+def hidden_item_flags(check: Check, goal: str, seen: str | None = None) -> list[str]:
     """A flag for each item a step of ``check`` acts inside while a filter is on and nothing gave the item what it keeps."""
+    return [item.flag for item in hidden_items(check, goal, seen)]
+
+
+def _in_no_item(steps: Sequence[Step], goal: str) -> list[tuple[int, Step]]:
+    """The steps on something that is in no item of a list and is no filter, each with its place."""
+    outside = [(n, s) for n, s in enumerate(steps) if s.target is not None and not is_filter(s.target, goal)]
+    return [(n, s) for n, s in outside if s.target is not None and (s.target.within is None or s.target.within.role not in (None, *ITEM_ROLES))]
+
+
+def given_outside(steps: Sequence[Step], what: str, goal: str) -> bool:
+    """Whether one of ``steps`` that is in no item of a list is named after ``what``, or chooses it.
+
+    A form may give an item what a control in the item gives it as well: a "Starred" box ticked before "Add", a "Note" field.
+    """
+    return any(alike_words(f"{_name(s.target)} {s.value or ''}" if s.action == "select" else _name(s.target), what) for _n, s in _in_no_item(steps, goal))
+
+
+def _made_without_it(before: Sequence[Step], item: Locator, toggle: Locator, goal: str, seen: str | None) -> bool:
+    """Whether ``before`` made ``item`` and gave it nothing that ``toggle`` keeps, so that no data of the app matters.
+
+    Made: a part of its name was typed and a control outside every item was pressed then, before the filter was on. A control
+    that is pressed with the filter on may send a form in which "Members only" is a field. An item ``seen`` names was there.
+    """
+    name = item.name or item.text or ""
+    at = next((n for n, step in enumerate(before) if step.target is not None and _name(step.target) == _name(toggle)), len(before))
+    sent = [n for n, s in _in_no_item(before, goal) if s.action in ("click", "press")]
+    typed = [n for n, s in enumerate(before[:at]) if s.action == "fill" and (s.value or "").strip() and whole_words(s.value or "").search(name)]
+    if not any(n < press < at for n in typed for press in sent) or any(press > at for press in sent):
+        return False
+    return _folded(name) not in _folded(seen or "") and not given_outside(before, " ".join(_kept_by(toggle, goal)), goal)
+
+
+def hidden_items(check: Check, goal: str, seen: str | None = None) -> list[HiddenItem]:
+    """The items of ``hidden_item_flags``. ``seen``: the text of the pages the draft read, when it is known."""
     if check.data is not None:
         return []  # other starting data may hold an item that already has the property
-    flags: list[str] = []
+    found: list[HiddenItem] = []
     told: list[Locator] = []
     for at, step, on in _walk(check, goal)[:-1]:
         scope = step.target.within if step.target is not None else None
@@ -228,11 +275,13 @@ def hidden_item_flags(check: Check, goal: str) -> list[str]:
         if toggle is None:
             continue  # it may keep what an item is before anything is pressed: "Active only"
         told.append(scope)
-        flags.append(
+        sure = _made_without_it(check.steps[:at], scope, toggle, goal, seen)
+        flag = (
             f"step {at + 1} acts inside {scope.describe()} while {toggle.describe()} is on, and no earlier step of this "
             f"check gave that item what the filter keeps: {HIDDEN_BY_FILTER}, so no correct app passes this check"
         )
-    return flags
+        found.append(HiddenItem(flag if sure else f"{flag} {UNLESS_IT_HAS_THAT}", sure))
+    return found
 
 
 HIDDEN_ASK = (
@@ -382,6 +431,8 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                         "the same steps. Change the steps so that nothing acts on or inside an element another check expects "
                         "to be hidden at that point",
                         second_id,
+                        # "Exactly that one" is gone while a longer name is there, and the step may act on that (#346).
+                        about=() if expectation.exactly else (first_id, second_id),
                     )
                 )
                 break
@@ -391,12 +442,16 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
 _NOT_SO = {"visible": "hidden", "checked": "unchecked"}
 
 
-def opposite_flags(checks: Sequence[tuple[str, Check]]) -> list[str]:
-    """A line for each two checks that do the same and expect the opposite of one element. Which of the two is wrong is not known
+def opposites(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+    """A gap for each two checks that do the same and expect the opposite of one element. Which of the two is wrong is not known
     to code, and a model that is asked could keep the wrong one, so a person reads it and no model is asked."""
     return [
-        f'{ACROSS}[{first_id}] and [{second_id}] {OPPOSITE}: after the same steps [{first_id}] expects "{found[0][0].describe()}" and '
-        f'[{second_id}] expects "{found[0][1].describe()}". Both pass only on what is shown for a moment'
+        Gap(
+            f'{ACROSS}[{first_id}] and [{second_id}] {OPPOSITE}: after the same steps [{first_id}] expects "{found[0][0].describe()}" and '
+            f'[{second_id}] expects "{found[0][1].describe()}". Both pass only on what is shown for a moment',
+            "",
+            about=(first_id, second_id),
+        )
         for at, (first_id, first) in enumerate(checks)
         for second_id, second in checks[at + 1 :]
         if (found := opposed(first_id, first, second_id, second))

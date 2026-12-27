@@ -103,6 +103,14 @@
 
 ### Fixed
 
+- **`--yes` no longer pays for a coding turn on checks that no correct app can pass (#317).** Contexer said "[a] and [b]
+  cannot both pass" and approved them all the same. When such a finding is left after the model's one correction,
+  `contexer run --yes` now ends before the coding agent starts, with exit code 2 instead of going on: it names the checks
+  and the reason, keeps them as a draft and gives the commands to edit and approve them. The new `--approve-anyway`
+  approves them as they are. Flags that only say a check may prove too little do not stop `--yes`. At the prompt these
+  checks have a line of their own, also when nothing else is flagged, and so does the comment on an issue. A run that does
+  not succeed names the flagged checks it was approved with, in the summary, the report and the last `--json` event.
+  Some flags that said "cannot pass" now say on what that depends, because an app that is right can pass.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

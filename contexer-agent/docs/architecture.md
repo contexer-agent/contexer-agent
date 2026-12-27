@@ -2649,8 +2649,32 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   with the first draft and every flag printed. In `contract draft` the
   kept redraft is replayed, and one line says `Redrafted once: 5 flags
   said what the checks cannot see. The redraft is kept: no flag is
-  left.` What is still flagged is printed as before, and nothing is
-  refused: `--yes` approves a flagged contract as it did.
+  left.` What is still flagged is printed as before, and a person may
+  approve it. `--yes` stops at one kind of flag (next entry).
+- **`--yes` does not approve a check no correct app can pass** (#317,
+  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
+  checks that cannot both pass, two that expect the opposite, a step inside
+  an item a filter hides when the check itself added the item and gave it
+  nothing the filter keeps, and an order against the goal when the check
+  itself typed the item it leaves alone. *May prove too little, or fail an
+  app that is right*: every other flag, also where its words say "cannot
+  pass if ...", because that rests on the page before the change, on its
+  layout or on the app's own data. With `--yes` a finding of the first kind
+  that is left after the one round stops the run before any coding turn:
+  exit code 2, the checks and the reasons named, the contract kept as a
+  draft, and the commands to edit and approve it. `--approve-anyway`
+  approves it all the same, because a rule can be wrong: something shown
+  only for a moment passes both of two opposites. It holds for a drafted
+  contract, for `--contract` on a draft, for `--resume --pr`, and for a
+  leftover that only `--yes` approved, which is drafted again. What a person
+  approved is not asked about again. At the prompt that kind has a line of
+  its own ("No correct app can pass [a] and [b] ..."), and flags about the
+  checks together are counted too. The comment on an issue says it above the
+  command that approves. A run that ends without success names the flagged
+  checks it was approved with, in the summary and the report; `run.json` and
+  the last `--json` event have `approved_flags` and `approved_cannot_pass`.
+  `contexer deslop --yes` is not touched: code makes its checks, and each has
+  passed on the untouched pages.
 - **A check does not ask for a row beside its own open form** (#405,
   `contract/openform.py`). "Not saved" is not seen next to the form: an app
   that shows the form in place of the row is right too. When a check names a
@@ -2911,7 +2935,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   after a person's correction, which may be about just that. An empty list tells nothing,
   and there the role is still a guess (#437).
 - **Two checks that expect the opposite are flagged** (#499,
-  `contract/filters.py: opposite_flags`): the same steps from the same start, one
+  `contract/filters.py: opposites`): the same steps from the same start, one
   element, and one says `visible` or `checked` where the other says `hidden`, a count of
   none or `unchecked`. A correction had left the wrong check beside the new one. The
   steps are compared to the letter, but for a check's own id that it types as the name of
@@ -2961,7 +2985,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   together with one of the draft is not taken (the round added exactly
   that in a live run). The rules run again on what is kept: what is
   still flagged is shown at the approval, and the run's `run.json`
-  keeps it as `approved_flags`, also under `--yes`
+  keeps it as `approved_flags`, also under `--yes --approve-anyway`
   (`contract/lint.py: approval_flags`). The contracts of the eight
   benchmark apps get none (`tests/test_contradictory_checks.py`, which
   also holds the four live drafts).
@@ -5567,6 +5591,7 @@ and nothing else: `run-start`, `checks`, `attempt-start`, `agent` and the
 other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`, `check-done`, `verdict`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
+`approved_flags` and `approved_cannot_pass` (what was flagged in the checks as they were approved),
 `records_read` (the coding agent's tool calls that named Contexer's own records),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
 it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
@@ -5591,7 +5616,8 @@ opens the contract's file in `$VISUAL` or `$EDITOR`, and a sentence is a
 correction. Only `y` approves: an empty line is a no, one word that is
 not a key is asked about again, and where stdin or stdout is not a
 terminal nothing is approved (`--yes` is the only approval without a
-person, recorded as `--yes (not reviewed by a person)`). The editor is
+person, recorded as `--yes (not reviewed by a person)`; it approves no check
+that no correct app can pass, unless `--approve-anyway` is given). The editor is
 started as a program with the file as its last argument, never through a
 shell. What comes back is read as a contract: one that does not parse,
 has another id or has no executable check is put back as it was; a valid

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from contexer import __version__
 from contexer.agents.base import AgentTurn
 from contexer.config.project import LookMode
+from contexer.contract.kinds import CannotPass, approved_with
 from contexer.contract.reading import Narrowed, disputed_line, first_line, passed_line
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
@@ -168,10 +169,12 @@ class RunOutcome(BaseModel):
     # ends "every check proven" with any of these has not proven the whole goal, and its reason says so.
     unchecked: list[str] = Field(default_factory=list)
     # What code flagged in the checks as they were approved (contract/lint.py: approval_flags): "[check id] flag"
-    # for one check, "across these checks, ..." for all of them. A flag never refuses an approval, and `--yes`
-    # reads none: a later reader sees here that the run was built against, say, two checks that cannot both
-    # pass (#312). Empty: nothing was flagged, or an older run.json.
+    # for one check, "across these checks, ..." for all of them. A flag never refuses a person's approval: a later
+    # reader sees here that the run was built against, say, two checks that cannot both pass (#312). `--yes` stops
+    # on those no correct app can pass, unless `--approve-anyway` was given; they are `approved_cannot_pass` (#317).
+    # Empty: nothing was flagged, or an older run.json.
     approved_flags: list[str] = Field(default_factory=list)
+    approved_cannot_pass: list[CannotPass] = Field(default_factory=list)
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
@@ -231,6 +234,11 @@ class RunOutcome(BaseModel):
     def first_line(self) -> str:
         """What stands in place of "Succeeded", one of the two above; '' when the run says "Succeeded" or did not."""
         return first_line(self.narrowed, self.read_first, self.disputed) if self.terminal == "succeeded" else ""
+
+    @property
+    def flagged_line(self) -> str:
+        """The flagged checks a run that did not succeed was approved with, by name; '' for a run that did, and for none (#317)."""
+        return approved_with(self.approved_flags, self.approved_cannot_pass) if self.terminal != "succeeded" else ""
 
     @property
     def records_read(self) -> int:

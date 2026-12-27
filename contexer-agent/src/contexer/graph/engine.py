@@ -25,7 +25,8 @@ from langgraph.types import Command
 from contexer.agents.base import CodingAgentAdapter
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.lint import contract_flags, flagged_lines
+from contexer.contract.kinds import in_short
+from contexer.contract.lint import flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
@@ -517,7 +518,7 @@ class GraphController:
             "contract_id": contract.id,
             "goal": contract.goal,
             "checks": flagged_lines(contract),
-            "flagged": len(contract_flags(contract)),
+            "flagged": in_short(contract).model_dump(),
             "assumptions": [],
             "narrowed": [r.model_dump() for r in contract.narrowed],
             "unused_fields": contract.unused_lines(),
@@ -529,9 +530,10 @@ class GraphController:
         }
         answer = self._ask_person(request) if self.ask is not None else {}
         if answer.get("approve") is not True:
+            why = f" {answer['why']}" if answer.get("why") else ""
             raise ResumeError(
                 f"The checks of contract '{contract.id}' were not approved again, so run '{ctx.run.run_id}' was not "
-                "continued and nothing was handed off. To change what done means, resume with --correct \"...\": "
+                f"continued and nothing was handed off.{why} To change what done means, resume with --correct \"...\": "
                 "the new checks are asked for too."
             )
         assert ctx.guard is not None

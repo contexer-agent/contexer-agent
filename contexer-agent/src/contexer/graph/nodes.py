@@ -49,7 +49,8 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
-from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
+from contexer.contract.kinds import cannot_pass, in_short
+from contexer.contract.lint import approval_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.contract.otherfields import FormField, Way
 from contexer.contract.reading import Narrowed, smaller_choices
@@ -465,7 +466,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "goal": contract.goal,
                 # Each check that may pass whatever the code does has a `flag:` line under it (contract/lint.py).
                 "checks": flagged_lines(contract, state.get("drafted_seen")),
-                "flagged": len(contract_flags(contract, state.get("drafted_seen"))),
+                "flagged": in_short(contract, state.get("drafted_seen")).model_dump(),
                 # Beside the checks, apart from the other assumptions: approving them approves this reading of the goal.
                 "narrowed": [r.model_dump() for r in contract.narrowed],
                 # The fields of a form on the page that no check changes, one sentence for a form (#409).
@@ -1772,6 +1773,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
+        outcome.approved_cannot_pass = cannot_pass(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
         outcome.unobservable = not_shown
         outcome.final = left
         if left is not None:

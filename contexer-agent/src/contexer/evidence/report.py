@@ -411,6 +411,9 @@ def _agent_run_section(result: RunResult) -> str:
     readings = "".join(f"<p class='warn'>{_e(reading.line())} {reading.nobody()}</p>" for reading in run.narrowed)
     readings += "".join(f"<p class='muted'>Covers: {_e(reading.without())}</p>" for reading in run.approved_readings)
     readings += "".join(f"<p class='muted'>{_e(line)}</p>" for line in run.unused_fields)
+    if run.flagged:  # what the checks were approved with, where the run did not succeed (#317)
+        listed = "".join(f"<li>{_e(flag)}</li>" for flag in run.approved_flags)
+        readings += f"<details><summary class='warn'>Approved with flags: {_e(run.flagged)}</summary><ul>{listed}</ul></details>"
     if run.disputed and run.read_first:  # the first line is the dispute's
         readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (

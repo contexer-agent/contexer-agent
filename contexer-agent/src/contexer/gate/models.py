@@ -422,6 +422,9 @@ class AgentRunSummary(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     # The sentence of the goal the review of a run that succeeded disputes; '' when none, and in an older record.
     disputed: str = ""
+    # The flagged checks a run that did not succeed was approved with, in one line, and every flag (contract/kinds.py, #317).
+    flagged: str = ""
+    approved_flags: list[str] = Field(default_factory=list)
     # The readings of the goal nobody was asked about, the ones a person approved, and the other choices of the draft
     # (contract/reading.py).
     narrowed: list[Narrowed] = Field(default_factory=list)
