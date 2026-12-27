@@ -72,6 +72,7 @@ from contexer.verification.checks import (
     whole_words,
     word_edges,
 )
+from contexer.verification.drawn import answered, label_to_click
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
@@ -1603,7 +1604,7 @@ class CheckRunner:
             self._begun[page] = True
             if step.action in ("check", "uncheck"):
                 return await _tick(target, step.action, left, of=timeout, clicked=self._clicked.pop(page, False))
-            await _act(target, step.action, value, left, cold=self.cold)
+            await _act(target, step.action, value, left, cold=self.cold, box=_may_be_a_box(step))
         except _NotDone:
             raise  # a box: said with all of the step's time already, and whether it was clicked
         except Exception as exc:
@@ -1637,7 +1638,7 @@ class CheckRunner:
                 elif step.action in ("check", "uncheck"):
                     await looks.tick(page, elements[0], clicked=clicked)
                 else:
-                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold)
+                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold, box=_may_be_a_box(step))
             except Exception as exc:
                 if _had_left(exc) and not looks.over():
                     continue
@@ -2639,7 +2640,12 @@ async def _click_box(
     """
     if not clicked:
         try:
-            return await (box.check if action == "check" else box.uncheck)(timeout=max(1.0, (ends - time.monotonic()) * 1000))
+            drawn = await label_to_click(box, action, ends)
+            left = max(1.0, (ends - time.monotonic()) * 1000)
+            if drawn is None:
+                return await (box.check if action == "check" else box.uncheck)(timeout=left)
+            label, at = drawn
+            await label.click(position=at, timeout=left)
         except Exception as exc:
             if _CLICKED not in _log_lines(exc):
                 raise
@@ -2656,17 +2662,38 @@ async def _click_box(
 
 
 async def _ticked(box: PWLocator | ElementHandle, said: bool | None = None) -> bool | None:
-    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second.
-
-    The driver gives the question about one element no time limit, and answers none while another page is on its way. It is
-    left to itself then: one that is cancelled is waited for once more.
-    """
-    asked = asyncio.ensure_future(box.is_checked())
-    asked.add_done_callback(lambda task: task.cancelled() or task.exception())
-    await asyncio.wait({asked}, timeout=0.5)
-    if not asked.done():
+    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second."""
+    asking = await answered(box.is_checked())
+    if not asking.done():
         return said
-    return asked.result() if not asked.exception() else None
+    return asking.result() if not asking.exception() else None
+
+
+def _may_be_a_box(step: Step) -> bool:
+    """Whether what a ``click`` names can be a checkbox or a radio button, as far as the check says."""
+    return step.target is not None and (step.target.role in ("checkbox", "radio", "switch") or bool(step.target.label))
+
+
+async def _click(on: PWLocator | ElementHandle, timeout: float, *, cold: bool, box: bool) -> None:
+    """One click. ``box``: it may be a checkbox that the app hides and draws with its label, which is clicked then (#517)."""
+    if not box:
+        return await on.click(timeout=timeout, no_wait_after=cold)
+    ends = time.monotonic() + timeout / 1000
+
+    def left() -> float:
+        return max(1.0, (ends - time.monotonic()) * 1000)
+
+    while True:
+        el = await cast("PWLocator", on).element_handle(timeout=left()) if hasattr(on, "element_handle") else cast("ElementHandle", on)
+        drawn = await label_to_click(el, "click", ends)
+        if drawn is None:
+            return await on.click(timeout=left(), no_wait_after=cold)
+        label, at = drawn
+        try:
+            return await label.click(position=at, timeout=left(), no_wait_after=cold)
+        except Exception as exc:
+            if el is on or not _had_left(exc) or time.monotonic() >= ends:
+                raise
 
 
 async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tuple[Page | PWLocator | None, str, bool]:
@@ -2787,10 +2814,10 @@ def _had_left(exc: BaseException) -> bool:
     return isinstance(exc, _Left) or _short(exc).endswith(": Element is not attached to the DOM")
 
 
-async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, cold: bool = False) -> None:
-    """``cold``: the page the action opens is not waited for here, the server may take a minute (#337). A box: ``_click_box``."""
+async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, cold: bool = False, box: bool = False) -> None:
+    """``cold``: the page the action opens is not waited for here, the server may take a minute (#337). A box: ``_click_box``, ``_click``."""
     if action == "click":
-        await on.click(timeout=timeout, no_wait_after=cold)
+        await _click(on, timeout, cold=cold, box=box)
     elif action == "fill":
         await on.fill(value, timeout=timeout)
     elif action == "press":
