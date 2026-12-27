@@ -286,6 +286,7 @@ class _Judged:
         self._like_them = {mark for key in unread for mark in _any_mark(key)}
         self._pale = {mark for key in pale for mark in key.by_name()}
         self._words = {_plain(text) for text in page.texts}
+        self._all_words = 0 < len(page.texts) < MOST_TEXTS and not page.truncated
 
     def was(self, key: _Key) -> bool | None:
         """Whether this text was judged here. None when nothing says that it was on the page."""
@@ -293,8 +294,8 @@ class _Judged:
             return False
         if any(mark in self._pale for mark in key.by_name()):
             return True
-        if not self.all_named:
-            return False
+        if not self.all_named and not (key.name and self._all_words and key.name not in self._words):
+            return False  # it can be one of those without a name, unless it was not on the page at all
         if key.name in self._words:
             return True
         # The words of a slide change and the slide is the same one.

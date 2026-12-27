@@ -212,6 +212,23 @@ def test_the_approved_text_is_not_gone_where_nobody_could_judge_it() -> None:
     assert len(_at_431(page(INTRO), page(unread=[INTRO]), page(INTRO)).there) == 1
 
 
+# -- a look that could not name every text (one of an earlier version, or a page of very many) ------------------------------
+
+
+def test_a_text_that_was_not_on_the_page_is_new_whatever_was_not_named_there() -> None:
+    """All that is known of the unnamed ones is that they were on the page, and a look keeps what stood on it."""
+    after = looks(page(INTRO, texts=[INTRO.name, NOTE.name]))
+    assert origins(looks(page(unknown=1, texts=[NOTE.name])), after) == ["new"]
+    assert origins(looks(page(unknown=1, texts=[NOTE.name, INTRO.name])), after) == ["unclear"]
+    assert origins(looks(page(unknown=1)), after) == ["unclear"]  # nor does this one say what stood there
+
+
+def test_a_list_of_texts_that_was_cut_says_nothing_of_one_that_is_not_on_it() -> None:
+    full = [f"Row {n} of them all" for n in range(measure.MOST_TEXTS)]
+    assert origins(looks(page(unknown=1, texts=full)), looks(page(INTRO))) == ["unclear"]
+    assert origins(looks(page(unknown=1, texts=full[1:])), looks(page(INTRO))) == ["new"]
+
+
 # -- what a run says of it, and does ------------------------------------------------------------------------------------
 
 
