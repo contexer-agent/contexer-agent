@@ -2672,25 +2672,32 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   approve it. `--yes` stops at one kind of flag (next entry).
 - **`--yes` does not approve a check no correct app can pass** (#317,
   `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
-  checks that cannot both pass, two that expect the opposite, a step inside
-  an item a filter hides when the check itself added the item and gave it
-  nothing the filter keeps, and an order against the goal when the check
-  itself typed the item it leaves alone. *May prove too little, or fail an
-  app that is right*: every other flag, also where its words say "cannot
-  pass if ...", because that rests on the page before the change, on its
-  layout or on the app's own data. With `--yes` a finding of the first kind
+  checks that cannot both pass, and two that expect the opposite, where the
+  steps they share are the same as they are written (each check's own id
+  taken out) and time cannot make both true. A message can be there for one
+  check and gone for the next, so a pair stops nothing when it is about a
+  bare text, a test id, something with the role of a message, a dialog or a
+  progress bar, or in one, a control whose name ends in "…" ("Saving…"), or
+  the button that was just pressed. *May prove too little, or fail an app
+  that is right*: every other flag. A step inside an item a filter hides and
+  an order against the goal are among them, although their words say that no
+  correct app passes: both read words of the goal, and a review found right
+  apps for each. With `--yes` a finding of the first kind
   that is left after the one round stops the run before any coding turn:
   exit code 2, the checks and the reasons named, the contract kept as a
   draft, and the commands to edit and approve it. `--approve-anyway`
-  approves it all the same, because a rule can be wrong: something shown
-  only for a moment passes both of two opposites. It holds for a drafted
-  contract, for `--contract` on a draft, for `--resume --pr`, and for a
-  leftover that only `--yes` approved, which is drafted again. What a person
+  approves it all the same, because a rule can be wrong: a "Stop" button that
+  is there only while an answer is written passes both of two opposites. It
+  holds for a drafted contract, for `--contract` on a draft and on one that
+  only `--yes` approved, for `--resume --pr`, and for a leftover that only
+  `--yes` approved, which is drafted again. What a person
   approved is not asked about again. At the prompt that kind has a line of
   its own ("No correct app can pass [a] and [b] ..."), and flags about the
   checks together are counted too. The comment on an issue says it above the
-  command that approves. A run that ends without success names the flagged
-  checks it was approved with, in the summary and the report; `run.json` and
+  command that approves. In all of these a check's text is a model's: one
+  line, cut, with no control character (`oneline.py`). A run that ends without
+  success names the flagged checks it was approved with and did not prove, in
+  the summary and the report; `run.json` and
   the last `--json` event have `approved_flags` and `approved_cannot_pass`.
   `contexer deslop --yes` is not touched: code makes its checks, and each has
   passed on the untouched pages.

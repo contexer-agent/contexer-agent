@@ -148,7 +148,7 @@ def check_flags(
     reads = [e for e in check.expect if e.kind != "no_errors"]
     # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py), and one inside an item
     # that the page does not have, when the work leaves its rows as they are (plainrow.py).
-    absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal, seen)
+    absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
     absent += item_flags(check, seen)
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)] + order_already_flags(check, goal)  # owndata.py
     if not reads:
@@ -591,7 +591,7 @@ def approval_flags(contract: Contract, seen: str | None = None) -> list[str]:
 
 
 def flag_summary(count: int, together: int = 0) -> str:
-    """What is said where the decision is made, when ``count`` checks are flagged and ``together`` flags are about all of them; '' for none.
+    """What is said where the decision is made, when ``count`` checks are flagged and ``together`` flags are about several of them; '' for none.
 
     Not of a check no correct app can pass: that is said by itself (``kinds.py``).
     """
@@ -600,5 +600,5 @@ def flag_summary(count: int, together: int = 0) -> str:
         which, it = ("1 check is flagged", "it may prove less than it says") if count == 1 else (f"{count} checks are flagged", "they may prove less than they say")
         said.append(f"{which} above: {it}. Where a flag says so, an app that is right may fail.")
     if together > 0:
-        said.append(f"{together} {'more ' if said else ''}flag{'' if together == 1 else 's'} above {'is' if together == 1 else 'are'} about what the checks leave out together.")
+        said.append(f"{together} {'more ' if said else ''}flag{'' if together == 1 else 's'} above {'is' if together == 1 else 'are'} about the checks together.")
     return f"{' '.join(said)} Approving approves the checks as they are; e edits them." if said else ""

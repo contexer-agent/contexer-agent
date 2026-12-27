@@ -10,6 +10,7 @@ finds the project's copies disagreeing with them is refused. Every test here poi
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import sqlite3
 from pathlib import Path
@@ -17,8 +18,10 @@ from typing import Any
 
 import pytest
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from rich.console import Console
 
 from contexer.agents import ScriptedAgent
+from contexer.cli import run_cli
 from contexer.contract import ContractStore
 from contexer.contract.reading import Narrowed
 from contexer.contract.runrecord import keep_guard, read_record, record_path
@@ -33,6 +36,7 @@ from tests.loop_helpers import (
     COUNT_BUG_JS,
     GOOD_JS,
     RecordingAgent,
+    Replays,
     contract,
     contract_checks,
     copy_todo,
@@ -201,6 +205,36 @@ async def test_a_resume_that_must_ask_again_with_nobody_to_ask_is_refused(projec
     with pytest.raises(ResumeError, match="not approved again"):
         await _graph(project, agent).resume(stopped.run_id, reapprove=True)
     assert agent.prompts == []
+
+
+async def test_yes_hands_off_nothing_that_was_built_against_checks_no_correct_app_can_pass(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--resume RUN --pr --yes`` of a run whose checks only ``--yes`` had approved (#317)."""
+    save = {"action": "click", "target": {"role": "button", "name": "Add"}}
+    publish = {"role": "button", "name": "Publish"}
+    two = {
+        "is-gone": {"steps": [save], "expect": [{"kind": "hidden", "target": publish}, {"kind": "visible", "target": {"text": "0 left"}}]},
+        "is-pressed": {"steps": [save, {"action": "click", "target": publish}], "expect": [{"kind": "visible", "target": {"text": "0 left"}}]},
+    }
+    store = ContractStore(project)
+    data = json.loads(store.path_for(CONTRACT_ID).read_text(encoding="utf-8"))
+    data |= {"approval": None, "criteria": [{"id": name, "description": name, "check": check} for name, check in two.items()]}
+    store.path_for(CONTRACT_ID).write_text(json.dumps(data), encoding="utf-8")
+    store.approve(CONTRACT_ID, by=AUTOMATIC_APPROVAL)
+    Replays(monkeypatch).nothing_works = True
+    stopped = await _stopped(project)
+
+    def asks(anyway: bool) -> Any:
+        activity = type("Activity", (), {"stop": lambda self: None})()
+        return run_cli._asker(Console(file=io.StringIO(), width=400), activity, True, store, anyway=anyway)
+
+    agent = RecordingAgent([{"app.js": GOOD_JS}] * 4)
+    with pytest.raises(ResumeError) as refused:
+        await _graph(project, agent, ask=asks(False)).resume(stopped.run_id, reapprove=True)
+    said = str(refused.value)
+    assert agent.prompts == [] and "nothing was handed off" in said
+    assert "no correct app can pass [is-gone] and [is-pressed]" in said and "--approve-anyway" in said
+    await _graph(project, agent, ask=asks(True)).resume(stopped.run_id, reapprove=True)
+    assert agent.prompts
 
 
 # -- checks that only --yes had approved (#371) ------------------------------------------------------

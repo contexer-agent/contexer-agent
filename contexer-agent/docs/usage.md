@@ -445,14 +445,14 @@ changes: `y` approves, `n` does not, `e` opens the checks in your editor, and a
 sentence says what to change. Without a terminal (a pipe, CI) nothing is
 approved; `--yes` approves without a reading and records that.
 
-`--yes` does not approve checks that no correct app can pass, for example two
-that expect the opposite after the same steps. The run then stops before the
+`--yes` does not approve two checks that no correct app can pass both, for
+example two that expect the opposite after the same steps. The run then stops before the
 coding agent starts, with exit code 2: it names the checks and says why, and
 keeps them as a draft. Edit the file, then `contexer contract approve <id>` and
-`contexer run --contract <id>`. A rule can be wrong, for example about a message
-that is shown only for a moment: `--yes --approve-anyway` approves them as they
+`contexer run --contract <id>`. A rule can be wrong, for example about a button
+that is there only for a moment: `--yes --approve-anyway` approves them as they
 are. Any other `flag:` line does not stop `--yes`. A run that does not succeed
-names the flagged checks it was approved with.
+names the flagged checks it was approved with and did not prove.
 
 When your goal can be read two ways and the checks would cover only the
 smaller one, Contexer asks before it shows them: "Which values can be edited:
@@ -714,7 +714,9 @@ as a pull request.
 Starting the goal again instead of resuming it uses the checks that were
 approved: with `--yes` at once, at a terminal after showing them and asking
 (Enter is a no). If you corrected the goal's intent since, the checks are
-drafted again, and the new ones replace the old contract once approved.
+drafted again, and the new ones replace the old contract once approved. So they
+are with `--yes` when only `--yes` had approved them and no correct app can pass
+two of them, unless you add `--approve-anyway`.
 A run of another goal leaves that contract out, because its checks have never
 passed, and says so. `contexer contract remove ID` drops it. `contexer verify`
 replays every approved contract, this one too, so remove or build it before

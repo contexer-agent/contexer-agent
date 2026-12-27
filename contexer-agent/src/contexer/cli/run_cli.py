@@ -100,7 +100,7 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
-from contexer.contract.kinds import InShort, in_short
+from contexer.contract.kinds import InShort, cannot_pass, in_short
 from contexer.contract.lint import flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.reading import Narrowed, between_two, left_open_lines
@@ -352,7 +352,8 @@ def run(
         # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     say_quota(console, ready, yes, drafts=contract is None and not resume)
-    if contract is not None and contract.status != "approved":
+    by_yes = yes and contract is not None and contract.approval is not None and approved_automatically(contract.approval.by)
+    if contract is not None and (contract.status != "approved" or (by_yes and not approve_anyway and cannot_pass(contract))):  # nobody read the last (#317)
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(ready.agent, ready.agent_note))])
         contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding, anyway=approve_anyway)

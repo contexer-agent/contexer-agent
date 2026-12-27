@@ -237,8 +237,11 @@ class RunOutcome(BaseModel):
 
     @property
     def flagged_line(self) -> str:
-        """The flagged checks a run that did not succeed was approved with, by name; '' for a run that did, and for none (#317)."""
-        return approved_with(self.approved_flags, self.approved_cannot_pass) if self.terminal != "succeeded" else ""
+        """The flagged checks a run that did not succeed was approved with and did not prove, by name; '' for a run that did, and for none (#317)."""
+        if self.terminal == "succeeded":
+            return ""
+        rows = [r for one in (self.final.contracts if self.final is not None else []) if one.verification is not None for r in one.verification.criteria_results]
+        return approved_with(self.approved_flags, self.approved_cannot_pass, {r.criterion_id for r in rows if r.proven and r.verdict == "verified"})
 
     @property
     def records_read(self) -> int:

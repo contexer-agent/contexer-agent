@@ -19,7 +19,7 @@ from rich.console import Console
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.kinds import CannotPass, InShort, named, none_can_pass
+from contexer.contract.kinds import CannotPass, InShort, named, none_can_pass, why_none
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 from contexer.contract.store import not_read
 from contexer.look.directions import wrong_with
@@ -95,12 +95,11 @@ def _from_another_page(contract_id: str, warning: str) -> tuple[str, str]:
 
 def no_app_passes(store: ContractStore, contract_id: str, found: list[CannotPass]) -> tuple[str, str]:
     """Why ``--yes`` does not approve checks no correct app can pass (#317), and the ways on. Each check is named, and why."""
-    checks = [check_id for one in found for check_id in one.checks]
-    whys = " ".join(f"{one.flag}." if len(one.checks) > 1 else f"{named(one.checks)}: {one.flag}." for one in found)
     return (
-        f"--yes does not approve checks that cannot pass, and {none_can_pass(found)}. {whys}",
+        f"--yes does not approve checks that cannot pass, and {none_can_pass(found)}. {why_none(found)}",
         f"edit {store.path_for(contract_id)}, then `contexer contract approve {contract_id}` and `contexer run --contract {contract_id}`. "
-        f"A rule can be wrong, for example about something that is shown only for a moment: when you have read {named(checks)} and want "
+        "A rule can be wrong, for example about something that is shown only for a moment: when you have read "
+        f"{named([check_id for one in found for check_id in one.checks])} and want "
         "them as they are, run again with --yes --approve-anyway.",
     )
 

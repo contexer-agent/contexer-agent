@@ -130,14 +130,15 @@
   something in `expect` holds before the last step, the app's answer to that step is waited for now, 20 s at most, and an
   app that polls is not waited for. When all of `expect` held before, the result says that it cannot tell a refusal from a
   sign-in and what to expect instead. An `expect` that names something only a signed-in page has is as fast as before.
-- **`--yes` no longer pays for a coding turn on checks that no correct app can pass (#317).** Contexer said "[a] and [b]
-  cannot both pass" and approved them all the same. When such a finding is left after the model's one correction,
+- **`--yes` no longer pays for a coding turn on two checks that no correct app can pass both (#317).** Contexer said "[a]
+  and [b] cannot both pass" and approved them all the same. When such a pair is left after the model's one correction,
   `contexer run --yes` now ends before the coding agent starts, with exit code 2 instead of going on: it names the checks
-  and the reason, keeps them as a draft and gives the commands to edit and approve them. The new `--approve-anyway`
-  approves them as they are. Flags that only say a check may prove too little do not stop `--yes`. At the prompt these
-  checks have a line of their own, also when nothing else is flagged, and so does the comment on an issue. A run that does
-  not succeed names the flagged checks it was approved with, in the summary, the report and the last `--json` event.
-  Some flags that said "cannot pass" now say on what that depends, because an app that is right can pass.
+  and the reason, keeps them as a draft and gives the commands to edit and approve them. So it does with `--contract` when
+  only an earlier `--yes` had approved them. The new `--approve-anyway` approves them as they are. A pair about a message
+  that goes away by itself, and every flag about one check, do not stop `--yes`. At the prompt these checks have a line of
+  their own, also when nothing else is flagged, and so does the comment on an issue. A run that does not succeed names the
+  flagged checks it was approved with and did not prove, in the summary and the report, and the last `--json` event has
+  every flag. Some flags that said "cannot pass" now say on what that depends, because an app that is right can pass.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

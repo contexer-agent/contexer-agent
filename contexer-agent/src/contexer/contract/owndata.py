@@ -24,14 +24,13 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import acted_on, alike_words, given_outside
+from contexer.contract.filters import acted_on, alike_words
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
 NO_APP_PASSES = "is counted too and no correct app passes this"
 NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
-_UNLESS_GIVEN = " unless that was done to the first one before"
 ORDER_ALREADY = "the items are added in that order"
 ORDER_ASK = (
     "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
@@ -155,58 +154,32 @@ def _puts_first(goal: str, control: str) -> bool:
     return False
 
 
-@dataclass(frozen=True)
-class AgainstTheGoal:
-    """An order that puts an item left alone before one the goal puts first.
-
-    ``sure``: the check made the one left alone. An item of the app may have been pinned before, and a form may pin one as it is added.
-    """
-
-    expectation: Expectation
-    flag: str
-    sure: bool
-
-
 def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
-    """The orders of ``orders_against_the_goal``, each with its flag."""
-    return [(found.expectation, found.flag) for found in orders_against_the_goal(check, goal)]
-
-
-def orders_against_the_goal(check: Check, goal: str) -> list[AgainstTheGoal]:
     """An order by text no correct app shows: it wants an item left alone before one the goal puts first (#322).
 
     Read only where the order is over the items themselves (the role the steps act inside), because only then is
     what is compared the text that begins with the item's name.
     """
     acted = [(scope, control) for scope, control in acted_on(check) if scope.role and scope.name and _puts_first(goal, control)]
-    in_a_form = given_outside(check.steps, " ".join(control for _scope, control in acted), goal)
-    found: list[AgainstTheGoal] = []
+    found: list[tuple[Expectation, str]] = []
     for expectation in check.expect:
         target = expectation.target
         if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
             continue
         first = [scope for scope, _control in acted if scope.role == target.role]
         for scope in first:
-            wanted = [name for name in _left_alone(check, scope, first) if _wanted_before(name, scope.name or "", expectation)]
-            left = next((name for name in wanted if _is_typed(check, name)), wanted[0] if wanted else None)
+            left = next((name for name in _left_alone(check, scope, first) if _wanted_before(name, scope.name or "", expectation)), None)
             if left is not None:
-                sure = _is_typed(check, left) and not in_a_form
                 found.append(
-                    AgainstTheGoal(
+                    (
                         expectation,
                         f'"{expectation.describe()}" wants "{left}" before "{scope.name}", but the steps act on the second and leave '
-                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this{'' if sure else _UNLESS_GIVEN}; "
+                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this unless that was done to the first one before; "
                         "act on the item that sorts first instead",
-                        sure,
                     )
                 )
                 break
     return found
-
-
-def _is_typed(check: Check, item: str) -> bool:
-    """Whether ``check`` types the start of ``item``'s name: then it made the item, and nothing was done to it before."""
-    return any(_starts(item, value) for value in _typed(check))
 
 
 def order_already_flags(check: Check, goal: str) -> list[str]:
