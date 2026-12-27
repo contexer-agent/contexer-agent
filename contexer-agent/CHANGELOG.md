@@ -72,6 +72,12 @@
 
 ### Fixed
 
+- **A drafted check no longer looks for a form's field inside a list item the page does not have (#501).** A row of plain
+  blocks, "Car loan", was drafted as `fill spinbutton "Loan amount" in listitem "Car loan"`, and the replay refused it after
+  the coding agent had been paid. When the page was read whole, the `within` is taken off a field or button after the step that
+  opens that row, unless the outline shows an item of that role with the name. A control the row already has keeps its scope,
+  and expectations are left alone. The drafting model is told that a row is a list item only where the outline shows one.
+
 - **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
   as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
   missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked

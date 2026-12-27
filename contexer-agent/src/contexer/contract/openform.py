@@ -31,6 +31,12 @@ Such values are no texts of the row and are not moved (``values_of_the_open_form
 (``sendback.py``), and what it leaves is flagged. Said only of a form that has just been opened and that nothing was typed in.
 Its answer has to be able to hold, and to fail when no form opens (``read_from_fields``): a field compares letter by letter, so
 "8,000" is not 8000, and a field the page had before with that value in it says nothing about the form.
+
+And a ``within`` that names a list item the page does not have (#501). Seen live: the loans of a profile page were plain blocks,
+and 14 of 15 drafted checks pressed "Edit Car loan" and then filled a field ``in listitem "Car loan"``. The replay refuses that,
+rightly, and only after the coding agent had been paid to repair an app that was right. ``unlisted_within`` takes such a
+``within`` off a field or button after the step that opens the row, when the page was read whole and no element of that role on
+its outline holds the name. It is not taken off what the row already has, nor off an expectation.
 """
 
 from __future__ import annotations
@@ -40,7 +46,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 
 from contexer.contract.untouched import names_row
-from contexer.pagefacts import PageRow, rows_in
+from contexer.pagefacts import PageRow, rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
 
 # A drafted check: its id, what it is said to prove, and the check (``sendback.py: Drafted``).
@@ -89,6 +95,9 @@ _NOT_CHOSEN = re.compile(r"^\s*- option (?!.*\[selected\]).*$", re.MULTILINE)
 _MAX_SAID = 2
 _MAX_VALUES = 4
 _NOT_LOOKED_AT = "While the form is open the list is not looked at."
+# The roles of the items of a list or a table, and an element's line in an outline: `  - listitem "Car loan"`.
+_ITEM_ROLES = {"listitem", "row", "article"}
+_OUTLINE_ITEM = re.compile(r"\s*- (?P<role>\w+)\b")
 
 
 def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None) -> list[list[_Drafted]]:
@@ -172,6 +181,72 @@ def opens_to_edit(check: Check, step: Step, rows: Sequence[PageRow]) -> list[Pag
         said = whole_words(name).sub(" ", said)
     longer = [row for row in named if not any(row.name != other.name and whole_words(row.name).search(other.name) for other in named)]
     return longer if _EDITS.search(said) else []
+
+
+def unlisted_within(check: Check, seen: str | None) -> Check:
+    """``check`` with the ``within`` taken off each field or button after the step that opens a row to be changed, when that
+    ``within`` names a list item the page does not have (#501). ``check`` itself when there is no such ``within``, or when the
+    page was not read whole.
+
+    The row is the one that step opens, and the item is of a role in ``_ITEM_ROLES`` whose name no element of that role on the
+    outline of ``seen`` holds. A control the row already has keeps its scope. Expectations are left as they are.
+    """
+    if not seen or was_cut(seen):
+        return check
+    rows = rows_in(seen)
+    opened: list[PageRow] = []
+    steps: list[Step] = []
+    changed = False
+    for step in check.steps:
+        if opened and (fixed := _unlisted_within_gone(step, opened, rows, seen)) is not None:
+            steps.append(fixed)
+            changed = True
+            continue
+        steps.append(step)
+        if not opened:
+            opened = opens_to_edit(check, step, rows)
+    return check.model_copy(update={"steps": steps}) if changed else check
+
+
+def _unlisted_within_gone(step: Step, opened: Sequence[PageRow], rows: Sequence[PageRow], seen: str) -> Step | None:
+    """``step`` with the ``within`` of its target taken off, or None when ``step`` keeps it."""
+    target = step.target
+    if target is None or target.within is None or target.css or target.test_id:
+        return None
+    field_or_button = target.role in {*_FIELD_ROLES, "button"} or (target.role is None and bool(target.label or target.placeholder))
+    where = target.within
+    if not field_or_button or where.role not in _ITEM_ROLES or not where.name or where.css or where.test_id:
+        return None
+    if not any(_folded(row.name) == _folded(where.name) for row in opened):
+        return None
+    own = target.name or target.label or target.placeholder or target.text or ""
+    if own and any(f'"{_folded(own)}"' in _folded(control) for row in rows for control in row.controls):
+        return None  # a control the row has already, such as its "Delete" button
+    if _held_by_an_item(seen, where.role, where.name):
+        return None
+    return step.model_copy(update={"target": target.model_copy(update={"within": None})})
+
+
+def _held_by_an_item(seen: str, role: str, name: str) -> bool:
+    """Whether an element of ``role`` on the outline ``seen`` holds ``name``: its own name, or a text under it."""
+    lines = seen.split("\n")
+    wanted = whole_words(name)
+    for at, line in enumerate(lines):
+        found = _OUTLINE_ITEM.match(line)
+        if found is None or found["role"] != role:
+            continue
+        under = [line]
+        for below in lines[at + 1 :]:
+            if below.strip() and _indent(below) <= _indent(line):
+                break
+            under.append(below)
+        if wanted.search(" ".join(" ".join(under).split())):
+            return True
+    return False
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
 
 
 def shuts_a_form(step: Step) -> bool:
