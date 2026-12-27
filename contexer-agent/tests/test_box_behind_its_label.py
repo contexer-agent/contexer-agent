@@ -274,8 +274,18 @@ PAGES = {
     "row": f"<ul><li>Car {SWITCH}</li><li>Bike {SWITCH}</li></ul>{SAYS}",
     "later": f"<div id='late'></div>{SAYS}<script>setTimeout(() => {{ document.getElementById('late').innerHTML = `{SWITCH}`; }}, 700)</script>",
     "beside": f"<label><input type='checkbox'> Paid in cash</label>{SWITCH}{SAYS}",
-    # Each answer of this page takes 0.8 s: it is busy again as soon as it has given one.
-    "busy": f"<label><input type='checkbox'> Paid in cash</label>{SWITCH}{SAYS}<script>const busy = () => {{ const until = performance.now() + 800; while (performance.now() < until); setTimeout(busy); }}; setTimeout(busy, 100)</script>",
+    # Whoever asks this page for the labels of a box waits 0.8 s for the answer, each time.
+    "slow": f"""<label><input type="checkbox"> Paid in cash</label>{SWITCH}{SAYS}<script>
+      const labels = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'labels');
+      let asked = false;
+      Object.defineProperty(HTMLInputElement.prototype, 'labels', {{ get() {{
+        if (!asked) {{
+          asked = true;
+          setTimeout(() => {{ asked = false; }});
+          for (const until = performance.now() + 800; performance.now() < until;);
+        }}
+        return labels.get.call(this);
+      }} }});</script>""",
     "twice": f"<div style='display: none'>{SWITCH}</div>{SWITCH}{SAYS}",
     "nobody": f"<input type='checkbox' aria-label='Paid' style='opacity: 0; width: 0; height: 0'><span class='track'></span>{SAYS}",
 }
@@ -311,7 +321,7 @@ async def test_a_box_that_has_no_size_is_ticked_whatever_the_check_expects(app_u
 @pytest.mark.parametrize("action", ["check", "click"])
 async def test_a_page_that_answers_late_has_no_other_box_ticked(app_url: str, action: str) -> None:
     """An answer that did not come was taken for "none is seen by its label", and "Paid in cash" was ticked."""
-    result = await judged(app_url, "busy", action, PAID, TEXT, seconds=20.0)
+    result = await judged(app_url, "slow", action, PAID, TEXT, seconds=20.0)
     assert result.passed, (result.failed_step, result.outcomes)
 
 

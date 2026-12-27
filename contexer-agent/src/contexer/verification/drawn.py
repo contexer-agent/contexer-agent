@@ -92,7 +92,7 @@ _BY_THEIR_LABELS_JS = f"""(found) => {{
 }}"""
 
 
-async def answered(asked: Awaitable[T], seconds: float = 0.5) -> asyncio.Future[T]:
+async def answered(asked: Awaitable[T], seconds: float) -> asyncio.Future[T]:
     """``asked``, a question about one element, after ``seconds`` at most; not ``done()`` when there was no answer.
 
     The driver gives such a question no time limit, and answers none while another page is on its way. It is left to itself
@@ -143,7 +143,7 @@ async def wait_until_drawn(box: PWLocator, timeout: float) -> None:
     """Wait until a person sees ``box``, or its label. ``timeout`` in ms, and what a time that ran out raises: as the driver has it."""
     ends = time.monotonic() + timeout / 1000
     while True:
-        asking = await answered(by_their_labels(box))
+        asking = await answered(by_their_labels(box), ends - time.monotonic())
         if asking.done() and not asking.exception() and asking.result():
             return
         left = (ends - time.monotonic()) * 1000

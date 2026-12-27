@@ -2667,7 +2667,7 @@ async def _click_box(
 
 async def _ticked(box: PWLocator | ElementHandle, said: bool | None = None) -> bool | None:
     """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second."""
-    asking = await answered(box.is_checked())
+    asking = await answered(box.is_checked(), 0.5)
     if not asking.done():
         return said
     return asking.result() if not asking.exception() else None
