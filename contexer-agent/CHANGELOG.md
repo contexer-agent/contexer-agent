@@ -173,6 +173,10 @@
   printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
   signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
   live line says the same. `contexer run` does it too when it drafts without its own agents.
+- **A check that loads the page again before it reads a value is not flagged any more (#344).** "Fill, save, open the page
+  again, the field has the value" was said to pass whatever the app does. It is the check "still there after reloading" needs.
+- **"No flag is left" is said only when none is shown (#497).** After its one redraft a draft could say so right under a check
+  with a flag: only what goes back to the model was counted.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app

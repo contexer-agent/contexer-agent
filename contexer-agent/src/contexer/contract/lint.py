@@ -497,11 +497,16 @@ def _test_id(expectation: Expectation) -> str:
 
 
 def _reads_back(steps: list[Step], expectation: Expectation) -> bool:
-    """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave."""
+    """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave.
+
+    Not when a ``goto`` after it loads the page again: the value has to come from what was saved then (#344).
+    """
     if expectation.kind not in ("value", "text") or expectation.changed is not None:
         return False
     given = [(at, s.value) for at, s in enumerate(steps) if s.action in ("fill", "select") and s.target == expectation.target]
-    if not given or opened_after_a_save(steps, given[-1][0]):
+    if not given or any(s.action == "goto" for s in steps[given[-1][0] + 1 :]):
+        return False
+    if opened_after_a_save(steps, given[-1][0]):
         return False  # saved and opened again to edit: the app put the text there, and one that opens empty fails (#326)
     return given[-1][1] is not None and expectation.compare(given[-1][1])
 
