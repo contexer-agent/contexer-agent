@@ -1983,13 +1983,13 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                 app.files_changed = False  # files that are served as they are, or an app a person runs: there is nothing to start again
                 return _started(ctx, new=False)
     except AppStartError as exc:
-        ctx.event("app", f"The app did not start: {exc}", app_log=exc.log_tail)
+        ctx.event("app", f"The app did not start: {exc}", app_log=exc.printed, **({"advice": exc.advice} if exc.advice else {}))
         ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
         ctx.service_error, ctx.service_fix = (str(exc), exc.fix) if isinstance(exc, ServiceStartError) else ("", "")
         return for_an_agent(f"{exc}\n{exc.log_tail}").strip()  # it goes into the next prompt
     except _NOT_STARTED as exc:  # restart failures (DevServerError) carry the install/server log
-        ctx.event("app", f"The app did not restart: {exc}", app_log=getattr(exc, "log_tail", ""))
+        ctx.event("app", f"The app did not restart: {exc}", app_log=getattr(exc, "printed", ""))
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
     return _started(ctx, new=True)
 

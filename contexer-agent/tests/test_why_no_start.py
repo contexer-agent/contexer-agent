@@ -17,8 +17,11 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
+from contexer.appserver.detect import StartPlan
+from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.cli import app as cli
-from contexer.cli import gate_cli, run_cli, term
+from contexer.cli import gate_cli, run_cli
+from contexer.cli.lastwords import say_why
 from contexer.cli.runview import RunView
 from contexer.contract import ContractStore
 from contexer.contract.models import Contract
@@ -147,6 +150,7 @@ def test_a_service_that_does_not_start_shows_its_own_log(tmp_path: Path) -> None
 def test_the_json_of_a_command_is_what_it_was(command: str, raises: Path) -> None:
     result = _invoke(command, raises, "--json")
     said = json.loads(result.stdout)
+    assert not [name for name in said if name.startswith("start_")]  # what the terminal shows is for the terminal: it is masked there
     assert ("server_log_tail" in said) == (command == "verify")  # `test` never had it, and still has not
     if command == "verify":
         assert CAUSE in said["server_log_tail"] and said["server_log_tail"].startswith("$ ")  # whole, as before
@@ -160,59 +164,30 @@ def test_the_events_of_run_are_what_they_were(raises: Path) -> None:
     assert not any("log" in event for event in lines)
 
 
-# -- which lines are shown ----------------------------------------------------------------------------------
+# -- which lines are shown (what they hide, and which of them name the cause: test_last_words.py) --------------
 
 
-NODE = """\
-$ npm run dev
-
-> dev
-> node server.js
-
-node:internal/modules/cjs/loader:1424
-  throw err;
-  ^
-
-Error: Cannot find module 'express'
-Require stack:
-- /app/server.js
-    at Module._resolveFilename (node:internal/modules/cjs/loader:1421:15)
-    at Module._load (node:internal/modules/cjs/loader:1227:37)
-    at Module.require (node:internal/modules/cjs/loader:1504:12)
-    at require (node:internal/modules/helpers:152:16)
-    at Object.<anonymous> (/app/server.js:1:11)
-    at Module._compile (node:internal/modules/cjs/loader:1761:14) {
-  code: 'MODULE_NOT_FOUND',
-  requireStack: [
-    '/app/server.js'
-  ]
-}
-
-Node.js v24.12.0
-"""
+def test_only_what_the_program_itself_printed_is_shown(tmp_path: Path) -> None:
+    """A log also holds the commands Contexer started, and an install that ran before. A line of the app may begin like one."""
+    python = [sys.executable, "-c"]
+    says = "import sys; print('$ hint: export DB=1'); print('no such table'); sys.exit(1)"
+    for code, printed in ((says, "$ hint: export DB=1\nno such table"), ("import sys; sys.exit(1)", "")):
+        plan = StartPlan([*python, code], "npm run dev", 5199, tmp_path, install_argv=[*python, "print('added 3 packages')"])
+        with pytest.raises(DevServerError) as failed:
+            DevServer(plan).start()
+        assert failed.value.printed == printed and "added 3 packages" in failed.value.log_tail
 
 
-def test_the_frames_of_a_stack_do_not_push_the_cause_out_of_the_last_lines() -> None:
-    lines = term.log_end(NODE)
-    assert "Error: Cannot find module 'express'" in lines and len(lines) <= 12
-    assert not any(line.lstrip().startswith("at ") or not line.strip() for line in lines)
-
-
-def test_only_what_the_program_itself_printed_is_shown() -> None:
-    """A log also holds the commands Contexer started, and an install that ran before."""
-    assert term.log_end("$ npm ci\nadded 3 packages\n$ npm run dev\n'vite' is not recognized") == ["'vite' is not recognized"]
-    assert term.log_end("$ npm run dev") == [] and term.log_end("") == []
-    assert term.log_end("$ npm ci\nadded 3 packages\n$ node server.js") == []  # it printed nothing, and the install is not it
-
-
-def test_a_few_lines_are_shown_and_a_long_one_is_cut() -> None:
-    lines = term.log_end("$ x\n" + "\n".join(f"line {n}" for n in range(40)) + "\n" + "word " * 2000)
-    assert len(lines) == 12 and lines[0] == "line 29" and len(lines[-1]) <= 200 and lines[-1].endswith("…")
+def test_an_install_that_failed_shows_what_it_said(tmp_path: Path) -> None:
+    plan = StartPlan([sys.executable, "-c", "print('never')"], "x", 5199, tmp_path, install_argv=[sys.executable, "-c", "print('no disk space'); exit(1)"])
+    with pytest.raises(DevServerError) as failed:
+        DevServer(plan)._install()
+    assert failed.value.printed == "no disk space"
 
 
 def test_a_progress_bar_is_its_lines_and_no_carriage_return() -> None:
     out = io.StringIO()
-    term.print_log(Console(file=out, width=80), "$ x\n10%\r100%\rno space left\x1b[2K\u202e", None)
+    say_why(Console(file=out, width=80), None, "10%\r100%\rno space left\x1b[2K\u202e")
     assert "\r" not in out.getvalue() and "\x1b" not in out.getvalue() and "\u202e" not in out.getvalue()
     assert "no space left" in out.getvalue()
 
@@ -221,9 +196,9 @@ def test_a_log_that_was_shown_is_not_shown_again_at_the_next_attempt() -> None:
     """The app of a run is started again at every attempt, and before the first one more than once."""
     out = io.StringIO()
     view = RunView(Console(file=out, width=120))
-    for port in (5001, 5002):
-        view.handle(RunEvent("app", "The app did not start: `x` exited with code 1", log=f"$ x {port}\nno such table: users"))
-    view.handle(RunEvent("app", "The app did not start: `x` exited with code 1", log="$ x 5003\nno such table: orders"))
+    for _ in range(2):
+        view.handle(RunEvent("app", "The app did not start: `x` exited with code 1", log="no such table: users"))
+    view.handle(RunEvent("app", "The app did not start: `x` exited with code 1", log="no such table: orders"))
     said = out.getvalue()
     assert said.count("no such table: users") == 1 and said.count("no such table: orders") == 1
     assert said.count("did not start") == 3

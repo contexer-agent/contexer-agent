@@ -23,6 +23,7 @@ from contexer.appserver.services import service_log_name
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.ctrl_c import ends_at_ctrl_c
+from contexer.cli.lastwords import say_why
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real, unapproved_refusal
 from contexer.cli.restyle_view import print_restyle, refuse_a_bad_look
@@ -870,10 +871,10 @@ def start_log(exc: AppStartError, run_dir: str | Path) -> Path | None:
     return file if file.is_file() else None
 
 
-def say_no_app(console: Console, exc: AppStartError) -> None:
+def say_no_app(console: Console, project: Path, exc: AppStartError) -> None:
     """Before a draft is made without the app: why it did not start, and the end of what it printed."""
     term.note(console, "warn", escape(str(exc)))
-    term.print_log(console, exc.log_tail, indent=2)
+    say_why(console, project, exc.printed, exc.advice, indent=2)
     console.print("  [dim]Drafting without the live UI.[/]")
 
 
@@ -912,7 +913,7 @@ def render_decision(console: Console, result: RunResult, not_started: AppStartEr
     if len(d.reasons) > 6:
         console.print(f"  [dim]… {len(d.reasons) - 6} more in the report[/]")
     if not_started is not None:
-        term.print_log(console, not_started.log_tail, start_log(not_started, result.run_dir))
+        say_why(console, Path(result.project_dir), not_started.printed, not_started.advice, start_log(not_started, result.run_dir))
     term.bullets(console, [escape(caveat) for caveat in d.caveats[:6]])  # flaky passes: true of it, not why
     if len(d.caveats) > 6:
         console.print(f"  [dim]… {len(d.caveats) - 6} more in the report[/]")
@@ -1124,7 +1125,7 @@ def contract_draft(
         ):
             contract, preview, grounding, _ = stop.run(
                 draft_on_the_app(
-                    project_dir, goal, analyzer, cid, url, on_start_error=partial(say_no_app, console), signed_out=signed_out, on_step=step
+                    project_dir, goal, analyzer, cid, url, on_start_error=partial(say_no_app, console, project_dir), signed_out=signed_out, on_step=step
                 )
             )
     except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)

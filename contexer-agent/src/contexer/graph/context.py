@@ -67,7 +67,8 @@ class RunEvent:
     data: dict[str, Any] = field(default_factory=dict)
     # Seconds since the run began.
     at: float = 0.0
-    # What an app that did not start had printed, for a terminal to show the end of it. In no JSON: the run folder has it.
+    # What an app that did not start had printed itself, for a terminal to show the end of it (``cli/lastwords.py`` masks it
+    # for that). In no JSON: the run folder has it.
     log: str = ""
 
     def as_json(self) -> dict[str, Any]:

@@ -63,8 +63,8 @@ class ServiceStartError(AppStartError):
     """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name, and
     ``fix`` what the person can do about it."""
 
-    def __init__(self, message: str, log_tail: str = "", service: str = "", quick: bool = False, fix: str = "") -> None:
-        super().__init__(message, log_tail, quick)
+    def __init__(self, message: str, log_tail: str = "", service: str = "", quick: bool = False, fix: str = "", printed: str = "") -> None:
+        super().__init__(message, log_tail, quick, printed)
         self.service = service
         self.fix = fix or FIX_THE_SERVICE
 
@@ -304,9 +304,11 @@ class RunningApp:
             self.services.start()
         except ServiceError as exc:
             if failed is None:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick, printed=exc.printed) from exc
             why = f"{failed}. A service does not start without it: {exc}"
-            raise ServiceStartError(why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL) from exc
+            raise ServiceStartError(
+                why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL, exc.printed or failed.printed
+            ) from exc
 
     def _install(self, last: bool = False) -> DevServerError | None:
         """Make the install that is due. The error of one that failed is given back, for a start that goes on without it:
@@ -335,7 +337,7 @@ class RunningApp:
                 if failed is None:
                     raise
                 why = f"{failed}. The app does not start without it: {exc}"
-                raise DevServerError(why, self.server.log_tail(160), failed.quick and exc.quick) from exc
+                raise DevServerError(why, self.server.log_tail(160), failed.quick and exc.quick, printed=exc.printed or failed.printed) from exc
             if failed is not None:
                 self.install_problem = (
                     f"The install failed ({failed}). The app was started without it, so what was seen of it may rest on "
@@ -393,7 +395,7 @@ class RunningApp:
                 self.url = self.server.ensure_running()
         except ServiceError as exc:
             self.files_changed = True
-            raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+            raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick, printed=exc.printed) from exc
         except DevServerError:
             self.files_changed = True
             raise
@@ -478,7 +480,7 @@ def open_app(
         try:
             app.start()
         except DevServerError as exc:
-            failed = AppStartError(then_say(str(exc), app.lacks_of_env()), exc.log_tail, exc.quick)
+            failed = AppStartError(then_say(str(exc), app.lacks_of_env()), exc.log_tail, exc.quick, exc.printed)
             failed.installed = not app.needs_install
             raise failed from exc
         except ServiceStartError as exc:

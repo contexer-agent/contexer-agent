@@ -189,27 +189,32 @@ def test_a_log_that_names_another_port_as_taken_starts_nothing_again(tmp_path: P
 )
 def test_how_servers_say_that_their_port_is_taken(tmp_path: Path, line: str) -> None:
     server = DevServer(StartPlan(argv=[], display="start", port=51234, cwd=tmp_path))
-    for text in ("$ install", "port 51234 is in use", "$ start", "ready soon"):
-        server._record(text)
+    server._record_command("install")
+    server._record("port 51234 is in use")
+    server._record_command("start")
+    server._record("ready soon")
     assert not server._says_its_port_is_taken()  # what the install printed is not the app's
 
-    for text in line.format(port=51234).splitlines():
+    for text in [*line.format(port=51234).splitlines(), "$ start"]:  # a line of the app that looks like a command begins no new start
         server._record(text)
     assert server._says_its_port_is_taken()
 
 
 def test_the_log_of_this_start_is_found_also_when_the_command_holds_a_secret(tmp_path: Path) -> None:
     server = DevServer(StartPlan(argv=[], display="start --token zebra-quartz-81", port=51234, cwd=tmp_path), secrets=["zebra-quartz-81"])
-    for text in ("$ install", "port 51234 is in use", "$ start --token zebra-quartz-81", "DATABASE_URL is not set"):
-        server._record(text)
+    server._record_command("install")
+    server._record("port 51234 is in use")
+    server._record_command("start --token zebra-quartz-81")
+    server._record("DATABASE_URL is not set")
     assert "zebra" not in server.log_tail() and not server._says_its_port_is_taken()
 
 
 def test_an_address_an_earlier_start_printed_is_not_the_apps(tmp_path: Path) -> None:
     """After the second try the first one's port has another program, and where the system cannot say whose a port is, it was followed."""
     server = DevServer(StartPlan(argv=[], display="start", port=51234, cwd=tmp_path))
-    for text in ("$ start", "ready on http://127.0.0.1:50001", "$ start", "ready on http://127.0.0.1:50002"):
-        server._record(text)
+    for port in (50001, 50002):
+        server._record_command("start")
+        server._record(f"ready on http://127.0.0.1:{port}")
     assert server._announced_ports() == [50002]
 
 

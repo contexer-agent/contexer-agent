@@ -135,9 +135,12 @@
   that ends for a reason of its own is not started again.
 - **The terminal says why your app did not start (#536).** `contexer verify` said "`flask run` exited with code 1 before it
   was ready", and what the app had said ("'flask' is not recognized") was only in `server.log`. The end of what the app or
-  the service printed now stands under the reason, at most 12 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
-  and `doctor --start`. Secrets are masked as they are in `server.log`, and control characters are shown and not obeyed. The
-  lines are in the log of a CI job too. `--json` is what it was.
+  the service printed now stands under the reason, at most 20 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
+  and `doctor --start`, without the frames of a stack and what npm, pnpm, yarn or bun add; an error that is further up is put
+  first. The lines are in the log of a CI job too, so more is masked in them than in `server.log`: the values of your
+  environment files and of `[app.env]`, and what is written beside a name like `password` or `token`. A line that cannot be
+  masked for certain is left out, and the log file is named. Control characters are shown and not obeyed. `--json` is what
+  it was.
 - **The first steps Contexer prints can be followed as they stand (#541).**
   - The help names `contexer demo` first, which needs no key, and then `contexer setup`. `run`, `verify` and `test` have
     examples in their help, and `--allow-write-token` is no longer cut in a terminal of 80 columns.

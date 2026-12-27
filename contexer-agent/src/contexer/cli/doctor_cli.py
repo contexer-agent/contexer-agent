@@ -21,6 +21,7 @@ from contexer import __version__
 from contexer.addresses import without_credentials
 from contexer.cli import term
 from contexer.cli.ctrl_c import Stop, ends_at_ctrl_c
+from contexer.cli.lastwords import last_words
 from contexer.cli.term import escape
 from contexer.github.api import github_token
 from contexer.llm import discovery
@@ -44,7 +45,7 @@ class Finding:
     status: Status
     detail: str
     fix: str = ""
-    log: str = ""  # what an app or a service that did not start had printed
+    printed: str = ""  # by an app or a service that did not start
 
 
 def doctor(
@@ -67,10 +68,13 @@ def doctor(
     table.add_column(overflow="fold")
     for f in findings:
         table.add_row(term.mark(_MARK[f.status]), escape(f.area), escape(f.detail))
-        if lines := term.log_end(f.log):
+        said = last_words(f.printed, project_dir.resolve())
+        if said.lines:
             table.add_row("", "", "[dim]It printed last:[/]")
-            for line in lines:
+            for line in said.lines:
                 table.add_row("", "", f"  {escape(line)}")
+        if said.left_out:
+            table.add_row("", "", f"[dim]{escape(said.left_out)}.[/]")
         if f.fix and f.status != "ok":
             table.add_row("", "", f"[dim]→ {escape(f.fix)}[/]")
     console.print(Padding(table, (0, 0, 0, 2), expand=False))
@@ -306,7 +310,7 @@ def start_findings(project: Path, stop: Stop | None = None) -> list[Finding]:
             started = [service.name for service in running.services.services] if running.services is not None else []
             install = [Finding("Install", "warn", running.install_problem, _FIX_THE_INSTALL)] if running.install_problem else []
     except AppStartError as exc:
-        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again", exc.log_tail)]
+        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again", exc.printed)]
     with_services = f" with {', '.join(started)}" if started else ""
     if not seen.success:
         why = " ".join(str(seen.error or "the page did not load").split("Call log")[0].split())

@@ -1427,9 +1427,12 @@ always stopped on exit.
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
   `127.0.0.1` and `localhost`. An early exit raises with the log tail. A
-  command shows the end of it under the reason (`cli/term.py: log_end`): at
-  most 12 lines, those the program itself printed, without the frames of a
-  stack.
+  command shows the end of it under the reason (`cli/lastwords.py`): at most
+  20 lines of what the program that failed printed itself (`DevServer.printed`),
+  without the frames of a stack and what npm, pnpm, yarn or bun add below. When
+  the last line that names an error is further up, it is put first. A terminal
+  can be the public log of a CI job, so more is masked there than in
+  `server.log`: [What is kept out](data-and-limits.md#what-is-kept-out-and-where-that-stops).
 - An app that was ready before and answers only server errors on the given
   port after a restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or
   half of `ready_timeout` when that is less), and the status line says so: a
