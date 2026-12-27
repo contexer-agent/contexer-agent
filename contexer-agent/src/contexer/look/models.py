@@ -200,12 +200,13 @@ class Ground(BaseModel):
 
 
 class Box(BaseModel):
-    """Boxes of one kind that a person sees as boxes, by their fill, their edge or their shadow, and the corners they have."""
+    """What a person sees as a box, by its fill, its edge or its shadow, and the corners it has."""
 
-    corner: str  # "18px", "0px" for square ones, "pill" for a side that is all round
-    area: float = 0.0  # of all of them together, in px²
-    count: int = 1
-    nested: bool = False  # one of them stands in another box, or another box in it
+    corner: str  # as the page has it: "18px", "0px" for a square one, "8%", "pill" for one that is all round at any size
+    radius: float = 0.0  # px, as it is drawn: no more than half of its shorter side
+    round: bool = False  # it is drawn all round, by whatever value
+    area: float = 0.0  # px²
+    says: str = ""  # a number made from its text, to find it again under another class. No text: see `parts.js`
     element: Element = Field(default_factory=Element)
 
 

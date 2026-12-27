@@ -33,7 +33,7 @@ from contexer.contract.restyle import Item, Today
 from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.keep import worded
 from contexer.look.models import Box, Element, Ground, Look, Looks, Parts, Picture
-from contexer.look.rules import PURPLE_TINT_HUES, every_signal, is_purple
+from contexer.look.rules import PURPLE_TINT_HUES, is_purple
 from contexer.look.values import ANOTHER_FONT, font_key, font_name, px, written_font
 from contexer.look.world import World
 
@@ -46,7 +46,7 @@ MAX_RESIZED = 1.15
 # Two colours closer than this are one to somebody who sees them one after the other (an eye tells 2.3 side by side).
 SAME_GROUND = 3.0
 MIN_GROUND = 40_000.0  # px²: a card of 250 x 160. Under it a coloured box is a label or a button
-LEFT_OF_A_GROUND = 1 / 3  # a colour that keeps more of its area than this is still there, and so is a corner
+LEFT_OF_A_GROUND = 1 / 3  # a colour that keeps more of its area than this is still there
 # px: 12 and 10 are one corner to somebody who sees them one after the other. More than a near-copy on the list is off (strays.py).
 SAME_CORNER = 2.0
 # A tint is white with a little purple in it. Without that it is about as light (oklch, 0 to 1): white, a cream, a pale grey.
@@ -80,8 +80,8 @@ _STANDS_ON = {
     "eyebrow-pill": "eyebrow",
     "purple-accent": "filled-control",
 }
-# With these a box may lose its round corners too: what was a card is a row now.
-_CARDS = frozenset({"nested-cards", "feature-cards"})
+# With these a box may lose its round corners: what was a card is a row now.
+_CARDS = {"nested-cards": "nested-card", "feature-cards": "feature-card"}
 _ICONS = frozenset({"icon-tiles", "feature-cards", "emoji-icons"})
 _LARGEST_ICON = 96  # px
 
@@ -262,31 +262,54 @@ def _grounds_gone(
 
 
 def _corners_gone(look: Look, was: Parts, now: Parts, listed: Sequence[Item]) -> dict[tuple[str, str], list[str]]:
-    """The boxes by the corners they had and those they have now, "" when they are no boxes any more."""
-    rules = {item.rule for item in listed if item.path == look.path}
-    # What the list is about: such a box may be none any more, once its gradient, its glow or its blur is gone.
-    about = {(signal.rule, *_key(signal.element)) for page in look.pages for signal in every_signal(page) if signal.rule in rules}
-    held: dict[str, list[tuple[Box, str]]] = {}
-    for box in was.boxes:
-        same = [one for one in now.boxes if _key(one.element) == _key(box.element)]
-        since = max(same, key=lambda one: one.area).corner if same else ""
-        its = {rule for rule in rules if (rule, *_key(box.element)) in about} | ({"nested-cards"} & rules if box.nested else set[str]())
-        if not (its and since == "") and not (its & _CARDS and since == "0px"):
-            held.setdefault(box.corner, []).append((box, since))
-    gone: dict[tuple[str, str], list[str]] = {}
-    for corner, those in held.items():
-        area = sum(box.area for box, _ in those)
-        kept = sum(one.area for one in now.boxes if _one_corner(one.corner, corner))
-        if area >= MIN_GROUND and kept < area * LEFT_OF_A_GROUND:
-            for box, since in those:
-                if not _one_corner(corner, since):
-                    gone.setdefault((corner, since), []).append(box.element.describe())
-    return {news: list(dict.fromkeys(names)) for news, names in gone.items()}
+    """The boxes that are there again with other corners, by those they had and those they have.
+
+    Only such a box says anything. One that nobody finds again may be a line of a list now, as lower rows are, or have gone
+    with its gradient: that its corners are gone too is no news, and "put it back" would undo what was approved.
+    """
+    cards = {_CARDS[item.rule] for item in listed if item.path == look.path and item.rule in _CARDS}
+    may_go = {_dress(decor.element) for page in look.pages for decor in page.decor if decor.kind in cards}
+    news: dict[tuple[str, str], list[Box]] = {}
+    for then, since in _pairs_of(was.boxes, now.boxes):
+        gone = [box for box in then if not any(_one_corner(box, other) for other in since)]
+        come = [box for box in since if not any(_one_corner(box, other) for other in then)]
+        if not gone or not come:
+            continue
+        largest, corner = max(gone, key=lambda box: box.area), max(come, key=lambda box: box.area).corner
+        for box in gone:
+            # A box and the one in it can say the same, and one of the two is left. It is the larger one that is there again.
+            if _one_corner(box, largest) and not (corner == "0px" and _dress(box.element) in may_go):
+                news.setdefault((box.corner, corner), []).append(box)
+    return {
+        corners: list(dict.fromkeys(box.element.describe() for box in boxes))
+        for corners, boxes in news.items()
+        if sum(box.area for box in boxes) >= MIN_GROUND
+    }
 
 
-def _one_corner(one: str, other: str) -> bool:
-    first, second = px(one), px(other)
-    return one == other or (first is not None and second is not None and abs(first - second) <= SAME_CORNER)
+def _pairs_of(was: Sequence[Box], now: Sequence[Box]) -> list[tuple[list[Box], list[Box]]]:
+    """The boxes of two readings that are the same ones: by what they say, and the rest by their tag and classes."""
+    pairs: list[tuple[list[Box], list[Box]]] = []
+    for name in (lambda box: box.says, lambda box: _dress(box.element)):
+        groups: dict[Any, tuple[list[Box], list[Box]]] = {}
+        for side, boxes in enumerate((was, now)):
+            for box in boxes:
+                if name(box):
+                    groups.setdefault(name(box), ([], []))[side].append(box)
+        found = [group for group in groups.values() if all(group)]
+        pairs += found
+        taken = {id(box) for group in found for some in group for box in some}
+        was, now = ([box for box in some if id(box) not in taken] for some in (was, now))
+    return pairs
+
+
+def _dress(element: Element) -> tuple[str, ...]:
+    """What an element is told by without its id: one of nine cards has one, and a library makes up another each time."""
+    return (element.tag, *element.classes)
+
+
+def _one_corner(one: Box, other: Box) -> bool:
+    return one.corner == other.corner or (one.round and other.round) or abs(one.radius - other.radius) <= SAME_CORNER
 
 
 def _ways(was: Parts, now: Parts) -> list[tuple[str, str]]:
@@ -387,7 +410,7 @@ def _said(news: tuple[str, ...], pages: dict[str, _On], *, decides: bool) -> Cha
         said += _UNSURE if values[2] else ""
     elif kind == "corner":
         was, now = values
-        said = f"Boxes that had {_corners(was)} have {_corners(now)} now" if now else f"No box has {_corners(was)} any more"
+        said = f"Boxes that had {_corners(was)} have {_corners(now)} now"
     else:
         said = f"{'A picture or drawing' if many == 1 else f'{many} pictures or drawings'} that {_was(many)} on the page {_is(many)} gone"
     paths = tuple(path for path, on in pages.items() if news in on.found)
@@ -428,13 +451,13 @@ def steady(parts: Parts, first: Parts) -> Parts:
     said = {(worded(one.words), one.font, one.size) for one in first.headings}
     late = _without(parts.pictures, first.pictures)
     stood = {(one.colour, one.kind) for one in first.grounds}
-    cornered = {(one.corner, *_key(one.element)) for one in first.boxes}
+    cornered = {(one.corner, name) for one in first.boxes for name in (one.says, _dress(one.element)) if name}
     return parts.model_copy(
         update={
             "headings": [one for one in parts.headings if (worded(one.words), one.font, one.size) in said],
             "pictures": [one for one in parts.pictures if one not in late],
             "grounds": [one for one in parts.grounds if (one.colour, one.kind) in stood],
-            "boxes": [one for one in parts.boxes if (one.corner, *_key(one.element)) in cornered],
+            "boxes": [one for one in parts.boxes if {(one.corner, one.says), (one.corner, _dress(one.element))} & cornered],
             "page": parts.page if parts.page == first.page else "",
             "text_font": parts.text_font if parts.text_font == first.text_font else "",
         }

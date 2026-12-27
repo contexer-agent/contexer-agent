@@ -99,7 +99,7 @@ def _notes(ctx: Any) -> list[Any]:
 async def test_corners_nobody_approved_are_named_and_the_coding_agent_puts_them_back() -> None:
     """Seen live (#518): cards of 18 px came back with 10 px, and the run said that all was as approved."""
     before, after = (
-        _parts().model_copy(update={"boxes": [Box(corner=corner, area=90_000, count=3, element=Element(tag="div", classes=["card"]))]}) for corner in ("18px", "10px")
+        _parts().model_copy(update={"boxes": [Box(corner=corner, radius=size, area=90_000, says="Trips", element=Element(tag="div", classes=["card"]))]}) for corner, size in (("18px", 18), ("10px", 10))
     )
     ctx = _ctx(_looks(_look(decor=[VIOLET], parts=before)), _looks(_look(parts=after)))
     end, [note] = _end(ctx), _notes(ctx)
