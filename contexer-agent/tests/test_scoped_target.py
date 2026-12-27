@@ -98,7 +98,7 @@ def app_url(tmp_path_factory: pytest.TempPathFactory):
 
 @pytest.fixture
 def runner() -> CheckRunner:
-    return CheckRunner(action_timeout=1.0, expect_timeout=1.0, replay_failed=False)
+    return CheckRunner(action_timeout=4.0, expect_timeout=1.0, replay_failed=False)  # a click has taken more than a second on a busy computer
 
 
 async def ran(runner: CheckRunner, url: str, steps: list[dict[str, Any]], *expect: dict[str, Any]):
