@@ -890,8 +890,7 @@ def own_style(values: StyleValues, looks: Looks | None = None, today: Today | No
         light = _own_palette(values.light, ground, said, panels=panels, dark=bool(under) and _is_ground(under[0], dark=True))
     else:
         # A page on a gradient, a picture or a colour in the middle. This is for the samples: the colours are told as they are.
-        words = _colours_in(values.light.text)[:1]
-        light = _own_palette(values.light, "", [], panels=(), dark=bool(words) and contrast(words[0], "#121212") > contrast(words[0], "#ffffff"))
+        light = _own_palette(values.light, "", [], panels=(), dark=_for_a_dark_ground(values.light.text))
     night = today.night if measured else page_ground(looks, "dark")
     # Where its ground was not measured nothing is said of its dark mode: the most used colour there can be a label's.
     dark = None
@@ -978,10 +977,23 @@ def marks_of(colours: Colours) -> list[str]:
     marks nothing: then it is the colour the app uses most, of its links or of a small area. What the ground is, is not known
     here, so the words tell whether it is dark.
     """
-    words = _colours_in(colours.text)[:1]
-    ground = "#121212" if words and contrast(words[0], "#121212") > contrast(words[0], "#ffffff") else "#ffffff"
+    ground = "#121212" if _for_a_dark_ground(colours.text) else "#ffffff"
     filled = [one for one in _colours_in(colours.accent) if contrast(one, ground) >= MIN_ACCENT_ON_PAPER or oklch(_rgb(one))[1] >= COLOURED]
     return filled or _coloured(colours, ground)[:1]
+
+
+def _for_a_dark_ground(texts: Iterable[str]) -> bool:
+    """Whether the words of an app were made for a dark ground, where that was not measured.
+
+    The three it uses most say it together, the first of them loudest: one can be a grey that is read on either, or the
+    white on a button.
+    """
+    words = _colours_in(texts)[:3]
+
+    def read_on_it(ground: str) -> float:
+        return sum((3 - place) * min(contrast(word, ground), TEXT_CONTRAST) for place, word in enumerate(words))
+
+    return read_on_it("#121212") > read_on_it("#ffffff")
 
 
 def _coloured(colours: Colours, ground: str, fills: Sequence[str] = ()) -> list[str]:
@@ -1206,6 +1218,9 @@ def _own_for_the_coder(direction: Direction, today: Today | None, *, dark: bool)
         marks = f", and {_listed(today.accents, '')} for what can be used" if today.accents else ""
         words = f"- Text {_listed(today.texts, '')}{marks}: colours the app has today, the most used first. On each ground take what stands there."
     sizes = today.heading_sizes or direction.sizes[:1:-1] or direction.sizes[-1:]
+    corners = f"{direction.radius}px" if direction.radius else "square"
+    if len(today.corners) > 1:
+        corners = f"{_listed(today.corners, '')}, the most used first. A thing keeps the one it has, and a new one takes that of what stands beside it"
     lines = [
         OWN_LOOK,
         "",
@@ -1216,7 +1231,7 @@ def _own_for_the_coder(direction: Direction, today: Today | None, *, dark: bool)
         *([f"- What things stand on: {', '.join(grounds)}."] if grounds else []),
         *([] if today.page else [_NO_PAGE_COLOUR]),
         *([words] if known or today.texts else []),
-        f"- Corners {f'{direction.radius}px' if direction.radius else 'square'}, shadow {shadow_css(direction)}.",
+        f"- Corners {corners}, shadow {shadow_css(direction)}.",
     ]
     if dark and direction.dark:
         of = colours(direction.dark)

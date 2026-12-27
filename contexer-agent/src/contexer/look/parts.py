@@ -33,7 +33,7 @@ from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.keep import worded
 from contexer.look.models import Element, Ground, Look, Looks, Parts, Picture
 from contexer.look.rules import PURPLE_TINT_HUES, is_purple
-from contexer.look.values import ANOTHER_FONT, font_key, font_name, written_font
+from contexer.look.values import ANOTHER_FONT, font_key, font_name, px, written_font
 from contexer.look.world import World
 
 Kind = Literal["heading-font", "text-font", "heading-size", "page-ground", "ground", "picture"]
@@ -400,10 +400,12 @@ def steady(parts: Parts, first: Parts) -> Parts:
 # -- the values of today ------------------------------------------------------------------------------------------
 
 
-def values_of_today(looks: Looks, remove: Sequence[Item] = (), texts: Sequence[str] = (), accents: Sequence[str] = ()) -> Today:
+def values_of_today(
+    looks: Looks, remove: Sequence[Item] = (), texts: Sequence[str] = (), accents: Sequence[str] = (), corners: Sequence[str] = ()
+) -> Today:
     """What the pages have by role, without what the list takes away: what a replacement is taken from.
 
-    ``texts`` and ``accents`` are colours ``strays.py: style_values`` found. The rest is told by the elements themselves. ``PageFacts.used`` keeps for each value how often it is used and one element: the white of
+    ``texts`` and ``accents`` are colours ``strays.py: style_values`` found, and ``corners`` too. The rest is told by the elements themselves. ``PageFacts.used`` keeps for each value how often it is used and one element: the white of
     a page's cards is noted there as the colour of the words on its buttons, and the font of its headings as that of its name.
     """
     fonts, letters, sizes, pages = Counter[str](), Counter[str](), Counter[int](), Counter[str]()
@@ -429,9 +431,15 @@ def values_of_today(looks: Looks, remove: Sequence[Item] = (), texts: Sequence[s
         sections=[colour for colour, area in grounds["section"].most_common(3) if area >= MIN_GROUND],
         texts=[to_hex(colour) for one in texts if (colour := parse_hex(one))][:3],
         accents=[to_hex(colour) for one in accents if (colour := parse_hex(one))][:2],
+        corners=list(dict.fromkeys(said for one in corners if (said := _corner(one))))[:6],
         dark=any(page.scheme == "dark" for look in looks.looks for page in look.pages if not look.missing),
         night=night if (night := page_ground(looks, "dark")) and not _colour_may_go(night, remove) else "",
     )
+
+
+def _corner(value: str) -> str:
+    size = px(value)
+    return f"{round(size, 1):g}px" if size is not None and 0 <= size < 1000 else value if value == "pill" else ""
 
 
 def page_ground(looks: Looks | None, scheme: str) -> str:

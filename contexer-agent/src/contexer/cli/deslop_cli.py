@@ -574,7 +574,7 @@ def _the_look(
     if not going:
         refuse("everything that goes is on pages no check could be made for", "name one page to work on: `contexer deslop settings`.")
     values = style_values(found.looks, going)
-    today = values_of_today(found.looks, items_of(going), values.light.text, marks_of(values.light))
+    today = values_of_today(found.looks, items_of(going), values.light.text, marks_of(values.light), values.corners)
     own = own_style(values, found.looks, today)
     if chosen == "own" and own.direction is None:
         refuse(" ".join(own.said), "`--style fresh` offers three new looks.")

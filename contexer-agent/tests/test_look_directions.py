@@ -668,6 +668,9 @@ def test_without_a_ground_to_read_on_the_colours_are_told_as_they_are(page: str,
     [
         # Seen by hand: the mint of the buttons was a gradient that goes, and the black of the menu was left as "buttons and links".
         (["#9aa7b4", "#62707e", "#eaf0f6", "#ffb454", "#ff5c72"], ["#11161d", "#0b0f14", "#5ee0b0"], ["#11161d"], ["#5ee0b0"]),
+        # The same app with a second page: a grey that is read on either ground is the most used now.
+        (["#62707e", "#9aa7b4", "#eaf0f6", "#ffb454", "#ff5c72"], ["#11161d", "#0b0f14", "#5ee0b0"], ["#11161d"], ["#5ee0b0"]),
+        (["#6b7280", "#1f2937", "#ffffff"], ["#ffffff", "#111111"], ["#111111"], ["#111111"]),  # and a light one like it
         (["#1f2937", "#be123c"], ["#ffffff"], ["#ffffff"], ["#be123c"]),  # white buttons on a light picture, and red links
         (["#1f2937"], ["#ffffff"], ["#fafafa"], []),  # no colour at all: nothing is told
         (["#1f2937"], ["#ffffff"], ["#111111"], ["#111111"]),  # black buttons are a choice
@@ -745,6 +748,27 @@ def test_what_faded_out_does_not_become_a_full_colour_and_texts_on_it_can_still_
         assert "keep it as pale as it was, or take it out" in said and "Every text that stands on something you change" in said
         # Seen live too: a soft light behind a form became a flat disc with an edge, in the same see-through yellow.
         assert "fades out on every side is a light" in said and "a shape with an edge" in said
+
+
+def test_the_sample_of_a_dark_app_on_a_gradient_is_dark_though_a_grey_is_its_most_used_colour() -> None:
+    parts = Parts(text_font="Lora", page="", grounds=[])
+    style, _ = _own_and_today(parts, text=["#62707e", "#9aa7b4", "#eaf0f6"], surface=["#11161d", "#5ee0b0"], accent=["#5ee0b0"])
+    assert style.direction.light.paper == "#121212"
+    style, _ = _own_and_today(parts, text=["#6b7280", "#1f2937", "#ffffff"], surface=["#ffffff"], accent=["#0f766e"])
+    assert style.direction.light.paper == "#ffffff"
+
+
+def test_every_corner_the_app_has_is_told_and_that_each_thing_keeps_its_own() -> None:
+    """Seen live: "Corners 10px" was the most used one, and the cards of 18px and the boxes of 12px were all set to it."""
+    looks = Looks(looks=[Look(path="/", pages=[PageFacts(width=1280, height=800)], parts=Parts(text_font="Lora", page="#ffffff"))])
+    values = StyleValues(light=Colours(text=["#1f2937"], surface=["#ffffff"], accent=["#0f766e"]), fonts=["Lora"], corners=["10px", "pill", "18px", "12.5px"])
+    today = values_of_today(looks, (), ["#1f2937"], ["#0f766e"], [*values.corners, "12.4999px", "1e9px", "x; }"])
+    own = own_style(values, looks, today).direction
+    assert own is not None
+    said = for_the_coder(own, dark=False, today=today)
+    assert "- Corners 10px, pill, 18px and 12.5px, the most used first. A thing keeps the one it has" in said
+    one = today.model_copy(update={"corners": ["10px"]})
+    assert "- Corners 10px, shadow none." in for_the_coder(own, dark=False, today=one)
 
 
 def test_a_number_that_warned_in_amber_still_warns() -> None:
