@@ -2,6 +2,9 @@
 
 ``visible`` with ``contains: "Bread"`` was taken, the text was never looked for, and the check passed without it.
 A contract that was approved with one earlier runs as before and says which part of it is not checked.
+
+A key that no kind has is refused in the same places (#498). Seen live: a model wrote ``"negate": true`` beside the error a form
+must not show when it opens. The word was dropped, and a person was asked to approve that the error is shown.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from contexer.cli import app
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.crew.intent import DraftCheck, _validated
 from contexer.github.issues import IssueFlowError, draft_comment, find_draft
-from contexer.verification.checks import DRAFTED, Check, Expectation
+from contexer.verification.checks import DRAFTED, Check, Expectation, lost_its_not
 from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
@@ -162,3 +165,146 @@ def test_the_refusal_is_for_new_checks_only() -> None:
     assert Expectation.model_validate(written).contains == "Bread"
     with pytest.raises(ValidationError):
         Expectation.model_validate(written, context=DRAFTED)
+
+
+# -- a key no kind has (#498) --------------------------------------------------------------------------
+
+ERROR = {"text": "Enter an amount greater than 0."}
+OPEN = {"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}
+# The part of the check with the key, the key, and what the model has to read to put it right.
+NO_KEY: list[tuple[dict[str, Any], str, str]] = [
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": True}]}, "negate", "'hidden'"),
+    ({"expect": [{"kind": "hidden", "target": ERROR, "not": True}]}, "not", "'visible'"),
+    ({"expect": [{"kind": "checked", "target": BOX, "negated": True}]}, "negated", "'unchecked'"),
+    ({"expect": [{"kind": "text", "target": ITEM, "contains": "Bread", "negate": True}]}, "negate", "'hidden'"),
+    ({"expect": [{"kind": "visible", "target": ERROR, "timeout": 500}]}, "timeout", "kind, target"),
+    ({"steps": [{**OPEN, "if_visible": True}]}, "if_visible", "action, target, value"),
+    ({"setup": [OPEN]}, "setup", "steps, expect"),
+    # Written as a note, and still a word that turns the check around. Nor is "expected: false" nothing, as "negate: false" is.
+    ({"expect": [{"kind": "visible", "target": ERROR, "$not": True}]}, "$not", "'hidden'"),
+    ({"expect": [{"kind": "visible", "target": ERROR, "_Negate": True}]}, "_Negate", "'hidden'"),
+    ({"expect": [{"kind": "visible", "target": ERROR, "expected": False}]}, "expected", "kind, target"),
+    ({"expect": [{"kind": "visible", "target": ERROR, "optional": True}]}, "optional", "kind, target"),
+]
+
+
+def _whole(part: dict[str, Any]) -> dict[str, Any]:
+    return {"steps": [], "expect": [{"kind": "no_errors"}], **part}
+
+
+@pytest.mark.parametrize(("part", "key", "told"), NO_KEY)
+def test_a_draft_with_a_key_nothing_reads_is_sent_back(part: dict[str, Any], key: str, told: str) -> None:
+    raw = _whole(part)
+    assert parse_check("c", raw) is None
+    valid, [(_id, _raw, why)] = _validated([DraftCheck(id="c", description="d", check=raw)])
+    assert not valid
+    assert f'"{key}" is not a key of' in why and told in why and "Value error" not in why, why
+
+
+# What came back for a check with such a key, and whether it still says what the key had turned around.
+TURNED: list[tuple[dict[str, Any], dict[str, Any], bool]] = [
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "visible", "target": ERROR, "expected": False}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
+    # Beside one that was right, which stays as it is.
+    (
+        {"expect": [{"kind": "visible", "target": ITEM}, {"kind": "visible", "target": ERROR, "$not": True}]},
+        {"expect": [{"kind": "visible", "target": ITEM}, {"kind": "hidden", "target": ERROR}]},
+        False,
+    ),
+    (
+        {"expect": [{"kind": "visible", "target": ITEM}, {"kind": "visible", "target": ERROR, "$not": True}]},
+        {"steps": [OPEN], "expect": [{"kind": "visible", "target": ERROR}, {"kind": "visible", "target": ITEM}]},
+        True,
+    ),
+    # A key that says nothing about it may be dropped: that is what was asked for. So may "negate: false", which was no fault.
+    ({"expect": [{"kind": "visible", "target": ERROR, "timeout": 500}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "visible", "target": ERROR, "negate": False, "timeout": 5}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "visible", "target": ERROR, "optional": False}]}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    # Said of the whole check, it is about everything the check expects.
+    ({"expect": [{"kind": "visible", "target": ERROR}], "negate": True}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
+    ({"expect": "not a list", "negate": True}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    # A kind that says "not" by itself has not lost it. Seen in the third review: a right check was thrown away.
+    ({"expect": [{"kind": "hidden", "target": ERROR, "visible": False}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "unchecked", "target": ITEM, "expected": False}]}, {"expect": [{"kind": "unchecked", "target": ITEM}]}, False),
+    ({"expect": [{"kind": "count", "target": ERROR, "max": 0, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "max": 0}]}, False),
+    ({"expect": [{"kind": "hidden", "target": ERROR}], "expected": False}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    # Another expectation of the draft could not be read at all: that says nothing about this one.
+    (
+        {"expect": [{"kind": "text", "target": ITEM}, {"kind": "visible", "target": ERROR, "negate": True}]},
+        {"expect": [{"kind": "visible", "target": ERROR}, {"kind": "text", "target": ITEM, "contains": "Milk"}]},
+        True,
+    ),
+    # "not" beside such a kind turns it around, and nobody knows what was meant: it does not count as put right.
+    ({"expect": [{"kind": "hidden", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, True),
+    ({"expect": [{"kind": "count", "target": ERROR, "min": 1, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "min": 1}]}, True),
+]
+
+
+@pytest.mark.parametrize(("raw", "answer", "still"), TURNED)
+def test_an_answer_that_only_drops_the_word_not_says_the_opposite(raw: dict[str, Any], answer: dict[str, Any], still: bool) -> None:
+    assert lost_its_not(_whole(raw), Check.model_validate(_whole(answer))) is still
+
+
+def test_a_step_may_say_that_it_means_the_one_called_exactly_that() -> None:
+    save = {"action": "click", "target": {"role": "button", "name": "Save"}}
+    said = Check.model_validate(_whole({"steps": [{**save, "exactly": True}]}), context=DRAFTED)
+    assert said.steps[0].describe() == 'click button "Save" (the one called exactly that)'
+    assert "exactly" not in Check.model_validate(_whole({"steps": [{**save, "exactly": False}]})).model_dump_json(exclude_none=True)  # and keeps its hash
+    for step in ({"action": "fill", "target": {"label": "Amount"}, "value": "1"}, {"action": "click", "target": {"text": "Save"}}, {**save, "target": {**save["target"], "within": {"role": "form"}}}):
+        with pytest.raises(ValidationError, match="'exactly' belongs to a 'click'"):
+            Check.model_validate(_whole({"steps": [{**step, "exactly": True}]}))
+
+
+@pytest.mark.parametrize(("part", "key", "told"), NO_KEY)
+def test_what_is_saved_already_loads_as_it_did(part: dict[str, Any], key: str, told: str) -> None:
+    """The gate reads contracts that were approved before: such a key has been dropped from them, and the hash knows nothing of it."""
+    assert Check.model_validate(_whole(part)).expect
+
+
+def test_a_saved_check_with_a_dropped_key_has_the_hash_it_had() -> None:
+    """Else each contract that was approved with one would have to be approved again."""
+    said = {"kind": "visible", "target": ERROR}
+    assert _contract({**said, "negate": True}).content_hash() == _contract(said).content_hash()
+
+
+@pytest.mark.parametrize("key", ["negate", "not", "Inverted", "_negate"])
+@pytest.mark.parametrize("kind", ["visible", "hidden"])
+def test_not_turned_around_is_what_the_kind_says(kind: str, key: str) -> None:
+    """The hint for ``negate`` is to use the opposite kind. A model that followed it for ``false`` turned a right check around."""
+    said = {"kind": kind, "target": ERROR}
+    assert parse_check("c", _whole({"expect": [{**said, key: False}]})) == Check.model_validate(_whole({"expect": [said]}))
+
+
+@pytest.mark.parametrize("key", ["_why", "//", "$comment", "note", "comment", "description", "reason", "id", "step", "rationale", "Purpose", "covers", "behaviour"])
+def test_a_note_of_the_model_s_own_is_no_misspelling(key: str) -> None:
+    noted = {key: "the form is closed again"}
+    raw = {"steps": [{**OPEN, **noted}], "expect": [{"kind": "hidden", "target": ERROR, **noted}], **noted}
+    assert parse_check("c", raw) == Check.model_validate({"steps": [OPEN], "expect": [{"kind": "hidden", "target": ERROR}]})
+
+
+def test_a_check_may_hold_its_own_id_and_name_again() -> None:
+    assert parse_check("c", _whole({"id": "c", "name": "The form opens", "Title": "The form opens", "verification_method": "interactive_test"})) is not None
+    assert parse_check("c", _whole({"expect": [{"kind": "visible", "target": ITEM, "name": "Bread"}]})) is None  # which item: that is the target's
+
+
+def test_a_key_with_nothing_in_it_says_nothing() -> None:
+    """A model that fills in a form writes ``null`` where it has nothing to say."""
+    assert parse_check("c", _whole({"expect": [{"kind": "visible", "target": ITEM, "negate": None}], "steps": [{**OPEN, "timeout": None}]})) is not None
+
+
+def test_the_within_of_a_step_and_the_names_a_key_has_besides_are_read() -> None:
+    step = {"action": "click", "target": {"role": "button", "name": "Edit"}, "within": {"role": "listitem", "name": "Car loan"}}
+    styled = [{"kind": "css", "target": ITEM, name: "color", "contains": "rgb"} for name in ("property", "css_property")]
+    ticked = {"kind": "attribute", "target": BOX, "attribute": "checked", "equals": "true", "within": {"role": "list"}}
+    made = parse_check("c", {"steps": [step], "expect": [*styled, ticked]})
+    assert made is not None and made.steps[0].describe() == 'click button "Edit" in listitem "Car loan"'
+    assert parse_check("c", {"steps": [], "expect": [{**ticked, "negate": True}]}) is None  # read as `checked`, and the key is still seen
+
+
+def test_a_key_nothing_reads_in_the_comment_of_an_issue_is_refused() -> None:
+    body = draft_comment(_contract({"kind": "visible", "target": ERROR}), None)
+    assert '"kind": "visible"' in body
+    edited = body.replace('"kind": "visible"', '"kind": "visible", "negate": true')
+    with pytest.raises(IssueFlowError, match='"negate" is not a key of an expectation'):
+        find_draft([_comment(edited)])

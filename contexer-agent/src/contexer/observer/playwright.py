@@ -157,9 +157,9 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
 
 # The longest a page is waited on to stop asking the app for things, before it is read as it is.
 SETTLE_LIMIT_MS = 6000
-# The same for a page a draft is made from, in seconds from the start. What one slow answer leads to can be another
-# page (#342), and a dev server compiles both the first time they are asked for.
-DRAFT_LIMIT = 30.0
+# The same for a page a draft is made from, in seconds from the start: as long as a dev server has for its first answer
+# (#407). What one slow answer leads to can be another page (#342), and it compiles both the first time they are asked for.
+DRAFT_LIMIT = 60.0
 # How long after that first limit a page that already shows something is waited for: what is open then is a stream, and a
 # draft reads up to four pages.
 _SHOWN_LIMIT = 10.0

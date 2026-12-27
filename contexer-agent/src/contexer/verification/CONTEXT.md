@@ -11,13 +11,15 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
+| `grown.py` | That item when it says more after a step |
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The fields of the open form |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
+| `instead.py` | "Edit Car loan" as the "Edit" in that row, for a step |
 | `says.py` | What an element says to a person |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
-| `sight.py` | Where a text stands that answers the last press: a fact, never a verdict |
+| `sight.py` | Where the answer to the last press stands: no verdict |
 | `near.py` | The closest elements to a target not found |
 | `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, in other words |

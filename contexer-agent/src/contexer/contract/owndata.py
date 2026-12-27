@@ -28,6 +28,7 @@ from contexer.contract.filters import acted_on, alike_words
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
+NO_APP_PASSES = "is counted too and no correct app passes this"
 NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
 ORDER_ALREADY = "the items are added in that order"
@@ -117,7 +118,7 @@ def _own_name_flag(expectation: Expectation, target: Locator, said: str, item: s
     else:
         where = "where the page shows that name as text, the name"
     there = " while the item is there" if expectation.kind == "hidden" else ""
-    claim = f"{where} is counted too and no correct app passes this{there}" if impossible else f"{where} is enough, and this passes with or without the mark"
+    claim = f"{where} {NO_APP_PASSES}{there}" if impossible else f"{where} is enough, and this passes with or without the mark"
     return f"{begins}: {claim}; {NEUTRAL if own else 'read an item whose name does not hold it'}"
 
 

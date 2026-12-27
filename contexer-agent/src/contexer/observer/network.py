@@ -438,6 +438,10 @@ def without_seconds(trouble: str) -> str:
     return re.sub(r" after [\d.]+ s$", "", trouble)
 
 
+# How long after its answer has ended a page may take to open: a busy computer needs seconds. Then it opened nothing.
+_OPENS_WITHIN = 5.0
+
+
 class Unanswered:
     """The requests a page sent by script or as a form, or for code, that have no answer yet (#460, #325).
 
@@ -449,17 +453,73 @@ class Unanswered:
         self._clock = clock
         self._open: dict[Any, float] = {}
         self._page, self._opened = page, 0.0
+        self._coming: tuple[Any, float] | None = None  # the page asked for in place of this one, until it is here
+        self._told: float | None = None  # when the answer to that request had ended
+        self.came_at = float("-inf")  # when the last one was here, with all of its HTML
+        self.in_parts = False  # it is here, and not all of its HTML yet
         page.on("request", self._begins)
-        page.on("response", lambda response: self._answered(response.request))
-        page.on("requestfinished", self._ends)
-        page.on("requestfailed", self._ends)
+        page.on("domcontentloaded", lambda _page: self._built())
+        page.on("framenavigated", lambda frame: self._here() if frame == page.main_frame else None)
+        page.on("response", self._begins_to_answer)
+        page.on("requestfinished", self._ends_for_good)
+        page.on("requestfailed", self._fails)
+        page.on("download", lambda _file: self._opens_nothing())
 
     def _begins(self, request: Any) -> None:
         if request.resource_type in _DRAWN_FROM or (request.method not in _READS and request.resource_type != "ping"):
             self._open[request] = self._clock()
 
+        if request.resource_type == "document" and request.frame == self._page.main_frame:
+            self._coming, self._told = (request, self._clock()), None
+
     def _ends(self, request: Any) -> None:
         self._open.pop(request, None)
+
+    def _ends_for_good(self, request: Any) -> None:
+        """The browser opens the page some time after its last byte: until then it is still on its way."""
+        self._ends(request)
+        if self._is_coming(request):
+            self._told = self._clock()
+
+    def _fails(self, request: Any) -> None:
+        self._ends(request)
+        if self._is_coming(request):
+            self._opens_nothing()
+
+    def _is_coming(self, request: Any) -> bool:
+        return self._coming is not None and self._coming[0] == request
+
+    def _opens_nothing(self) -> None:
+        self._coming = None
+
+    def _on_its_way(self) -> bool:
+        if self._told is not None and self._clock() - self._told > _OPENS_WITHIN:
+            self._opens_nothing()
+        return self._coming is not None
+
+    def _here(self) -> None:
+        self.in_parts = self._on_its_way()  # an address that a script only writes asks for no page, and none is built
+        self._coming, self.came_at = None, self._clock()
+
+    def _built(self) -> None:
+        if self.in_parts:
+            self.in_parts, self.came_at = False, self._clock()
+
+    def came_since(self, moment: float) -> bool:
+        """Whether a page came in place of the one that was open at ``moment``, or still comes: what was seen then is not of it."""
+        return self._on_its_way() or self.in_parts or self.came_at >= moment
+
+    def coming(self, mask: Callable[[str], str] = str) -> tuple[str, float] | None:
+        """The page that is on its way in place of this one, as ``GET /reports``, and when it was asked for (#482)."""
+        if not self._on_its_way() or self._coming is None:
+            return None
+        request, at = self._coming
+        return _request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS], at
+
+    def _begins_to_answer(self, response: Any) -> None:
+        self._answered(response.request)
+        if self._is_coming(response.request) and response.status in (204, 205):  # no content: the page stays as it is
+            self._opens_nothing()
 
     def _answered(self, request: Any) -> None:
         self._ends(request)

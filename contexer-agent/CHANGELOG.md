@@ -81,6 +81,32 @@
 
 ### Fixed
 
+- **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
+  `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
+  error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
+  approved before runs as it did.
+- **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
+  descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
+  It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
+  that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
+- **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,
+  drafted checks typed into `"Loan amount" in listitem "Car loan"` and no app could pass them. The model that drafts is told
+  what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
+  and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
+  "Save loan" of another form then.
+- **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
+  has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
+  performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even
+  hidden, the one row of that name is looked for, and its own button or link is pressed. The result says so, and so does
+  the answer to an agent that presses it. Two such rows, two such buttons, a longer name, or a button that may belong to
+  something in the row (a payment of the loan): the step cannot be performed, as before. An expectation still goes by the
+  whole name. A step that runs out of time now names the same time in each replay.
+- **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
+  and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
+  still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
+  heading is known again now when no other item there had the name in it and it still says all it said before. A longer
+  name in a list where the item was never seen is still another item.
 - **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
   as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
   missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked
@@ -162,6 +188,15 @@
   answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
   report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
   and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
+- **A draft for a page behind a sign-in stops in seconds when there is no `[auth]` (#407).** Without a sign-in set up, the
+  checks were drafted from the sign-in page. That took minutes, and none of them could work. `contract draft`,
+  `verify "GOAL"` and `run "GOAL"` now stop before a model is called and print the `[auth]` section to add, with the
+  address and the fields of the app's own sign-in page. `--signed-out` drafts all the same. A page that is still loading
+  on a dev server is waited for up to 60 seconds before it is read, as its first answer is.
+- **A draft says what it is doing while it does it (#270).** With its output in a file, a pipe or an editor, `contract draft`
+  printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
+  signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
+  live line says the same. `contexer run` does it too when it drafts without its own agents.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
@@ -173,6 +208,10 @@
   up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
   what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
   evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
+- **A click on a link no longer fails because the next page is slow (#482).** A click had 3 seconds, and the page it opens
+  had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
+  server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
+  a `goto` has. When it does not come, the check says which page the step asked for.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
@@ -409,6 +448,13 @@
   - `contexer verify` and the MCP replay name the browser too, and end as an error (exit code 3). A browser that started
     for the page and not for the checks was "needs action" (exit code 2) before.
   - An app that does not answer is handled as before.
+- **The end of a run that needs you is a few lines, not a page of running text (#492).** Seen live: a run ended with 45
+  lines in one paragraph. The same doubt was written out for each check it was true of, and the one thing to do stood in it
+  twice. When a run did not succeed and its reason is longer than 500 characters, the terminal now shows the outcome in a
+  sentence, each cause once with its checks by their titles, the earlier checks as a count, and what to do. That run ends in
+  14 lines. The whole reason is in the report, which is named there, and in `run.json`, `--json`, the commit message and
+  the pull request, as before. A short reason, every success, a run that was stopped and one that replayed no check are
+  printed as they were.
 
 ## 0.11.1 — 2026-12-25
 

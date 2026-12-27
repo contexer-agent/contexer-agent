@@ -67,7 +67,7 @@ _TYPED = re.compile(r"\d+(?:\.\d+)?")
 _DOTTED = re.compile(r"\d{1,3}(?:\.\d{3})+")  # 8.000 is eight thousand in one country and eight in another
 _COMMAS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _LETTER = re.compile(r"[^\W\d_]")
-_FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
+FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
 # All that a control which closes a form is called: "Cancel subscription" ends something else.
 # Not "Dismiss": that takes a message away.
 _SHUTS = re.compile(r"\s*(?:cancel|close|discard|never ?mind)(?: (?:edit(?:s|ing)?|changes?|(?:the )?form))?\s*", re.IGNORECASE)
@@ -83,7 +83,7 @@ _SENTENCE = re.compile(r"(?<=[.!?])[\"'”’]*\s+(?=[A-Z\"“])|\n+")
 _QUOTED = re.compile(r"[\"“]([^\"“”]{2,40})[\"”]")
 _ON_PAGE = re.compile(r'^\s*- \w+ "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 # A field in the outline of a page, and all that stands under it: its placeholder, its value, its options.
-_FIELD = re.compile(rf'^(?P<pad> *)- (?:{"|".join(sorted(_FIELD_ROLES))})\b(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*(?:\n(?P=pad) +.*)*)', re.MULTILINE)
+_FIELD = re.compile(rf'^(?P<pad> *)- (?:{"|".join(sorted(FIELD_ROLES))})\b(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*(?:\n(?P=pad) +.*)*)', re.MULTILINE)
 _PLACEHOLDER = re.compile(r"^\s*- /placeholder: (.*)$", re.MULTILINE)
 _NOT_CHOSEN = re.compile(r"^\s*- option (?!.*\[selected\]).*$", re.MULTILINE)
 _MAX_SAID = 2
@@ -227,7 +227,7 @@ def read_from_fields(values: Sequence[Expectation], check: Check, seen: str | No
     reads = [(_called(e.target), " ".join(e.equals.split())) for e in check.expect if e.kind == "value" and e.target is not None and e.equals]
     if len({field for field, _value in reads}) != len(reads):
         return False  # one field cannot hold two values
-    held = [value for field, value in reads if field and not _held_before(field, value, seen)]
+    held = [value for field, value in reads if field and not held_before(field, value, seen)]
     for value in left:
         found = next((one for one in held if one in _as_held(value, rows_in(seen or ""))), None)
         if found is None:
@@ -238,10 +238,10 @@ def read_from_fields(values: Sequence[Expectation], check: Check, seen: str | No
 
 def _called(target: Locator) -> str:
     """The name ``target`` finds a field by, folded. Empty for a selector or a test id: nobody can tell which field that is."""
-    return _folded(target.label or target.placeholder or (target.name if target.role in _FIELD_ROLES else None) or "")
+    return _folded(target.label or target.placeholder or (target.name if target.role in FIELD_ROLES else None) or "")
 
 
-def _held_before(field: str, value: str, seen: str | None) -> bool:
+def held_before(field: str, value: str, seen: str | None) -> bool:
     """Whether the page ``seen`` has a field that is found by the name ``field`` and holds ``value``."""
     for found in _FIELD.finditer(seen or ""):
         names = [_folded(name) for name in (found["name"] or "", *_PLACEHOLDER.findall(found["rest"])) if name]
@@ -340,7 +340,7 @@ def _of_an_open_form(check: Check, expectation: Expectation, rows: Sequence[Page
     pressed = [step.target for step in check.steps if step.target is not None]
     if not pressed or target == pressed[0]:  # what opened it is no part of it
         return False
-    return bool(target.label or target.placeholder) or target.role in _FIELD_ROLES or _quotes(goal, f'"{name}"', _A_FORM)
+    return bool(target.label or target.placeholder) or target.role in FIELD_ROLES or _quotes(goal, f'"{name}"', _A_FORM)
 
 
 def _quotes(goal: str, text: str, beside: re.Pattern[str]) -> bool:

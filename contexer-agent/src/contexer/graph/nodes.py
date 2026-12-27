@@ -212,6 +212,7 @@ from contexer.graph.replays import (
     _replay_without_a_cause,
     _restart,
     _sign_in_scale,
+    _what_changed,
     _without,
 )
 from contexer.graph.routing import settle
@@ -276,6 +277,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
         grounding = await _grounding(ctx, goal, data_is_back=data_is_back)
+        if grounding.sign_in is not None and not ctx.settings.signed_out:
+            behind = grounding.sign_in
+            told = f"\n\n{behind.example}" if behind.example else ""
+            return {"terminal": "needs_human", "reason": f"{_nothing_spent(behind.why)} Next: {behind.advice}{told}"}
         result = await run_intent(
             goal,
             intent_model,
@@ -363,6 +368,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
             if existing is not None:
                 updates.update(_left_as_corrected(state, existing, contract))
+                if correction and (changed := _what_changed(existing, contract)):
+                    ctx.event("strategy", f"Of the checks, the correction {changed}")
         elif correction:
             ctx.event("strategy", "The correction changed no check; the approved checks stand.")
         if correction:

@@ -487,6 +487,8 @@ class _Site(_Page):
         for kind, begins, ends in self.opens:
             request = _Request(kind, self.frame)
             self.events += [(now + begins, "request", request), (now + ends, "requestfinished", request)]
+            if kind == "document":  # the browser opens what has come, and says so
+                self.events += [(now + ends, "framenavigated", self.frame), (now + ends, "domcontentloaded", self)]
         self.opens = []
         self.events.sort(key=lambda event: event[0])
         self.deliver()
@@ -675,7 +677,7 @@ async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypa
     async def acts(*_a: Any, **options: Any) -> None:
         told.append(options)
 
-    async def target(*_a: Any) -> Any:
+    async def target(*_a: Any, **_options: Any) -> Any:
         return SimpleNamespace(click=acts, press=acts), [], True
 
     monkeypatch.setattr(runner_module, "_step_target", target)
@@ -857,7 +859,7 @@ def test_verify_with_probe_says_the_sign_in_failed_and_not_that_auth_is_missing(
 def _not_tried_in(monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
     monkeypatch.setattr(module, "why_not_tried", lambda _contract: "RULE")
 
-    async def tried(_session: Any, _app: Any, _analyzer: Any, drafted: Contract, *_a: Any) -> tuple[Contract, None]:
+    async def tried(_session: Any, _app: Any, _analyzer: Any, drafted: Contract, *_a: Any, **_k: Any) -> tuple[Contract, None]:
         return drafted, None
 
     monkeypatch.setattr(module, "try_draft", tried)
