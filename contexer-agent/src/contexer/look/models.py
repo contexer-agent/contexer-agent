@@ -177,7 +177,13 @@ class PageFacts(BaseModel):
     tried: list[Literal["hover", "focus", "dark"]] = Field(default_factory=list)
     elements: int = 0  # visible elements looked at
     truncated: bool = False  # the page has more elements than are looked at
-    unknown_contrast: int = 0  # texts over an image, a gradient or a see-through layer: not judged, never failed
+    unknown_contrast: int = 0  # texts over an image, a gradient or another layer: not judged, never failed
+    # Those texts, whatever the reason: a photo lies there, something covers them, a hair decides, or the time was over
+    # (`cut_short`). Any of them may be as pale here as it is in another look. With fewer names than `unknown_contrast` it can be
+    # any text of the page. Whoever compares two looks asks `compare.py: Contrast`.
+    unread: list[Element] = Field(default_factory=list)
+    cut_short: bool = False  # it would have taken too long to look at each of them in a picture of the screen (ground.py)
+    no_picture: bool = False  # such a picture could not be taken or read: a fault, and no matter of time
     frames_left_out: int = 0  # frames of another site: not the app's, so not looked at
     problems: list[Problem] = Field(default_factory=list)
     used: list[Used] = Field(default_factory=list)
@@ -292,8 +298,8 @@ class Looks(BaseModel):
         return any(look.pages for look in self.looks)
 
 
-# Whether the change made it: "new"; "before": the app had it already; "unclear": seen in a state nobody measured
-# before the change, on an element the change does not name, so nothing says which.
+# Whether the change made it: "new"; "before": the app had it already; "unclear": seen in a state nobody measured before the
+# change, or on a text nobody could judge then, and the change does not name the element, so nothing says which.
 Origin = Literal["new", "before", "unclear"]
 
 

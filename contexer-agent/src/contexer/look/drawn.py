@@ -29,12 +29,15 @@ from contexer.look.compare import (
     _IN_DISGUISE,
     _OF_THE_COMPONENT,
     _STATE_OF,
+    Contrast,
     _all_broken,
     _broken_said,
     _each,
     _every_thing,
     _generated,
     _Had,
+    _Judged,
+    _Key,
     _left_of,
     _merged,
     _paired,
@@ -44,6 +47,7 @@ from contexer.look.compare import (
     says_which_one,
     seen_whole,
     the_same_one,
+    unread_at,
 )
 from contexer.look.models import BROKEN, DRIFT, Finding, Look, Looks
 from contexer.look.strays import RULE_OF, by_what_was, strayed, values_of
@@ -97,6 +101,12 @@ def shows(seen: Looks, path: str, asked: Mapping[int, _Shown]) -> bool:
     return True
 
 
+def not_judged(seen: Looks, path: str, asked: Mapping[int, _Shown]) -> bool:
+    """Whether the page may have one of ``asked`` that it did not show: a pale text that nobody could judge this time."""
+    pages = [(page, asked.get(page.width, ())) for look in seen.looks if look.path == path for page in look.pages]
+    return any(one[0] == "low-contrast" and isinstance(one[-1], _Key) and _Judged(page).was(one[-1]) is False for page, those in pages for one in those)
+
+
 @dataclass
 class Compared:
     """What the pages of an approved list have at the widths that were drawn, of the rules and pages it names."""
@@ -106,6 +116,7 @@ class Compared:
     own: list[Finding] = field(default_factory=list)  # the untouched page had it there too, and it is not on the list
     ask: dict[int, list[str]] = field(default_factory=dict)  # by width: the pages to see untouched before anybody can say
     about: dict[str, list[str]] = field(default_factory=dict)  # by page: the rules of the things it is asked about
+    unread: list[tuple[Item, list[int]]] = field(default_factory=list)  # texts nobody could judge there now, and at which widths
 
 
 def compared(approved: Sequence[Item], now: Looks, then: Looks, *, before: Looks, known: Sequence[Item] = (), named: Look | None = None) -> Compared:
@@ -125,7 +136,8 @@ class _At:
         self.now, self.then, self.before, self.named = now, then, before, named
         self.had, self.exactly = _Had(approved, before), {(item.rule, item.path, item.when) for item in approved}
         self.on_the_list = {(rule, path) for rule, path, _ in self.exactly}
-        places = _places(now)
+        self.contrast_then = Contrast(then.looks)
+        self.places = places = _places(now)
         self.here, self.there_then = _every_thing(places), _every_thing(_places(then))
         # Of what is only said: what a person would have been asked about. One tile is no pattern.
         self.worth_a_word = {(s.rule, s.place.at, s.key) for s in (*_all_broken(places), *_generated(places))}
@@ -145,9 +157,19 @@ class _At:
                 self.found.there.append((item, there))
             elif unsure is not None:
                 self.found.unsure.append((item, unsure))
+            if unread := self._unread(item):
+                self.found.unread.append((item, unread))
         for (rule, _), things in own.items():
             self.found.own += _merged(things, _broken_said if rule in BROKEN else _slop_said)
         return self.found
+
+    def _unread(self, item: Item) -> list[int]:
+        """The widths where no opening of the page showed whether this text can be read."""
+        here: dict[int, list[bool]] = {}
+        for place in self.places:
+            if place.look.path == item.path:
+                here.setdefault(place.page.width, []).append(unread_at(item, place, self.had, at_any_width=True))
+        return sorted(width for width, unread in here.items() if all(unread))
 
     def _stray(self, left: Finding | None, had: Finding | None, new: Finding | None) -> tuple[Finding | None, Finding | None]:
         """The values of one kind on one page: what is still there, and what may be."""
@@ -186,6 +208,8 @@ class _At:
                     # The approved element under the very name it had is no riddle, whoever can be asked.
                     (its if says_which_one(s.key) and self.had.is_to_go(item.rule, item.path, s.key) else maybe).append(s)
                 continue
+            # A text that stood there before and that nobody could judge may have been as pale: the change did not bring it.
+            things = [s for s in things if self.had.is_to_go(s.rule, item.path, s.key) or not self.contrast_then.in_doubt(s)]
             then = [s for s in self.there_then if s.place.look is untouched and s.rule in rules and s.when == when]
             brought, either, the_apps = self._told_apart(item, rules, things, then)
             its += brought
