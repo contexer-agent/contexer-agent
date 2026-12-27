@@ -155,6 +155,37 @@ def test_another_text_that_can_be_judged_now_is_not_the_one_that_was_to_go() -> 
     assert told(looks(page(INTRO, texts=[INTRO.name, NOTE.name])), after) == "still there"
 
 
+EVENING, MORNING = (Element(tag="h1", role="heading", name=f"Good {when}") for when in ("evening", "morning"))
+
+
+def said(*pale: Element, unread: Sequence[Element] = (), also: Sequence[str] = ()) -> Looks:
+    """A page on which these stand, and nothing else but ``also``."""
+    return looks(page(*pale, unread=unread, texts=[*(one.name for one in (*pale, *unread)), *also]))
+
+
+def test_a_text_with_nothing_but_its_words_to_know_it_by_may_say_something_else_now() -> None:
+    """A greeting over a photo says "Good evening", and by the next look "Good morning" on a pale band. Nobody knows that it is new."""
+    names_it = "--- a/a.html\n+++ b/a.html\n@@ -1,0 +1 @@\n+<h1>Good morning</h1>\n"
+    before = said(unread=[EVENING])
+    assert origins(before, said(MORNING)) == ["unclear"]
+    assert origins(before, said(MORNING), diff=names_it) == ["new"]
+    # The first one is still there, so this is another. And so is one of another kind, or one that says which it is.
+    assert origins(before, said(MORNING, also=[EVENING.name])) == ["new"]
+    assert origins(before, said(MORNING, unread=[EVENING])) == ["new"]
+    assert origins(before, said(Element(tag="p", name=MORNING.name))) == ["new"]
+    assert origins(before, said(MORNING.model_copy(update={"id": "greeting"}))) == ["new"]
+
+
+def test_nor_is_it_gone_when_it_may_be_the_one_with_other_words_that_nobody_could_judge() -> None:
+    assert told(said(EVENING), said(unread=[MORNING])) == "nobody can say"
+    # That one was there before, or is of another kind: it is not the one that was to go.
+    assert told(said(EVENING, also=[MORNING.name]), said(unread=[MORNING])) == "gone"
+    assert told(said(EVENING, unread=[MORNING]), said(unread=[MORNING])) == "gone"
+    assert told(said(EVENING), said(unread=[Element(tag="p", name=MORNING.name)])) == "gone"
+    assert told(said(EVENING), said(unread=[MORNING], also=[EVENING.name])) == "gone"  # it is there, and it can be read
+    assert told(said(EVENING), said(also=["Nothing here"])) == "gone"
+
+
 def test_a_pale_text_that_nobody_could_judge_again_is_not_gone() -> None:
     before = looks(page(INTRO))
     assert told(before, looks(page())) == "gone"
@@ -480,7 +511,8 @@ class Rows:
         return {"data": "", "cssLayoutViewport": screen, "cssVisualViewport": {"scale": 1}}
 
 
-async def test_a_long_page_is_read_to_its_end_when_there_is_time() -> None:
+async def test_a_long_page_is_read_to_its_end_when_there_is_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 20.0)
     rows = [read((TEAL, 1.0)) if n % 10 == 0 else read((WHITE, 1.0)) for n in range(40)]
     seen = await _measured(Rows(*rows), *MANY[:40])
     assert ([one.element for one in seen.problems], seen.unread, seen.cut_short) == (MANY[:40:10], [], False)

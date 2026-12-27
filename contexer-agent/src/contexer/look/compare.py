@@ -284,12 +284,13 @@ class _Judged:
         self.all_named = len(unread) >= page.unknown_contrast
         self._unread = {mark for key in unread for mark in key.by_name()}
         self._like_them = {mark for key in unread for mark in _any_mark(key)}
+        self._only_words = [key for key in unread if _only_words(key)]
         self._pale = {mark for key in pale for mark in key.by_name()}
         self._words = {_plain(text) for text in page.texts}
         self._all_words = 0 < len(page.texts) < MOST_TEXTS and not page.truncated
 
-    def was(self, key: _Key) -> bool | None:
-        """Whether this text was judged here. None when nothing says that it was on the page."""
+    def was(self, key: _Key, on: _Judged | None = None) -> bool | None:
+        """Whether this text of another page (``on``) was judged here. None when nothing says that it was on this one."""
         if any(mark in self._unread for mark in key.by_name()):
             return False
         if any(mark in self._pale for mark in key.by_name()):
@@ -299,7 +300,19 @@ class _Judged:
         if key.name in self._words:
             return True
         # The words of a slide change and the slide is the same one.
-        return False if any(mark in self._like_them for mark in _any_mark(key)) else None
+        return False if any(mark in self._like_them for mark in _any_mark(key)) or (on and self._reworded(key, on)) else None
+
+    def _reworded(self, key: _Key, on: _Judged) -> bool:
+        """Whether it may be one that nobody could judge here, with other words: that one is not ``on`` its page, and nothing else tells them apart."""
+        return _only_words(key) and any((one.tag, one.role) == (key.tag, key.role) and not on._has(one) for one in self._only_words)
+
+    def _has(self, key: _Key) -> bool:
+        """Whether it is on this page. A record from before the texts were kept does not say that it is not."""
+        return not self._words or key.name in self._words or any(mark in self._unread or mark in self._pale for mark in key.by_name())
+
+
+def _only_words(key: _Key) -> bool:
+    return bool(key.name) and not key.id and not key.written
 
 
 class Contrast:
@@ -311,17 +324,23 @@ class Contrast:
 
     def __init__(self, looks: Iterable[Look]) -> None:
         self._looks = list(looks)
-        self._judged: dict[int, _Judged] = {}  # by the id of a page in `_looks`
+        self._judged: dict[int, tuple[PageFacts, _Judged]] = {}  # by the id of the page, which is kept so that no other gets it
 
-    def was_judged(self, key: _Key, look: Look, width: int, scheme: str) -> bool | None:
-        """Whether somebody could judge this text there, in the state ``look`` has. None when nothing says that it was there."""
-        pages = [page for then in _same_state(self._looks, look) for page in then.pages if (page.width, page.scheme) == (width, scheme)]
-        said = {self._judged.setdefault(id(page), _Judged(page)).was(key) for page in pages}
+    def _of(self, page: PageFacts) -> _Judged:
+        if id(page) not in self._judged:
+            self._judged[id(page)] = page, _Judged(page)
+        return self._judged[id(page)][1]
+
+    def was_judged(self, s: _Seen) -> bool | None:
+        """Whether somebody could judge this text there, in the state its own look has. None when nothing says that it was there."""
+        here = s.place.page
+        pages = [page for then in _same_state(self._looks, s.place.look) for page in then.pages if (page.width, page.scheme) == (here.width, here.scheme)]
+        said = {self._of(page).was(s.key, self._of(here)) for page in pages}
         return next((one for one in (True, False) if one in said), None)
 
     def in_doubt(self, s: _Seen) -> bool:
         """Whether nobody can say how well this text could be read there."""
-        return s.rule == "low-contrast" and self.was_judged(s.key, s.place.look, s.place.page.width, s.place.page.scheme) is False
+        return s.rule == "low-contrast" and self.was_judged(s) is False
 
 
 def _same_state(looks: Iterable[Look], look: Look) -> list[Look]:
@@ -1085,8 +1104,9 @@ def unread_at(item: Item, place: _Place, had: _Had, *, at_any_width: bool = Fals
     its, judged = had.those_of(item), _Judged(place.page)
     if not its and not judged.all_named:
         return True
-    said = [judged.was(s.key) for s in its if at_any_width or s.place.page.width == place.page.width]
-    # One that says something else now, or is gone, is not found. A pale text that nobody can place may be it.
+    said = [judged.was(s.key, _Judged(s.place.page)) for s in its if at_any_width or s.place.page.width == place.page.width]
+    # One that is gone is not found, nor one that says something else, unless nobody could judge a new one of its kind.
+    # A pale text that nobody can place may be it as well.
     return False in said or (None in said and any(had.may_be_as_it_was(s) for s in _all_broken([place])))
 
 
