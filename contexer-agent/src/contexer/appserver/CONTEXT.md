@@ -10,7 +10,6 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | `app.py` | `open_app`, `RunningApp`: a URL, a static site, or a dev server Contexer starts |
 | `detect.py` | `plan_start`, `StartPlan`: how to start it (`[app].start`, then `package.json`), `node_install`, `free_port` |
 | `startline.py` | `example_start`: the `start` line to show without a plan |
-| `workspaces.py` | `lists_folder`: if a workspace above lists a folder |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`, `listens_here`: whose a port is, and if it is taken |
 | `installs.py` | `made`, `unfinished`: an unfinished install is made again |

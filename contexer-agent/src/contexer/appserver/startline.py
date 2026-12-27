@@ -11,11 +11,12 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from contexer.workflow.static_site import more_than_files
+
 # The files that hold a small server, by the names people give them. The first that serves something wins.
 _PYTHON_FILES = ("server.py", "serve.py", "app.py", "main.py", "run.py")
 _NODE_FILES = ("server.js", "server.mjs", "server.cjs", "app.js", "app.mjs", "main.js", "index.js", "index.mjs")
 _MOST_READ = 200_000
-_BUILDS = re.compile(r'"(?:build[\w:-]*|vite|webpack|parcel|rollup|esbuild|typescript|next|nuxt|astro|react-scripts|@angular/core)"')
 
 _FASTAPI = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?(?:FastAPI|Starlette)\(", re.MULTILINE)
 _FLASK = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?Flask\(", re.MULTILINE)
@@ -58,10 +59,12 @@ def example_start(project: Path) -> Example:
 
 
 def _only_a_page(project: Path) -> bool:
-    """A page, and nothing seen here that builds it. Not enough to serve it unasked (`workflow/static_site.py`), but the likely answer."""
-    if not (project / "index.html").is_file() or any((project / name).exists() for name in ("pyproject.toml", "requirements.txt")):
-        return False
-    return _BUILDS.search(_text(project / "package.json")) is None
+    """A page, and nothing that serves, fills or builds it: not enough to serve it unasked, but the likely answer.
+
+    The function that decides the first decides this too, or the advice would be to serve what it had just refused.
+    """
+    more = more_than_files(project)
+    return (project / "index.html").is_file() and (more is None or more.kind == "unknown")
 
 
 def _with_port(command: str, text: str) -> Example:

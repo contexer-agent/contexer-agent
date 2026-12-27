@@ -1332,12 +1332,17 @@ use), and `result`.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
-   `pyproject.toml`, `requirements.txt` or `manage.py`. A `package.json` beside
-   it may only name tools that look at files, in its scripts and in its
-   dependencies (a linter, a formatter, a test runner), and no file may belong
-   to a server or a build (`workflow/static_site.py`). Anything not known to
-   be harmless is a no, and the person is asked for `[app] start`: a wrong
-   guess would serve the wrong app, and every check would judge that.
+   `pyproject.toml`, `requirements.txt` or `manage.py`. Beside a
+   `package.json` every script and dependency in it, every file and every
+   folder has to be on a list of what is known to be harmless
+   (`workflow/static_site.py: more_than_files`): tools that look at files,
+   and files a browser can use. The pages and scripts are read as well: one
+   that imports CSS, or a package without an import map, needs a build, and
+   one that asks its own address for something that is no file here
+   (`fetch("/api/tasks")`, a form that is posted) needs a server, wherever
+   that is kept. So does a folder that a workspace above lists. Anything else
+   is a no, and the person is asked for `[app] start`: a wrong guess would
+   serve the wrong app, and every check would judge that.
 3. Otherwise → `dev`: a start plan and a `DevServer`.
 
 Every start failure becomes `AppStartError` with the log tail; the server is
@@ -1364,7 +1369,7 @@ always stopped on exit.
   `--` before the flags. Environment: `PORT`, `BROWSER=none`,
   `HOST=127.0.0.1`, plus `[app] env`.
 - Package manager, from the project's folder, else from the top of a workspace in its git
-  repository that lists the project (`appserver/workspaces.py`; a list with patterns it cannot
+  repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
   `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
   install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;

@@ -18,9 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from contexer.appserver.startline import example_start
-from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
 from contexer.config.project import AppSettings, given_to_the_app, say_the_start
-from contexer.workflow.static_site import SCRIPTS_THAT_START
+from contexer.workflow.static_site import SCRIPTS_THAT_START, more_than_files
+from contexer.workflow.workspaces import PNPM_WORKSPACE, folders_above, lists_folder
 
 HOST = "127.0.0.1"
 _PORT_IN_SCRIPT = re.compile(r"(?:--port[ =]|-p[ =]|PORT=)(\d{2,5})")
@@ -112,9 +112,10 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
     scripts: dict[str, str] = {k: str(v) for k, v in (pkg.get("scripts") or {}).items()}
     script = next((s for s in SCRIPTS_THAT_START if s in scripts), None)
     if script is None:
-        raise StartPlanError(
-            f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script, and contexer.toml has no [app].start.", start_advice(project)
-        )
+        why = f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script, and contexer.toml has no [app].start."
+        if (project / "index.html").is_file() and (more := more_than_files(project)) is not None:
+            why += f" Its index.html is not served as it is: {more.why}."
+        raise StartPlanError(why, start_advice(project))
 
     body = scripts[script]
     framework = detect_framework(body, pkg)
@@ -195,7 +196,7 @@ def _manager(project: Path, pkg: dict | None) -> tuple[str, Path]:
     """
     if own := _named_by(project, pkg):
         return own, project
-    for folder in _above_in_the_repository(project):
+    for folder in folders_above(project):
         above = _package_json_above(folder)
         named = _named_by(folder, above)
         if named and lists_folder(folder, above, named, project):
@@ -209,13 +210,6 @@ def _named_by(folder: Path, pkg: dict | None) -> str | None:
     declared = str((pkg or {}).get("packageManager") or "")
     named = next((name for name in ("pnpm", "yarn", "bun", "npm") if declared.startswith(name)), None)
     return named or next((name for file, name in _LOCKFILES if (folder / file).exists()), None)
-
-
-def _above_in_the_repository(project: Path) -> list[Path]:
-    """The folders above ``project`` up to the one that holds ``.git``; none when no folder does."""
-    folders = [project, *project.parents]
-    top = next((n for n, folder in enumerate(folders) if (folder / ".git").exists()), 0)
-    return folders[1 : top + 1]
 
 
 def _package_json_above(folder: Path) -> dict | None:

@@ -6,13 +6,11 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel, Field
 
-from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.secretfiles import is_secret_file
-from contexer.workflow.static_site import is_plain_files
+from contexer.workflow.static_site import IGNORED_FOLDERS, more_than_files
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +30,6 @@ ENTRY_POINT_CANDIDATES = (
     "app.py",
     "server.py",
 )
-# Closed folders are never entered: node_modules can hold 100,000 files, and .contexer/runs sorts first.
-# Nor are the folders a coding agent's tools write into: they are not the project, and they sort first.
-IGNORED_FOLDERS = frozenset({".git", ".venv", "venv", "node_modules", ".next", "__pycache__", "build", "dist", ".contexer", *TOOL_LEFTOVERS})
 
 
 class RepositoryContext(BaseModel):
@@ -94,7 +89,6 @@ class RepositoryInspector:
 
         # 1. Check Node.js / JavaScript projects
         pkg_json = path / "package.json"
-        data: Any = None
         if pkg_json.exists():
             try:
                 data = json.loads(pkg_json.read_text(encoding="utf-8"))
@@ -124,11 +118,7 @@ class RepositoryInspector:
         reqs = path / "requirements.txt"
         # Served as plain files only when there is a page to serve: a folder with just a
         # main.py or a Go module is an app Contexer must be told how to start.
-        is_static_site = (
-            (path / "index.html").is_file()
-            and not (pyproject.exists() or reqs.exists() or (path / "manage.py").exists())
-            and (not pkg_json.exists() or is_plain_files(path, data, IGNORED_FOLDERS))
-        )
+        is_static_site = more_than_files(path) is None
         if pyproject.exists() or reqs.exists():
             text = ""
             if pyproject.exists():
