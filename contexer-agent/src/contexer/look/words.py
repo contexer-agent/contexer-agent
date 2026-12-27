@@ -50,7 +50,8 @@ _NEEDED = {
     "covered-control": "A click there goes to the other element: give each of them its own room.",
     "clipped-text": "Let the box grow or the text wrap, or end the line with an ellipsis.",
     "broken-image": "Correct its address or add the file.",
-    "low-contrast": "Text needs 4.5:1, or 3:1 when it is large.",
+    "low-contrast": "Text needs 4.5:1, or 3:1 when it is large. The colours named are those on the screen: where the style sheet gives the text "
+    "another, a stronger rule wins.",
     "small-target": "It needs 24 x 24 px, or that much room around it.",
     "hidden-focus": "Somebody who uses the keyboard has to see where they are: give it an outline with :focus-visible.",
     "purple-gradient": f"{_GENERATED} use a plain colour of the app instead.",
