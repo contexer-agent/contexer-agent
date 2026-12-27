@@ -88,6 +88,7 @@ def doctor(
 
 def environment_findings() -> list[Finding]:
     from contexer.cli.gate_cli import compiler_llm
+    from contexer.cli.test_cli import CHECKS_BY_HAND
     from contexer.config.settings import OPENROUTER_FREE_ROUTER
     from contexer.observer.browser import DOES_NOT_START, INSTALL_COMMAND, LINUX_DEPS_HINT, SLOW_HINT, chromium_status
 
@@ -138,7 +139,8 @@ def environment_findings() -> list[Finding]:
                 "Drafting model",
                 "warn",
                 "none configured: you can still write contracts by hand and replay them",
-                "Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY to draft checks from a goal",
+                "Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY to draft checks from a goal, "
+                f"or write them yourself: {CHECKS_BY_HAND}",
             )
         )
 

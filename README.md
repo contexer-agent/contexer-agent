@@ -250,6 +250,7 @@ with that agent's own permissions and network access.
 
 | Document | Covers |
 | --- | --- |
+| [The whole thing in one read](contexer-agent/docs/guide.md) | For someone new: what it is, how to use it, how it works, where it is weak |
 | [Try it yourself](contexer-agent/docs/try-it.md) | Install, set up and use it on your app, step by step |
 | [Using Contexer](contexer-agent/docs/usage.md) | Your own key, pull requests, logins, the CI gate, the issue workflow |
 | [Developer guide](contexer-agent/README.md) | Every command, `contexer.toml` and the tests |

@@ -89,7 +89,7 @@ from contexer.cli.run_resources import (
 )
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
-from contexer.cli.test_cli import GET_A_MODEL, ask_reading, is_interactive
+from contexer.cli.test_cli import CHECKS_BY_HAND, GET_A_MODEL, ask_reading, is_interactive
 from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
@@ -303,7 +303,7 @@ def run(
             refuse(
                 "no model is configured, so nothing can draft checks from the goal",
                 f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
-                "`contexer run --contract ID`.",
+                f"`contexer run --contract ID`. How to write them yourself: {CHECKS_BY_HAND}",
             )
     tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
     contract: Contract | None = None

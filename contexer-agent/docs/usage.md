@@ -474,9 +474,68 @@ goal means it, add a check or say so in the goal. If not, approve: it is a note,
 it changes no result, and the pull request says it too. The contract then has the
 key `unused_fields`, and the line above about a pinned merge gate holds for it.
 
-A contract is a JSON file you can also write or copy by hand
-(`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
-becoming a check that tests nothing:
+### Write the checks yourself
+
+No model is needed for that: a contract is a JSON file, and approving and
+replaying one calls no model. This one is for the app that `contexer demo`
+makes. Save it in the `contexer-demo` folder as
+`.contexer/contracts/add-a-task.json`:
+
+```json
+{
+  "id": "add-a-task",
+  "goal": "Users can add a task",
+  "criteria": [
+    {
+      "id": "shows-in-list",
+      "description": "An added task shows in the list",
+      "check": {
+        "steps": [
+          { "action": "fill", "target": { "placeholder": "What needs doing?" }, "value": "Buy milk" },
+          { "action": "click", "target": { "role": "button", "name": "Add" } }
+        ],
+        "expect": [
+          { "kind": "visible", "target": { "role": "listitem", "name": "Buy milk" } }
+        ]
+      }
+    },
+    {
+      "id": "is-counted",
+      "description": "An added task is counted as left to do",
+      "check": {
+        "steps": [
+          { "action": "fill", "target": { "placeholder": "What needs doing?" }, "value": "Buy milk" },
+          { "action": "press", "target": { "placeholder": "What needs doing?" }, "value": "Enter" }
+        ],
+        "expect": [
+          { "kind": "text", "target": { "test_id": "remaining-count" }, "equals": "1 left" }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Then, in that folder:
+
+```bash
+contexer contract approve add-a-task     # you approve what you wrote; an edit takes the approval back
+contexer verify --contract add-a-task
+```
+
+It ends with `PASS: 2 verified, 0 refuted, 0 unverified`. Change `1 left` to
+`2 left`, approve it again, and the second check fails with what the page
+showed. A check that cannot fail proves nothing, so try that with your own.
+In your own app's folder, make `.contexer/contracts/` if it is not there yet.
+
+Each check starts on the app's first page in a fresh browser; the step
+`{ "action": "goto", "value": "/tasks" }` opens another one. Name what a person
+sees: a role with its name, a label, a placeholder or a text, and a `test_id`
+where there is none of these.
+Every step, expectation and key is listed in
+[the check language](architecture.md#5-the-check-language).
+
+Three rules keep a slip of the hand from becoming a check that tests nothing:
 
 - Its `"id"` is its file name. A copy of `todo-basics.json` named
   `heading.json` is refused until it says `"id": "heading"`.

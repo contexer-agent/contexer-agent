@@ -124,6 +124,10 @@
   closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
   draft` and `doctor --start` now close the app and the browser, say "Stopped" with what is left on disk, and exit 130.
   An error that is not from the press is shown as before.
+- **The docs show a check written by hand (#542).** Without a model you can still write the checks yourself, and no page
+  showed how. [Write the checks yourself](docs/usage.md#write-the-checks-yourself) has a contract for the demo's app that
+  runs as it stands, with the commands to approve and verify it. `contexer doctor` and `contexer run` name that page when no
+  model is configured, and both READMEs link the [guide for someone new](docs/guide.md).
 - **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
   said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
   now says where the line goes in the file you have, with a command that fits your project where its files show one

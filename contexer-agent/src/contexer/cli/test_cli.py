@@ -105,6 +105,8 @@ class NoModelError(LLMError):
 
 
 # How to get one: the same words wherever a command stops for want of a model (`contexer test`, `contexer run`).
+# For whoever has no model: an address and not a path, as an installed Contexer has no docs folder.
+CHECKS_BY_HAND = "https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/docs/usage.md#write-the-checks-yourself"
 GET_A_MODEL = "`contexer setup` to use your OpenCode or Claude Code login or bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
 
 
