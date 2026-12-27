@@ -1554,7 +1554,6 @@ class CheckRunner:
         """
         looks = _Looks(step, timeout)
         while True:
-            self._begun[page] = False
             target, matched = await looks.wait(page)
             at = await _where(looks.target, matched)  # read now: after the action the page may be another one
             if found is None:

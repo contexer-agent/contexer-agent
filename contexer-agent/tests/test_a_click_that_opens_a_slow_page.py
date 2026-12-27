@@ -154,6 +154,22 @@ async def test_a_key_for_a_field_of_the_page_on_its_way_is_pressed_there(slow: C
     assert result.passed, result.summary()
 
 
+async def test_a_step_whose_page_leaves_while_it_looks_is_tried_on_the_next(slow: Callable[..., str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver was told to act for the step before, and not yet for this one."""
+    perform, left = CheckRunner._perform, list[str]()
+
+    async def leaves(self: CheckRunner, page: Any, step: Any, base_url: str) -> None:
+        if step.action == "fill" and not left:
+            await asyncio.sleep(0.6)  # the page that the step before opens is on its way by now
+            left.append(page.url)
+            raise RuntimeError("Locator.count: Execution context was destroyed, most likely because of a navigation")
+        await perform(self, page, step, base_url)
+
+    monkeypatch.setattr(CheckRunner, "_perform", leaves)
+    result = await _run(slow(1.5), LATER, MONTH, expect={"kind": "value", "target": {"label": "Month"}, "equals": "May"})
+    assert left and result.passed, result.summary()
+
+
 WAITED = "Locator.{}: Timeout 1500ms exceeded.\nCall log:\n  - waiting for get_by_role(\"button\", name=\"Add\")\n"
 CLICKED = WAITED.format("click") + "    - performing click action\n    - click action done\n    - waiting for scheduled navigations to finish\n"
 SAYS_SO = WAITED.format("click") + "    - locator resolved to <button title=\"click action done\">click action done</button>\n  - attempting click action\n"
