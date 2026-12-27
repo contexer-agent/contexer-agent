@@ -358,9 +358,9 @@ async (options) => {
   });
 
   const counted = {};
-  const problem = (rule, el, found = "", needed = "") => {
+  const problem = (rule, el, found = "", needed = "", colours = []) => {
     counted[rule] = (counted[rule] || 0) + 1;
-    if (counted[rule] <= MOST_PER_RULE) facts.problems.push({ rule, element: describe(el), found, needed });
+    if (counted[rule] <= MOST_PER_RULE) facts.problems.push({ rule, element: describe(el), found, needed, colours });
   };
 
   // -- hidden on purpose ------------------------------------------------------------------------------------------
@@ -540,7 +540,8 @@ async (options) => {
     // WCAG 1.4.3: large is 18 pt, or 14 pt and bold.
     const needed = size >= 24 || (size >= 18.66 && e.s.fontWeight >= 700) ? 3 : 4.5;
     // Rounded down: 4.499 is not 4.5.
-    return { low: ratio < needed - 1e-9, ratio, found: `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`, needed: `${needed}:1` };
+    const said = { found: `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`, needed: `${needed}:1`, colours: colours.map((c) => hex(c.map(Math.round))) };
+    return { low: ratio < needed - 1e-9, ratio, ...said };
   };
 
   // Where an element was put by its own style. When the pointer changes that, the element moves.
@@ -559,7 +560,7 @@ async (options) => {
     for (const i of options.pointed.hover) {
       // The worst text of a control stands for all of it. One that could be read before is one the pointer made pale.
       const worst = hover[i].texts.map((el) => entryOf.get(el)).filter(Boolean).map(contrastOf).filter((one) => one && one.low && one.ratio < FAINT).sort((a, b) => a.ratio - b.ratio)[0];
-      if (worst) low.push({ i, found: worst.found, needed: worst.needed });
+      if (worst) low.push({ i, found: worst.found, needed: worst.needed, colours: worst.colours });
     }
     const lifted = [];
     for (const i of options.pointed.cards) {
@@ -724,7 +725,7 @@ async (options) => {
   for (const e of seen) {
     const read = contrastOf(e);
     if (read === "unknown") facts.unknown_contrast++;
-    else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed);
+    else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
     else if (read) legible.add(e.el);
   }
 

@@ -328,12 +328,13 @@ async def test_a_call_cancelled_before_it_was_sent_asks_no_model(server: FakeOpe
 
 async def test_a_call_cancelled_while_it_waits_for_another_ones_start_starts_nothing(server: FakeOpenCode) -> None:
     server.hold = "/config"
-    calls = [asyncio.create_task(OpenCodeProvider(MODEL).generate(f"question {n}")) for n in range(2)]
+    starts = asyncio.create_task(OpenCodeProvider(MODEL).generate("question 0"))
     assert await asyncio.to_thread(server.reached.wait, 10)
+    waits = asyncio.create_task(OpenCodeProvider(MODEL).generate("question 1"))  # only now: of two at once either may be the first
     await asyncio.sleep(0.2)
-    for call in reversed(calls):  # the one that waits first: when the other lets go, it is not wanted any more
+    for call in (waits, starts):  # the one that waits first: when the other lets go, it is not wanted any more
         call.cancel()
-    assert all(isinstance(end, asyncio.CancelledError) for end in await asyncio.gather(*calls, return_exceptions=True))
+    assert all(isinstance(end, asyncio.CancelledError) for end in await asyncio.gather(starts, waits, return_exceptions=True))
     server.hold = ""
     await asyncio.sleep(0.5)
     await asyncio.to_thread(opencode_cli.close)

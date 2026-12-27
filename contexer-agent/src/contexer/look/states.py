@@ -148,9 +148,8 @@ async def _hover(world: World, forced: _Forced, plan: dict[str, Any], options: d
     for one in everything["low"][:_MOST_PALE]:
         # The pointer is on one control at a time: what is beside it may have made it pale (`.star:hover ~ .star`).
         for alone in (await read([one["i"]], []))["low"]:
-            into.problems.append(
-                {"rule": "low-contrast", "element": hover[one["i"]]["element"], "found": alone["found"], "needed": alone["needed"], "when": "hover"}
-            )
+            measured = {key: alone[key] for key in ("found", "needed", "colours")}
+            into.problems.append({"rule": "low-contrast", "element": hover[one["i"]]["element"], **measured, "when": "hover"})
     return len(everything["low"]) <= _MOST_PALE
 
 
