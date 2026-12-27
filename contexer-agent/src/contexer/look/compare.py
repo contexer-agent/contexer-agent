@@ -273,6 +273,79 @@ def _problems(places: Sequence[_Place]) -> Iterator[tuple[_Place, _Broken]]:
                 yield place, its
 
 
+# could anybody judge it?
+
+
+class _Judged:
+    """Which texts of one page somebody could judge the contrast of."""
+
+    def __init__(self, page: PageFacts) -> None:
+        unread, pale = ([_Key.of(one) for one in some] for some in (page.unread, (p.element for p in page.problems if p.rule == "low-contrast")))
+        self.all_named = len(unread) >= page.unknown_contrast
+        self._unread = {mark for key in unread for mark in key.by_name()}
+        self._like_them = {mark for key in unread for mark in _any_mark(key)}
+        self._pale = {mark for key in pale for mark in key.by_name()}
+        self._words = {_plain(text) for text in page.texts}
+
+    def was(self, key: _Key) -> bool | None:
+        """Whether this text was judged here. None when nothing says that it was on the page."""
+        if any(mark in self._unread for mark in key.by_name()):
+            return False
+        if any(mark in self._pale for mark in key.by_name()):
+            return True
+        if not self.all_named:
+            return False
+        if key.name in self._words:
+            return True
+        # The words of a slide change and the slide is the same one.
+        return False if any(mark in self._like_them for mark in _any_mark(key)) else None
+
+
+class Contrast:
+    """Which texts could be judged in a go of looks: the one place that says so, for everybody who compares two of them.
+
+    A page is asked for as it was reached: what a dialog covers was judged while it was closed. And one look that shows a text
+    is enough, however many others do not.
+    """
+
+    def __init__(self, looks: Iterable[Look]) -> None:
+        self._looks = list(looks)
+        self._judged: dict[int, _Judged] = {}  # by the id of a page in `_looks`
+
+    def was_judged(self, key: _Key, look: Look, width: int, scheme: str) -> bool | None:
+        """Whether somebody could judge this text there, in the state ``look`` has. None when nothing says that it was there."""
+        pages = [page for then in _same_state(self._looks, look) for page in then.pages if (page.width, page.scheme) == (width, scheme)]
+        said = {self._judged.setdefault(id(page), _Judged(page)).was(key) for page in pages}
+        return next((one for one in (True, False) if one in said), None)
+
+    def in_doubt(self, s: _Seen) -> bool:
+        """Whether nobody can say how well this text could be read there."""
+        return s.rule == "low-contrast" and self.was_judged(s.key, s.place.look, s.place.page.width, s.place.page.scheme) is False
+
+
+def _same_state(looks: Iterable[Look], look: Look) -> list[Look]:
+    """The ``looks`` at this page that were reached in the same way: as it opens, or by the steps of the same check."""
+    return [
+        then
+        for then in looks
+        if then.path == look.path and not then.missing and (then.as_opened if look.as_opened else then.after == look.after and not then.as_opened)
+    ]
+
+
+def only_judged(looks: Looks, there: Looks) -> Looks:
+    """``looks`` without the pale texts that nobody could judge ``there``: of those nobody can say in which of the two they are pale."""
+    contrast, kept, left_out = Contrast(there.looks), [], False
+    for n, look in enumerate(looks.looks):
+        pages = []
+        for page in look.pages:
+            place = _Place(n, look, page)
+            known = [p for p in page.problems if not contrast.in_doubt(_Seen(p.rule, place, p.element, _Key.of(p.element), "before", 0.0, ""))]
+            left_out |= len(known) < len(page.problems)
+            pages.append(page.model_copy(update={"problems": known}))
+        kept.append(look.model_copy(update={"pages": pages}))
+    return looks.model_copy(update={"looks": kept}) if left_out else looks
+
+
 # what the app had
 
 
@@ -313,7 +386,6 @@ class _Before:
         self._full: set[tuple[str, int, str, str]] = set()
         self.problems: dict[tuple[str, int, str, str], list[_Then]] = {}
         self.overflow: dict[tuple[str, int], float] = {}
-        self._unread: dict[tuple[str, int], _Then] = {}  # texts whose contrast nobody saw
         # How an error page looks is the server's doing and says nothing about the app.
         self.values = _Values(page for page in there if page.scheme == scheme)
         self._purple = any(map(is_purple, {colour for page in there if page.scheme == scheme for colour in _colours_of(page)}))
@@ -325,9 +397,6 @@ class _Before:
         for look, page in pages:
             for its in _by_rule(page) if page.scheme == scheme else ():
                 self._add(look.path, page.width, its)
-            if page.scheme == scheme and page.unread:
-                keys = [*(self._unread[look.path, page.width].keys if (look.path, page.width) in self._unread else ()), *map(_Key.of, page.unread)]
-                self._unread[look.path, page.width] = _Then(keys, [0.0] * len(keys))
 
     def _add(self, path: str, width: int, its: _Broken) -> None:
         for key, how_bad in zip(its.keys, its.bad):
@@ -351,21 +420,14 @@ class _Before:
             return True
         if self.scheme != "dark" or not self.measured:
             return False
-        return self._none_at_all or any(_tried_dark(then) and not any(page.scheme == "dark" for page in then.pages) for then in self._same_state(look))
-
-    def _same_state(self, look: Look) -> list[Look]:
-        return [
-            then
-            for then in self.looks
-            if then.path == look.path and not then.missing and (then.as_opened if look.as_opened else then.after == look.after and not then.as_opened)
-        ]
+        return self._none_at_all or any(_tried_dark(then) and not any(page.scheme == "dark" for page in then.pages) for then in _same_state(self.looks, look))
 
     def elements(self, look: Look, width: int, state: str) -> int | None:
         """How many elements this page had, reached in this way. None when it was not measured at this width, not all of it,
         or not with the pointer or the keyboard on them when ``state`` asks for that. None too when nothing was on it."""
         had = [
             page.elements
-            for then in self._same_state(look)
+            for then in _same_state(self.looks, look)
             if not then.unfinished
             for page in then.pages
             if page.scheme == self.scheme and page.width == width and page.elements and not page.truncated and (not state or state in page.tried)
@@ -374,15 +436,10 @@ class _Before:
 
     def texts(self, look: Look, width: int) -> set[str]:
         """What stood on this page, reached in this way."""
-        return {text for then in self._same_state(look) for page in then.pages if page.scheme == self.scheme and page.width == width for text in page.texts}
+        return {text for then in _same_state(self.looks, look) for page in then.pages if page.scheme == self.scheme and page.width == width for text in page.texts}
 
     def lists_all(self, path: str, width: int, rule: str, state: str) -> bool:
         return (path, width, rule, state) not in self._full
-
-    def was_unread(self, path: str, width: int, rule: str, key: _Key) -> bool:
-        """Whether this text may have been as pale: it was there, and something lay over it, or nobody got to it."""
-        then = self._unread.get((path, width)) if rule == "low-contrast" else None
-        return then is not None and (then.has_like([key]) or len(then.keys) >= MOST_PER_RULE)
 
     def how_bad(self, rule: str, state: str, marks: Iterable[_Mark], width: int) -> float | None:
         """The worst this was on an element with one of the marks, on any page, in this state or at rest; None when it never was."""
@@ -412,6 +469,7 @@ def _tried_dark(look: Look) -> bool:
 class _Judge:
     def __init__(self, before: Looks | None, change: Change, new_app: bool) -> None:
         self._before = {scheme: _Before(before, scheme) for scheme in ("light", "dark")}
+        self._contrast = Contrast(before.looks if before else ())
         self._change = change
         self._new_app = new_app
         self._states: dict[tuple[str, str, bool, int, str, str], tuple[str, int]] = {}
@@ -455,8 +513,9 @@ class _Judge:
             self._same_words[key] = not full and then <= now and all(self._change.names(Element(name=text)) for text in now - then)
         return self._same_words[key]
 
-    def names(self, element: Element) -> bool:
-        return self._new_app or self._change.names(element)
+    def may_have_been_pale(self, s: _Seen) -> bool:
+        """Whether nobody could judge this text before, and the change does not name it."""
+        return self._contrast.in_doubt(s) and not self._new_app and not self._change.names(s.element)
 
     def origin(self, place: _Place, element: Element, rule: str = "", state: str = "", was_there: bool = False) -> Origin:
         """The origin of something no look from before has. ``rule``: of a problem, which are listed up to a limit."""
@@ -511,9 +570,8 @@ def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
                 # sideways is a fact about the page: it was there to be seen, whichever element is named.
                 seen_before = its.rule == "sideways-scroll" or (n in worse and its.rule == "low-contrast")
                 origin = judge.origin(place, problem.element, its.rule, its.state, was_there=seen_before)
-                if origin == "new" and judge.before(place).was_unread(place.look.path, place.page.width, its.rule, its.keys[n]) and not judge.names(problem.element):
-                    origin = "unclear"
-                yield _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state, pair=tuple(problem.colours))
+                s = _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state, pair=tuple(problem.colours))
+                yield s._replace(origin="unclear") if origin == "new" and judge.may_have_been_pale(s) else s
 
 
 def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], set[int]]:
@@ -927,7 +985,15 @@ class _Had:
         self._words = {(place.look.path, _plain(text)) for place in places for text in place.page.texts}
         asked = [*_all_broken(places), *(s for s in _generated(places) if not s.by_day_too)]
         self.to_go = [s for s in asked if (s.rule, s.place.look.path, s.when) in wanted]
-        self._to_go = {(s.rule, s.place.look.path, s.key) for s in self.to_go}
+        # The list may be of an earlier look, and a text on it one that nobody could judge in this one: it is known by what the list calls it.
+        self.not_seen = [
+            _Seen("low-contrast", place, one, _Key.of(one), "before", 0.0, "")
+            for place in places
+            for one in place.page.unread
+            if any((item.rule, item.path, item.when) == ("low-contrast", place.look.path, when_said(place.page.scheme, "")) and one.describe() in item.seen for item in approved)
+        ]
+        self._to_go = {(s.rule, s.place.look.path, s.key) for s in (*self.to_go, *self.not_seen)}
+        self.contrast = Contrast(before.looks if before else ())
         self._kept: dict[tuple[str, str], list[_Seen]] = {}
         self.any: set[tuple[str, str]] = set()
         for s in _every_thing(places):
@@ -946,11 +1012,19 @@ class _Had:
     def is_to_go(self, rule: str, path: str, key: _Key) -> bool:
         return (rule, path, key) in self._to_go
 
+    def those_of(self, item: Item) -> list[_Seen]:
+        """Where ``item`` was seen, and the pale texts it means that nobody could judge."""
+        return [s for s in (*self.to_go, *self.not_seen) if (s.rule, s.place.look.path, s.when) == (item.rule, item.path, item.when)]
+
+    def may_be_as_it_was(self, s: _Seen) -> bool:
+        """Whether this is a pale text that is not on the list, and of which nobody can say that the change made it so."""
+        return self.contrast.in_doubt(s) and not self.is_to_go(s.rule, s.place.look.path, s.key)
+
     def kept(self, rule: str, path: str) -> list[_Seen]:
         return self._kept.get((rule, path), [])
 
     def less_kept(self, now: Mapping[tuple[str, str], list[_Seen]], rule: str, path: str) -> list[_Seen]:
-        there, kept = now.get((rule, path), []), self.kept(rule, path)
+        there, kept = [s for s in now.get((rule, path), []) if not self.may_be_as_it_was(s)], self.kept(rule, path)
         if not kept:
             return there
         keys = {s.key for s in kept}
@@ -973,7 +1047,18 @@ def seen_whole(look: Look, widths: Iterable[int], when: str = "", *, dark: bool 
 
 
 def not_measured_again(approved: Sequence[Item], after: Looks, *, before: Looks | None = None, named: Look | None = None) -> list[Item]:
-    """What nobody may call gone, though it was not seen: its page, its width or its state was not looked at again, or not all of it."""
+    """What nobody may call gone, though it was not seen: its page, its width or its state was not looked at again, or not all of it.
+    Or it is a text that nobody could judge this time: see :func:`only_unread`."""
+    return _not_seen_again(approved, after, before, named, texts=True)
+
+
+def only_unread(unknown: Sequence[Item], after: Looks, *, before: Looks | None = None) -> list[Item]:
+    """Those of ``unknown`` (:func:`not_measured_again`) whose page was measured whole. Only the text could not be judged."""
+    not_measured = _not_seen_again(unknown, after, before, None, texts=False)
+    return [item for item in unknown if item not in not_measured]
+
+
+def _not_seen_again(approved: Sequence[Item], after: Looks, before: Looks | None, named: Look | None, *, texts: bool) -> list[Item]:
     had = _Had(approved, before)
     there = [item for item, _ in _still_there(approved, after, before, had, named)]
     dark_before = {look.path for look in (before.looks if before else ()) for page in look.pages if page.scheme == "dark"}
@@ -984,25 +1069,28 @@ def not_measured_again(approved: Sequence[Item], after: Looks, *, before: Looks 
         for look in after.looks:
             if look.path != item.path or look.missing or (not look.as_opened if way == "" else look.after != way):
                 continue
-            if seen_whole(look, widths, item.when, dark=item.path in dark_before) and not _out_of_sight(item, look, had.to_go):
+            if seen_whole(look, widths, item.when, dark=item.path in dark_before) and not (texts and any(unread_at(item, _Place(0, look, page), had) for page in look.pages)):
                 return True
         return False
 
-    return [item for item in approved if item not in there and not all(looked_at(item, way) for way in _ways_to(item, had.to_go))]
+    return [item for item in approved if item not in there and not all(looked_at(item, way) for way in _ways_to(had.those_of(item)))]
 
 
-def _out_of_sight(item: Item, look: Look, seen_then: Iterable[_Seen]) -> bool:
-    """Whether a text that was too pale is one nobody saw this time, where it was seen then: something lies over it now, or it is too far down."""
-    if item.rule != "low-contrast":
+def unread_at(item: Item, place: _Place, had: _Had, *, at_any_width: bool = False) -> bool:
+    """Whether a text that was too pale is one nobody could judge at this place. A width where it was not pale tells nothing of it,
+    unless it is one that nobody had looked at (``at_any_width``)."""
+    if item.rule != "low-contrast" or place.dark != (item.when in _DARK):
         return False
-    unread = {(page.width, page.scheme, mark) for page in look.pages for one in page.unread for mark in _Key.of(one).by_name()}
-    pale = [s for s in seen_then if (s.rule, s.place.look.path, s.when) == (item.rule, item.path, item.when)] if unread else []
-    return any((s.place.page.width, s.place.page.scheme, mark) in unread for s in pale for mark in s.key.by_name())
+    its, judged = had.those_of(item), _Judged(place.page)
+    if not its and not judged.all_named:
+        return True
+    said = [judged.was(s.key) for s in its if at_any_width or s.place.page.width == place.page.width]
+    # One that says something else now, or is gone, is not found. A pale text that nobody can place may be it.
+    return False in said or (None in said and any(had.may_be_as_it_was(s) for s in _all_broken([place])))
 
 
-def _ways_to(item: Item, seen_then: Iterable[_Seen]) -> set[str]:
+def _ways_to(its: Sequence[_Seen]) -> set[str]:
     """How the page was reached when the thing was on it: '' as it opens, and a check's name for what only its steps brought up."""
-    its = [s for s in seen_then if (s.rule, s.place.look.path, s.when) == (item.rule, item.path, item.when)]
     as_opened = {s.key for s in its if s.place.look.as_opened}
     ways = {s.place.look.after for s in its if s.key not in as_opened}
     return ways | {""} if as_opened or not ways else ways

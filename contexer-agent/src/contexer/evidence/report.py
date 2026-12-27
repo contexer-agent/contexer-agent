@@ -677,8 +677,8 @@ def _look_notes(look: LookSummary) -> list[str]:
     if look.unclear:
         one = look.unclear == 1
         notes.append(
-            f"{look.unclear} more {'thing was' if one else 'things were'} seen in a state nobody measured before the change: nothing says "
-            f"whether the change made {'it' if one else 'them'}, so {'it is' if one else 'they are'} counted and not listed."
+            f"{look.unclear} more {'thing was' if one else 'things were'} seen in a state nobody measured before the change, or on a text nobody could "
+            f"judge then: nothing says whether the change made {'it' if one else 'them'}, so {'it is' if one else 'they are'} counted and not listed."
         )
     if look.allowed:
         notes.append(f"{look.allowed} left out: [look] allow in contexer.toml names {'its rule' if look.allowed == 1 else 'their rules'}.")

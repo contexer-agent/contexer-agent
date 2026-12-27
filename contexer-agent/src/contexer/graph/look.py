@@ -40,7 +40,7 @@ from contexer.graph.facts import BASELINE_DIR
 from contexer.graph.look_record import measured_in, note_measured, read_noted, write_noted
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
-from contexer.look.compare import findings, seen_whole
+from contexer.look.compare import findings, only_judged, seen_whole
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Look, Looks, PageFacts
 from contexer.look.pages import Pages, may_follow
@@ -615,25 +615,35 @@ def _findings(ctx: RunContext, state: LoopState, n: int, known: Sequence[Look] =
         after = _looks(ctx, n)
         if after is None or not after.measured:
             return []
-        first = state.get("look_before") or {}
-        before = _looks(ctx, 0) if first else None  # a run begun before this was measured has none, whatever lies there
-        if before is not None and known:
-            before = before.model_copy(update={"looks": [*before.looks, *known]})
-        snapshots = state["snapshots"]
-        ctx.look_findings[n] = findings(
-            before,
-            after,
-            diff=ctx.shadow.diff(snapshots["0"], snapshots[str(n)], max_chars=None),
-            goal=ctx.contract.goal if ctx.contract is not None else "",
-            new_app=bool(first.get("new_app")),
-        )
+        ctx.look_findings[n] = _findings_in(ctx, state, n, after, known)
     return ctx.look_findings[n]
 
 
-def _said_of(ctx: RunContext, state: LoopState, n: int) -> list[Finding]:
-    """The findings held to be the change's: new, and by a rule this app does not allow."""
+def _findings_in(ctx: RunContext, state: LoopState, n: int, after: Looks, known: Sequence[Look] = ()) -> list[Finding]:
+    first = state.get("look_before") or {}
+    before = _looks(ctx, 0) if first else None  # a run begun before this was measured has none, whatever lies there
+    if before is not None and known:
+        before = before.model_copy(update={"looks": [*before.looks, *known]})
+    snapshots = state["snapshots"]
+    return findings(
+        before,
+        after,
+        diff=ctx.shadow.diff(snapshots["0"], snapshots[str(n)], max_chars=None),
+        goal=ctx.contract.goal if ctx.contract is not None else "",
+        new_app=bool(first.get("new_app")),
+    )
+
+
+def _said_of(ctx: RunContext, state: LoopState, n: int, *, judged_in: int | None = None) -> list[Finding]:
+    """The findings held to be the change's: new, and by a rule this app does not allow.
+
+    ``judged_in``: another attempt to compare this one with. A text that nobody could judge in that one is left out.
+    """
+    found, after, other = _findings(ctx, state, n), _looks(ctx, n), _looks(ctx, judged_in) if judged_in is not None else None
+    if after is not None and other is not None and (known := only_judged(after, other)) is not after:
+        found = _findings_in(ctx, state, n, known)
     allowed = _settings(ctx).allow
-    return [f for f in _findings(ctx, state, n) if f.origin == "new" and f.rule not in allowed]
+    return [f for f in found if f.origin == "new" and f.rule not in allowed]
 
 
 def look_notes(ctx: RunContext, state: LoopState) -> list[ReviewNote]:
@@ -778,10 +788,11 @@ def looks_worse(ctx: RunContext, state: LoopState) -> str:
         return f'{", ".join(result.decision.flaky)} passed only on a second replay (flaky), which [gate] flaky = "fail" does not count as passed'
     try:
         # What nobody measured after the first turn may have been broken then, and the pages no check ends on are opened
-        # later than this: only what was measured whole after both turns is compared.
-        then, since = (_measured_whole(_looks(ctx, n)) for n in (accepted, state["n"]))
+        # later than this: only what was measured whole after both turns is compared, and of the texts those that were judged in both.
+        turns = [(accepted, state["n"]), (state["n"], accepted)]
+        then, since = (_measured_whole(_looks(ctx, n)) for n, _ in turns)
         both = {path for path, after in then.items() if since.get(path) == after}
-        was, now = (sum(1 for f in _said_of(ctx, state, n) if f.family == "broken" and f.path in both) for n in (accepted, state["n"]))
+        was, now = (sum(1 for f in _said_of(ctx, state, n, judged_in=other) if f.family == "broken" and f.path in both) for n, other in turns)
     except Exception:  # noqa: BLE001 - as everywhere here
         return ""
     return f"the pages looked worse after it ({now} broken, {was} before it)" if now > was else ""
@@ -875,8 +886,9 @@ def _left_out(looks: Looks, but: Iterable[str] = ()) -> str:
 
     ``but``: pages that were opened though no check needs them. One that does not open is no gap in what the run looked at.
     """
-    problems = (look.problem for look in looks.looks if look.after or look.path not in set(but))
-    return "; ".join(dict.fromkeys(why.rstrip(".") for why in (looks.why, *problems) if why))[:400]
+    counted = [look for look in looks.looks if look.after or look.path not in set(but)]
+    late = "it would have taken too long to look at every text that lies over something" if any(page.cut_short for look in counted for page in look.pages) else ""
+    return "; ".join(dict.fromkeys(why.rstrip(".") for why in (looks.why, *(look.problem for look in counted), late) if why))[:400]
 
 
 def _at_most(after: Looks, count: Callable[[PageFacts], int]) -> int:

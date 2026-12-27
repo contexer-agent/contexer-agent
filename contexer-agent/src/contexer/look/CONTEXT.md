@@ -1,22 +1,22 @@
 # look/
 
-How the pages look, measured in the browser: what is broken, looks generated or is new since a change; what may replace it. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
+How pages look, measured in the browser: what is broken, looks generated or is new since a change; what may replace it. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
 
 ## Files
 
 | File | What it holds |
 | --- | --- |
-| `models.py` | The data: `Look`, `PageFacts`, `Problem`, `Used`, `Decor`, `Finding`, and the names of the rules |
-| `facts.js`, `page.js`, `parts.js` | Run in the page and return numbers: no opinion. Its looks; whether it stands still; its parts |
-| `ground.js`, `ground.py` | What lies behind a text where styles do not tell, read off the screen |
+| `models.py` | The data: `Look`, `PageFacts`, `Problem`, `Used`, `Decor`, `Finding`, the names of the rules |
+| `facts.js`, `page.js`, `parts.js` | Run in the page, return numbers: its looks; whether it stands still; its parts |
+| `ground.js`, `ground.py` | What lies behind a text where styles do not tell, read off the screen last of all |
 | `measure.py`, `world.py`, `states.py` | `LookMeter`, `measure_pages`: every width, dark; the isolated world, frames too; hover, focus |
 | `pages.py`, `paths.py` | Which pages are opened: known ones, then those they link to; addresses without secrets |
 | `colour.py`, `values.py` | OKLCH, Lab, contrast; colours, fonts, sizes, shadows as read |
 | `rules.py`, `strays.py` | Which decorations look generated; values that nearly copy the app's |
-| `compare.py` | `findings(before, after)`: new, old or unclear; `still_there` for a list to remove |
+| `compare.py` | `findings(before, after)`: new, old or unclear; `still_there` for a list to remove; `Contrast`: was a text judged there |
 | `change.py`, `classes.py` | Whether the diff names an element; class names without build hashes |
-| `goal.py`, `words.py` | What the goal's words ask for; the sentences, and the look the coding agent is told |
-| `keep.py`, `said.py`, `parts.py` | What has to stay when looks are replaced: checks, texts, headings, grounds, pictures |
+| `goal.py`, `words.py` | What the goal asks for; the sentences, and the look the coding agent is told |
+| `keep.py`, `said.py`, `parts.py` | What has to stay when looks are replaced: texts, headings, grounds, pictures |
 | `arrived.py`, `drawn.py` | Is the chosen look on the pages; the list at widths nobody knows |
 | `directions.py`, `sheet.py` | The looks to choose from, what makes one usable; their page |
 
@@ -38,7 +38,7 @@ How the pages look, measured in the browser: what is broken, looks generated or 
   against it.
 - A page can lie: the scripts run in an isolated world through CDP, not in the page's own.
 - An element that may be a form is read through `plain` or `dom`: `form.id` is its field of that name.
-- Text of the page (a name, an id, a class, a path, a font) is data: masked, then cut, kept in the finding's
+- Text of the page (name, id, class, path, font) is data: masked, then cut, kept in the finding's
   `path` and `elements`, never in `said` or `explain`.
 - A measure costs no check and no run: it has a time limit, and its errors end in `problem`.
 - To open a page can change something: links are followed only when a person asks for it, and by one rule
