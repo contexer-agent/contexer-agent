@@ -277,7 +277,7 @@ def test_from_when_a_look_is_about_the_page_that_is_open() -> None:
     assert not sent.came_since(4.1)  # the end of a page that was here before
 
 
-NEXT = SimpleNamespace(resource_type="document", frame="main", method="GET", url="http://app/next")
+ASKED = SimpleNamespace(resource_type="document", frame="main", method="GET", url="http://app/next")
 
 
 def _on_its_way() -> tuple[Unanswered, Callable[[float, str, Any], None], list[float]]:
@@ -289,7 +289,7 @@ def _on_its_way() -> tuple[Unanswered, Callable[[float, str, Any], None], list[f
         now[0] = moment
         told[event](what)
 
-    at(1.0, "request", NEXT)
+    at(1.0, "request", ASKED)
     return sent, at, now
 
 
@@ -301,8 +301,8 @@ def test_a_page_whose_answer_has_ended_is_on_its_way_until_it_is_open() -> None:
         at(1.1, event, what)  # of the page that is left
     now[0] = 6.5
     assert sent.coming() == ("GET /next", 1.0)
-    at(6.6, "response", SimpleNamespace(request=NEXT, status=200))
-    at(6.7, "requestfinished", NEXT)
+    at(6.6, "response", SimpleNamespace(request=ASKED, status=200))
+    at(6.7, "requestfinished", ASKED)
     now[0] = 7.0
     assert sent.came_since(7.0) and sent.coming() == ("GET /next", 1.0)
     at(7.5, "framenavigated", "main")
@@ -312,11 +312,11 @@ def test_a_page_whose_answer_has_ended_is_on_its_way_until_it_is_open() -> None:
 
 
 @pytest.mark.parametrize("told", [
-    [("response", SimpleNamespace(request=NEXT, status=204)), ("requestfinished", NEXT)],
-    [("response", SimpleNamespace(request=NEXT, status=205))],
-    [("response", SimpleNamespace(request=NEXT, status=200)), ("requestfinished", NEXT), ("download", None)],
+    [("response", SimpleNamespace(request=ASKED, status=204)), ("requestfinished", ASKED)],
+    [("response", SimpleNamespace(request=ASKED, status=205))],
+    [("response", SimpleNamespace(request=ASKED, status=200)), ("requestfinished", ASKED), ("download", None)],
     [("download", None)],
-    [("requestfailed", NEXT)],
+    [("requestfailed", ASKED)],
 ], ids=["no content", "reset content", "a file after its answer", "a file", "it failed"])
 def test_an_answer_that_opens_no_page_is_not_waited_for(told: list[tuple[str, Any]]) -> None:
     sent, at, _now = _on_its_way()
@@ -327,15 +327,15 @@ def test_an_answer_that_opens_no_page_is_not_waited_for(told: list[tuple[str, An
 
 def test_an_answer_that_opens_nothing_for_another_reason_is_waited_for_a_few_seconds() -> None:
     sent, at, now = _on_its_way()
-    at(2.0, "requestfinished", NEXT)
+    at(2.0, "requestfinished", ASKED)
     now[0] = 6.9
     assert sent.coming()
     now[0] = 7.1
     assert sent.coming() is None and not sent.came_since(2.0) and not sent.in_parts
-    at(8.0, "request", NEXT)  # asked for again
+    at(8.0, "request", ASKED)  # asked for again
     now[0] = 14.0
     assert sent.coming() == ("GET /next", 8.0)
-    at(15.0, "requestfinished", NEXT)
+    at(15.0, "requestfinished", ASKED)
     at(60.0, "framenavigated", "main")  # an address that a script writes, much later: no page to be built
     assert not sent.in_parts and sent.coming() is None
 
