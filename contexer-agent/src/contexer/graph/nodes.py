@@ -209,6 +209,7 @@ from contexer.graph.other_fields import (
     try_other_fields,
     unsettled_note,
 )
+from contexer.graph.out_of_sight import out_of_sight_notes
 from contexer.graph.replays import (
     _NOT_STARTED,
     _carried_from_baseline,
@@ -1331,6 +1332,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]
+        # A message that came outside the window when a check pressed, as the replay of this attempt measured it (#508).
+        found.notes = [*_sight_notes(ctx, state["n"], contract), *found.notes]
         # What the checks leave unchanged in the form they save is changed once, by code (#446).
         updates.update(await _other_fields(ctx, state, contract, found))
         # One note that quotes the goal and has no test is put to the browser, once in a run (#314).
@@ -2322,6 +2325,14 @@ async def _what_the_form_lacks(ctx: RunContext, state: LoopState, contract: Cont
     if line := compared.sentence(_page_mask(ctx)):
         ctx.event("strategy", line)
     return {"compared_on": state["n"], "no_field": line, "unused_now": unused_lines(compared.untold)}
+
+
+def _sight_notes(ctx: RunContext, n: int, contract: Contract) -> list[ReviewNote]:
+    """Where the messages stand that the run's own checks waited for. Not an earlier goal's: this change may not touch them."""
+    result = ctx.result(n)
+    own = [outcome.verification for outcome in result.contracts if outcome.contract.id == contract.id] if result is not None else []
+    checks = [r.check_result for one in own if one is not None for r in one.criteria_results if r.check_result is not None]
+    return out_of_sight_notes(checks)
 
 
 async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:

@@ -3340,36 +3340,37 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     tried, as it is empty after a reload, and neither is one that a
     check opens in more steps than a page and an edit.
 
-  - **a number that is cleared** (`otherfields.py: to_clear`, `clearing`,
-    #510). Seen live: `Number(rate || 0)` made 0% of a cleared rate of
-    6%, and the app said "Loan updated". When the fields above were
-    tried and none was lost, the same save is made once more with one of
-    them emptied: the first number field that had a number other than 0,
-    that no check empties, and whose name or hint does not say that it
-    may be empty or what an empty one means ("0 if deferred"). Only with
-    an `[app] reset`, which is run again right after it: an app may drop
-    an item with an empty quantity. When that reset fails, a note for a
-    person says so (`not_put_back_note`). A run that is stopped in that moment leaves the data as the
-    save left it, as it does in any check, and the next run puts it back
-    before its first. A number that was neither there nor typed is a note for a
+  - **a number that is cleared** (`otherfields.py: to_clear`,
+    `clearing`, #510). Seen live: `Number(rate || 0)` made 0% of a
+    cleared rate of 6%, and the app said "Loan updated". When the fields
+    above were tried and none was lost, the same save is made once more
+    with one of them emptied: the first number field that had a number
+    other than 0, that no check empties, and whose name or hint does not
+    say that it may be empty or what an empty one means ("0 if
+    deferred"). Only with an `[app] reset`, which is run again right
+    after it: an app may drop an item with an empty quantity. When that
+    reset fails, a note for a person says so (`not_put_back_note`). A
+    run that is stopped in that moment leaves the data as the save left
+    it, as it does in any check, and the next run puts it back before
+    its first. A number that was neither there nor typed is a note for a
     person (`cleared_note`: medium, with what was there and what came
     back) and starts no repair, as the goal says nothing of it. A
     refusal, the old number and an empty field are fine, and so is an
     app that says what it makes of an empty one. That is decided without
     a word list, as an app may speak any language: a hint of the form,
     the field's own label or placeholder, or the goal's sentence on that
-    field has the number that came back; or the page says something else than after
-    the save before it, numbers aside (`says_more`, on the page texts
-    `graph/other_fields.py: replays` reads through the runner's
-    `before_step`). An app that shows a changing text after each save (a
-    tip, "2 seconds ago") therefore gets no note.
+    field has the number that came back; or the page says something else
+    than after the save before it, numbers aside (`says_more`, on the
+    page texts `graph/other_fields.py: replays` reads through the
+    runner's `before_step`). An app that shows a changing text after
+    each save (a tip, "2 seconds ago") therefore gets no note.
 
   - **the values the form has no field for** (`contract/leftout.py`,
-    #509). Seen live: "Edit" was to open the values of a loan in a
-    form, a loan has five, the form that was built had two, and the
-    run ended "Succeeded" with the line of #409 about the form that
-    adds a loan. When the contract has `unused_fields`, one replay opens
-    the form, before the Reviewer reads and without a save
+    #509). Seen live: "Edit" was to open the values of a loan in a form,
+    a loan has five, the form that was built had two, and the run ended
+    "Succeeded" with the line of #409 about the form that adds a loan.
+    When the contract has `unused_fields`, one replay opens the form,
+    before the Reviewer reads and without a save
     (`_what_the_form_lacks`), and all that is in it is read
     (`formfields.py: form_as_built`): fields, buttons, texts, until
     nothing of it has changed for 3.5 s. What was not there is said: `A
@@ -3379,28 +3380,94 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     click.` It says what was seen and not that the form lacks them: no
     look at a page can tell that of a field that comes on a press or
     when something is typed. When the form opened on a page of its own,
-    the other one was read before the change only, and the sentence
-    says "had them before this change". That takes the place of the old line wherever the run's end is shown
-    (`no_field`, `unused_now` in the run's state, for the attempt in
-    `compared_on`: an undone repair leaves what was said of the attempt
-    that stands); a field the new form does have is in neither. No turn
-    is spent on it: "its values" is also in "Cancel changes none of its
-    values", so the Reviewer is asked whether the goal means those
-    fields, and a person decides. The old line stays whenever code
-    cannot tell: the forms are not about one thing, a field of the new
-    form is none of the old one's (it may be the missing one, renamed),
-    another form of the page has all its fields too (a calculator, a
-    filter), it has a choice, a tab, a next step, a folded part or a
-    button nobody knows (also a `div` with a pointer), the value is
-    shown as text or in a field that is read-only, the goal says that it
-    stays, or the page's own form is not there any more. On a page of
-    its own every other button and link counts as one that may lead to
-    more, a menu too, so of such a form it is seldom said. Known limits:
-    a part that opens on a press and has no pointer, a value that is
-    shown without its name, and word lists that are English.
+    the other one was read before the change only, and the sentence says
+    "had them before this change". That takes the place of the old line
+    wherever the run's end is shown (`no_field`, `unused_now` in the
+    run's state, for the attempt in `compared_on`: an undone repair
+    leaves what was said of the attempt that stands); a field the new
+    form does have is in neither. No turn is spent on it: "its values"
+    is also in "Cancel changes none of its values", so the Reviewer is
+    asked whether the goal means those fields, and a person decides. The
+    old line stays whenever code cannot tell: the forms are not about
+    one thing, a field of the new form is none of the old one's (it may
+    be the missing one, renamed), another form of the page has all its
+    fields too (a calculator, a filter), it has a choice, a tab, a next
+    step, a folded part or a button nobody knows (also a `div` with a
+    pointer), the value is shown as text or in a field that is
+    read-only, the goal says that it stays, or the page's own form is
+    not there any more. On a page of its own every other button and link
+    counts as one that may lead to more, a menu too, so of such a form
+    it is seldom said. Known limits: a part that opens on a press and
+    has no pointer, a value that is shown without its name, and word
+    lists that are English.
+
+  - **a message nobody sees** (`verification/sight.py`,
+    `graph/out_of_sight.py`, #508). Seen live: "Save" with an
+    amount of zero showed the message the goal asks for 1,388 px
+    above the window, and every check passed. `visible` asks
+    whether an element is drawn, and that is right: a person can
+    scroll to a row of a list. So nothing is changed in what
+    passes. The replay itself measures, with no replay more: when
+    a check ends with a click or Enter, it looks just before that
+    step which `visible` and `text` expectations find nothing to
+    read yet, and once the check has passed it takes the box of
+    what they found, without scrolling, against the window and
+    every part of the page that scrolls. The page has a second to
+    scroll there or to set the focus on it. More than 100 px
+    outside is a fact on the result (`CheckResult.out_of_sight`).
+
+    Neither look may cost a check its pass. The one before the
+    press is left out on a page of more than 5,000 elements
+    (`MOST_ELEMENTS`) and dropped after 0.3 s (`LOOK_SECONDS`): a
+    button may be there for a moment only. The measuring begins
+    when the verdict is made and its evidence kept, and has 3 s
+    (`MEASURE_SECONDS`), so a page that starts an endless loop
+    meanwhile is no failure. Where either is late, nothing is
+    said.
+
+    Nothing is said when the person sees something of the answer:
+    one of the texts that came with the press is in the window,
+    or an element there says the same words since then (an alert at
+    the top, and the same beside the field; a label or a hint that
+    said them before is no answer), or what came around the text
+    begins in the window (a report that opens below the button).
+    Nor of a row, which is an element in a list or a table, a text
+    the check typed, or one block of several of a kind of which
+    others were there before (the same tag and parts, and all the
+    classes of one of the two in the other: with one in common a
+    message was taken for a row of the block beside it, as both have
+    the classes that set their size; the block that was there
+    around a field is none);
+    of a value that changed where it stood ("Draft" to
+    "Published", "Loans: 3" to "Loans: 4"); of what is in a link,
+    a button or a label, a text with no word, or one for screen
+    readers alone; when the press led to another address or
+    document, or an answer came in that the page waited for
+    before the press; and when the page cannot be measured.
+
+    The review makes a `backed`, medium note of it for a person,
+    with what was pressed, the text and the distance. No turn of
+    the coding agent is paid for it, whatever the goal says: an
+    app may show a text far off on purpose ("Saved" in its
+    header), and no program can tell that from a goal. The
+    coding agent is told before it starts where such a message
+    stands, unless the goal says where. The note holds no pull
+    request and never stands in the place of "Succeeded". With the
+    review off only the check's own row in the report says it.
+
+    Known limits. A note too many: the first card of a list that
+    was empty, as no other card shows what it is; a value whose
+    words changed in a page that is drawn anew ("1 loan" to "2
+    loans"); a toast that waits longer than a second before it
+    comes into the window. A note that is missing: an error summary
+    written as a list; a message that goes away before all else
+    was judged; one behind another element, which counts as in
+    sight. **The size is the 1280 x 800 of the checks. A phone's is
+    not measured**, and a message can stand much farther off there.
 
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field. A note from the
+  lost field, and one about a message out of sight, which is always
+  for a person and asks for no turn. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn

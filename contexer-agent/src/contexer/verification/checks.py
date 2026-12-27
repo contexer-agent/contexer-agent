@@ -26,6 +26,7 @@ from typing import Any, Literal, ParamSpec, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, ValidationInfo, model_validator
 
 from contexer.observer.network import answered_late, stalled
+from contexer.oneline import one_line
 from contexer.verification.under import ITEM_ROLES
 from contexer.verification.uploads import upload_value
 
@@ -1050,6 +1051,10 @@ SAME_AT_FIRST = "the page the check came from said the same before the steps"
 UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
 
 
+# How much of a text the page said is shown in a line about where it stands.
+_MAX_SAID_CHARS = 100
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -1075,6 +1080,19 @@ class TwoNames(BaseModel):
     shown: str
     # `shown` with a space between the pieces of its markup, where that differs: "Inbox 3" for `Inbox<b>3</b>`.
     spaced: str = ""
+
+
+class OutOfSight(BaseModel):
+    """A text that answers the last press of a check and stands outside the window (sight.py, #508)."""
+
+    expectation: str  # as its outcome describes it
+    pressed: str  # `button "Save"`, or `Enter in field labelled "Amount"`
+    text: str  # text from the page: one line, masked
+    away: int  # px from the edge of the window
+    where: Literal["above", "below"]
+
+    def line(self) -> str:
+        return f'When {self.pressed} is pressed, "{one_line(self.text, _MAX_SAID_CHARS)}" stands {self.away:,} px {self.where} the window'
 
 
 class CheckResult(BaseModel):
@@ -1126,6 +1144,9 @@ class CheckResult(BaseModel):
     # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
     # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
     two_names: list[TwoNames] = Field(default_factory=list)
+    # A passed check only: what it expected to come with its last press, where that stands outside the window and nothing
+    # brought it into sight (sight.py, #508). A fact beside the pass, and no verdict reads it (graph/out_of_sight.py).
+    out_of_sight: list[OutOfSight] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -1488,6 +1509,9 @@ class CheckResult(BaseModel):
                 "near": mask(self.near),
                 "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
                 "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown), spaced=mask(t.spaced)) for t in self.two_names],
+                "out_of_sight": [
+                    o.model_copy(update={"expectation": mask(o.expectation), "pressed": mask(o.pressed), "text": mask(o.text)}) for o in self.out_of_sight
+                ],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
