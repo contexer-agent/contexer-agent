@@ -66,6 +66,15 @@
   them. A lost field is sent for one repair with what was typed and what came back, and the run does not end as succeeded
   while it is still lost. The result also names the fields that were tried and kept their value, and those that could not be
   tried. It uses no model and adds no check.
+- **A run names a message that answers a press where nobody sees it (#508).** Seen live: "Save" with an amount of zero showed
+  "Enter an amount greater than 0." at the top of the page, 1,388 px above the window. All the checks passed, and to the
+  person the button did nothing. When a check ends with a click or Enter and the text it expects was not there before, the
+  same replay now measures where that text stands, without scrolling to it, and gives the page a second to scroll there or
+  set the focus on it. A text that stays outside the window is a note for a person with the button, the text and the
+  distance: in the result, the report and the pull request. Nothing is said when the person sees the same words, or another
+  text that came with the press, in the window, nor of a row of a list, a link or a button. It fails no check, takes no
+  "Succeeded" away and costs no turn of the coding agent, which is told where such a message belongs before it starts. The
+  size is the 1280 x 800 the checks run at; a phone's is not measured.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
@@ -215,6 +224,11 @@
   had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
   server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
   a `goto` has. When it does not come, the check says which page the step asked for.
+- **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
+  their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
+  was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
+  radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
