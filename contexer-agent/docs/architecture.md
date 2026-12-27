@@ -85,7 +85,9 @@ A `contexer run "GOAL" --pr`, end to end:
 4. **Run** (`execute_graph` → `GraphController.run`): snapshot, implement, prove,
    repair up to the limit, keep the best attempt, write the evidence.
 5. **Hand off** (`hand_off`): branch, commit, push, pull request.
-6. **Report** (`_render`): one aligned summary, exit code from the outcome.
+6. **Report** (`_render`): one aligned summary, exit code from the outcome. The
+   long reason of a run that did not succeed is shown in short
+   (`cli/ending.py`); `run.json` and the report have the whole of it.
 
 ## 3. Repository and package layout
 
@@ -271,7 +273,9 @@ one row and one control in sight. The control has to be the row's own
 (`rows.py: owns`): the block it stands in says nothing but buttons that the
 other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
 is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
-so neither is pressed. What `changed` compares with is read again right before
+so neither is pressed. Nor is one while another page is on its way, or on one
+that came while the step looked: the step begins anew there, with all its time.
+What `changed` compares with is read again right before
 the press, because the page went on while the step waited. The evidence says
 what was pressed. An expectation is never read this way: "Edit Car loan" is
 not visible on a page that says "Edit".
@@ -433,8 +437,19 @@ is called exactly the name, or has an element that says exactly the name,
 only such items are looked at: "Atorvastatin 20 mg XR" is not taken for one
 that moved to another list, and does not stand in the way of it. A row that
 says "Atorvastatin 20 mg (tablet)" beside another list's "Atorvastatin 20 mg"
-is refused for the same reason, and has to be named by more of its text; so
-is a row whose name grew in a step ("Atorvastatin 20 mg (12 left)").
+is refused for the same reason, and has to be named by more of its text.
+
+A row whose line grew in a step ("Atorvastatin 20 mg 12 left") is found again
+(`grown.py`, #489). When a check finds a row under its heading and no other
+item there has the name in it, what the row says is kept. Later one item
+there with the name in it is that row when it still says all of that in the
+same order, more or not; also after the page was opened again. Words with a
+digit do not count, and neither do those of buttons and fields: a count or a
+date may have changed, and "Save" becomes "Saved". A row that says only its
+name and has no control is not kept, for "Milk removed" would read the same.
+It is not known from another list: "Buy milk" that did not move to "Done" is
+still not "Buy milk twice" there.
+
 Whatever fails, the step does nothing (blocked), and the
 expectation fails with the reason, whichever kind it is: `hidden`, a `count`
 with `max: 0` and `changed` do not hold because the item is gone, as `hidden`
@@ -896,6 +911,24 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- The page a step opens is not part of the step (`_page_is_here`, #482): it
+  has the time of a `goto`, 15 s from when it was asked for, before the next
+  step and before what is expected, and it is there when all of its HTML is: a
+  page that is streamed shows its frame first. The driver waits for it within the click's
+  own 3 s, so a click that ran out of time while a page is on its way counts as
+  made when the driver's log says it was (`_was_made`), and is never made twice.
+  A step that only looked for its target while a page was on its way is tried
+  once more on that page, after the same look whether it still is a page of the
+  app. When it cannot be told, the step has failed, as before. A box is looked at
+  again on the page that came, as the driver does when that page is fast; one in
+  a row (`within`) gets one click at most, so there the step fails when the page
+  needs longer than the step has. An expectation has its time
+  again on a page that comes while it is looked at, at most 15 s in all, and a
+  look that began before that page was here does not count (`came_since`). A page
+  whose answer has ended is on its way until the browser opens it, for 5 s at
+  most: a busy computer needs seconds for that. A page
+  that does not come is a failure of the step that opened it, with its address
+  and without near matches. A file that is saved and a frame open no page.
 - What a page with nothing on it satisfies too is judged after the other
   expectations, and only when the page is done (`_until_drawn`, #325):
   `hidden`, a count without a minimum, `unchecked`, and a text or value that
@@ -2585,10 +2618,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   names reveal does not count against it, #326; and never more new
   checks than gaps asked about plus gaps those checks reveal, so an
   answer cannot grow the draft without end) and it has no
-  flag of its own; a gap is closed only by a check that reads an
-  element, so one that expects `no_errors` or an address closes
-  nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
-  the round and one that answers it by gutting the checks: both end
+  flag of its own but the one that it only says what is gone (#381);
+  a gap is closed only by a check that reads an element, so one that
+  expects `no_errors` or an address closes nothing.
+  `tests/test_coverage_gaps.py` scripts a model that ignores the round and one that answers it by gutting the checks: both end
   with the first draft and every flag printed. In `contract draft` the
   kept redraft is replayed, and one line says `Redrafted once: 5 flags
   said what the checks cannot see. The redraft is kept: no flag is
@@ -2627,6 +2660,58 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   check would pass with a button that opens nothing. "8,000" is not taken for
   8000: a field is compared letter by letter. A number is known however a country
   writes it ("8.000 €", "49,90 €"). What is left is flagged.
+- **A check that only says what is gone is flagged** (#381,
+  `contract/gone.py: only_says_gone`). A row that is `hidden`, or a `count` of
+  it with `max: 0`, holds on an empty page too, with or without `no_errors`, so
+  a "Delete" that empties the page passed. The flag names what is missing:
+  something that must still be there. Every expectation of the check has to be
+  one that an empty page passes. That includes `changed` alone, a count with
+  no lower bound, and a `visible` page body. It does not include a count
+  inside an item, which fails where the item is not there, nor what is not
+  known of an empty page: its address, its title, its style. Steps are no
+  proof, because expectations are read after the last one and that may be
+  what emptied the page ("Yes" after "Delete", a search, a link to the same
+  page). The check goes back once for one expectation more, unless something
+  else about it goes back too: "change nothing else" and "one more" cannot both
+  be followed.
+  What the model adds is taken only where code can tell that a right app still
+  shows it (`still_there`), because an expectation that a right app may fail is
+  worse than a weak check whose flag a person reads. It has to be `visible`, or
+  a `count` with `min: 1` and no `max`, of a role and a name, and the page on
+  which the steps end has a line of that very role and that whole name. The role
+  is one that shows itself (a heading, a button, a link, a field) or an item. A
+  list, a table or a region only holds others: empty it takes no space, and the
+  replay calls that not visible, also in a right app. Where
+  that page was not read or was cut, the goal has to quote the name. After a
+  link code does not know which page that is. A thing named after what is gone
+  goes with it ("Delete Milk"), unless what is gone was not on the page as read:
+  the button "New task" stays when the dialog "New task" closes. A name with a
+  number in it may be a count of the items. Another item has to be left as well:
+  not where a filter or a search may hide both, or both were pressed. Two things
+  are taken by their text: another item that the check typed into the same field,
+  and the message of a list that ends empty, when the page or the goal has it.
+  What stays was there before the steps, which the rule on expectations that
+  held before (#299) would flag. A heading found by its role is never read by
+  that rule. A text is not flagged in a check that expects something else to be
+  gone when it is the name of a row of the page, also of one the steps act on
+  ("Car loan" after "Mark Car loan paid"), or of another item typed into the same
+  field. A tag typed into another field is, and none of them closes a gap.
+  The flag refuses no other answer: a new check that closes a gap is kept with
+  it, and so is a check that came back with other steps because it could not
+  pass. No expectation is added by code. The check that code itself puts beside
+  one that opens the page again (`-closed`, below) takes over what the draft says
+  is still there, where the same rule holds and the draft opens the same page
+  again; else it keeps the flag.
+- **A list that is empty and is expected to be visible is flagged** (#476,
+  `contract/gone.py: empty_lists`). An empty `<ul>` takes no space, so the
+  replay finds `list "Tasks"` and calls it not visible, also in a right app. It
+  is said only where code can tell: the page the draft read shows that list with
+  nothing in it, and all that the steps type is expected to be gone, or no item
+  at all, or the steps only open the page. Not when the goal has a word such as
+  "no", "nothing" or "empty", nor when the check expects a text or an item that
+  the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
+  it does. The expectation may then be left out, as long as something still says
+  what stays, or come back as the heading by its role (`still_there`, above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
@@ -2683,7 +2768,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   pressed, and no check presses it an even number of times and then
   reads another element. *Two items*: a verb with its opposite among
   the names is pressed on one item in every check, while the contract
-  or the page the draft read names several items. *The empty state*: a
+  or the page the draft read names several items. One control pressed
+  twice in a check, with another text typed before each press ("Save
+  note" for two notes), was done to two items; not after an "Edit"
+  between the two, which changes one (#477). *The empty state*: a
   toggle that every check presses together with a state-making control,
   with no check that presses it and makes nothing, starts from other
   `data`, or expects a text with `no`, `nothing`, `none` or `empty`.
@@ -2694,7 +2782,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the typed text" passed green): a name the goal uses that begins
   `Cancel`, `Close`, `Dismiss` or `Discard`, where some check types
   into a field and no check types, presses it and expects the typed
-  text `hidden` (or counted as none).
+  text `hidden` (or counted as none). Not when every check that presses
+  it does so right after a control that takes something away ("Delete"):
+  it answers a question then, and nothing is typed there (#477).
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
   `Rename` (not one a check expects gone) and some check types a value,
@@ -2864,9 +2954,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   an even number of times and asked for `aria-pressed`, `checked` and the
   like, or typed into, then a control named clear, reset or undo is
   pressed and the field is expected to be empty. Or it expects only
-  `no_errors`. A check with any other expectation is not flagged as a
-  whole; neither is a field the app empties on its own, nor a bare page
-  load whose description says only that it loads without errors.
+  `no_errors`. By these three, a check with any other expectation is not
+  flagged as a whole; neither is a field the app empties on its own, nor a
+  bare page load whose description says only that it loads without errors.
   Two flags are about one expectation and name it. A read-back beside
   expectations that read something else: the check can fail, that
   expectation cannot. And an `attribute` expectation on a `data-*`
@@ -2929,7 +3019,12 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   runner uses the element called exactly that first; on a page that has
   none, the longer one stands for it. Names the runner tells apart are
   no pair ("Save A" and "Unsave A": a name is never matched inside a
-  word), and neither is the target of a `count` or an `order`. And one flag is for
+  word), and neither is the target of a `count` or an `order`. Nor is a
+  name looked for within an item ("Delete" in the card of a note) where
+  no check looks for the longer one within an item ("Delete note" in a
+  dialog). The flag stands once for the contract, under the first check
+  that uses the shorter name, and lists up to three of the longer ones
+  (#478). It is the same wherever flags are shown (`contract_flags`). And one flag is for
   an expectation that held before the steps ran (#299): a `visible`
   text that is in the name of what a step of the same check acts on
   (`text "Frontend Developer 2" is visible` after `click button "Save
@@ -2937,7 +3032,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   text away`, or in the longer name of what the check also expects to
   see, said as `this passes whenever that one does`. Not said of a text
   under three characters, nor after a `dismiss_dialog`, where the text
-  staying is the point. A mark on one item is the same from further
+  staying is the point. Nor for the name of a control that takes the item
+  away (`Delete Buy milk`, then the page's own `Cancel`), where it is the
+  point too (#481). A mark on one item is the same from further
   away: `text "Hidden" is visible` for a badge on a card passes on a
   "Show hidden" button or a heading "Hidden and niche matches". A bare
   `visible` text that is whole words of the goal and a part of a longer
@@ -5685,7 +5782,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`) |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`). The macOS job took 34 to 42 minutes on 2026-12-27 and has a limit of 75 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 

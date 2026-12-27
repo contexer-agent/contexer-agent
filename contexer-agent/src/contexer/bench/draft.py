@@ -271,14 +271,14 @@ class _Drafted:
     tried: dict[str, CheckResult] = field(default_factory=dict)
 
 
-async def _contract_draft(work: Path, goal: str, model: LLMProvider, run: DraftRun) -> _Drafted:
+async def _contract_draft(work: Path, goal: str, model: LLMProvider, run: DraftRun, *, signed_out: bool) -> _Drafted:
     from contexer.cli.gate_cli import draft_on_the_app
     from contexer.gate.session import SignInFailed
 
     counted = _Counted(model)
     analyzer = GoalAnalyzer(llm_provider=counted)
     try:
-        drafted = await draft_on_the_app(work, goal, analyzer, ContractStore(work).unique_id(goal))
+        drafted = await draft_on_the_app(work, goal, analyzer, ContractStore(work).unique_id(goal), signed_out=signed_out)
     except SignInFailed as exc:  # the command drafts nothing then, which says nothing about a drafter
         raise _NotScored(f"the sign-in failed, so nothing was drafted: {exc}") from exc
     finally:
@@ -304,7 +304,8 @@ class _NeverBuilds(CodingAgentAdapter):
 _PAGE = re.compile(r'<untrusted source="page">\n(.*?)\n</untrusted>', re.DOTALL)  # crew/untrusted.py, in the Intent agent's task
 
 
-async def _run_draft(work: Path, goal: str, model: Any, models: Mapping[str, Any], run: DraftRun) -> _Drafted:
+async def _run_draft(work: Path, goal: str, model: Any, models: Mapping[str, Any], run: DraftRun, *, signed_out: bool) -> _Drafted:
+    from contexer.controller import RunSettings
     from contexer.crew.transcript import AGENTS_DIR, read_transcript
     from contexer.graph import GraphController
 
@@ -315,7 +316,8 @@ async def _run_draft(work: Path, goal: str, model: Any, models: Mapping[str, Any
             asked.append((ContractStore(work).load(str(request["contract_id"])), request))
         return {"approve": False, "answer": ""}
 
-    outcome = await GraphController(work, _NeverBuilds(), model=model, models=dict(models), ask=ask).run_goal(goal)
+    settings = RunSettings(signed_out=signed_out)
+    outcome = await GraphController(work, _NeverBuilds(), settings=settings, model=model, models=dict(models), ask=ask).run_goal(goal)
     for used in outcome.agents:
         run.calls += used.steps
         run.tokens_in += used.tokens_in
@@ -448,11 +450,15 @@ async def _one(
     began = time.monotonic()
     try:
         work = case.lay(workspace, *case.drafted_on)
+        signs_in = load_project_config(work).auth is not None
+        # The commands stop at a sign-in page without `[auth]` (#407). A case drafted on such a project means it, as
+        # `--signed-out` does. For any other case the stop would be a fault, and is not to be hidden here.
+        meant = bool(case.drafted_on) and not signs_in
         if drafter == RUN:
-            drafted = await _run_draft(work, case.goal, model, models, run)
+            drafted = await _run_draft(work, case.goal, model, models, run, signed_out=meant)
         else:
-            drafted = await _contract_draft(work, case.goal, model if draft is None else RecordedModel(draft.reply), run)
-        if run.pages and load_project_config(work).auth is not None and "(after sign-in" not in run.pages[0]:
+            drafted = await _contract_draft(work, case.goal, model if draft is None else RecordedModel(draft.reply), run, signed_out=meant)
+        if run.pages and signs_in and "(after sign-in" not in run.pages[0]:
             raise _NotScored(f"the sign-in failed while drafting, so the drafter was shown {run.pages[0]} signed out")
         await _score(case, drafted, workspace, run)
     except Exception as exc:  # noqa: BLE001 - nothing was measured: said, and never counted as a bad draft

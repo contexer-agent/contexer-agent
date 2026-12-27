@@ -173,6 +173,11 @@ def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]
     return found
 
 
+def ends_filtered(check: Check, goal: str) -> bool:
+    """Whether a filter that ``check`` turned on is still on when its expectations are read."""
+    return bool(_walk(check, goal)[-1][2])
+
+
 def _given(before: Sequence[Step], scope: Locator) -> bool:
     """Whether a step of ``before`` did something inside ``scope`` that no later one of them took back."""
     standing: list[str] = []
@@ -233,7 +238,8 @@ HIDDEN_ASK = (
 )
 
 
-def _gone(expectation: Expectation) -> bool:
+def is_gone(expectation: Expectation) -> bool:
+    """Whether ``expectation`` says that something is not there: ``hidden``, or a count of none."""
     return expectation.target is not None and (expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0))
 
 
@@ -258,7 +264,7 @@ def unread_filters(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 if name not in at_end and check_id not in off_again.setdefault(name, []):
                     off_again[name].append(check_id)
         for name, toggle in at_end.items():
-            if any(_gone(e) for e in check.expect) and any(_there(e, toggle) for e in check.expect):
+            if any(is_gone(e) for e in check.expect) and any(_there(e, toggle) for e in check.expect):
                 read.add(name)
     gaps: list[Gap] = []
     for name, toggle in turned_on.items():
@@ -360,7 +366,7 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
             for expectation in first.expect:
                 if not by_id and not _holds_tag(expectation, theirs):
                     continue  # the two are alike only without their tags, and this says nothing of what is named with one
-                where = _acts_on(step, expectation, mine, theirs) if _gone(expectation) else ""
+                where = _acts_on(step, expectation, mine, theirs) if is_gone(expectation) else ""
                 if not where:
                     continue
                 at = len(first.steps) + 1
