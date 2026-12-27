@@ -72,8 +72,9 @@ Severity = Literal["low", "medium", "high"]
 # What a model may call its note; `look` is for what a program measured on the page (graph/look.py).
 ModelCategory = Literal["security", "tests", "debug", "logic", "convention", "other"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other", "look"]
-# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py).
-Source = Literal["scan", "command", "reviewer", "browser", "form"]
+# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py). `sight`: a
+# message that answers a press outside the window (graph/out_of_sight.py).
+Source = Literal["scan", "command", "reviewer", "browser", "form", "sight"]
 CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
@@ -239,7 +240,7 @@ def found_by(note: ReviewNote) -> str:
     For a model's ``high`` note it also says what that means for the pull request: held because no program
     checked it, or not held because its own test ran and did not support it (``holding_notes``).
     """
-    if note.source in ("browser", "form"):
+    if note.source in ("browser", "form", "sight"):
         return "a program, in the browser"
     if note.source != "reviewer":
         return "a program"
