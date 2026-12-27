@@ -1,8 +1,8 @@
 """A JavaScript world of our own in a page, and in the frames of the app that stand in it.
 
 It shares only the elements with the page: a page that replaces ``getComputedStyle`` cannot fool it, and a content policy
-does not stop it. It is made through CDP (``Page.createIsolatedWorld``) and holds ``page.js`` and ``facts.js``, which are
-sent once for each document.
+does not stop it. It is made through CDP (``Page.createIsolatedWorld``) and holds ``page.js``, ``facts.js`` and
+``ground.js``, which are sent once for each document.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ _NAME = "contexer-look"
 
 @cache
 def _script() -> str:
-    page, facts = (files("contexer.look").joinpath(name).read_text(encoding="utf-8") for name in ("page.js", "facts.js"))
-    return f"({page})({facts})"
+    page, facts, ground = (files("contexer.look").joinpath(name).read_text(encoding="utf-8") for name in ("page.js", "facts.js", "ground.js"))
+    return f"({page})({facts}, {ground})"
 
 
 class World:

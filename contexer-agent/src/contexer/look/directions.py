@@ -21,6 +21,7 @@ from itertools import combinations, pairwise
 from pydantic import BaseModel, Field
 
 from contexer.contract.restyle import BEFORE_THAT, Direction, Palette, Restyle, Today
+from contexer.look.colour import contrast as contrast_of
 from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.models import Element, Look, Looks, PageFacts, Used
 from contexer.look.parts import page_ground, values_of_today
@@ -678,13 +679,7 @@ _ONE_SHADOW = re.compile(
 
 def contrast(one: str, other: str) -> float:
     """How far two colours are apart in lightness, as WCAG counts it: 1 to 21."""
-    light, dark = sorted((_luminance(one), _luminance(other)), reverse=True)
-    return (light + 0.05) / (dark + 0.05)
-
-
-def _luminance(colour: str) -> float:
-    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (channel / 255 for channel in _rgb(colour)))
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return contrast_of(_rgb(one), _rgb(other))
 
 
 def _rgb(colour: str) -> tuple[int, int, int]:
