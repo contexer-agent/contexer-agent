@@ -366,7 +366,13 @@ one that was gone until its time was over, and a correct page failed.
   and only one that had its click is said to have been clicked (`_Unticked`).
   The element that was clicked is the one that is read, as long as it is on the
   page: its name may say what the next click does ("Unselect row"), and another
-  box may have the old name now.
+  box may have the old name now. A box that the app hides and draws with its
+  label is clicked on that label (`drawn.py`, #517), in the middle or the
+  nearest place that no link or button in it has for itself. A box in sight that
+  something else lies over is not: a person cannot click it either. Nor is a
+  label that nobody sees, or one whose middle is covered. Where nothing that has
+  the name is in sight itself, a box whose label is in sight counts as seen, for
+  a step and for `checked` and `unchecked` (`_in_sight`).
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two

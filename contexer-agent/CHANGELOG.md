@@ -279,6 +279,11 @@
 - **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
   their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
   was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A checkbox that the app hides behind its own label can be ticked (#517).** Tailwind's toggle is the usual one, and coding
+  agents write it often: an input of one pixel, and the switch that everybody sees drawn beside it in the label. The step aimed
+  at the input, so a right app failed. It clicks the label now, where a person would, and never on a link in it. The switch
+  that W3Schools teaches, whose input has no size at all, counts as in sight by its label, for a step and for an expectation
+  about its tick: beside a visible "Paid in cash", a check on "Paid" used to tick and read that one.
 - **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
   radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
