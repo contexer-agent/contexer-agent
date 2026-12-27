@@ -83,6 +83,8 @@
 
 ### Fixed
 
+- **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
+  the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
   `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
   error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
