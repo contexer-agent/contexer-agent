@@ -1877,8 +1877,13 @@ class CheckRunner:
         if exp.kind == "value" and (scope is None or scope is page):
             el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
         if exp.kind == "text":
-            read = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
-            return read if read is not None else await el.inner_text(timeout=timeout)
+            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
+            if chosen is not None:
+                return chosen
+            shown = await el.inner_text(timeout=timeout)
+            # Asked again, for the page may have drawn a dropdown in between: `shown` then has all that it offers (#549).
+            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)
+            return shown if chosen is None else chosen
         if exp.kind == "value":
             return await el.input_value(timeout=timeout)
         if exp.kind == "attribute":

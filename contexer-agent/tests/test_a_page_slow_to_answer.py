@@ -11,8 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from playwright.async_api import Locator
 
 from contexer.verification import runner as runner_module
+from contexer.verification import says
 from contexer.verification.checks import EXPECT_TIMEOUT, Check, CheckResult
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
@@ -107,3 +109,32 @@ async def test_a_page_that_is_busy_all_the_time(app: str, expect: dict[str, Any]
     """One look asks it several things, and takes all of the time that the expectation has."""
     result = await _judged(app, expect, *press)
     assert result.passed, result.summary()
+
+
+@pytest.mark.parametrize(("contains", "passes"), [("Rent", False), ("Car loan None", True)], ids=["only offered", "chosen"])
+async def test_a_dropdown_that_comes_while_a_text_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contains: str, passes: bool
+) -> None:
+    """Whether the element has a closed dropdown is one question, and its text another: the page can draw one in between.
+
+    What it only offers was then read as shown, and a wrong app passed. The longer an answer may take, the likelier that is.
+    """
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><title>Loans</title><p role="status">Car loan</p><script>
+const row = document.querySelector("p");
+const draw = () => { if (!row.querySelector("select")) row.innerHTML += " <select><option>None</option><option>Rent</option></select>"; };
+</script>""",
+        encoding="utf-8",
+    )
+    ask = Locator.evaluate
+
+    async def and_then_it_draws(self: Locator, script: str, *args: Any, **options: Any) -> Any:
+        said = await ask(self, script, *args, **options)
+        if script == says.TEXT_JS:
+            await self.page.evaluate("draw()")
+        return said
+
+    monkeypatch.setattr(Locator, "evaluate", and_then_it_draws)
+    with StaticAppServer(tmp_path) as server:
+        result = await _judged(server.url, {"kind": "text", **STATUS, "contains": contains}, expect_timeout=0.1)
+    assert result.passed is passes, result.summary()

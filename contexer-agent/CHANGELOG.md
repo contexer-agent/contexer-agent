@@ -141,6 +141,7 @@
 - **A right app no longer fails because its page is slow to answer (#549).** Each look at a text, a value, a style or a box had
   half a second. A page that is busy for longer at a time, as one that draws a chart on a slow computer, was never read, and
   the check failed with "Timeout 500ms exceeded". A look that got no answer is now followed by one that waits longer.
+  And a dropdown that the page draws while its text is read no longer lets a check pass on an option that is only offered.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
