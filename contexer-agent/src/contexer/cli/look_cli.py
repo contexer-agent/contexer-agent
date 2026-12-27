@@ -8,7 +8,6 @@ fail (decision 0006).
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import sys
@@ -24,6 +23,7 @@ from contexer.addresses import credential_values
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
+from contexer.cli.ctrl_c import ends_at_ctrl_c
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import refuse_two_hosts
@@ -91,9 +91,10 @@ def look(
     settle_live_servers(console, project, url, ask=False)  # it only opens pages
     wanted, counts = links_wanted(linked, asked, settings)
     known = asked or list(dict.fromkeys([*_known_pages(project), *(_pages_of(before) if before else ())]))
-    run, after, opened_for_a_link, address = asyncio.run(
-        _measure(project, url, known, wanted, counts, before.linked if before else (), config.checks.pause, widths, console)
-    )
+    with ends_at_ctrl_c(console, project, url) as stop:
+        run, after, opened_for_a_link, address = stop.run(
+            _measure(project, url, known, wanted, counts, before.linked if before else (), config.checks.pause, widths, console)
+        )
     if not any(seen_as.pages and not seen_as.missing for seen_as in after.looks):
         gone = "the app answers that it has no such page" if any(seen_as.missing for seen_as in after.looks) else "no page could be opened"
         why = after.why or next((seen_as.problem for seen_as in after.looks if seen_as.problem), "") or gone

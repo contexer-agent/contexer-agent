@@ -120,6 +120,10 @@
   - An `index.html` beside a `package.json` that only names tools such as Prettier, ESLint or a test runner is served as it
     is. With anything else in it, or a file of a server or a build, Contexer asks for the start command as before, now with
     an example.
+- **Ctrl+C ends a command without a traceback (#539).** During `contexer verify` it ended in `ValueError: I/O operation on
+  closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
+  draft` and `doctor --start` now close the app and the browser, say "Stopped" with what is left on disk, and exit 130.
+  An error that is not from the press is shown as before.
 - **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
   said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
   now says where the line goes in the file you have, with a command that fits your project where its files show one

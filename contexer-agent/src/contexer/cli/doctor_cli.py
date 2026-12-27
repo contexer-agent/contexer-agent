@@ -20,6 +20,7 @@ from rich.table import Table
 from contexer import __version__
 from contexer.addresses import without_credentials
 from contexer.cli import term
+from contexer.cli.ctrl_c import Stop, ends_at_ctrl_c
 from contexer.cli.term import escape
 from contexer.github.api import github_token
 from contexer.llm import discovery
@@ -58,7 +59,8 @@ def doctor(
     with console.status("[dim]Checking the browser, tools, models and the project...[/]"):
         findings = environment_findings() + project_findings(project_dir.resolve())
         if start and not any(f.status == "fail" and f.area in ("Project", "contexer.toml", "App", "Services") for f in findings):
-            findings += start_findings(project_dir.resolve())
+            with ends_at_ctrl_c(console, project_dir.resolve()) as stop:
+                findings += start_findings(project_dir.resolve(), stop)
     table = Table.grid(padding=(0, 2))
     table.add_column(no_wrap=True)
     table.add_column(no_wrap=True)
@@ -286,21 +288,19 @@ def _services_finding(project: Path, services: list[ServiceSettings]) -> Finding
 _FIX_THE_INSTALL = "Run the install in the project until it works, then run `contexer doctor --start` again"
 
 
-def start_findings(project: Path) -> list[Finding]:
+def start_findings(project: Path, stop: Stop | None = None) -> list[Finding]:
     """`doctor --start`: start the services and the app as a run would, load the first page once, and stop them.
 
     Only when asked: it installs dependencies when they are missing and runs the project's own commands. A
     setup that reads well and does not start (a worker nobody started, a port in use) is found here, before
     a run is paid for.
     """
-    import asyncio
-
     from contexer.appserver import AppStartError, open_app
     from contexer.observer.playwright import PlaywrightObserver
 
     try:
         with open_app(project) as running:
-            seen = asyncio.run(PlaywrightObserver().observe(running.url, screenshot=False))
+            seen = (stop or Stop()).run(PlaywrightObserver().observe(running.url, screenshot=False))
             started = [service.name for service in running.services.services] if running.services is not None else []
             install = [Finding("Install", "warn", running.install_problem, _FIX_THE_INSTALL)] if running.install_problem else []
     except AppStartError as exc:

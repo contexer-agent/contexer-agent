@@ -6,7 +6,6 @@ These are what CI and scripts call. Exit codes are part of the interface:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
@@ -23,6 +22,7 @@ from contexer.appserver import AppStartError, RunningApp, ServiceStartError, ope
 from contexer.appserver.services import service_log_name
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
+from contexer.cli.ctrl_c import ends_at_ctrl_c
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real, unapproved_refusal
 from contexer.cli.restyle_view import print_restyle, refuse_a_bad_look
@@ -214,25 +214,26 @@ def verify(
     live = _live_servers(console, project_dir, url, ask=not json_output)
     compared = base_comparison(project_dir)
     flaky = flaky_in_gate(project_dir)
-    result = asyncio.run(
-        run_verification(
-            project_dir,
-            goal=goal,
-            contract_refs=contract,
-            all_contracts=all_contracts,
-            url=url,
-            judged=judged,  # type: ignore[arg-type]
-            trace=trace,  # type: ignore[arg-type]
-            console=console,
-            probe=probe,
-            headed=headed,
-            compared=compared,
-            flaky=flaky,
-            allow_remote=allow_remote,
-            signed_out=signed_out,
-            live_servers=live,
+    with ends_at_ctrl_c(console, project_dir, url) as stop:
+        result = stop.run(
+            run_verification(
+                project_dir,
+                goal=goal,
+                contract_refs=contract,
+                all_contracts=all_contracts,
+                url=url,
+                judged=judged,  # type: ignore[arg-type]
+                trace=trace,  # type: ignore[arg-type]
+                console=console,
+                probe=probe,
+                headed=headed,
+                compared=compared,
+                flaky=flaky,
+                allow_remote=allow_remote,
+                signed_out=signed_out,
+                live_servers=live,
+            )
         )
-    )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
     _finish(result, console, json_output, open_report)
 
@@ -1117,8 +1118,11 @@ def contract_draft(
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
     try:
-        with term.working(console, "Starting the app" if url is None else "Opening the app") as step:
-            contract, preview, grounding, _ = asyncio.run(
+        with (
+            ends_at_ctrl_c(console, project_dir, url) as stop,
+            term.working(console, "Starting the app" if url is None else "Opening the app") as step,
+        ):
+            contract, preview, grounding, _ = stop.run(
                 draft_on_the_app(
                     project_dir, goal, analyzer, cid, url, on_start_error=partial(say_no_app, console), signed_out=signed_out, on_step=step
                 )

@@ -3531,7 +3531,12 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
 - **Stopping.** Ctrl+C, or leaving a prompt, stops the app, kills the
   agent's process tree, snapshots the unfinished work as `stopped`, restores
   the best attempt or the baseline, writes the evidence as `cancelled` and
-  exits 130.
+  exits 130. The commands that change no file of the project (`verify`,
+  `replay`, `test`, `look`, `demo`, `contract draft`, `doctor --start`) share
+  one guard, `cli/ctrl_c.py`: the first press cancels the work, so that what
+  opened the app and the browser closes them, and the command says "Stopped",
+  names what it left on disk and exits 130. A second press does not wait for
+  that. An error that no press made goes through as it is.
 - **Resuming** (`GraphController.resume`, `contexer run --resume RUN`). The
   checkpoint is `checkpoint.sqlite` in the run folder, written with
   `durability="sync"`. The run folder is in the project, where the coding

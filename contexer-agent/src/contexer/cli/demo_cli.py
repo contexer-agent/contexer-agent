@@ -12,6 +12,7 @@ from rich.console import Console
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import term
+from contexer.cli.ctrl_c import ends_at_ctrl_c
 from contexer.cli.gate_cli import compiler_llm, run_verification
 from contexer.cli.run_cli import _render
 from contexer.cli.setup_cli import ensure_browser
@@ -47,7 +48,9 @@ def demo(
     else:
         term.fields(console, [("Created", escape(term.path(project)))])
     _browser_for_a_first_run(console)
-    result = asyncio.run(run_verification(project, all_contracts=True, console=console))
+    where = f"The demo is in {term.path(project)}."
+    with ends_at_ctrl_c(console, project, also=where) as stop:
+        result = stop.run(run_verification(project, all_contracts=True, console=console))
     report = Path(result.run_dir, "report.html")
 
     if not fix:
@@ -69,7 +72,8 @@ def demo(
             console.print(f"  [dim]{escape(message)}[/]")
 
     # The loop of `contexer run`, with no model: fixed rules decide each next step.
-    outcome = asyncio.run(GraphController(project, agent, RunSettings(max_repair_rounds=1), on_event=on_event).run(contract))
+    with ends_at_ctrl_c(console, project, also=where) as stop:
+        outcome = stop.run(GraphController(project, agent, RunSettings(max_repair_rounds=1), on_event=on_event).run(contract))
     _render(console, outcome)
     _maybe_open(Path(outcome.run_dir, "report.html"), open_report)
     raise typer.Exit(code=outcome.exit_code)
