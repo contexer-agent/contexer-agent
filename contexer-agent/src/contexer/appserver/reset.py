@@ -159,7 +159,7 @@ def run_reset(
     that goes on after its limit changes the app's data under the checks that follow. ``started`` is given
     the tree, so a run that is stopped while it waits here can end the command.
     """
-    shown = without_credentials_in(command)  # `{url}` in it is the app's address as it was given
+    shown = masked_first(without_credentials_in(command))  # `{url}` in it is the app's address as it was given
     try:
         proc = run_tree(
             shell_argv(command),

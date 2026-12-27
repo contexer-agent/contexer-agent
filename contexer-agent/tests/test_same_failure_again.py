@@ -96,11 +96,11 @@ async def test_a_turn_that_changed_no_file_is_not_counted(project: Path) -> None
     assert len(agent.prompts) == 4 and outcome.terminal == "succeeded", outcome.reason
 
 
-def _attempt(n: int, signatures: list[str], changed: bool = True) -> Attempt:
+def _attempt(n: int, signatures: list[str], changed: bool = True, outside: tuple[str, ...] = ()) -> Attempt:
     turn = AgentTurn(status="completed")
     return Attempt(
         n=n, kind="repair" if n > 1 else "implement", fresh_session=False, agent=turn, snapshot=str(n), outcome="fail", score=0,
-        signatures=signatures, changed_files=["app.js"] if changed else [],
+        signatures=signatures, changed_files=["app.js"] if changed else [], outside_changes=list(outside),
     )
 
 
@@ -117,6 +117,10 @@ def test_how_often_the_latest_failure_was_seen_in_a_row() -> None:
     # A repair that changed no file is not a second try of anything.
     assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, same, changed=False)]) == 1
     assert facts.same_failure_run([_attempt(1, same), _attempt(2, same, changed=False), _attempt(3, same)]) == 2
+    # What no snapshot holds is something a turn can try. A local database is not: the app writes to it by itself (#373).
+    assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, same, changed=False, outside=(".env",))]) == 3
+    assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, same, changed=False, outside=("a.db",))]) == 1
+    assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, same, changed=False, outside=(".env", "a.db"))]) == 3
     # No signature: the app did not run, or nothing that counts failed. Nothing repeats.
     assert facts.same_failure_run([_attempt(1, []), _attempt(2, [])]) == 0
 

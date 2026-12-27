@@ -26,9 +26,10 @@ from rich.pager import Pager, SystemPager
 from rich.table import Table
 from rich.text import Text
 
-from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint import PartlyRestored, ShadowRepo, SnapshotError
 from contexer.checkpoint.kept import KeptSecrets, every_copy
 from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.checkpoint.outside import named, written_since
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
@@ -619,6 +620,7 @@ def _diff_style(line: str) -> str:
 # A run folder is named by `RunDir.create`. Prune removes folders with such a name and no others.
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _JUNCTION = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+_UNDO = ".undo"  # after a run's id: the record of what the snapshot before a restore from it left out
 
 
 @dataclass
@@ -727,7 +729,8 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
             KeptSecrets(project, path.name).drop()
-            runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
+            for record in (path.name, f"{path.name}{_UNDO}"):  # what a resume or a restore of it went by: nothing does now
+                runrecord.forget(project, record)
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
@@ -932,7 +935,8 @@ def restore(
     """Put the files back to a snapshot a run took.
 
     Files that hold secrets are in no snapshot and are touched only with --secrets: the run copied them before its
-    first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched.
+    first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched, nor is a local
+    database (*.db, *.sqlite) the snapshot does not hold: one that was written to since is named.
     """
     chosen = sum((attempt is not None, stopped, undo, before_resume, kept_as is not None))
     if chosen > 1 or not (chosen or secrets) or (kept_as is not None and not secrets):
@@ -947,11 +951,19 @@ def restore(
     except RunLocked as exc:
         term.note(console, "fail", f"[red]Nothing was restored:[/] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
+    except PartlyRestored as exc:
+        back = f"Close the program that has the file open, then `contexer restore {escape(run_id)} --undo` puts back what was there, and you can restore again."
+        term.note(console, "fail", f"[red]Partly restored:[/] {escape(str(exc))}. The other files were put back. {back}")
+        raise typer.Exit(code=1) from None
+    except SnapshotError as exc:
+        term.note(console, "fail", f"[red]Not restored:[/] {escape(str(exc))}")
+        raise typer.Exit(code=1) from None
 
 
 def _restore(console: Console, project: Path, run_id: str, name: str, secrets: bool, number: int) -> None:
     """``name``: the snapshot, or '' for the run's own copy of the secret files, of which ``number`` is the version."""
-    shadow, run = ShadowRepo(project), escape(run_id)
+    stays: list[str] = []  # what is not put back, or in no snapshot, and why
+    shadow, run = ShadowRepo(project, f"{run_id}{_UNDO}" if name == "undo" else run_id, stays.append), escape(run_id)
     commit = shadow.resolve(f"{run_id}/{name or 0}")
     try:
         kept = KeptSecrets(project, run_id)
@@ -980,16 +992,37 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
         what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
         term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
         raise typer.Exit(code=2)
-    shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
+    before, beside = shadow.snapshot(message="before a restore"), shadow.beside_snapshot()
+
+    def keep_undo() -> None:  # with what it left out: the ignore files go back too, so that may not be ignored when it is undone
+        shadow.keep(f"{run_id}/undo", before)
+        try:
+            runrecord.keep_start(project, f"{run_id}{_UNDO}", "", [], None, *beside)
+        except (OSError, ValueError):
+            runrecord.forget(project, f"{run_id}{_UNDO}")
+
+    if name != "undo":
+        keep_undo()
     left = shadow.restore(commit)
+    if name == "undo":  # only now: one that git could not finish is run again, and goes back to the same
+        keep_undo()
     if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
         from contexer.graph.context import ASKING_FILE
 
         (project / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
-    console.print(f"[green]✓[/] Files restored to {run} {name}. Undo: `contexer restore {run} --undo`")
-    if left:  # opened after the question above
-        what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
+    but = f", except {escape(_names(left))}" if left else ""
+    console.print(f"[green]✓[/] Files restored to {run} {name}{but}. Undo: `contexer restore {run} --undo`")
+    for line in stays:
+        term.note(console, "warn", escape(line))
+    if left:  # opened after the question above, or a file made since
+        what = f"Not restored: {escape(_names(left))}. A program has it open. Stop that program, undo, and restore again."
         term.note(console, "warn", what)
+    known = {*shadow.paths(commit), *left}  # put back, or named above
+    written = [path for path in written_since(project, shadow.taken_at(commit)) if path not in known]
+    if written:
+        what, them = ("It was", "it") if len(written) == 1 else ("They were", "them")
+        said = f"{what} written to after this snapshot was taken, and the snapshot does not hold {them}."
+        term.note(console, "warn", f"Not put back: {escape(named(written))}. {said}")
     differs = [path for path, (how, _why) in kept.compare().items() if how in ("missing", "changed")]
     if differs:
         what = f"Not touched, and not as before the run: {escape(_names(differs))}. To put back what was there: `contexer restore {run} --secrets`"

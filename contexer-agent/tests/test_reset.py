@@ -40,6 +40,15 @@ def test_run_reset_reports_success_failure_and_output(tmp_path: Path) -> None:
     assert problem is not None and "exited with code 3" in problem and "database is locked" in problem
 
 
+def test_a_key_in_the_command_is_in_no_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reason goes into the result, the report and the pull request. What the command prints was masked, the command was not."""
+    key, shaped = "tr0ub4dor-and3horse", "sk-proj-" + "Ab3dEf6hIj9kLm2nOp5q" * 2  # made up
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    (tmp_path / "bad.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    problem = run_reset(f"{PYTHON} bad.py --token {key} --key {shaped}", tmp_path)
+    assert problem is not None and "bad.py --token" in problem and key not in problem and shaped not in problem
+
+
 # A command that takes far longer than its limit: it says who it is, sleeps, and says it reached its end.
 SLOW = (
     "import os, time\n"

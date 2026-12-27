@@ -25,11 +25,11 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `leftout.py` | Values the new form has no field for |
 | `plainrow.py` | A list item the page does not have |
 | `gone.py` | Checks on what is gone |
-| `unused.py` | A form field no check changes: a note |
-| `otherfields.py` | The check code makes to change those fields |
+| `unused.py` | A form field no check changes |
+| `otherfields.py` | The check code makes to change them |
 | `drafted.py` | `mended`: what code does to a draft |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
-| `runrecord.py` | A run's record, for a resume |
+| `runrecord.py` | A run's record, for a resume; where it began |
 | `unproven.py` | Approved contracts that never passed |
 
 ## Inputs

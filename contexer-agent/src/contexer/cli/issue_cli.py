@@ -146,6 +146,7 @@ class Handover(BaseModel):
     outcome: RunOutcome | None = None
     lines: list[str] = Field(default_factory=list)
     error: str = ""
+    withheld: list[str] = Field(default_factory=list)  # what git ignored before the run and the patch leaves out
 
 
 @issue_app.command("draft")
@@ -381,7 +382,7 @@ def build(
                     handoff_error = str(exc)
             left = Handover(
                 command="build", issue=number, outcome=outcome.model_copy(update={"diff": ""}), intent=_intent(project, outcome),
-                lines=live.lines[-15:], error=handoff_error or "",
+                lines=live.lines[-15:], error=handoff_error or "", withheld=plan.withheld[:1000],
             )  # fmt: skip
             _leave(hand_over, left, patch)
             _render(console, outcome, None, handoff_error, False)
@@ -500,7 +501,9 @@ def publish(
             try:
                 patch = _read_patch(left_in)
                 if patch is not None:
-                    handoff = publish_patch(plan_handoff(project), patch, outcome, contract, approved_by=who, issue=number, intent=left.intent)
+                    handoff = publish_patch(
+                        plan_handoff(project), patch, outcome, contract, approved_by=who, issue=number, intent=left.intent, withheld=left.withheld
+                    )
             except HandoffError as exc:
                 error, refused = str(exc), True
         headline, footer = _result_headline(outcome, handoff, error)
