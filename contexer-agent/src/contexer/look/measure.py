@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from collections import Counter
@@ -363,7 +364,7 @@ class LookMeter:
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
                 await page.set_viewport_size(cast(Any, size))
 
-    async def _read_grounds(self, world: World, facts: PageFacts, coming: Coming | None = None, most: float = PAGE_SECONDS) -> None:
+    async def _read_grounds(self, world: World, facts: PageFacts, coming: Coming | None = None, most: float = math.inf) -> None:
         """Judge the texts of ``facts`` whose ground only a picture shows. What is not read in time stays not judged.
 
         Those that are judged come off the list of all that ``facts.js`` could not judge itself. So whatever goes wrong here, the

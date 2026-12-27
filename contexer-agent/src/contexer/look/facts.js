@@ -478,9 +478,26 @@ async (options) => {
     });
     return flats.every(Boolean) ? flats.reduceRight((below, layer) => over(layer, below), colour) : null;
   };
+  // These boxes are of the page at its top, and what stays on the screen while it is scrolled lies behind other parts of it then.
+  // One that covers the middle of the screen, where a text is read, is taken to be as long as the page, or, when it only sticks,
+  // as what it stands in. A bar or a button at an edge is no ground of the texts that pass under it.
+  const staysIn = memo((el) => {
+    for (let n = el; n; n = up(n)) if (/fixed|sticky/.test(styleOf(n).position)) return n;
+    return null;
+  });
+  const scrolledOver = (el) => {
+    const box = boxOf(el), stays = staysIn(el);
+    if (!stays) return box;
+    if (styleOf(stays).position === "fixed") return cutAround(stays) === GLASS && box.t <= height / 4 && box.b >= height * 0.75 ? { ...box, t: -Infinity, b: Infinity } : box;
+    const all = boxOf(up(stays) || root);
+    return box.h >= height / 2 ? { ...box, t: Math.min(box.t, all.t), b: Math.max(box.b, all.b) } : box;
+  };
   // What could lie between a text and the colour behind it: every picture and every filled box that is not around it.
   // Also one that is not positioned: a header is laid over the box after it, and two boxes can share a cell of a grid.
-  const painters = seen.filter((e) => PICTURES.has(e.tag) || fills(e.s)).map((e) => ({ el: e.el, tag: e.tag, murky: e.murky, box: boxOf(e.el) }));
+  const painters = seen
+    .filter((e) => PICTURES.has(e.tag) || fills(e.s))
+    .map((e) => ({ el: e.el, tag: e.tag, murky: e.murky, box: boxOf(e.el), stays: staysIn(e.el), scrolledOver: scrolledOver(e.el) }));
+  const boxBehind = (p, e) => (p.stays && !within(p.stays, e.el) ? p.scrolledOver : p.box);
   const union = (boxes) => {
     const l = Math.min(...boxes.map((b) => b.l)), t = Math.min(...boxes.map((b) => b.t));
     const r = Math.max(...boxes.map((b) => b.r)), b = Math.max(...boxes.map((x) => x.b));
@@ -521,14 +538,16 @@ async (options) => {
     // Under everything is the browser's own page: white, but not in a page that asks for its dark colours.
     if (!ground && /dark/.test(rootStyle.colorScheme)) return null;
     for (const p of painters) {
-      if (!meets(p.box, text, 2) || p.el === e.el || !e.lines.some((line) => meets(p.box, line, 2))) continue;
+      const box = boxBehind(p, e);
+      if (!meets(box, text, 2) || p.el === e.el || !e.lines.some((line) => meets(box, line, 2))) continue;
       if (within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
       return null;
     }
     return [over(front, WHITE), over(back, WHITE)];
   };
   // What is to be done about a text that `onScreen` cannot tell the ground of. An object: a picture of the page shows it
-  // (`ground.js`), and nothing outside its `ground` matters. "fine": it can be read on every colour that lies there, whichever
+  // (`ground.js`), and nothing outside its `ground` matters; with `turns` a part of that stays on the screen while the text is
+  // scrolled over it, and may have another colour for each part of the page. "fine": it can be read on every colour that lies there, whichever
   // is on top, so nobody has to ask. "": not even a picture tells, because a photo may lie behind it, which can still be on its
   // way or not come at all, or because the letters are not painted in the colour the style names.
   const LOADED = /url\(/;
@@ -550,7 +569,7 @@ async (options) => {
         colours.push(...parts.filter(Boolean));
       }
     };
-    let around = e.opacity, filled = false, fades = null, ground = null;
+    let around = e.opacity, filled = false, fades = null, ground = null, turns = false;
     for (let n = e.el; n && !ground; n = up(n)) {
       const s = styleOf(n);
       const everywhere = n === root || (n === body && !fills(rootStyle));
@@ -577,13 +596,14 @@ async (options) => {
     }
     if (!ground) colours.push(WHITE);
     for (const p of painters) {
-      if (p.el === e.el || !below(p.box) || within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
+      if (p.el === e.el || !below(boxBehind(p, e)) || within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
       const s = styleOf(p.el), drawing = PICTURES.has(p.tag);
       if (photo(s) || LOADED.test(s.maskImage) || (drawing && (p.tag !== "svg" || p.el.querySelector(MOVES))) || (fades && within(fades, p.el))) return "";
       add(s);
       known &&= !drawing && !p.murky && (s.backdropFilter || "none") === "none";
+      turns ||= !!p.stays && !within(p.stays, e.el);
     }
-    const ask = { ground: ground && real(ground) };
+    const ask = { ground: ground && real(ground), turns };
     if (!known) return ask;
     // Whatever is mixed of them is no darker than the darkest of each channel and no lighter than the lightest.
     const darkest = [0, 1, 2].map((i) => Math.min(...colours.map((c) => c[i]))), lightest = [0, 1, 2].map((i) => Math.max(...colours.map((c) => c[i])));

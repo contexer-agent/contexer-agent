@@ -1459,8 +1459,11 @@ page is scrolled for that when all else is measured, to the places where such te
 stand, so it may ask for a picture then that it would otherwise load later. It goes on
 until every such text was looked at, for up to three seconds at each width, and once more
 in the dark; when that was not enough, or no picture of the page could be read, it is
-said. Under a veil that fills the screen, such as one behind a question about cookies,
-nothing is scrolled to: all of it is covered.
+said. A background that stays on the screen while the page is scrolled counts for the whole
+page, and a pale text on it is looked at in the very middle of the screen too, because such
+a background often changes with the part of the page that is there. Under a veil that
+fills the screen, such as one behind a question about cookies, nothing is scrolled to: all
+of it is covered.
 
 What it does not see: menus no check opened, frames of another site, what is loaded
 only on scrolling, and whether a text can be read over a photo or a strong gradient or

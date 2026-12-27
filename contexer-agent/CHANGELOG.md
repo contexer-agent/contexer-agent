@@ -94,6 +94,12 @@
 
 ### Fixed
 
+- **A text on a background that stays on the screen is no longer called unreadable further down the page (#530).** Many
+  pages lay one dark or drawn layer behind everything (`position: fixed; inset: 0`). `contexer look` took it to lie behind the
+  first screen only, and called white words below that white on white. It lies behind the whole page now. Such a layer
+  often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
+  screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
+  texts that pass under it.
 - **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
   and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
   still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a

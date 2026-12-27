@@ -63,6 +63,7 @@ class Read(BaseModel):
     on_top: bool = False  # nothing lies over it, not even something that cannot be seen
     middle: bool = False  # it stood in the middle of the screen, or as near to it as the page lets it
     coming: bool = False  # it is clearer than it was, and not whole yet, or it is so faint that it waits for that
+    turns: bool = False  # it is scrolled over something that stays on the screen, and may take another colour for each part of the page
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,7 @@ class _Reader:
         """Keep what is pale for long enough while nothing stirred. At once: the time may be over before the next screen comes."""
         there = self.coming.quiet() >= AGAIN_SECONDS
         for n, pale in list(self.pale.items()):
-            if calm and pale.calm == calm and (there or n in self.free) and time.monotonic() - pale.since >= AGAIN_SECONDS:
+            if not pale.read.turns and calm and pale.calm == calm and (there or n in self.free) and time.monotonic() - pale.since >= AGAIN_SECONDS:
                 self.into.low[n] = self.pale.pop(n).told
 
     async def _quiet(self, seconds: float) -> bool:
@@ -228,7 +229,9 @@ class _Reader:
             ask = None
 
     async def twice(self, last: bool) -> None:
-        """Look once more at those beside which something stirred. A page that never stands still can have a text that does.
+        """Look once more at those beside which something stirred, or that lie on what may turn with each part of the page.
+
+        A page that never stands still can have a text that does.
 
         ``last``: as before, and so it is waited for those beside which nothing did.
         """
@@ -236,14 +239,24 @@ class _Reader:
         if self.coming.quiet() < AGAIN_SECONDS and not last:
             return
         calm = await self.world.call("stirred")
-        now = {n: pale for n, pale in self.pale.items() if last or pale.calm != calm}
+        now = {n: pale for n, pale in self.pale.items() if last or pale.read.turns or pale.calm != calm}
         if not now:
             return
         await asyncio.sleep(max(0.0, max(pale.since for pale in now.values()) + AGAIN_SECONDS - time.monotonic()))
         self.stays(await self.world.call("stirred"))
         first = {n: self.pale.pop(n) for n in now if n in self.pale}
         while first and await self._quiet(AGAIN_SECONDS) and (still := await self._alike(first)) is not None:
+            if turning := {n: still.pop(n) for n in list(still) if still[n].read.turns}:
+                still |= await self._stay(turning)
             self.into.low.update({n: pale.told for n, pale in still.items()})
+
+    async def _stay(self, turning: dict[int, _Pale]) -> dict[int, _Pale]:
+        """Those that stay pale while the page stays where it is: some pages change the layer only when the scrolling has stopped."""
+        await asyncio.sleep(max(0.0, max(pale.since for pale in turning.values()) + AGAIN_SECONDS - time.monotonic()))
+        if not await self._quiet(AGAIN_SECONDS):
+            return {}
+        calm = await self.world.call("stirred")
+        return turning if all(pale.calm == calm for pale in turning.values()) else await self._alike(turning) or {}
 
     async def _alike(self, first: dict[int, _Pale]) -> dict[int, _Pale] | None:
         """Look at some of ``first`` again, and take them out of it: those that are as they were then. None when there is none to be seen."""

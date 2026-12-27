@@ -932,6 +932,72 @@ async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> Non
     assert (found.low, found.fine) == ({}, {0})
 
 
+# -- what stays where it is while the page is scrolled --------------------------------------------------------------
+
+LAYER = ".layer{position:fixed;inset:0;z-index:-10;background:#112233}main{color:#fff}section{height:900px;padding:300px 20px;box-sizing:border-box}"
+PARTS = "<main><section><h1>First words</h1></section><section><h1>Second words</h1><p>And smaller ones under them</p></section></main>"
+BEHIND_ALL = {  # the page is scrolled over it, and at its top it is behind the first screen alone
+    "one colour": (LAYER, "<div class=layer></div>"),
+    "a faint gradient": (LAYER + ".layer{background:linear-gradient(#112233,#15263a)}", "<div class=layer></div>"),
+    "drawn inside of what is fixed": (LAYER + ".layer{background:none}.layer i{position:absolute;inset:0;background:#112233}", "<div class=layer><i></i></div>"),
+    "as high as the screen, below a bar": (LAYER + ".layer{top:64px}", "<div class=layer></div>"),
+    "one that sticks to the screen": (LAYER + ".layer{position:sticky;top:0;height:100vh;margin-bottom:-100vh}", "<div class=layer></div>"),
+}
+
+
+@pytest.mark.parametrize("name", BEHIND_ALL)
+async def test_a_layer_that_stays_on_the_screen_lies_behind_every_part_of_the_page(name: str, shared: Any) -> None:
+    css, layer = BEHIND_ALL[name]
+    for seen in await looked(shared, layer + PARTS, css, (375, 768, 1280)):
+        assert (pale(seen), seen.unknown_contrast) == ([], 0), seen.width
+
+
+async def test_a_text_that_is_hard_to_read_on_such_a_layer_is_named_with_its_colour(shared: Any) -> None:
+    for seen in await looked(shared, "<div class=layer></div>" + PARTS, LAYER + "main{color:#334455}", (375, 1280)):
+        named = pale(seen)  # each is looked at for a while, so a busy machine may not get to the last of them
+        assert named == [("1.61:1", ["#334455", "#112233"])] * len(named) != [] and len(named) + seen.unknown_contrast == 3
+
+
+async def test_nobody_can_say_what_is_drawn_on_such_a_layer(shared: Any) -> None:
+    seen = await facts(shared, "<canvas class=layer style='width:100%;height:100%'></canvas>" + PARTS, LAYER)
+    assert (pale(seen), seen.unknown_contrast) == ([], 3)
+
+
+STRIPS = {
+    "a bar at the head": "top:0;left:0;right:0;height:64px",
+    "a question about cookies": "bottom:0;left:0;right:0;height:180px",
+    "a button at the side": "right:0;top:45%;width:60px;height:80px",
+    "a column beside the words": "left:0;top:0;bottom:0;width:15px",
+}
+
+
+@pytest.mark.parametrize("where", STRIPS.values(), ids=STRIPS)
+async def test_what_takes_a_part_of_the_screen_is_no_ground_of_what_is_scrolled_under_it(where: str, shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = _count_pictures(monkeypatch)
+    seen = await facts(shared, f"<div style='position:fixed;background:#112233;{where}'></div>{FAR}<p style='padding:0 20px;color:#ccc'>{WORDS}</p>{FAR}")
+    assert (pale(seen), seen.unknown_contrast, taken) == ([("1.60:1", ["#cccccc", "#ffffff"])], 0, [])
+
+
+# The layer has the colour of the part that is on the screen: dark behind white words, and pale behind the others.
+TURNS = "const l=document.querySelector('.layer'),d=document.querySelector('.d'),dark=()=>{const r=d.getBoundingClientRect();return r.top<400&&r.bottom>400};"
+WITH_THE_PART = {
+    "when it is scrolled": "addEventListener('scroll',()=>{l.style.background=dark()?'#112233':'#fafafa'})",
+    "when the scrolling has stopped": "let t;addEventListener('scroll',()=>{clearTimeout(t);t=setTimeout(()=>{l.style.background=dark()?'#112233':'#fafafa'},250)})",
+    "step by step": "let c=250;(function f(){c+=((dark()?17:250)-c)*.04;l.style.background=`rgb(${c|0},${c|0},${c|0})`;requestAnimationFrame(f)})()",
+}
+
+
+@pytest.mark.parametrize("padding", ["300px 20px", "790px 20px 0"], ids=["in the middle of a part", "at the foot of a part"])
+@pytest.mark.parametrize("band", ["", "<i class=v></i>"], ids=["alone", "under a faint band"])
+@pytest.mark.parametrize("name", WITH_THE_PART)
+async def test_a_layer_that_turns_with_each_part_is_read_when_it_has(name: str, band: str, padding: str, page: Any) -> None:
+    """The colour is that of the part in the middle of the screen, and there a person reads the words."""
+    css = LAYER + f"section{{padding:{padding}}}" + "main{color:#111}.d{color:#fff}.layer{background:#fafafa;transition:background .4s}section{position:relative}.v{position:absolute;inset:0;background:#ffffff08}h1{position:relative;margin:0}"
+    parts = "".join(f"<section {'class=d' if n == 'Second' else ''}>{band}<h1>{n} words</h1></section>" for n in ("First", "Second", "Third"))
+    seen = await facts(page, f"<div class=layer></div><main>{parts}</main><script>{TURNS}{WITH_THE_PART[name]}</script>", css)
+    assert pale(seen) == []
+
+
 # -- what the numbers mean -----------------------------------------------------------------------------------------
 
 TEAL, WHITE = (15, 111, 116), (255, 255, 255)

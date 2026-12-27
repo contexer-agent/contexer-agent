@@ -47,10 +47,12 @@
   };
   const onScreen = (r) => r.l >= -1 && r.t >= -1 && r.r <= innerWidth + 1 && r.b <= innerHeight + 1;
   // Whether a text stands where a person reads it: not at the edge of the screen, but for the top of a page nobody scrolled.
-  const inMiddle = (lines) => {
-    const at = (Math.min(...lines.map((r) => r.t)) + Math.max(...lines.map((r) => r.b))) / 2 / innerHeight;
-    return at <= 0.75 && (at >= 0.25 || !scrolled);
-  };
+  const heightOf = (lines) => (Math.min(...lines.map((r) => r.t)) + Math.max(...lines.map((r) => r.b))) / 2 / innerHeight;
+  const inMiddle = (lines) => heightOf(lines) <= 0.75 && (heightOf(lines) >= 0.25 || !scrolled);
+  // A layer that stays on the screen often takes the colour of the part of the page that is in the very middle of it. So a text
+  // on such a layer is hard to read when it is so there too.
+  const MIDST = 0.08;
+  const inMidst = (lines) => Math.abs(heightOf(lines) - 0.5) <= MIDST;
 
   let waiting = new Set(); // the numbers of the texts nobody has looked at
   let rest = waiting; // those, while others are looked at once more
@@ -76,7 +78,7 @@
     const now = ++turn;
     const marked = getSelection();
     if (marked && marked.type === "Range") return null; // what somebody marked has a ground of its own
-    const inSight = () => [...waiting].map(standing).filter((one) => one && one.lines.length && one.lines.every(onScreen) && (!middle || inMiddle(one.lines)));
+    const inSight = () => [...waiting].map(standing).filter((one) => one && one.lines.length && one.lines.every(onScreen) && (!middle || (texts[one.n].turns ? inMidst : inMiddle)(one.lines)));
     here = ask ? inSight() : [];
     while (!here.length) {
       const [n] = waiting;
@@ -87,7 +89,8 @@
       for (let one = up(el); one; one = up(one)) if (!places.has(one)) places.set(one, [dom.left(one), dom.top(one)]);
       // To where the middle of the screen begins (`inMiddle`): there it is read, and with room for what comes after it.
       dom.show(el, { block: "start", inline: "nearest", behavior: "instant" });
-      scrollBy({ top: dom.box(el).top - innerHeight / 4, behavior: "instant" });
+      const midst = middle && texts[n].turns && standing(n);
+      scrollBy({ top: midst && midst.lines.length ? (heightOf(midst.lines) - 0.5) * innerHeight : dom.box(el).top - innerHeight / 4, behavior: "instant" });
       scrolled = performance.now();
       await frames();
       stirred();
@@ -257,7 +260,7 @@
     const shown = await opened(picture), pictures = picturesHere();
     const found = withAll((untouchable) => here.map(({ n, sought, lines, ink, opacity, as }) => {
       waiting.delete(n);
-      const { el, needed, words, seen } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines), coming: (ink[3] > seen + 0.02 && ink[3] < 0.98) || opacity < WAITING };
+      const { el, needed, words, seen, turns } = texts[n], where = { n, needed, ink, turns, middle: !!sought || inMiddle(lines), coming: (ink[3] > seen + 0.02 && ink[3] < 0.98) || opacity < WAITING };
       const now = standing(n), faded = ink[3] < seen - 0.02;
       if (faded && !sought) waiting.add(n); // it may come when it is scrolled to
       if (!now || now.as !== as || now.words !== words || faded || pictures.some((one) => isBehind(one, texts[n], lines))) return { ...where, grounds: [], moved: true };
