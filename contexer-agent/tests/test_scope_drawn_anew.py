@@ -270,9 +270,9 @@ async def test_a_page_that_is_loaded_again_under_the_step_is_waited_for(tmp_path
 
 async def test_a_row_and_then_its_control_that_come_late_have_the_time_they_had(runner: CheckRunner, page: Any) -> None:
     """A cold dev server: the row is there after most of a step's time, its button after more of it. That passed."""
-    runner.action_timeout = 3.0  # with a second and more to spare at both, for a browser that stalls
-    await later(page, 1800, "list.innerHTML = '<section aria-label=Loans></section>'")
-    await later(page, 3300, f'document.querySelector("section").innerHTML = "{BUTTON}"')
+    runner.action_timeout = 8.0  # with three seconds and more to spare at both, for a browser that stalls
+    await later(page, 4800, "list.innerHTML = '<section aria-label=Loans></section>'")
+    await later(page, 8800, f'document.querySelector("section").innerHTML = "{BUTTON}"')
     await runner.perform(page, step("click", {"role": "button", "name": "Edit", "within": {"role": "region", "name": "Loans"}}), "http://127.0.0.1")
     assert await did(page) == ["click"]
 
@@ -334,7 +334,7 @@ async def test_the_words_of_a_step_whose_time_ran_out_are_the_driver_s(runner: C
     assert 1.4 < took < SLOW
 
 
-async def test_a_control_that_stays_disabled_or_covered_says_what_it_said(tmp_path: Path, runner: CheckRunner) -> None:
+async def test_a_control_that_stays_disabled_or_covered_says_so(tmp_path: Path, runner: CheckRunner) -> None:
     (tmp_path / "index.html").write_text(
         HEAD + '<section aria-label="Off"><button disabled>Edit</button></section><section aria-label="Under"><button>Edit</button></section>'
         '<div style="position:fixed;inset:0"></div></body></html>',
@@ -349,7 +349,7 @@ async def test_a_control_that_stays_disabled_or_covered_says_what_it_said(tmp_pa
         runner.action_timeout = 1.5
         off, under = await runner.run(server.url, checks)
     assert off.outcomes[0].actual == "the element is disabled" and not off.blocked
-    assert under.outcomes[0].actual == "the action did not complete: Locator.click: Timeout 1500ms exceeded." and not under.blocked
+    assert under.outcomes[0].actual == "another element of the page covered it" and not under.blocked
 
 
 async def test_a_wrong_kind_of_element_is_said_at_once_and_in_the_words_it_had(runner: CheckRunner, page: Any) -> None:
@@ -497,7 +497,7 @@ async def test_a_chosen_radio_is_not_clicked_to_unchoose_it(runner: CheckRunner,
     await page.evaluate("draw('<label><input type=radio checked onclick=\"did.push(1)\"> Paid</label>')")
     exc, took = await failed(runner, page, step("uncheck", {**target, **where}), seconds=10.0)
     assert await did(page) == []
-    assert short_error(exc).startswith("Locator.uncheck: ") and "Cannot uncheck radio button" in short_error(exc) and took < 5.0
+    assert "uncheck: Cannot uncheck radio button" in short_error(exc) and took < 5.0
 
 
 async def test_a_box_that_comes_late_has_the_time_of_the_step(runner: CheckRunner, page: Any) -> None:
@@ -513,6 +513,74 @@ async def test_a_box_that_goes_away_with_its_click_was_clicked_and_not_read(runn
     exc, took = await failed(runner, page, done)
     assert short_error(exc) == "Locator.check: Timeout 1500ms exceeded." and took < SLOW and await did(page) == [1]
     assert await describe_failed_action(page.locator("main"), done, exc) == "clicked it, and after that it could not be read"
+
+
+# What the click does besides: the name says what the next click does, the box goes with its banner, a dialog hides the page.
+RENAMED = "did.push(1); this.setAttribute('aria-label', 'Unselect')"
+
+
+@WHERE
+@pytest.mark.parametrize(
+    "box",
+    [
+        f'<input type=checkbox aria-label=Paid onclick="{RENAMED}">',
+        f'<button role=switch aria-checked=false aria-label=Paid onclick="{RENAMED}; this.setAttribute(\'aria-checked\', \'true\')">On</button>',
+        '<input type=checkbox aria-label=Paid onclick="did.push(1); this.style.display = \'none\'">',
+        '<input type=checkbox aria-label=Paid onclick="did.push(1); document.querySelector(\'main\').setAttribute(\'aria-hidden\', \'true\')">',
+    ],
+    ids=["another name", "a switch with another name", "hidden", "behind a dialog"],
+)
+async def test_the_box_that_was_clicked_is_the_one_that_is_read(runner: CheckRunner, page: Any, box: str, where: dict[str, Any]) -> None:
+    runner.action_timeout = 5.0
+    await page.evaluate("(box) => draw(box)", box)
+    role = "switch" if "switch" in box else "checkbox"
+    await runner.perform(page, step("check", {"role": role, "name": "Paid", **where}), "http://127.0.0.1")
+    assert await did(page) == [1]
+
+
+@pytest.mark.parametrize("ticks", [True, False], ids=["it is ticked", "it is not, and moves to the end"])
+async def test_another_box_that_has_the_name_now_is_not_read(runner: CheckRunner, page: Any, ticks: bool) -> None:
+    """The first "Done" is clicked. Then the other is the first of that name: unticked in a right app, ticked in a wrong one."""
+    then = "this.setAttribute('aria-label', 'Not done')" if ticks else "event.preventDefault(); this.parentNode.parentNode.append(this.parentNode)"
+    first, second = f'<input type=checkbox aria-label=Done onclick="did.push(1); {then}">', f"<input type=checkbox aria-label=Done {'' if ticks else 'checked'}>"
+    await page.evaluate("(rows) => { list.innerHTML = rows; }", f"<ul><li>Milk {first}</li><li>Bread {second}</li></ul>")
+    done = step("check", {"role": "checkbox", "name": "Done"})
+    if ticks:
+        runner.action_timeout = 5.0
+        await runner.perform(page, done, "http://127.0.0.1")
+    else:
+        exc, _took = await failed(runner, page, done)
+        assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state"
+    assert await did(page) == [1]
+
+
+@WHERE
+async def test_a_click_that_something_took_before_it_landed_is_made_again(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
+    """The pointer that comes to the box brings something over it for a moment. The page saw no click, so none was made."""
+    await page.evaluate(
+        "() => { draw('<label><input type=checkbox onclick=\"did.push(1)\"> Paid</label>'); let once = true;"
+        " document.querySelector('span input').onmouseover = () => { if (!once) return; once = false; const over = document.createElement('div');"
+        " over.style = 'position:fixed;inset:0'; document.body.append(over); setTimeout(() => over.remove(), 200); }; }"
+    )
+    await runner.perform(page, step("check", {"label": "Paid", **where}), "http://127.0.0.1")
+    assert await did(page) == [1]
+    assert await page.locator("span input").is_checked()
+
+
+@WHERE
+async def test_a_box_in_the_label_of_a_radio_button_is_no_radio_button(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
+    await page.evaluate("draw('<label><input type=radio checked> Pro <input type=checkbox checked aria-label=Yearly onclick=\"did.push(1)\"></label>')")
+    await runner.perform(page, step("uncheck", {"role": "checkbox", "name": "Yearly", **where}), "http://127.0.0.1")
+    assert await did(page) == [1]
+
+
+@WHERE
+async def test_a_box_that_is_drawn_anew_before_its_click_is_looked_up_again(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
+    """Locked while the page loads. The step waits for it, and the page draws another in its place that can be clicked."""
+    await page.evaluate("draw('<label><input type=checkbox disabled> Paid</label>')")
+    await later(page, 700, "draw('<label><input type=checkbox onclick=\"did.push(1)\"> Paid</label>')")
+    await runner.perform(page, step("check", {"label": "Paid", **where}), "http://127.0.0.1")
+    assert await did(page) == [1]
 
 
 async def test_what_is_no_box_is_said_of_the_step_that_was_asked_for(runner: CheckRunner, page: Any) -> None:

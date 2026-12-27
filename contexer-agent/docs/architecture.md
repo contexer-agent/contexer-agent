@@ -342,6 +342,9 @@ one that was gone until its time was over, and a correct page failed.
   the box not ticked yet. A box that is as wanted already is not clicked, so
   it may be locked. A box in no row is ticked the same way (`_click_box`, #387),
   and only one that had its click is said to have been clicked (`_Unticked`).
+  The element that was clicked is the one that is read, as long as it is on the
+  page: its name may say what the next click does ("Unselect row"), and another
+  box may have the old name now.
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two

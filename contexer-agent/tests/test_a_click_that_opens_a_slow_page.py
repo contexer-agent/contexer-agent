@@ -204,6 +204,12 @@ async def test_a_page_that_does_not_come_is_named(slow: Callable[..., str], then
     assert time.monotonic() - began < 40
 
 
+async def test_a_box_whose_page_does_not_come_ends_too(slow: Callable[..., str]) -> None:
+    """Nobody answers what the box says while that page is on its way, and the driver sets no limit to the question."""
+    result = await asyncio.wait_for(_run(slow(600.0), TICK, opens_within=3.0), timeout=60)
+    assert "(the page it opens did not come within 3 s: GET /next had no answer)" in result.summary(), result.summary()
+
+
 @pytest.mark.parametrize("step", [EXPORT, FRAME], ids=["a file", "a frame"])
 async def test_what_opens_no_page_is_not_waited_for(slow: Callable[..., str], step: dict[str, Any]) -> None:
     result = await _run(slow(600.0), step, A_MOMENT, expect=HERE)

@@ -1578,7 +1578,7 @@ class CheckRunner:
                 if found is not None:
                     await self._upload(page, elements, found, looks.left())
                 elif step.action in ("check", "uncheck"):
-                    await looks.tick(page, target, elements[0], clicked=clicked)
+                    await looks.tick(page, elements[0], clicked=clicked)
                 else:
                     await _act(elements[0], step.action, value, looks.left(), cold=self.cold)
             except Exception as exc:
@@ -2513,15 +2513,8 @@ class _Looks:
         # Asked of the locator: the driver asks an element that a new page took away without a time limit.
         return bool(matched) and (self.action == "hover" or await target.is_enabled(timeout=500))
 
-    async def tick(self, page: Page, target: PWLocator, el: ElementHandle, *, clicked: bool) -> None:
-        """Tick or untick a box with one click at most (``_click_box``), read in the row as it is drawn now."""
-        from playwright.async_api import TimeoutError
-
-        try:
-            if await target.is_checked(timeout=500) == (self.action == "check"):
-                return
-        except TimeoutError as exc:
-            raise _Left from exc
+    async def tick(self, page: Page, el: ElementHandle, *, clicked: bool) -> None:
+        """Tick or untick a box with one click at most (``_click_box``); one drawn anew is read in the row as it is now."""
 
         async def drawn_now() -> bool | None:
             try:
@@ -2544,42 +2537,60 @@ class _Looks:
 async def _tick(box: PWLocator, action: str, timeout: float, *, clicked: bool) -> None:
     """Tick or untick a box that is in no row the check names; what fails is said as the driver's own ``check`` says it."""
     ends, ran_out = time.monotonic() + timeout / 1000, f"Locator.{action}: Timeout {timeout:.0f}ms exceeded."
-    try:
-        if await box.is_checked(timeout=timeout) != (action == "check"):
-            await _click_box(box, action, ends, ran_out, lambda: _ticked(box), clicked=clicked)
-    except _NotDone:
-        raise
-    except Exception as exc:
-        said = _short(exc)
-        raise _NotDone(ran_out if said.endswith("ms exceeded.") else re.sub(r"^\w+\.\w+: ", f"Locator.{action}: ", said)) from _Log(str(exc))
+    while True:
+        try:
+            el = await box.element_handle(timeout=max(1.0, (ends - time.monotonic()) * 1000))
+            return await _click_box(el, action, ends, ran_out, lambda: _ticked(box), clicked=clicked)
+        except _NotDone:
+            raise
+        except Exception as exc:
+            if _had_left(exc) and time.monotonic() < ends:
+                continue  # drawn anew before its click
+            said = _short(exc)
+            raise _NotDone(ran_out if said.endswith("ms exceeded.") else re.sub(r"^\w+\.\w+: ", f"Locator.{action}: ", said)) from _Log(str(exc))
 
 
 async def _click_box(
-    box: PWLocator | ElementHandle, action: str, ends: float, ran_out: str, read: Callable[[], Awaitable[bool | None]], *, clicked: bool
+    box: ElementHandle, action: str, ends: float, ran_out: str, drawn_anew: Callable[[], Awaitable[bool | None]], *, clicked: bool
 ) -> None:
-    """Click a box that is not as ``action`` wants it, once, and ``read`` it until it is or the step's time is over (#372, #387).
+    """Click a box that is not as ``action`` wants it, once, and read it until it is or the step's time is over (#372, #387).
 
-    The driver's own ``check`` looks once, right after the click: an app that ticks the box when its server has answered
-    failed. And it clicks again when the page drew the box anew meanwhile, so that app was asked several times.
-    ``clicked``: it had its click already, on the page that this one came in place of.
+    The driver's ``check`` of a name looks once, right after the click: an app that ticks the box when its server has
+    answered failed. And it clicks again when the page drew the box anew meanwhile, so that app was asked several times.
+    Its ``check`` of one element clicks once, and its log says whether the page got that click: what lay over the box for
+    a moment may have taken it.
+
+    That element is read as long as it is on the page: its name may say what the next click does ("Unselect row"), and
+    another box may have the old name now. ``drawn_anew`` reads the one that came in its place. ``clicked``: the box had
+    its click already, on the page that this one came in place of.
     """
-    wanted = action == "check"
     if not clicked:
-        if not wanted and await box.evaluate("(el) => (el.closest('label')?.control ?? el).type === 'radio'"):
-            raise _NotDone(f"Locator.{action}: Cannot uncheck radio button. Radio buttons can only be unchecked by selecting another one of their group.")
-        await box.click(timeout=max(1.0, (ends - time.monotonic()) * 1000), no_wait_after=True)  # it waits for no page, as the driver's `check`
-    while (on := await read()) != wanted:
+        try:
+            return await (box.check if action == "check" else box.uncheck)(timeout=max(1.0, (ends - time.monotonic()) * 1000))
+        except Exception as exc:
+            if _CLICKED not in _log_lines(exc):
+                raise
+    while True:
+        on = await _ticked(box)
+        if on is None:
+            on = await drawn_anew()
+        if on == (action == "check"):
+            return
         if time.monotonic() >= ends:
             raise _Unticked(ran_out if on is None else f"Locator.{action}: Clicking the checkbox did not change its state", read=on is not None)
         await asyncio.sleep(0.1)
 
 
-async def _ticked(box: PWLocator) -> bool | None:
-    """Whether the box is ticked now; None when there is none to read."""
-    try:
-        return await box.is_checked(timeout=500)
-    except Exception:  # noqa: BLE001 - drawn anew under the read
-        return None
+async def _ticked(box: PWLocator | ElementHandle) -> bool | None:
+    """Whether the box is ticked now; None when there is none to read, or no answer in half a second.
+
+    The driver gives the question about one element no time limit, and answers none while another page is on its way. It is
+    left to itself then: one that is cancelled is waited for once more.
+    """
+    asked = asyncio.ensure_future(box.is_checked())
+    asked.add_done_callback(lambda task: task.cancelled() or task.exception())
+    await asyncio.wait({asked}, timeout=0.5)
+    return asked.result() if asked.done() and not asked.exception() else None
 
 
 async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tuple[Page | PWLocator | None, str, bool]:
@@ -2636,15 +2647,22 @@ def _was_made(action: str, exc: Exception, begun: bool) -> bool | None:
         return False
     if isinstance(exc, _Unticked):
         return True
-    said = f"{exc}\n{exc.__cause__ or ''}"
-    log = [line.strip(" -") for line in said.splitlines()]
+    log = _log_lines(exc)
     if action == "upload" or not _short(exc).endswith("ms exceeded."):
         return None
     if action == "press":
         return any(line.startswith("elementHandle.press(") for line in log)
-    if "click action done" in log:
+    if _CLICKED in log:
         return True
     return None if "performing click action" in log else False
+
+
+_CLICKED = "click action done"  # as the driver's log says it, on a line of its own, once the page has the click
+
+
+def _log_lines(exc: BaseException) -> list[str]:
+    """What the driver says of a step, line by line: its error and its log, where a line that repeats begins with "2 × "."""
+    return [re.sub(r"^\d+ × ", "", line.strip(" -")) for line in f"{exc}\n{exc.__cause__ or ''}".splitlines()]
 
 
 class _NotDone(Exception):
@@ -3094,6 +3112,9 @@ async def _any_visible(loc: PWLocator, count: int) -> bool:
     return False
 
 
+_COVERED = re.compile("^<.* intercepts pointer events$")  # the driver's line, with the element as the page has it
+
+
 async def _describe_failed_action(target: PWLocator, step: Step, exc: BaseException) -> str:
     """What the page did instead of honouring a step whose target was present."""
     if isinstance(exc, _Unticked):  # only then was it clicked (#386)
@@ -3105,8 +3126,9 @@ async def _describe_failed_action(target: PWLocator, step: Step, exc: BaseExcept
             return "the element is disabled"
     except Exception:
         pass
-    if any(line.endswith("intercepts pointer events") for line in f"{exc}\n{exc.__cause__ or ''}".splitlines()):
-        return "another element of the page covers it"  # which one is the page's own text, and stays in the driver's log
+    why = [line for line in _log_lines(exc) if _COVERED.search(line) or line.startswith(("element is not ", "element is outside "))]
+    if why and _COVERED.search(why[-1]):
+        return "another element of the page covered it"  # which one is the page's own text, and stays in the driver's log
     return f"the action did not complete: {_short(exc)}"
 
 
