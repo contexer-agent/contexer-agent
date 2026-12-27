@@ -374,6 +374,27 @@ SAVE_TIMEOUT = 10.0
 # A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
 _SENT_WITHIN_MS = 1000
 
+# How long a check waits for a page to be done before it judges that something is not on it (#325), and how long nothing
+# may happen for that. One that only goes on changing, as a clock with hundredths does, gets QUIET_TIMEOUT_MS.
+DRAWN_TIMEOUT = 10.0
+_STILL_SECONDS = 0.3
+# What of a page may still change: its short timers made before the first look, its changes since then, and whether it
+# is read to its end. The title is no change, and neither is a style: an animation sets it for as long as it runs.
+_DRAWING_SCRIPT = """
+() => {
+  const timers = window.__contexerPendingTimers;
+  if (!window.__contexerDrawing) {
+    const seen = { changes: 0, made: timers ? timers.made() : 0 };
+    new MutationObserver((all) => {
+      seen.changes += all.filter((one) => !document.head || !document.head.contains(one.target)).length;
+    }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
+    Object.defineProperty(window, "__contexerDrawing", { value: seen });
+  }
+  const seen = window.__contexerDrawing;
+  return [timers ? timers(seen.made) : 0, seen.changes, document.readyState !== "loading"];
+}
+"""
+
 # Counts the page's pending short timers, so "no errors" is asked once the app has finished starting and
 # not after a fixed wait a slow machine can outlast. With ``upTo`` and ``within`` only the timers made until then
 # (``made``) and at most that long: a clock makes a new one each time and would never be done. The app's timers run
@@ -500,6 +521,7 @@ class CheckRunner:
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         self.save_timeout = SAVE_TIMEOUT
+        self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
         self.cold = False
@@ -1045,6 +1067,7 @@ class CheckRunner:
         armed: list[str] = []  # how to answer the next dialogs, in order
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
         left_unanswered: list[str] = []  # what the steps made the page send, with no answer when the check went on
+        not_done = ""  # why the page was not done when the check judged that something is not on it
         acted_at: list[float] = []  # when the steps acted on the page as it is open now
         hidden = mask_here()  # for the page's events (a request, a dialog), which run outside this context
         limits = RateLimits(mask=hidden)  # the requests the app's own server answered 429
@@ -1099,6 +1122,7 @@ class CheckRunner:
                 two_names=list(self._two_names.get(page, [])) if page is not None else [],
                 stubbed=list(stubbed),
                 left_unanswered=list(left_unanswered),
+                not_done=not_done,
                 rate_limited=list(limits.requests),
                 retry_after=limits.retry_after,
                 signed_out=out,
@@ -1287,14 +1311,27 @@ class CheckRunner:
 
             if firsts:
                 await _quiet(page, self.first_text_timeout)  # a page the steps opened has its data to fetch too
+
+            async def judge(i: int, exp: Expectation) -> None:
+                before = replace(firsts.get(i, _First()), at_home=(at_home.get(i), home))
+                outcomes[i] = await self._evaluate(page, exp, before, typed, coming)
+                if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
+                    await self._note_names(page, names_of_all(_found(page, exp.target)))
+
+            # What must be there first: a message may go away. What a blank page satisfies only when the page is done.
+            blank = {i: exp for i, exp in enumerate(check.expect) if exp.holds_on_a_blank_page()}
             for i, exp in enumerate(check.expect):
-                if exp.kind != "no_errors":
-                    before = replace(firsts.get(i, _First()), at_home=(at_home.get(i), home))
-                    outcomes[i] = await self._evaluate(page, exp, before, typed, coming)
-                    if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
-                        await self._note_names(page, names_of_all(_found(page, exp.target)))
+                if exp.kind != "no_errors" and i not in blank:
+                    await judge(i, exp)
+            if blank:
+                not_done = await self._until_drawn(page, open_requests)
+                for i, exp in blank.items():
+                    await judge(i, exp)
             if any(exp.kind == "no_errors" for exp in check.expect):
                 await self._wait_for_quiet(page)
+            for i, exp in blank.items():
+                if outcomes[i].passed:
+                    await judge(i, exp)  # once more, now that all the others were judged
             for i, exp in enumerate(check.expect):
                 if exp.kind == "no_errors":
                     errors = page_errors + network_errors + console_errors
@@ -1338,6 +1375,32 @@ class CheckRunner:
             done = done + 1 if timers == 0 and not waits else 0
             await asyncio.sleep(0.1)
         return sent.writes(acted_at[0], mask_here())
+
+    async def _until_drawn(self, page: Page, sent: Unanswered) -> str:
+        """Wait until the page is done, so that what is not on it is not only missing yet; why it was not in ``drawn_timeout``.
+
+        Done is: no request is open, none of its short timers is, and for a moment nothing on it changed (#325).
+        """
+        began = moved = asked = time.monotonic()
+        seen: int | None = None
+        while not page.is_closed():
+            try:
+                left = max(0.1, began + self.drawn_timeout - time.monotonic())
+                timers, changes, read = await asyncio.wait_for(page.evaluate(_DRAWING_SCRIPT), left)
+            except Exception:  # noqa: BLE001 - another page is being opened, or this one is busy: not done
+                timers, changes, read = 0, None, False
+            now, waits = time.monotonic(), sent.all(mask_here())
+            if waits or not read:
+                asked = now
+            if waits or not read or timers or changes != seen:
+                moved = now
+            seen = changes
+            if now - moved >= _STILL_SECONDS:
+                break
+            if now - began >= self.drawn_timeout or now - asked > QUIET_TIMEOUT_MS / 1000:
+                return ", ".join(waits) or f"it {'had not stopped changing' if read else 'was still loading'} after {now - began:.1f} s"
+            await asyncio.sleep(0.05)
+        return ""
 
     async def _wait_for_quiet(self, page: Page) -> None:
         """Wait until the page has no short timer pending, at most ``QUIET_TIMEOUT_MS``.

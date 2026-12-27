@@ -788,6 +788,7 @@ into.
 | expectation timeout | 2 s (polled every 0.1 s) |
 | settle after steps | 250 ms |
 | waiting for a save before a page is opened again | 10 s |
+| waiting for the page to be done before something is judged not to be on it | 10 s |
 | traces | `off` (`on`, `on-failure`) |
 
 - One Chromium per run; each check gets a new context (viewport 1280×800,
@@ -878,6 +879,16 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- What a page with nothing on it satisfies too is judged after the other
+  expectations, and only when the page is done (`_until_drawn`, #325):
+  `hidden`, a count without a minimum, `unchecked`, and a text or value that
+  is empty or does not say something (`Expectation.holds_on_a_blank_page`).
+  Without that a page that still loads proved it. Done is: no request is open,
+  none of the page's timers of at most 2 s is, and for 0.3 s nothing on it
+  changed. It is read once more after all the others. After 10 s, or 3 s of
+  nothing but changes, it is judged all the same, and the evidence of a check
+  that passed says so (`CheckResult.not_done`). A `changed` has its own wait
+  (#420). The browser tools of the agents do not wait.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
