@@ -29,6 +29,9 @@ WORDS = "Notes, lists and plans for anyone who likes to keep them in one place."
 # A band behind the words of a hero: beside them in the document, and placed under them.
 HERO = ".h{position:relative;padding:40px 20px}.b{position:absolute;inset:0;background:#0f6f74}.h p,.h h1{position:relative;color:#2c4a4f}"
 BAND = f"<div class=h><div class=b></div><p>{WORDS}</p></div>"
+# Letters that leave less than half of their box free. On Linux those of a usual text often do.
+DENSE = BAND.replace(WORDS, "MILLIMETRE WIDE LABELS")
+BOLD = ".h p{font:600 12px/1.5 sans-serif;letter-spacing:-.5px}"
 FAR = "<div style='height:2400px'></div>"
 SEND = "<form><label>Name <input name=style></label><input name=parentElement aria-label=Town><button>Send it</button></form>"
 
@@ -137,6 +140,7 @@ HARD: dict[str, tuple[str, str, str, list[str]]] = {  # name: (css, html, contra
     ),
     "words that are see-through on a band": (HERO + ".h p{color:#000;opacity:.4}", BAND, "1.87:1", ["#094346", "#0f6f74"]),
     "a band under most of the words": (HERO + ".b{left:25%}", BAND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
+    "a band under narrow bold words": (HERO + BOLD, DENSE, "1.61:1", ["#2c4a4f", "#0f6f74"]),
     "a link that is laid over the card": (
         HERO + ".h a{position:absolute;inset:0}",
         f"<div class=h><div class=b></div><p>{WORDS}</p><a href=/notes aria-label=Notes></a></div>",
@@ -181,6 +185,7 @@ async def test_a_faint_gradient_is_one_ground(shared: Any) -> None:
 
 READABLE = {
     "dark words on a pale band": (HERO + ".b{background:#cfe8e6}", BAND),
+    "narrow bold words in white on a dark band": (HERO + BOLD + ".h p{color:#fff}", DENSE),
     "white words on a dark band": (HERO + ".h p{color:#fff}", BAND),
     "large words that need less": (HERO + ".h h1{font-size:32px;color:#8fc3c6}", "<div class=h><div class=b></div><h1>Notes</h1></div>"),
     "white words on a dark box under the header": (
@@ -220,6 +225,8 @@ UNKNOWN = {
     "a gradient down the lines": (HERO + ".b{background:linear-gradient(#0f6f74,#fff)}", BAND),
     "stripes": (HERO + ".b{background:repeating-linear-gradient(45deg,#0f6f74 0 9px,#e8f4f4 9px 18px)}", BAND),
     "a band under half of the words": (HERO + ".b{left:50%}", BAND),
+    "fine lines of a colour the words are pale on": (HERO + ".b{background:repeating-linear-gradient(90deg,#0f6f74 0 2px,#7fb5b8 2px 3px)}.h p{color:#fff}", BAND),
+    "fine lines in the colour of the words": (HERO + ".b{background:repeating-linear-gradient(90deg,#0f6f74 0 3px,#fff 3px 5px)}.h p{color:#fff}", BAND),
     # The letters are not painted in the colour the style names, or not only.
     "a shadow around the letters": (HERO + ".h p{text-shadow:0 0 3px #fff}", BAND),
     "an outline around the letters": (HERO + ".h p{-webkit-text-stroke:1px #fff}", BAND),

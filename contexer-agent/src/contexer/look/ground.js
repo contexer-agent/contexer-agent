@@ -215,8 +215,13 @@
     return { width, height, scale: width / part.width, data: brush.getImageData(0, 0, width, height).data };
   };
 
-  // The colour behind the letters of one piece, null when the picture does not show it: half of the piece has to be that
-  // colour, there have to be letters in the ink, and all the rest has to be the edge of a letter, a mix of the two.
+  // The colour behind the letters of one piece, null when the picture does not show it. Half of the piece has to be that colour,
+  // there have to be letters in the ink, and all the rest has to be the edge of a letter, a mix of the two.
+  // Bold and narrow letters leave less than half of it free, and on Linux those of many a usual text do. Then the ground is the
+  // one exact colour there is most of, and no other lies flat beside it but the ink: a band that ends under the words has one
+  // more. In 43 000 pieces of usual text, on Windows and on Linux, fewer than one of a thousand had less ground than `FLAT`, and
+  // none had a colour of its edges with more than `SECOND`.
+  const FLAT = 0.3, SECOND = 0.12;
   const counts = [0, 1, 2].map(() => new Uint32Array(256));
   const groundOf = (piece, ink, { data, width, height, scale }) => {
     const x0 = Math.max(0, Math.ceil((piece.l - part.x) * scale)), x1 = Math.min(width, Math.floor((piece.r - part.x) * scale));
@@ -229,24 +234,44 @@
     for (const one of counts) one.fill(0);
     let all = 0;
     each((r, g, b) => (all++, counts[0][r]++, counts[1][g]++, counts[2][b]++));
+    const inkOn = (ground) => ground.map((c, i) => c + (ink[i] - c) * ink[3]);
+    // How much of the piece is `ground`, in the ink, and neither of them nor between them.
+    const seenOn = (ground) => {
+      const front = inkOn(ground), apart = ground.map((c, i) => Math.abs(front[i] - c)), most = Math.max(...apart), by = apart.indexOf(most);
+      const letters = most >= NO_LETTERS;
+      const shade = letters ? Math.min(ONE_SHADE, Math.floor(most / 3)) : NO_LETTERS - 1;
+      const least = ground.map((c, i) => Math.min(c, front[i]) - ONE_SHADE), greatest = ground.map((c, i) => Math.max(c, front[i]) + ONE_SHADE);
+      let same = 0, inked = 0, other = 0;
+      each((r, g, b) => {
+        if (Math.abs(r - ground[0]) <= shade && Math.abs(g - ground[1]) <= shade && Math.abs(b - ground[2]) <= shade) return void same++;
+        if (r < least[0] || r > greatest[0] || g < least[1] || g > greatest[1] || b < least[2] || b > greatest[2]) return void other++;
+        if (((by ? (by === 1 ? g : b) : r) - ground[by]) / (front[by] - ground[by]) >= 0.7) inked++;
+      });
+      return { letters, same: same / all, inked: inked / all, other: other / all };
+    };
     // The middle one of all values: with more than half of the piece in one colour, that is the colour.
-    const ground = counts.map((one) => {
+    const middle = counts.map((one) => {
       for (let value = 0, sum = 0; value < 256; value++) if ((sum += one[value]) * 2 >= all) return value;
       return 255;
     });
-    const front = ground.map((c, i) => c + (ink[i] - c) * ink[3]);
-    const apart = ground.map((c, i) => Math.abs(front[i] - c)), most = Math.max(...apart), by = apart.indexOf(most);
-    const letters = most >= NO_LETTERS;
-    const shade = letters ? Math.min(ONE_SHADE, Math.floor(most / 3)) : NO_LETTERS - 1;
-    const least = ground.map((c, i) => Math.min(c, front[i]) - ONE_SHADE), greatest = ground.map((c, i) => Math.max(c, front[i]) + ONE_SHADE);
-    let same = 0, inked = 0, other = 0;
+    const seen = seenOn(middle);
+    if (!seen.letters) return seen.same >= 0.98 ? middle : null;
+    if (seen.same >= 0.5) return seen.other <= 0.05 && seen.inked >= 0.01 ? middle : null;
+    const flat = flatGround(each, all, inkOn);
+    if (!flat) return null;
+    const { letters, inked, other } = seenOn(flat);
+    return letters && other <= 0.05 && inked >= 0.01 ? flat : null;
+  };
+  const flatGround = (each, all, inkOn) => {
+    const many = new Map();
     each((r, g, b) => {
-      if (Math.abs(r - ground[0]) <= shade && Math.abs(g - ground[1]) <= shade && Math.abs(b - ground[2]) <= shade) return void same++;
-      if (r < least[0] || r > greatest[0] || g < least[1] || g > greatest[1] || b < least[2] || b > greatest[2]) return void other++;
-      if (((by ? (by === 1 ? g : b) : r) - ground[by]) / (front[by] - ground[by]) >= 0.7) inked++;
+      const colour = (r << 16) | (g << 8) | b;
+      many.set(colour, (many.get(colour) || 0) + 1);
     });
-    if (!letters) return same / all >= 0.98 ? ground : null;
-    return same / all >= 0.5 && other / all <= 0.05 && inked / all >= 0.01 ? ground : null;
+    const [[ground, most], ...others] = [...many].sort((one, other) => other[1] - one[1]).map(([rgb, n]) => [[rgb >> 16, (rgb >> 8) & 255, rgb & 255], n / all]);
+    if (most < FLAT) return null;
+    const front = inkOn(ground), second = others.find(([colour]) => colour.some((c, i) => Math.abs(c - front[i]) > ONE_SHADE));
+    return second && second[1] > SECOND ? null : ground;
   };
 
   // What is behind each text on the screen: `grounds`, the colours with the part of the text that stands on each. `covered`:
