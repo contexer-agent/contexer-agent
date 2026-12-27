@@ -124,6 +124,10 @@ class SaidMeter(LookMeter):
         said = Said(path="", problem="the app answers that it has no such page" if missing else "")
         if not missing:
             said.problem = await _bounded(self._reads(page, said), READ_SECONDS)
+            if said.problem and self.twice:
+                # A computer that was busy for a moment. This is the page before the change: with nothing to compare with, no
+                # run that replaces its look could end well.
+                said.problem = await _bounded(self._reads(page, said), READ_SECONDS)
         # Before the looks: measuring resizes the page, and it gets no answers from its server any more.
         look = await super()._look(page, after=after, as_opened=as_opened, missing=missing) if self.also_looks else Look(path="", missing=missing)
         look.texts, look.parts = said.texts, said.parts

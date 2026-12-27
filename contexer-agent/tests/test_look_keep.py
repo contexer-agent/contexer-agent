@@ -6,6 +6,7 @@ is chosen: names that hold still, few of them, and nothing of the page in a sent
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -14,8 +15,10 @@ from typing import Any
 import pytest
 
 from contexer.contract import Contract, ContractStore
+from contexer.look import said as said_module
 from contexer.look.keep import MAX_CONTROLS, MAX_KEPT_PAGES, apart, kept, named_in, no_longer_said, openable, together
-from contexer.look.said import Said, read_pages
+from contexer.look.measure import measure_pages
+from contexer.look.said import Said, SaidMeter, read_pages
 from contexer.verification.checks import Check
 from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import CheckRunner
@@ -324,6 +327,32 @@ async def test_a_page_that_does_not_open_or_leads_away_says_so(app: Any, tmp_pat
 
 
 # -- words for a sample -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("busy", [{2}, {1, 2}])
+async def test_the_page_before_the_change_is_read_again_when_the_computer_was_busy(busy: set[int], app: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With nothing to compare with, a run that did everything right ended with "nobody can say"."""
+    reads, tries = SaidMeter._reads, []
+
+    async def slow(self: SaidMeter, page: Any, said: Said) -> None:
+        tries.append(1)
+        if len(tries) in busy:
+            await asyncio.sleep(30)
+        await reads(self, page, said)
+
+    monkeypatch.setattr(SaidMeter, "_reads", slow)
+    monkeypatch.setattr(said_module, "READ_SECONDS", 2.0)
+    _write(tmp_path)
+    before = SaidMeter(twice=True, also_looks=False)
+    await measure_pages(app.url, ["/"], before)
+    assert before.looks[0].texts and before.looks[0].parts is not None
+    # A page after the change is read once: it is opened again anyway where a text is missing.
+    tries.clear()
+    busy = {1}
+    after = SaidMeter(also_looks=False)
+    await measure_pages(app.url, ["/"], after)
+    assert not after.looks[0].texts and len(tries) == 1
 
 
 def test_what_a_page_is_about_is_read_with_its_items() -> None:
