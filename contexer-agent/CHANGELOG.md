@@ -456,6 +456,8 @@
 - **The secret scan before a push reads every file of the change as text**, also one that a `.gitattributes` says not to show
   in a diff, one with a NUL in it and one in UTF-16, and it reads each to its end. A real binary file is read too, which
   can take 2 s per MB on a busy computer.
+- **A key written into the `[app] reset` command is masked in the reason a reset failed**, as what the command prints
+  already was. That reason is in the result, the report and the pull request.
 - **A change to a submodule stops the push** as before, now also when `.gitmodules` says to ignore changes in it.
 - **Going back deletes and writes over only what a snapshot holds.** That goes for a run that goes back to an earlier
   attempt and for `contexer restore`. Something else that stands where a file is to be put back stays as it is, is named,
