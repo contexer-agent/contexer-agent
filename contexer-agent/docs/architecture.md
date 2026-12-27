@@ -263,6 +263,23 @@ or a list for the layout only (`role=presentation`) holds no items, an item
 without a box is not taken out of its group, and a button in a card that is
 itself pressed is no item of a group.
 
+A step that clicks `button "Edit Car loan"` may mean the "Edit" in the row
+"Car loan" (`instead.py`, #435): pages label the buttons of a list that way,
+and a draft writes one that is still to be built the same. A name that comes
+late is the one meant, so this is asked only when the step's whole time is
+over and nothing has the name, not even hidden. The name is then read as a
+control and a row at each of its spaces, and exactly one reading has to fit
+one row and one control in sight. The control has to be the row's own
+(`rows.py: owns`): the block it stands in says nothing but buttons that the
+other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
+is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
+so neither is pressed. Nor is one while another page is on its way, or on one
+that came while the step looked: the step begins anew there, with all its time.
+What `changed` compares with is read again right before
+the press, because the page went on while the step waited. The evidence says
+what was pressed. An expectation is never read this way: "Edit Car loan" is
+not visible on a page that says "Edit".
+
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
 `button "Save" is hidden` fails after the form with "Save" was closed (#346).
@@ -291,6 +308,11 @@ is opened again fail as before. The evidence says that nothing is called
 exactly that any more, and what still holds the name. It belongs to `hidden`
 with a role and a name on the whole page, and to nothing else. It is part of
 what a person approves; a contract without it keeps its hash.
+
+A `click` on a role and a name on the whole page can say the same: `{"action":
+"click", "target": {"role": "button", "name": "Save"}, "exactly": true}`. The step
+waits for a button called exactly that then, and does not take the "Save loan" of
+another form for it (#501).
 
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
@@ -468,8 +490,7 @@ drafting model: it has a `refused_item` and no `missing_target`.
 
 A key of a target that the language does not have (`exact`, `nth`, `inside`)
 fails validation by name, in a draft too: `"inside" is not a key of a
-target: its keys are ...`. Every other part of a draft still ignores a key
-it does not know. A target's keys say which element is meant, so one that is
+target: its keys are ...`. A target's keys say which element is meant, so one that is
 dropped changes what the check does: a live draft scoped every click to its
 card, the key was dropped, and the approved contract pressed the first of
 several identical buttons. A drafted check with such a key goes back to the
@@ -531,6 +552,19 @@ goes back to the drafting model with it, the Tester gets it as an error, and
 before still loads and runs, so no run and no merge gate stops; each line of
 that expectation, in the report too, ends `(not checked: contains "Bread")`
 (`verification/checks.py: DRAFTED`).
+
+A key that an expectation, a step or a check does not have is refused in the same
+places (#498), and in a draft that a person edited in the comment of an issue. A live
+draft had `"negate": true` beside the error a form must not show when it opens: the
+word was dropped, and a person was asked to approve that the error is shown. The
+message names the keys there are, and for a "not" the kind that says it (`hidden`,
+`unchecked`); `"negate": false` is what the kind says already and is let through. So
+are a note (`_why`, `comment`, `reason`) and a key with `null`, but not a "not" written
+as a note (`$not`). `contexer contract draft` asks its model once more for such a check
+too, and leaves it out when it does not come back right. An answer that only leaves the
+"not" away is not right: that is the check that said the opposite (`lost_its_not`),
+unless its kind says "not" by itself. In 136 different checks of the live runs that were kept, `negate` was the
+only such key, so this costs next to no round. What was saved before loads as it did.
 
 An option of a select is never `visible`: while the list is closed the
 browser draws no option, and it draws an open list outside the page. To
@@ -669,12 +703,14 @@ before and after at 120 characters each.
 "The row named Car loan, under Saved loans" is how a person says which of
 several buttons is meant. One script finds it (#350, #351, decision
 [0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
-language and `CheckRunner` do not ask it yet.
+language does not ask it yet; `CheckRunner` does, for a step whose target no
+element on the page is called (`instead.py`).
 
 | Python (`rows.py`) | Answer |
 | --- | --- |
 | `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
 | `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `owns(row, control)` | Whether a control surely is the row's own, and not that of a payment or a file in it. A row alone has no other to compare with: its buttons are taken for its own, a link beside the control is not |
 | `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
 | `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
 | `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |
@@ -892,6 +928,24 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- The page a step opens is not part of the step (`_page_is_here`, #482): it
+  has the time of a `goto`, 15 s from when it was asked for, before the next
+  step and before what is expected, and it is there when all of its HTML is: a
+  page that is streamed shows its frame first. The driver waits for it within the click's
+  own 3 s, so a click that ran out of time while a page is on its way counts as
+  made when the driver's log says it was (`_was_made`), and is never made twice.
+  A step that only looked for its target while a page was on its way is tried
+  once more on that page, after the same look whether it still is a page of the
+  app. When it cannot be told, the step has failed, as before. A box is looked at
+  again on the page that came, as the driver does when that page is fast; one in
+  a row (`within`) gets one click at most, so there the step fails when the page
+  needs longer than the step has. An expectation has its time
+  again on a page that comes while it is looked at, at most 15 s in all, and a
+  look that began before that page was here does not count (`came_since`). A page
+  whose answer has ended is on its way until the browser opens it, for 5 s at
+  most: a busy computer needs seconds for that. A page
+  that does not come is a failure of the step that opened it, with its address
+  and without near matches. A file that is saved and a frame open no page.
 - What a page with nothing on it satisfies too is judged after the other
   expectations, and only when the page is done (`_until_drawn`, #325):
   `hidden`, a count without a minimum, `unchecked`, and a text or value that
@@ -2085,7 +2139,8 @@ item right after a control whose name has the word "only" was turned on,
 and no earlier step did anything to that item (`hidden_by_only`); another
 check of the contract ends where that step begins and expects the item
 hidden, or none of its kind (`sibling_hidden`); another check has the same
-steps and expects hidden what this one expects visible (`contradicts`);
+steps, to the letter and from the same start, and expects the opposite of one element
+(`contradicts`, by the rule the approval has: `contract/filters.py: opposed`);
 and an expectation counts, inside an item, what the item's own name holds
 (`own_name`, #321, section 9). Two checks are compared with each one's
 id taken out of its names, because drafted data was often prefixed
@@ -2826,6 +2881,41 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   changes. It is not sent back to the drafting model, which has no second
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
+- **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
+  page lists two loans as plain blocks, a program reads their rows and the draft is told
+  of them, and 14 of 15 checks of a live draft typed into
+  `spinbutton "Loan amount" in listitem "Car loan"`. No app that keeps its page passes
+  that. It is said only of a page that tells it: the steps have not left it, for a press
+  code cannot follow may lead to another one; it was read whole and all of its rows are
+  listed; it has one row of exactly that name and no element of that role with the words
+  of it; and it is the page of somebody signed in, with the usual starting data. Code
+  changes no check. A first version did, and right apps failed then: whether the rows
+  stay as they are is for the goal to say. So the flag goes back to the drafting model
+  once, with each step as the page has it, and only that correction is taken: a field or
+  a button of the form that was opened for that row by itself, which the replay finds in
+  the form that came last (#445), in a real list too, unless the app draws its whole page
+  anew for "Edit" and has another field of that name. With an "Edit" that opens nothing
+  the check would type into another form of the page. So each press after such a field
+  has to be one that only the form of the row can have: nothing on the page is called
+  that, and beside a longer name ("Save loan") the step says that it means the one called
+  exactly that. With another press, or a key, nothing is corrected. Nor is a check that
+  would still look inside such an item afterwards: "Edit" or "Archive" in it, or a text
+  that is looked for there. No button gets another name: the live model makes every
+  correction it is asked for, and a right app with a real table and an "Edit" in each row
+  failed the check that pressed "Edit Car loan". What stays as it was, a person reads at
+  the approval; the flag does not count against a check the model adds. Nothing is asked
+  after a person's correction, which may be about just that. An empty list tells nothing,
+  and there the role is still a guess (#437).
+- **Two checks that expect the opposite are flagged** (#499,
+  `contract/filters.py: opposite_flags`): the same steps from the same start, one
+  element, and one says `visible` or `checked` where the other says `hidden`, a count of
+  none or `unchecked`. A correction had left the wrong check beside the new one. The
+  steps are compared to the letter, but for a check's own id that it types as the name of
+  its data ("Buy milk adds-task"): "secret" and "Secret" are two passwords, and a check
+  called `overdue` that types "overdue invoices" is about that word. A text is counted otherwise than it is seen, so
+  a count of none is the opposite for other elements only. No model is asked: code cannot
+  tell which of the two is wrong, and one that kept the wrong check would leave nothing to
+  see. A message that is shown for a moment passes both, and the flag says so.
 - **Checks no correct app can pass, and a filter nothing reads, are
   flagged** (#312, `contract/filters.py`). Seen in three live drafts in
   a row; in one the repair loop changed a correct filter until the
@@ -3404,7 +3494,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   means. It is taken at the approval prompt, at Triage's question, from
   `--resume RUN --correct TEXT`, and from the controller's `corrections`
   callable before each turn and after each failed attempt. It goes to the
-  Intent agent with the current checks; if the contract's hash changes it is
+  Intent agent with the current checks, each with its steps and what it expects:
+  that is what the person read, and a model that was shown the descriptions only
+  wrote new checks beside the wrong ones (#375). A line then says which checks it
+  changed, added and took out, and which are as they were. If the contract's hash changes it is
   saved unapproved and `approve` waits again. Checks that did not change keep
   the exact criterion that was approved. After a change, the next prompt
   restates the whole job in a fresh session, and the files that are there
@@ -5798,7 +5891,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`) |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`). The macOS job took 34 to 42 minutes on 2026-12-27 and has a limit of 75 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 

@@ -163,7 +163,7 @@ def _named(check: Check) -> list[Locator]:
 
 
 def _unknown_key(raw: Any) -> str:
-    """The first key of ``raw`` the check language does not have. A drafted check drops one; this check is refused for it."""
+    """The first key of ``raw`` the check language does not have. This check is refused for one, a drafted one goes back."""
     if not isinstance(raw, dict):
         return ""
     for key in raw:

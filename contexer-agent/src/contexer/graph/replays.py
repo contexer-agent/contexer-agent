@@ -352,6 +352,30 @@ def _left_as_corrected(state: LoopState, before: Contract, after: Contract) -> d
     return {"replayed": {**held, "left": [label for label in held["left"] if label not in gone]}} if held.get("left") else {}
 
 
+_MAX_NAMED = 6
+
+
+def _what_changed(before: Contract, after: Contract) -> str:
+    """Which checks a correction changed, added, took out and left: a person who corrected several looks for the one that
+    stayed as it was (#375). '' when only something beside the checks changed."""
+    was, now = {c.id: c for c in before.criteria}, {c.id: c for c in after.criteria}
+    changed = [i for i, criterion in now.items() if i in was and criterion != was[i]]
+    parts = [
+        f"{how} {len(ids)} {_named(ids)}"
+        for how, ids in (("changed", changed), ("added", [i for i in now if i not in was]), ("took out", [i for i in was if i not in now]))
+        if ids
+    ]
+    if not parts:
+        return ""
+    left = [i for i in now if i in was and i not in changed]
+    stayed = f"{len(left)} {'is as it was' if len(left) == 1 else 'are as they were'} {_named(left)}" if left else "None is as it was"
+    return f"{' and '.join([', '.join(parts[:-1]), *parts[-1:]] if parts[1:] else parts)}. {stayed}."
+
+
+def _named(ids: list[str]) -> str:
+    return f"({', '.join(ids[:_MAX_NAMED])}{f' and {len(ids) - _MAX_NAMED} more' if len(ids) > _MAX_NAMED else ''})"
+
+
 def _to_replay(ctx: RunContext, state: LoopState, result: RunResult, so_far: dict[str, Any]) -> dict[str, CriterionResult]:
     """The failing checks a replay may still say something new about.
 

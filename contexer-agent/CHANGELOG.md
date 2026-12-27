@@ -87,6 +87,27 @@
 
 ### Fixed
 
+- **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
+  `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
+  error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
+  approved before runs as it did.
+- **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
+  descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
+  It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
+  that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
+- **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,
+  drafted checks typed into `"Loan amount" in listitem "Car loan"` and no app could pass them. The model that drafts is told
+  what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
+  and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
+  "Save loan" of another form then.
+- **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
+  has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
+  performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even
+  hidden, the one row of that name is looked for, and its own button or link is pressed. The result says so, and so does
+  the answer to an agent that presses it. Two such rows, two such buttons, a longer name, or a button that may belong to
+  something in the row (a payment of the loan): the step cannot be performed, as before. An expectation still goes by the
+  whole name. A step that runs out of time now names the same time in each replay.
 - **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
   and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
   still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
@@ -115,6 +136,12 @@
   an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
 - **A check that "Cancel" keeps an item is no longer flagged as saying nothing (#481).** After "Delete Buy milk" and "Cancel",
   that `text "Buy milk" is visible` was said to hold before the steps ran. That it still does is what such a check asks.
+- **A text that is cut off is found also in a card with a round light in its corner (#494).** Any gradient over a box
+  counted as a preview that fades out on purpose. So the text said nothing, and a change that took only the light away
+  was told that the cut-off text came with it. A fade is now what hides the text at the edge where it is cut: a bar of
+  colour, a sheen or stripes are none.
+- **A folded text whose fade lies over it from beside its box is no longer reported as cut off (#506).** Nor is one with
+  the fade in a wrapper inside the box.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
@@ -182,6 +209,10 @@
   printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
   signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
   live line says the same. `contexer run` does it too when it drafts without its own agents.
+- **A check that loads the page again before it reads a value is not flagged any more (#344).** "Fill, save, open the page
+  again, the field has the value" was said to pass whatever the app does. It is the check "still there after reloading" needs.
+- **"No flag is left" is said only when none is shown (#497).** After its one redraft a draft could say so right under a check
+  with a flag: only what goes back to the model was counted.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
@@ -193,6 +224,10 @@
   up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
   what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
   evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
+- **A click on a link no longer fails because the next page is slow (#482).** A click had 3 seconds, and the page it opens
+  had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
+  server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
+  a `goto` has. When it does not come, the check says which page the step asked for.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

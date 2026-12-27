@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 HEADING = "What a program read of the lists and forms of this page. Each line is one row of a list, or the fields that stand together:"
 # How much of it a draft is given of one page, and of one text.
 MAX_FACT_CHARS = 4_000
+_LEFT_OUT = re.compile(r"^\(\d+ more are not listed\)$", re.MULTILINE)
 _MAX_TEXT_CHARS = 160
 
 _NAME = r'"(?:[^"\\]|\\.)*"'
@@ -54,6 +55,11 @@ class PageFields(BaseModel):
 def was_cut(page: str) -> bool:
     """Whether the text of a page was cut at its size limit: what is not in it may be on the page."""
     return _CUT_SHORT.search(page) is not None
+
+
+def rows_left_out(page: str) -> bool:
+    """Whether the facts of a page were cut at their limit: it may have rows that are not in them."""
+    return _LEFT_OUT.search(page) is not None
 
 
 def fact_lines(rows: Sequence[PageRow], fields: Sequence[PageFields], goal: str, limit: int = MAX_FACT_CHARS) -> list[str]:

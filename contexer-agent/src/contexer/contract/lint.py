@@ -84,6 +84,7 @@ from contexer.contract.gone import (
 from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
+from contexer.contract.plainrow import item_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
 from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
@@ -145,8 +146,10 @@ def check_flags(
     whole words of another.
     """
     reads = [e for e in check.expect if e.kind != "no_errors"]
-    # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py).
+    # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py), and one inside an item
+    # that the page does not have, when the work leaves its rows as they are (plainrow.py).
     absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
+    absent += item_flags(check, seen)
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)] + order_already_flags(check, goal)  # owndata.py
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
@@ -497,11 +500,16 @@ def _test_id(expectation: Expectation) -> str:
 
 
 def _reads_back(steps: list[Step], expectation: Expectation) -> bool:
-    """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave."""
+    """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave.
+
+    Not when a ``goto`` after it loads the page again: the value has to come from what was saved then (#344).
+    """
     if expectation.kind not in ("value", "text") or expectation.changed is not None:
         return False
     given = [(at, s.value) for at, s in enumerate(steps) if s.action in ("fill", "select") and s.target == expectation.target]
-    if not given or opened_after_a_save(steps, given[-1][0]):
+    if not given or any(s.action == "goto" for s in steps[given[-1][0] + 1 :]):
+        return False
+    if opened_after_a_save(steps, given[-1][0]):
         return False  # saved and opened again to edit: the app put the text there, and one that opens empty fails (#326)
     return given[-1][1] is not None and expectation.compare(given[-1][1])
 

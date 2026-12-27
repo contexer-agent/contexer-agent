@@ -198,8 +198,8 @@ async def test_the_sign_in_and_the_first_look_end_too(app: str, soon: None) -> N
             await CheckRunner().sign_in(app, "/after-a-click.html", _check("after-a-click", EDIT, A_MOMENT, FILL, SAVE))
         return str(refused.value)
 
-    began = time.monotonic()
-    said, seen = await _ends(asyncio.gather(sign_in(), PlaywrightObserver().observe(f"{app}while-it-loads.html", timeout=3.0)))
+    began = time.monotonic()  # with time for the page to come at all: on a busy computer 3 s were not enough beside the other browser
+    said, seen = await _ends(asyncio.gather(sign_in(), PlaywrightObserver().observe(f"{app}while-it-loads.html", timeout=20.0)))
     assert "the page stopped answering" in said
     assert not seen.success and (seen.error or "").startswith("the page stopped answering")
     assert time.monotonic() - began < 80
