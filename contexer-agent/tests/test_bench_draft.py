@@ -426,6 +426,7 @@ class _Stage:
         self.passes = passes
         self.replayed: list[str] = []
         self.goals: list[str] = []
+        self.signed_out: list[bool] = []  # whether each draft was asked for as `--signed-out` asks for one
         self.start_error = ""
         self.pages: tuple[str, ...] = ("/",)
         self.shown = '- list "Tasks"'
@@ -448,8 +449,9 @@ class _Stage:
             raise instead
         return suite.Replayed(results | ({"new": instead} if instead else {}), [cid for cid in ids if not held[cid]], [])
 
-    async def draft(self, project: Path, goal: str, analyzer: Any, contract_id: str, url: str | None = None, **_: Any) -> gate_cli.DraftedOnTheApp:
+    async def draft(self, project: Path, goal: str, analyzer: Any, contract_id: str, url: str | None = None, *, signed_out: bool = False, **_: Any) -> gate_cli.DraftedOnTheApp:
         self.goals.append(goal)
+        self.signed_out.append(signed_out)
         if self.start_error:
             return gate_cli.DraftedOnTheApp(Contract(id="x", goal=goal, summary="", source="rules"), None, Grounding(), self.start_error)
         contract = Contract.from_analysis(await analyzer.analyze(goal), contract_id)
@@ -519,6 +521,31 @@ def test_a_draft_made_signed_out_is_scored_on_the_cases_own_project_first() -> N
     [run] = report.runs
     assert run.usable and run.scored_on == "" and stage.replayed[:2] == ["before", "after"]
     assert {c.id: c.label for c in run.checks if not c.added} == {"new": ONLY_WITH_THE_FEATURE, "second": ALREADY_TRUE}
+
+
+STILL_SIGNS_IN = """[[drafted_on]]
+file = "notes.txt"
+put = "x"
+"""
+
+
+@pytest.mark.parametrize(("extra", "meant"), [("", False), (SIGNED_OUT, True), ("SIGNS_IN", False), ("SIGNS_IN and drafted_on", False)])
+def test_only_a_case_that_is_drafted_where_no_sign_in_is_set_up_asks_for_a_draft_made_signed_out(extra: str, meant: bool) -> None:
+    """A draft for a page behind a sign-in stops without `[auth]` (#407). A case that measures one says that it is meant.
+
+    No other case does: were an ordinary app taken for a sign-in, the suite has to show it.
+    """
+    extra = {"SIGNS_IN": SIGNS_IN, "SIGNS_IN and drafted_on": SIGNS_IN + STILL_SIGNS_IN}.get(extra, extra)
+    assert _bench_of(GOOD, extra=extra, pages=("/ (after sign-in)",))[1].signed_out == [meant]
+
+    class Controller(_asks_by_run(no_app="none")):  # type: ignore[misc]
+        def __init__(self, *args: Any, settings: Any = None, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            told.append(bool(settings and settings.signed_out))
+
+    told: list[bool] = []
+    _bench_of(GOOD, extra=extra, model=Controller)
+    assert told == [meant]
 
 
 def test_a_draft_that_signs_in_by_itself_is_scored_where_no_sign_in_is_set_up() -> None:

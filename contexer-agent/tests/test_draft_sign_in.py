@@ -859,7 +859,7 @@ def test_verify_with_probe_says_the_sign_in_failed_and_not_that_auth_is_missing(
 def _not_tried_in(monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
     monkeypatch.setattr(module, "why_not_tried", lambda _contract: "RULE")
 
-    async def tried(_session: Any, _app: Any, _analyzer: Any, drafted: Contract, *_a: Any) -> tuple[Contract, None]:
+    async def tried(_session: Any, _app: Any, _analyzer: Any, drafted: Contract, *_a: Any, **_k: Any) -> tuple[Contract, None]:
         return drafted, None
 
     monkeypatch.setattr(module, "try_draft", tried)
