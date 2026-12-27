@@ -68,8 +68,8 @@ def step(action: str, target: dict[str, Any]) -> Step:
 
 
 async def why_not(runner: CheckRunner, page: Any, done: Step) -> str:
-    """What a step that has a second and a half fails with, as the check says it."""
-    runner.action_timeout = 1.5
+    """What a step that has three seconds fails with, as the check says it. The last of them is the driver's, to say why."""
+    runner.action_timeout = 3.0
     with pytest.raises(Exception) as caught:  # noqa: PT011 - each test says which one it is
         await runner.perform(page, done, "http://127.0.0.1")
     assert done.target is not None
@@ -237,6 +237,7 @@ async def test_the_tick_that_comes_with_the_answer_is_waited_for(runner: CheckRu
         ('<div class="toggle"><input type="checkbox" class="sr" aria-label="Paid"><div class="track"></div><span>Paid</span></div>', None, 0),
         ('<label>Paid <input type="checkbox" style="position: relative; width: 40px; height: 40px"></label><div style="position: absolute; left: 0; right: 0; height: 60px; margin-top: -50px; left: 45px">Sale</div>', "another element of the page covered it", 0),
         (TOGGLE.replace('class="toggle"', 'class="toggle" onclick="event.preventDefault()"'), "clicked it, but it stayed unchecked", 1),
+        ('<input type="checkbox" id="p" style="position: absolute; left: 100px; top: 100px; margin: 0; width: 1px; height: 1px"><label for="p" onclick="event.preventDefault()">Paid</label>', "clicked it, but it stayed unchecked", 1),
         (TOGGLE.replace('class="sr"', 'class="sr" disabled'), "the element is disabled", 0),
         (TOGGLE.replace('class="toggle"', 'class="toggle" style="pointer-events: none"'), None, 0),
         ('<div style="position: relative"><input type="checkbox" id="p" style="position: absolute; opacity: 0; width: 1px; height: 1px; z-index: -1"><label for="p" style="position: absolute; width: 1px; height: 1px; overflow: hidden">Paid</label><div class="track"></div></div>', None, 0),
@@ -244,7 +245,7 @@ async def test_the_tick_that_comes_with_the_answer_is_waited_for(runner: CheckRu
         ('<label style="position: relative; display: inline-block"><input type="checkbox" style="width: 20px; height: 20px; margin: 0"><a href="#terms" style="position: absolute; left: 0; top: 0; width: 30px; height: 30px">i</a><span style="margin-left: 30px">Paid</span></label>', "another element of the page covered it", 0),
         ('<label style="display: block; position: relative; width: 600px; height: 60px"><input type="checkbox" class="sr"><div class="track"></div>Paid</label><div style="position: relative; width: 560px; height: 120px; margin-top: -80px; background: #fff">Cookies</div>', "another element of the page covered it", 0),
     ],
-    ids=["covered", "no label", "drawn beside no label", "a box in sight with something over it", "a label that does nothing", "locked", "a label that takes no click",
+    ids=["covered", "no label", "drawn beside no label", "a box in sight with something over it", "a label that does nothing", "one pixel beside a label that does nothing", "locked", "a label that takes no click",
          "a label nobody sees", "a label one sees through", "a link over the box", "all but the edge covered"],
 )
 async def test_what_a_person_cannot_tick_is_not_ticked(runner: CheckRunner, page: Any, html: str, said: str | None, clicks: int) -> None:
@@ -302,6 +303,13 @@ GONE = {"kind": "hidden", "target": {"role": "button", "name": "Save"}}
 @pytest.mark.parametrize("action", ["check", "click"])
 async def test_a_box_that_has_no_size_is_ticked_whatever_the_check_expects(app_url: str, on: str, action: str, expect: dict[str, Any]) -> None:
     result = await judged(app_url, on, action, PAID, expect, TEXT)
+    assert result.passed, (result.failed_step, result.outcomes)
+
+
+@pytest.mark.parametrize("action", ["check", "click"])
+async def test_of_two_boxes_of_one_name_the_one_whose_label_is_in_sight_is_ticked(app_url: str, action: str) -> None:
+    """By its label the one in the part that is not shown is found too, and it comes first."""
+    result = await judged(app_url, "twice", action, {"label": "Paid"}, TEXT, {"kind": "checked", "target": {"label": "Paid"}})
     assert result.passed, (result.failed_step, result.outcomes)
 
 

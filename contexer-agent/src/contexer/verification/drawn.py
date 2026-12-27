@@ -45,7 +45,7 @@ _SPOT_JS = f"""(el, action) => {{
   }};
   const free = (label, at) => {{  // 2: a click there is the label's. 1: on what is only called a button. 0: not the label's
     if (!inside(label, at)) return 0;
-    const holds = (names) => {{ const one = at.closest(names); return one && one !== el && one !== label && inside(label, one); }};
+    const holds = (names) => {{ const one = at.closest(names); return one && one !== el && inside(label, one); }};
     return holds('a[href], button, input, select, textarea, summary, [contenteditable]') ? 0 : holds('[role=button], [role=link]') ? 1 : 2;
   }};
   const style = getComputedStyle(el), inSight = seen(el) && style.clip === 'auto' && style.clipPath === 'none';
