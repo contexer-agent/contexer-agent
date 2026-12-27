@@ -72,6 +72,29 @@
 
 ### Fixed
 
+- **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
+  as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
+  missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked
+  once to add it, and is told the rule before it writes. Its answer is taken only when the check still says all that it said,
+  and code can tell that a right app still shows what it adds: an element that the page has by that role and that whole name,
+  or whose name the goal quotes where the page is not known, and no list or region, which is not visible once it is empty.
+  Otherwise the flag stays. Contexer adds no expectation itself, and
+  refuses no approval for it. The name of a row, or of another item typed into the same field, is no longer flagged as held
+  before in a check that expects something else to be gone.
+- **A check that expects an empty list to be visible is flagged (#476).** A check that adds a task, removes it and expects
+  `list "Tasks" is visible` fails on an app that does just that, because an empty list takes no space on the page, and the
+  repairs would go into an app that is right. It is flagged when the page as read shows the list empty and the steps leave
+  nothing in it, and the drafting model is asked once for the heading of the list in its place.
+- **Two things that a draft does check are no longer said to be missing (#477).** The "Cancel" of a question such as "Delete
+  this note?" was asked for a check that types a text and cancels it, where nothing can be typed, and the drafting model then
+  wrote a check that holds on every app. And a check that saves two notes one after the other was not seen as "save" done to
+  two items.
+- **The warning about a name that is part of a longer one is said once (#478).** It stood under every check that pressed
+  "Delete", once for each longer name: twelve times under seven checks in a live draft. It now stands under the first such
+  check only. It is not said at all where the shorter name is looked for in an item and no check looks for the longer one in
+  an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
+- **A check that "Cancel" keeps an item is no longer flagged as saying nothing (#481).** After "Delete Buy milk" and "Cancel",
+  that `text "Buy milk" is visible` was said to hold before the steps ran. That it still does is what such a check asks.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person

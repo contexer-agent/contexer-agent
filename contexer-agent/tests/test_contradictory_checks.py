@@ -25,6 +25,7 @@ from contexer.cli import run_cli
 from contexer.contract import Contract
 from contexer.contract.filters import CANNOT_BOTH, HIDDEN_BY_FILTER, NOT_READ_ON
 from contexer.contract.gaps import NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_CANCELLED, coverage_gaps, gap_flags
+from contexer.contract.gone import ONLY_SAYS_GONE
 from contexer.contract.lint import approval_flags, check_flags, contract_flags, contract_gaps, flagged_lines
 from contexer.contract.owndata import HELD_BY_NAME
 from contexer.contract.sendback import ask_text, notes, settle
@@ -112,7 +113,8 @@ def test_the_star_contract_has_two_checks_that_cannot_both_pass_and_both_are_nam
     named = {name: [flag for flag in found if HELD_BY_NAME in flag] for name, found in contract_flags(star).items()}
     assert [name for name, found in named.items() if found] == ["star-task", "unstar-task"]
     flags = {name: found for name, found in contract_flags(star).items() if not named[name]}
-    assert list(flags) == ["star-while-filtered"]
+    assert list(flags) == ["star-while-filtered", "starred-only-empty"]
+    assert flags["starred-only-empty"] == [ONLY_SAYS_GONE]  # and an empty page passes the other one (#381)
     [hidden] = flags["star-while-filtered"]
     assert HIDDEN_BY_FILTER in hidden and "step 4" in hidden and 'checkbox "Starred only"' in hidden and 'listitem "star-while-filtered alpha"' in hidden
     # And the toggle check reads everything after the toggle is off again.
@@ -168,7 +170,7 @@ def test_no_hand_written_bench_contract_is_flagged_by_any_of_these_rules() -> No
 def test_an_item_that_was_given_the_property_first_can_be_acted_on_while_the_filter_is_on() -> None:
     alpha = "unstar-filtered alpha"
     given = {"steps": [*_add(alpha), _star(alpha), _on(), _star(alpha, "Unstar")], "expect": [_gone(alpha), NO_ERRORS]}
-    assert check_flags(Check.model_validate(given), goal=GOAL) == []
+    assert check_flags(Check.model_validate(given), goal=GOAL) == [ONLY_SAYS_GONE]
     # Starred and unstarred again before the filter: it has the property no more.
     taken_back = {"steps": [*_add(alpha), _star(alpha), _star(alpha, "Unstar"), _on(), _star(alpha)], "expect": [_sees(alpha)]}
     assert _which(check_flags(Check.model_validate(taken_back), goal=GOAL)) == [HIDDEN_BY_FILTER]
@@ -178,7 +180,7 @@ def test_an_item_that_was_given_the_property_first_can_be_acted_on_while_the_fil
         assert check_flags(Check.model_validate(after), goal=GOAL) == [], between
     # A check that starts from other data may start with a starred item: nothing is sure, nothing is said.
     seeded = {"data": "starred", "steps": [_on(), _star("Buy milk", "Unstar")], "expect": [_gone("Buy milk")]}
-    assert check_flags(Check.model_validate(seeded), goal=GOAL) == []
+    assert check_flags(Check.model_validate(seeded), goal=GOAL) == [ONLY_SAYS_GONE]
 
 
 def test_a_control_is_a_filter_by_its_name_or_by_what_the_goal_says_it_shows() -> None:
@@ -310,7 +312,8 @@ async def test_a_model_that_keeps_the_contradiction_after_the_round_has_it_shown
     assert sorted(_which(shown)) == sorted([HIDDEN_BY_FILTER, CANNOT_BOTH, NOT_READ_ON])
     # The same lines as a list for the run's record: a flag of one check is said with its id.
     said = [line.split("flag:", 1)[1].strip() for line in shown]
-    assert approval_flags(contract) == [f"[star-while-filtered] {flag}" if HIDDEN_BY_FILTER in flag else flag for flag in said]
+    of_one = {ONLY_SAYS_GONE: "[starred-only-empty] ", **{flag: "[star-while-filtered] " for flag in said if HIDDEN_BY_FILTER in flag}}
+    assert ONLY_SAYS_GONE in said and approval_flags(contract) == [of_one.get(flag, "") + flag for flag in said]
 
 
 @pytest.mark.anyio
