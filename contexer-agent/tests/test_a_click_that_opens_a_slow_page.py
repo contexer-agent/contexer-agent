@@ -29,7 +29,7 @@ HOME = """<!doctype html><title>Home</title><h1>Home</h1><a href="/next">Reports
 <label><input type="checkbox" onchange="location.href = '/next'">All</label>
 <button onclick="setTimeout(() => { location.href = '/next' }, 300)">Later</button>
 <button onclick="setTimeout(() => { location.href = '/drawn' }, 300)">Drawn</button>
-<button onclick="document.title = 'Clicked'">Nothing</button> <a href="/file">Export</a> <a href="/again">Again</a> <a href="/endless">Feed</a>
+<button onclick="document.title = 'Clicked'">Nothing</button> <a href="/file">Export</a> <a href="/again">Again</a> <a href="/endless">Feed</a> <a href="/parts">Parts</a>
 <a href="/next/SECRET">Private</a>
 <button onclick="const frame = document.createElement('iframe'); frame.src = '/next'; document.body.append(frame)">Frame</button>
 <div style="position: relative; width: 200px; height: 40px"><button onclick="location.href = '/next'">Covered</button>
@@ -56,7 +56,7 @@ def slow() -> Iterator[Callable[..., str]]:
                 pass
 
             def do_GET(self) -> None:
-                asked = self.path.startswith(("/next", "/endless", "/drawn"))
+                asked = self.path.startswith(("/next", "/endless", "/drawn", "/parts"))
                 opened.extend([self.path] if self.path == "/next/list" else [])
                 over.wait(seconds if self.path.startswith("/next") else {"/again": 1.0, "/drawn": 0.5}.get(self.path, 0.0))
                 home = HOME.replace("'/next'", f"'{leads_to}/next'").replace("SECRET", "a/" * 48 + SECRET)
@@ -70,7 +70,11 @@ def slow() -> Iterator[Callable[..., str]]:
                     if self.path == "/file":
                         self.send_header("Content-Disposition", "attachment; filename=loans.html")
                     self.end_headers()
-                    self.wfile.write(body)
+                    first = 40 if self.path == "/parts" else len(body)  # not the heading yet
+                    self.wfile.write(body[:first])
+                    self.wfile.flush()
+                    over.wait(4.0 if self.path == "/parts" else 0.0)
+                    self.wfile.write(body[first:])
                     self.wfile.flush()
                     over.wait(600.0 if self.path == "/endless" else 0.0)  # one byte is still missing
                 except OSError:
@@ -87,10 +91,10 @@ def slow() -> Iterator[Callable[..., str]]:
         server.server_close()
 
 
-LINK, SEND, LATER, COVERED, NOTHING, FRAME, EXPORT, AGAIN, PRIVATE, FEED, DRAWS = (
+LINK, SEND, LATER, COVERED, NOTHING, FRAME, EXPORT, AGAIN, PRIVATE, FEED, DRAWS, PARTS = (
     {"action": "click", "target": {"role": role, "name": name}}
     for role, name in (("link", "Reports page"), ("button", "Send"), ("button", "Later"), ("button", "Covered"), ("button", "Nothing"),
-                       ("button", "Frame"), ("link", "Export"), ("link", "Again"), ("link", "Private"), ("link", "Feed"), ("button", "Drawn"))
+                       ("button", "Frame"), ("link", "Export"), ("link", "Again"), ("link", "Private"), ("link", "Feed"), ("button", "Drawn"), ("link", "Parts"))
 )
 ENTER = {"action": "press", "target": {"label": "Search"}, "value": "Enter"}
 TICK = {"action": "check", "target": {"role": "checkbox", "name": "All"}}
@@ -221,10 +225,18 @@ async def test_a_page_that_came_while_a_step_looked_has_the_time_of_a_step(slow:
     assert result.passed, result.summary()
 
 
+@pytest.mark.parametrize("step", [PARTS, {"action": "goto", "value": "/parts"}], ids=["a click", "a goto"])
+@pytest.mark.parametrize("then", [(), (MONTH,)], ids=["looked at", "used"])
+async def test_a_page_that_comes_in_parts_is_waited_for(slow: Callable[..., str], step: dict[str, Any], then: tuple[Any, ...]) -> None:
+    """Its first bytes are there at once, and what the check is about 4 s later: longer than a step or an expectation waits."""
+    result = await _run(slow(0.0), step, *then)
+    assert result.passed, result.summary()
+
+
 async def test_a_page_that_always_opens_another_is_not_followed_for_ever() -> None:
     """Whenever it is looked at, the next one has just been asked for."""
     runner, page = CheckRunner(navigation_timeout=0.5), SimpleNamespace(is_closed=lambda: False)
-    sent = SimpleNamespace(coming=lambda _mask: ("GET /again", time.monotonic()))
+    sent = SimpleNamespace(coming=lambda _mask: ("GET /again", time.monotonic()), came_at=float("-inf"))
     waits = asyncio.ensure_future(runner._page_is_here(cast(Any, page), cast(Any, sent)))
     done, _ = await asyncio.wait({waits}, timeout=20)
     waits.cancel()

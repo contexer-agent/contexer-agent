@@ -881,7 +881,8 @@ into.
   (`CheckResult.left_unanswered`): what the app made of it is not known.
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
-  step and before what is expected. The driver waits for it within the click's
+  step and before what is expected, and it is there when all of its HTML is: a
+  page that is streamed shows its frame first. The driver waits for it within the click's
   own 3 s, so a click that ran out of time while a page is on its way counts as
   made when the driver's log says it was (`_was_made`), and is never made twice.
   A step that only looked for its target while a page was on its way is tried

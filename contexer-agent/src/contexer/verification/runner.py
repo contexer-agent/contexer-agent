@@ -1381,7 +1381,8 @@ class CheckRunner:
     async def _page_is_here(self, page: Page, sent: Unanswered) -> str:
         """Wait for the page that is on its way in place of this one: it has the time of a ``goto`` (#482). Why it is not here.
 
-        One that opens another as soon as it is here is not followed for longer than that either.
+        One that opens another as soon as it is here is not followed for longer than that either. One that comes in parts
+        is here when all of it is, as for a ``goto``, and one that never comes to its end is used as it is when the time is up.
         """
         ends = time.monotonic() + self.navigation_timeout
         while (coming := sent.coming(mask_here())) is not None and time.monotonic() < ends and not page.is_closed():
@@ -1389,6 +1390,10 @@ class CheckRunner:
             if time.monotonic() - at >= self.navigation_timeout:
                 return f"the page it opens did not come within {self.navigation_timeout:g} s: {asked} had no answer"
             await asyncio.sleep(0.05)
+        left = sent.came_at + self.navigation_timeout - time.monotonic()
+        if left > 0 and not page.is_closed():
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state("domcontentloaded", timeout=left * 1000)
         return ""
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
