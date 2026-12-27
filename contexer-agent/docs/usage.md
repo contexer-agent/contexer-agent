@@ -1437,6 +1437,7 @@ contexer look --linked                     # and pages that those link to, up to
 contexer look settings pricing --width 390
 contexer look --save before.json           # before a change
 contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
+contexer look --plain                      # no colour, marks as words: for a CI log, a pipe or a screen reader
 ```
 
 It opens the pages, signed in when `[auth]` says how, and clicks nothing else.

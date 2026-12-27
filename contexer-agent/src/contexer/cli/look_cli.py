@@ -64,12 +64,16 @@ def look(
         help=f"Go on to pages that these link to, up to {MAX_PAGES} pages in all. Default: as many as \\[look] linked_pages says when no page is named.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Print what was found as JSON to stdout."),
+    plain: bool = typer.Option(False, "--plain", help="No colour, nothing redrawn, marks as words: for a CI log, a pipe or a screen reader."),
 ) -> None:
     """Measure how pages look at phone, tablet and desktop width: what is broken, what looks generated, what is new."""
     if any(not NARROWEST <= w <= WIDEST for w in width):
         raise typer.BadParameter(f"--width is a screen width from {NARROWEST} to {WIDEST} px")
     asked = [_page(page) for page in pages or []]
-    console = Console(stderr=json_output)
+    console = Console(stderr=True) if json_output else term.plain_console() if plain else Console()
+    if json_output and plain:
+        term.error(console, "Not measured", "--plain and --json are two forms of output", "choose one: --json for a tool, --plain for a log a person reads.", 2)
+        raise typer.Exit(code=2)
     refuse_two_hosts(console, url)
     project = project_dir.resolve()
     try:

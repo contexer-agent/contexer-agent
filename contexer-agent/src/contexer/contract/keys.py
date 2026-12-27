@@ -1,12 +1,14 @@
 """The keys a contract file may hold.
 
-The models that read a contract ignore a key they do not know, and they have to: what a model drafts is
-read by the same models, and a draft may carry a note of its own. In a file a person wrote, a key nobody
-reads is a misspelling. ``"criterias"`` left a contract with no criteria, ``"chek"`` a criterion nothing
-checked and ``"maxx"`` a count with no upper bound, and each was approved and replayed without a word.
+The models that read a contract ignore a key they do not know: a contract that was approved with one stays
+approved. In a file a person wrote, a key nobody reads is a misspelling. ``"criterias"`` left a contract with
+no criteria, ``"chek"`` a criterion nothing checked and ``"maxx"`` a count with no upper bound, and each was
+approved and replayed without a word.
 
-So a file is compared with the models before it is read (``contract/store.py``), and a model's draft is
-not. The keys come from the models themselves: a field added to one is a key of the file from then on.
+So a file is compared with the models before it is read (``contract/store.py``), and so is a draft that a
+person edited in the comment of an issue (``github/issues.py``). The keys come from the models themselves: a
+field added to one is a key of the file from then on. A check that a model drafts refuses such a key by itself
+(``verification/checks.py``, #498), but for a note: ``"negate": true`` made a check say the opposite.
 
 A target is the one part whose model refuses an unknown key itself, in a draft too (#308): each of its keys
 says which element is meant, so a key that is dropped changes what the check does. A draft scoped every

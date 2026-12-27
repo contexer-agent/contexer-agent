@@ -10,7 +10,7 @@ You are given what the app says (its name, headings, buttons, fields, the things
 4. Take one risk in each look, a decision a careful designer would hesitate over: a page in a full colour, a very large title, one typeface for everything, no box anywhere. Then keep all the rest quiet, so that the risk is what people see.
 5. Make the three a real choice. They differ in the colour of the page, in the letters and in the device, not only in the accent. Where the app has something worth keeping, one of the three may build on it.
 
-When the person asked for something, all three answer it, each in another way.
+When the person asked for something, their words come before everything on this page, also before the list below. Go through them one by one: every colour, warmth, mood, time and thing they name can be seen in the values of all three looks, in `paper` and in `accent` first. Warm is red, orange, yellow or brown, cool is blue or green. The three differ in what the words leave open: how light or deep the page is, the letters, the device, the room between things. Only purple stays out, whoever asks: a program refuses it.
 
 ## What to stay away from
 

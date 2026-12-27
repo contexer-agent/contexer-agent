@@ -106,6 +106,29 @@ def test_the_sort_shape_is_flagged_however_the_last_value_is_read_back() -> None
         assert _flags({**LAST_SORT_SELECTED, "expect": [expectation]}) == [READS_BACK]
 
 
+AMOUNT = {"role": "textbox", "name": "Loan amount"}
+SAVED = [{"action": "goto", "value": "/profile"}, {"action": "fill", "target": AMOUNT, "value": "4321"}, {"action": "click", "target": {"role": "button", "name": "Save"}}]
+AGAIN = {"action": "goto", "value": "/profile"}
+EDITED = {"action": "click", "target": {"role": "button", "name": "Open"}}
+
+
+@pytest.mark.parametrize(("steps", "flagged"), [
+    ([*SAVED, AGAIN], False),  # the value has to come from what was saved
+    ([*SAVED, AGAIN, EDITED], False),
+    ([*SAVED, {"action": "goto", "value": "/profile#loans"}], False),  # the runner loads the page again for that too
+    (SAVED, True),
+    ([*SAVED, EDITED], True),
+    ([AGAIN, *SAVED], True),
+    ([*SAVED, AGAIN, *SAVED[1:]], True),  # typed again on the page that was loaded
+])
+def test_a_value_read_after_the_page_was_loaded_again_is_not_a_read_back(steps: list[dict[str, Any]], flagged: bool) -> None:
+    """Seen live (#344): the check a goal that says "still there after reloading" needs was said to pass whatever the app does."""
+    value = {"kind": "value", "target": AMOUNT, "equals": "4321"}
+    assert _flags({"steps": steps, "expect": [value, NO_ERRORS]}) == ([READS_BACK] if flagged else [])
+    beside = _flags({"steps": steps, "expect": [value, {"kind": "visible", "target": {"text": "Loans"}}]})
+    assert any(READS_BACK_ONE in flag for flag in beside) is flagged
+
+
 def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
     assert _flags({"steps": [{"action": "click", "target": CHIP}], "expect": [NO_ERRORS]}) == [ONLY_NO_ERRORS]
     assert _flags({"expect": [NO_ERRORS, NO_ERRORS]}) == [ONLY_NO_ERRORS]
@@ -829,5 +852,6 @@ def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() 
     from contexer.workflow.criteria import CHECK_DSL_GUIDE
 
     # And 550 for the heading an item is under and the name of a control in a plain row (#350). 180 for what must still be there (#381).
-    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550 + 180
-    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550 + 180
+    # And 220 for a list item that the page does not have (#501).
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550 + 180 + 220
+    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550 + 180 + 220

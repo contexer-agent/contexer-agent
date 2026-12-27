@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import ValidationError
 
 from contexer.contract import Contract
+from contexer.contract.keys import unknown_keys
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING
 from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, smaller_choices
 from contexer.contract.store import not_read
@@ -339,8 +340,11 @@ def find_draft(comments: list[dict[str, Any]], own: str = "") -> tuple[dict[str,
         if block is None:
             raise IssueFlowError("The draft comment has no contract JSON any more; reply `/contexer draft` to draft again.")
         try:
-            contract = Contract.model_validate(json.loads(block.group("json")))
-        except (json.JSONDecodeError, ValidationError) as exc:
+            data = json.loads(block.group("json"))
+            if unknown := unknown_keys(data):  # the models drop it, and the check would say something else (#498)
+                raise ValueError(f'"{unknown[0].key}" is not a key of {unknown[0].part}: its keys are {", ".join(unknown[0].known)}')
+            contract = Contract.model_validate(data)
+        except ValueError as exc:
             first = (exc.errors()[0]["msg"].removeprefix("Value error, ") if isinstance(exc, ValidationError) else str(exc)).splitlines()[0][:200]
             raise IssueFlowError(f"The contract JSON in the draft comment is not valid ({first}). Fix it, or reply `/contexer draft`.") from exc
         if not contract.criteria:

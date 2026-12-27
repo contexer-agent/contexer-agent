@@ -133,6 +133,11 @@ async def holds(row: RowName, element: Locator) -> Held:
     return Held(**await _answer(element.locator(_question("holds", row))))
 
 
+async def owns(row: RowName, control: Locator) -> bool:
+    """Whether ``control``, which has to be one, surely is the row's own, and not that of something in the row."""
+    return bool(await _answer(control.locator(_question("owns", row))))
+
+
 async def inventory(page: Page, seconds: float = 30.0) -> list[Section]:
     """The page as headings and rows: what a model that drafts checks can name, and what `resolve` then finds.
 

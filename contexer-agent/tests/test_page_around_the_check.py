@@ -489,9 +489,9 @@ def test_the_element_that_is_called_exactly_so_comes_before_those_that_only_hold
 @pytest.mark.parametrize("part", [" [", " [1, 2]", " [a=b]", "]", '"'])
 def test_a_line_of_brackets_takes_no_time(part: str) -> None:
     page = "\n".join([*MENU, "  - text: " + part * (120_000 // len(part)), *FIELDS])
-    began = time.perf_counter()
+    began = time.process_time()
     cut_page(page, ["Setting 40"], max_lines=25)
-    assert time.perf_counter() - began < 3
+    assert time.process_time() - began < 3
 
 
 @pytest.mark.parametrize("names", [["Car loan", "Edit"], ["Setting 40"], ["Setting 3", "Setting 88"], ["nowhere"], []])

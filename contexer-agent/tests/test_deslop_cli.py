@@ -22,6 +22,7 @@ from contexer.cli import app as cli
 from contexer.cli import deslop_cli
 from contexer.cli.deslop_cli import read_numbers
 from contexer.cli.gate_cli import print_checklist
+from contexer.cli.restyle_view import look_rows
 from contexer.contract import Contract, ContractStore
 from contexer.contract.restyle import Item, Restyle, Today
 from contexer.contract.store import AUTOMATIC_APPROVAL
@@ -534,6 +535,13 @@ def test_the_sample_of_the_own_look_is_said_to_stand_on_another_ground(today: To
     deslop_cli._print_looks(console, [own, CURATED[1]], DesignResult([own, CURATED[1]], "ok"), tmp_path / "looks.html", today)
     assert ("The sample of your own look is drawn on a plain ground." in out.getvalue()) == said
     assert "no flat colour" not in out.getvalue()
+
+
+def test_the_own_look_is_shown_with_every_corner_the_app_has() -> None:
+    own = CURATED[0].model_copy(update={"source": "own", "radius": 10})
+    shown = lambda corners: look_rows(Console(), own, Today(corners=corners))[-1][1]  # noqa: E731
+    assert "corners 10, 12.5 and 18 px" in shown(["10px", "pill", "18px", "12.5px"])
+    assert "corners 10 px" in shown(["10px", "pill"]) and "corners 10 px" in shown([])
 
 
 def test_the_designer_can_be_asked_again_and_the_run_can_still_ask_its_model(project: Path, tmp_path: Path, asked: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:

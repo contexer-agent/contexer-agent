@@ -280,9 +280,9 @@ def test_an_edit_that_stays_with_the_author_is_asked_for_where_a_check_names_its
 )
 def test_a_long_goal_is_read_in_bounded_time(words: str) -> None:
     goal = (words * (65_000 // len(words) + 1))[:65_000]
-    began = time.perf_counter()
+    began = time.process_time()
     _kinds({"saves": SAVES}, goal)
-    assert time.perf_counter() - began < 10  # about one second here; a rule that reads the goal once for each word takes minutes
+    assert time.process_time() - began < 10  # about one second here; a rule that reads the goal once for each word takes minutes
 
 
 def test_an_edit_control_the_checks_name_is_enough_and_a_cancel_is_asked_for_only_where_one_is_named() -> None:
