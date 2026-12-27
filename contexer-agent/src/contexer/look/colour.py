@@ -57,6 +57,17 @@ def _oklch(red: float, green: float, blue: float) -> tuple[float, float, float]:
     return lightness, math.hypot(a, b_), math.degrees(math.atan2(b_, a)) % 360
 
 
+def contrast(one: Sequence[float], other: Sequence[float]) -> float:
+    """How far two colours are apart in lightness, as WCAG counts it: 1 to 21."""
+    light, dark = sorted((_luminance(one), _luminance(other)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+def _luminance(colour: Sequence[float]) -> float:
+    r, g, b = _linear(colour)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
 def chroma(colour: Sequence[float]) -> float:
     return oklch(colour)[1]
 
