@@ -26,7 +26,7 @@ from typing import Literal
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
 
-from contexer.contract.restyle import Direction, Item, Palette, Today
+from contexer.contract.restyle import BEFORE_THAT, Direction, Item, Palette, Today
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.untrusted import untrusted
@@ -48,7 +48,7 @@ _PROMPT = Path(__file__).resolve().parent / "prompts" / "designer.md"
 _MAX_WORDS = 24  # texts of one kind
 _MAX_WORD_CHARS = 80
 _MAX_GONE = 20
-_MAX_WISH_CHARS = 1_000
+_MAX_WISH_CHARS = 4_000
 
 
 class DraftPalette(BaseModel):
@@ -146,10 +146,13 @@ async def design(
         shown = [direction if dark else direction.model_copy(update={"dark": None}) for direction in filled]
         return DesignResult(shown, status, _whence(len(stand), len(filled), status, asked=asked, refused=refused), by_wish=bool(stand) or not asked)
 
-    def standing(answer: BaseModel | None) -> tuple[list[Direction], list[str]]:
-        return _standing(answer, allow_fonts, seen, dark=dark, wish=wish, anew=anew)
+    # What they say after looking may be about the app's own look, which stands on the page too.
+    own = next((one for one in sheet if one.source == "own"), None) if anew else None
 
-    refused = False  # whether a look of the model's did not pass the rules. It may also have handed in fewer
+    def standing(answer: BaseModel | None) -> tuple[list[Direction], list[str]]:
+        return _standing(answer, allow_fonts, seen, dark=dark, wish=wish, anew=anew, own=own)
+
+    refused = False  # whether a look of the last answer did not pass the rules. It may also have fewer
     if model is None:
         return finished((), "no_model")
     first: list[Direction] | None = None  # what stood in the answer that was sent back
@@ -158,7 +161,7 @@ async def design(
         """What code would refuse, said once: a second answer is taken as it is, and the list fills up."""
         nonlocal first, refused
         stand, wrong = standing(answer)
-        refused = refused or bool(wrong)
+        refused = bool(wrong)
         given = len(answer.directions) if isinstance(answer, Drafts) else 0
         if given < LOOKS:
             wrong.append(f"there are {given} looks, and {LOOKS} are asked for")
@@ -176,7 +179,7 @@ async def design(
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         check=check,
     )
-    task = _task(app_name, kind, words, now, today, remove, wish, allow_fonts, seen, sheet, dark=dark)
+    task = _task(app_name, kind, words, now, today, remove, wish, allow_fonts, seen, sheet, dark=dark, anew=anew)
     ran = await run_agent(spec, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     last = standing(ran.output)[0]
     # Asked to mend one, a model may spoil the others or give no answer at all. What stood in either answer stands.
@@ -229,7 +232,7 @@ def _whence(stand: int, shown: int, status: str, *, asked: bool, refused: bool) 
 
 
 def _standing(
-    answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool, wish: str, anew: bool
+    answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool, wish: str, anew: bool, own: Direction | None
 ) -> tuple[list[Direction], list[str]]:
     """The looks that may be shown, and for each other one every reason, in our own words."""
     drafts = answer.directions[:LOOKS] if isinstance(answer, Drafts) else []
@@ -239,7 +242,10 @@ def _standing(
     for number, draft in enumerate(drafts, 1):
         direction, found = _read(draft, dark=dark)
         if direction is not None:
-            found += look.problems_of(direction, allow_fonts, wish=wish)
+            found += look.problems_of(direction, allow_fonts, asked=asked)
+            if asked and not look.asks_for_the_worn_out(wish) and not (own and look.builds_on(direction, own)):
+                fonts = {"heading_font": direction.heading_font, "body_font": direction.body_font}
+                found += [f"{which} is Inter, the font of generated pages, and the person did not ask for it" for which, font in fonts.items() if look.worn_out(font)]
             # Two that differ in colour only are one look, and so is one the person has seen.
             twin = next((earlier for earlier, other in stand if not look.unlike(direction, other, asked=asked)), 0)
             known = look.the_same if anew else look.nearly_the_same
@@ -317,9 +323,16 @@ def _task(
     sheet: Sequence[Direction],
     *,
     dark: bool,
+    anew: bool,
 ) -> str:
-    known = [name for name in dict.fromkeys(map(font_name, allow_fonts)) if name != ANOTHER_FONT and name not in look.FONTS]
-    loaded = [name for name in known if not look.worn_out(name, wish)]
+    loaded: list[str] = []
+    for name in dict.fromkeys(map(font_name, allow_fonts)):
+        if name == ANOTHER_FONT or name in look.FONTS:
+            continue
+        if not look.worn_out(name) or look.asks_for_the_worn_out(wish):
+            loaded.append(f"{name}: the app loads it already")
+        elif anew and any(one.source == "own" for one in sheet):
+            loaded.append(f"{name}: the app loads it already. Only for the app's own style with something changed")
     said = [f"Name: {_short(app_name)}", *(f"{title}: {listed}" for title, given in _parts(words) if (listed := _listed(given)))]
     parts = [
         "## What the app says",
@@ -339,9 +352,15 @@ def _task(
         parts += ["## What the person asked for", masked_first(wish.strip())[:_MAX_WISH_CHARS], ""]
     if sheet:
         # By the numbers a person says: "the third one, but green". A name may be a model's, so it stands apart, as data.
-        styles = ["the app's own style, as above" if one.source == "own" else _style(one) for one in sheet]
+        styles = [f"the app's own style, as above; {_shape(one)}" if one.source == "own" else _all_of(one) for one in sheet]
+        if anew:
+            earlier = " A number in what they said before that is of an earlier page." if BEFORE_THAT in wish else ""
+            now_ = f"What they said last, they said while they looked at these.{earlier}"
+        else:
+            now_ = "They asked for others: hand in none of these again, whatever number or name is in their words."
         parts += [
             "## What the person has before them, and did not take as it is",
+            now_,
             *[f"{number}. {style}" for number, style in enumerate(styles, 1)],
             "",
             "By these names:",
@@ -354,7 +373,7 @@ def _task(
     parts += [
         "## Fonts",
         *[f"- {name}: {stack}" for name, stack in look.FONTS.items()],
-        *[f"- {name}: the app loads it already" for name in loaded],
+        *[f"- {line}" for line in loaded],
         "",
         "## Devices",
         *[f"- {name}: {says}" for name, says in look.DEVICES.items()],
@@ -386,6 +405,22 @@ def _short(text: str) -> str:
 
 def _listed(texts: Sequence[str]) -> str:
     return " | ".join(short for text in list(dict.fromkeys(texts))[:_MAX_WORDS] if (short := _short(text)))
+
+
+def _all_of(direction: Direction) -> str:
+    """Every value of a look, under the names it is handed in by: who is to repeat it needs them all."""
+    palettes = [("", direction.light), *([("dark: ", direction.dark)] if direction.dark else [])]
+    colours = "; ".join(which + ", ".join(f"{name} {colour}" for name, colour in palette.model_dump().items()) for which, palette in palettes)
+    fonts = {which: getattr(direction, which) for which in ("heading_font", "body_font")}
+    named = ", ".join(f"{which} {name if name in look.FONTS else font_name(name)}" for which, name in fonts.items())
+    return f"{colours}; {named}; {_shape(direction)}, device {direction.device}"
+
+
+def _shape(direction: Direction) -> str:
+    return (
+        f"sizes {', '.join(map(str, direction.sizes))}; weights {', '.join(map(str, direction.weights))}; radius {direction.radius}, "
+        f"border {direction.border}, shadow {direction.shadow or 'none'}, density {direction.density}"
+    )
 
 
 def _style(direction: Direction, today: Today | None = None) -> str:

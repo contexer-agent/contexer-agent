@@ -24,6 +24,7 @@ from contexer.look.directions import (
     AppWords,
     app_kind,
     as_a_look,
+    asks_for_the_worn_out,
     contrast,
     field_line,
     for_the_coder,
@@ -417,9 +418,34 @@ def test_a_look_that_lost_its_sizes_in_a_file_crashes_nothing(emptied: dict[str,
 def test_a_look_of_today_can_be_approved_when_the_person_asked_for_something(look_of_today: Direction) -> None:
     """The contract is read again from its file, and its look is held to what it was offered by (#527)."""
     assert [one for one in problems_of(look_of_today) if "one of today's defaults" in one] == problems_of(look_of_today) != []
-    assert problems_of(look_of_today, wish="paper labels") == []
+    assert problems_of(look_of_today, asked=True) == []
     assert wrong_with(Restyle(style="fresh", direction=look_of_today, wish="paper labels and brown bags")) == []
+    # What the Designer may offer it decides when it offers it: the approval holds nobody to our taste a second time.
+    assert wrong_with(Restyle(style="fresh", direction=look_of_today.model_copy(update={"heading_font": "Inter"}), wish="the first one, but green")) == []
     assert wrong_with(Restyle(style="fresh", direction=look_of_today)) != [] and wrong_with(Restyle(style="fresh", direction=look_of_today, wish=" ")) != []
+
+
+@pytest.mark.parametrize(
+    ("said", "wanted"),
+    [
+        ("keep our font Inter, on warm paper", True),
+        ("Inter", True),
+        ("warm, but in inter", True),
+        ("brown bags. Inter for the text", True),
+        ("bigger titles; before that: keep Inter", True),
+        ("warm paper, anything but Inter", False),
+        ("no Inter please", False),
+        ("I don't like Inter", False),
+        ("any font but Inter", False),
+        ("another font than Inter", False),
+        ("anything but Inter; before that: keep Inter", False),
+        ("an inter-war railway poster", False),
+        ("like an international printer's shop", False),
+        ("brown bags", False),
+    ],
+)
+def test_who_asks_for_the_font_of_generated_pages(said: str, wanted: bool) -> None:
+    assert asks_for_the_worn_out(said) is wanted
 
 
 @pytest.fixture

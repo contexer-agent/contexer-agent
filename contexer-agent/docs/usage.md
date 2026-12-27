@@ -1492,9 +1492,10 @@ contexer deslop --like "a printed timetable"
    says in your own words what you want. Your words come before Contexer's taste: a cream
    page with a terracotta accent is refused as one of today's defaults, but not when you
    asked for paper labels and brown bags. Text that cannot be read is still refused, and
-   so is purple. Inter comes back only when you name it and your app loads it. You can
+   so is purple. Inter comes back only when you ask for it and your app loads it. You can
    also name a look that you see: "the third one, but with a green button". After your
-   words you may get fewer than three looks, and Enter takes the first of them. `--pick 3`
+   words you may get fewer than three looks, and Enter takes the first that was made from
+   them. `--pick 3`
    takes no other look when there is no third: with `--yes` nothing is changed then, and
    at a terminal you are asked. Without a model, or when none of its looks can be used,
    they come from a fixed list of Contexer's own, chosen by the kind of app. Your words did

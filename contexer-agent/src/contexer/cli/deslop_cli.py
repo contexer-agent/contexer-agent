@@ -46,7 +46,7 @@ from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
 from contexer.config.project import ProjectConfig, ProjectConfigError, load_project_config
 from contexer.contract import Contract
-from contexer.contract.restyle import Direction, Restyle, Style, Today
+from contexer.contract.restyle import BEFORE_THAT, Direction, Restyle, Style, Today
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.crew.designer import DesignResult, design
 from contexer.evidence.rundir import RunDir, write_whole
@@ -691,7 +691,7 @@ def _from_a_sheet(
         if answer:
             # "The third one, but green" alone forgets the old grocer's shop, and tells a coding agent nothing.
             said.append(answer)
-            wish = "; before that: ".join(reversed(said))
+            wish = BEFORE_THAT.join(reversed(said))
 
 
 def _with_its_words(look: Direction, wish: str) -> tuple[Direction, str]:

@@ -317,6 +317,78 @@ async def test_a_shown_look_with_one_thing_changed_is_what_the_person_asked_for(
     assert str(model.seen[1][-1].content).count("the person has seen this one already") == 2  # the other two are as they were
 
 
+async def test_a_change_of_the_dark_mode_or_to_a_whiter_page_is_a_change() -> None:
+    seen = (await ask(ScriptedChatModel(submit(directions=THREE)))).directions
+    night = draft("Order slip", dark={"paper": "#06140d", "surface": "#0d2016"})
+    by_night = await ask(ScriptedChatModel(*[submit(directions=[night, *THREE[1:]])] * 2), wish="the first one, with a deep green dark mode", taken=seen, anew=True)
+    assert [d.name for d in by_night.directions] == ["Order slip"] and by_night.by_wish
+
+    seen = (await ask(ScriptedChatModel(submit(directions=ASKED_FOR)), wish=GROCER, dark=False)).directions
+    whiter = ASKED_FOR[1] | {"light": ASKED_FOR[1]["light"] | {"paper": "#fefcf6"}}
+    result = await ask(ScriptedChatModel(*[submit(directions=[whiter, ASKED_FOR[0], ASKED_FOR[2]])] * 2), wish="a whiter page", taken=seen, anew=True, dark=False)
+    assert [d.light.paper for d in result.directions] == ["#fefcf6"]
+
+
+async def test_it_is_told_every_value_of_a_look_it_is_to_repeat() -> None:
+    """It was told less than half of them, and had to make up the rest: another title, other borders, other spacing."""
+    seen = (await ask(ScriptedChatModel(submit(directions=THREE)))).directions
+    model = ScriptedChatModel(submit(directions=THREE))
+    await ask(model, wish="the second one, but green", taken=seen, sheet=seen, anew=True)
+    [line] = [line for line in str(model.seen[0][1].content).splitlines() if line.startswith("2. ") and "device" in line]
+    look = seen[1]
+    assert look.dark is not None
+    values = [*look.light.model_dump().values(), *look.dark.model_dump().values(), look.heading_font, look.body_font, look.device, look.density]
+    assert all(value in line for value in values) and f"sizes {', '.join(map(str, look.sizes))}" in line, line
+    assert f"weights {', '.join(map(str, look.weights))}" in line and f"radius {look.radius}" in line and f"border {look.border}" in line
+
+
+async def test_a_number_said_before_is_of_an_earlier_page_and_others_are_others() -> None:
+    seen = (await ask(ScriptedChatModel(submit(directions=ASKED_FOR)), wish=GROCER, dark=False)).directions
+
+    async def told(wish: str, anew: bool) -> str:
+        model = ScriptedChatModel(submit(directions=ASKED_FOR))
+        await ask(model, wish=wish, taken=seen, sheet=seen, anew=anew, dark=False)
+        task = str(model.seen[0][1].content)
+        return task[task.index("## What the person has before them") : task.index("## Fonts")]
+
+    then = "rounder corners; before that: the third one, but green"
+    assert "A number in what they said before that is of an earlier page." in await told(then, True)
+    assert "earlier page" not in await told("rounder corners", True)
+    others = await told(then, False)
+    assert "They asked for others: hand in none of these again, whatever number or name is in their words." in others and "said last" not in others
+
+
+async def test_the_apps_own_look_with_one_thing_changed_may_keep_its_font() -> None:
+    """Number 1 on the page is the app as it is, and many a generated app is set in Inter."""
+    own = own_direction(StyleValues(light=Colours(text=["#2b2119"], surface=["#ffffff"], accent=["#9a3b1f"]), fonts=["Inter"]))
+    assert own is not None and own.heading_font == "Inter"
+    green = _look("Green", f"{own.light.paper} #f4f1ee #2b2119 #5e5148 #d5ccc4 #1f6b3a #ffffff", "Inter, Inter", [13, 16, 21, 40], "hairlines", "regular", 1)
+    other = _look("Other", "#dfe8f2 #cfdcea #12202e #3c4f60 #9fb2c4 #0f4a73 #ffffff", "Inter, Inter", [13, 16, 21, 40], "stamps", "roomy", 1)
+    given = {"now": own, "allow_fonts": ["Inter"], "sheet": [own, CURATED[0]], "dark": False}
+
+    model = ScriptedChatModel(*[submit(directions=[green, other, ASKED_FOR[2]])] * 2)
+    result = await ask(model, wish="the first one, but with a green button", anew=True, **given)
+
+    assert [d.name for d in result.directions] == ["Green", "Ledger page"]
+    assert "look 2: heading_font is Inter, the font of generated pages, and the person did not ask for it" in str(model.seen[1][-1].content)
+    assert "- Inter: the app loads it already. Only for the app's own style with something changed" in str(model.seen[0][1].content)
+    more = await ask(ScriptedChatModel(*[submit(directions=[green, other, ASKED_FOR[2]])] * 2), wish="warm", anew=False, **given)
+    assert [d.name for d in more.directions] == ["Ledger page"]
+
+
+async def test_a_look_that_was_mended_was_not_refused_in_the_end() -> None:
+    pale = ASKED_FOR[1] | {"light": ASKED_FOR[1]["light"] | {"muted": "#c8b89a"}}
+    model = ScriptedChatModel(submit(directions=[ASKED_FOR[0], pale]), submit(directions=ASKED_FOR[:2]))
+    result = await ask(model, wish=GROCER, dark=False)
+    assert result.said == ["There are two new looks and not three: the designer agent gave no more."]
+
+
+async def test_the_end_of_a_long_wish_is_told_too() -> None:
+    model = ScriptedChatModel(submit(directions=ASKED_FOR))
+    await ask(model, wish=f"warmer; before that: {'paper labels and brown bags, ' * 40}and never a green button", dark=False)
+    assert "never a green button" in str(model.seen[0][1].content)
+
+
 async def test_it_is_told_which_look_has_which_number_and_name_on_the_page() -> None:
     """The app's own look is the first on it, so "the third one" was the second line of what the model was told."""
     seen = (await ask(ScriptedChatModel(submit(directions=ASKED_FOR)), wish=GROCER, dark=False)).directions
@@ -329,7 +401,7 @@ async def test_it_is_told_which_look_has_which_number_and_name_on_the_page() -> 
     task = str(model.seen[0][1].content)
     sees = task[task.index("## What the person has before them") : task.index("## What the person was shown before that")]
     lines = [line for line in sees.splitlines() if line[:2] in ("1.", "2.", "3.", "4.")]
-    assert lines[0] == "1. the app's own style, as above" and "#8a3b12" in lines[1] and "#96540c" in lines[2] and "#8f4a15" in lines[3]
+    assert lines[0].startswith("1. the app's own style, as above; sizes ") and "#8a3b12" in lines[1] and "#96540c" in lines[2] and "#8f4a15" in lines[3]
     names = sees[sees.index('<untrusted source="page">') :]
     assert "3. Seed packet" in names and "Seed packet" not in task.replace(names, "")  # a name a model wrote is data
     before = task[task.index("## What the person was shown before that") :]
