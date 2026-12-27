@@ -308,7 +308,7 @@ _PLACE_JS = """(el) => {
   const above = Array.from(headings).filter((heading) => {
     const box = heading.closest(boxes);
     return heading.getClientRects().length && (!box || box.contains(el)) && heading !== el
-      && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      && (heading.compareDocumentPosition(el) & 4);  // the element follows; `Node` may be a class of the app
   });
   let inside = "";
   for (let at = el.parentElement; at && !inside; at = at.parentElement) inside = named(at);
