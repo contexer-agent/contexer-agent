@@ -427,6 +427,17 @@ def test_a_box_is_known_by_what_it_says_and_else_by_its_classes() -> None:
     assert _corners(both, [_box("ring", "6px", 90_000, says="Plan")]) == ["Boxes that had corners of 16px have corners of 6px now."]
 
 
+def test_a_card_that_only_changed_places_has_no_new_corners() -> None:
+    """The first of a list is drawn with rounder corners, and another one is the first each time."""
+    for first, other in (("trip top", "trip"), ("trip", "trip")):  # by a class of its own, or by its place in the style sheet
+        was = [_box(first, "32px", says="River"), _box(other, "18px", says="Hills"), _box(other, "18px", says="Coast")]
+        assert _corners(was, [_box(first, "32px", says="Hills"), _box(other, "18px", says="River"), _box(other, "18px", says="Coast")]) == []
+        now = [_box(first, "32px", says="Hills"), _box(other, "8px", says="River"), _box(other, "8px", says="Coast")]
+        assert "Boxes that had corners of 18px have corners of 8px now." in _corners(was, now)
+    # The one highlighted card is a card like the others now: that kind is gone.
+    assert _corners(was, [_box("trip", "18px", says=one) for one in ("River", "Hills", "Coast")]) == ["Boxes that had corners of 32px have corners of 18px now."]
+
+
 def test_a_card_that_was_on_the_list_may_lose_its_corners() -> None:
     cards = [_box("outer", "18px", 300_000, says="Plans, one of them ours"), _box("inner", "12px"), _box("trip", "12px")]
     decor = [Decor(kind="nested-card", element=Element(tag="div", classes=["inner"], id="plan-1"))]

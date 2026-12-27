@@ -269,13 +269,17 @@ def _corners_gone(look: Look, was: Parts, now: Parts, listed: Sequence[Item]) ->
     """
     cards = {_CARDS[item.rule] for item in listed if item.path == look.path and item.rule in _CARDS}
     may_go = {_dress(decor.element) for page in look.pages for decor in page.decor if decor.kind in cards}
+    had, has = ({(_dress(box.element), box.corner) for box in some} for some in (was.boxes, now.boxes))
     news: dict[tuple[str, str], list[Box]] = {}
     for then, since in _pairs_of(was.boxes, now.boxes):
         gone = [box for box in then if not any(_one_corner(box, other) for other in since)]
         come = [box for box in since if not any(_one_corner(box, other) for other in then)]
         if not gone or not come:
             continue
-        largest, corner = max(gone, key=lambda box: box.area), max(come, key=lambda box: box.area).corner
+        largest, new = max(gone, key=lambda box: box.area), max(come, key=lambda box: box.area)
+        corner = new.corner
+        if (_dress(new.element), corner) in had and (_dress(largest.element), largest.corner) in has:
+            continue  # both kinds are as they were. Another card of the list is the highlighted one
         for box in gone:
             # A box and the one in it can say the same, and one of the two is left. It is the larger one that is there again.
             if _one_corner(box, largest) and not (corner == "0px" and _dress(box.element) in may_go):
