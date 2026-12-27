@@ -47,6 +47,9 @@ same app before the change (`look/`).
   can tell: counted as not judged, and named, so that a comparison calls such a text
   neither new nor gone. The page is scrolled for this when all else is measured, because
   scrolling loads pictures and sets off scripts, and a change is not to blame for that.
+  By then the page can be another one. So a text is not judged either when its words are
+  no longer those that were measured, when they are fainter than they were, or when a
+  photo is on its way to where they stand.
 - **It never decides.** No finding changes a verdict, an exit code, a pull
   request's draft state or the gate. `[look] mode = "report"`, the default, tells
   a person. `"repair"` also lets it start the one repair turn a review may start.

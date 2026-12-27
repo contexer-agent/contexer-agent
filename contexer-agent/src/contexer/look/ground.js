@@ -1,10 +1,10 @@
 // What lies behind the texts whose ground `facts.js` cannot tell from the style sheets (`contexer.unread`), read from a
 // picture of the screen: the browser has painted the page, so it knows what is on top. `ground.py` takes the picture and
-// says what the numbers mean. The page is scrolled to what is further down, and put back. Nothing else of it is changed that
-// one of its scripts could see.
+// says what the numbers mean. The page is scrolled to what is further down, and put back. It hears of that as it does when a
+// person scrolls, so it may ask for a picture, or move something, and what moves is ended at once. Nothing is written into it.
 (page) => {
   "use strict";
-  const { dom, up, roots, frames, stirred, calmFor } = page;
+  const { dom, up, roots, frames, stirred, calmFor, unseen } = page;
   // A text is looked at piece by piece, each three to five letters, so that one that lies half on a card and half beside it
   // is told from one that lies on the card.
   const MOST_PIECES = 24, MOST_PIXELS = 2000; // of a text, and of a piece
@@ -38,8 +38,8 @@
       const { el, nodes } = asked.texts[n];
       const s = getComputedStyle(el), opacity = opacityOf(el);
       const [r, g, b, a] = paint(s.webkitTextFillColor || s.color);
-      const lines = nodes.flatMap(linesOf);
-      return { n, lines, ink: [r, g, b, a * opacity], as: JSON.stringify([lines, r, g, b, a, opacity, s.visibility]) };
+      const lines = nodes.flatMap(linesOf), words = nodes.map((node) => node.data).join("\n");
+      return { n, lines, words, ink: [r, g, b, a * opacity], as: JSON.stringify([words, lines, r, g, b, a, opacity, s.visibility]) };
     } catch {
       return null;
     }
@@ -166,6 +166,26 @@
     }
   };
 
+  // The photos and other pictures on this part of the screen. One that lies behind a text now was not there when the page was
+  // measured (`facts.js: unclear`), so the scrolling asked for it, or nobody saw it yet: it is on its way, and what shows in its
+  // place is not the ground of the text. An image that has loaded and is hidden all the same is not on its way.
+  const COMES = /^(?:canvas|video|img|image|iframe|object|embed)$/;
+  const loads = (s) => asked.photo(s) || /url\(/.test(s.content + s.maskImage);
+  const drawsOne = (s) => s.content !== "none" && s.content !== "normal" && s.display !== "none" && loads(s) && !(parseFloat(s.height) <= 8); // no underline
+  const picturesHere = () => {
+    const found = [];
+    for (const root of roots(document)) for (const el of root.querySelectorAll("*")) {
+      const { left: l, top: t, right: r, bottom: b } = dom.box(el);
+      if (r <= part.x || l >= part.x + part.width || b <= part.y || t >= part.y + part.height) continue;
+      const idle = dom.tag(el) === "img" && el.complete && el.naturalWidth > 0 && (opacityOf(el) <= UNSEEN || unseen(getComputedStyle(el)));
+      if (!idle && (COMES.test(dom.tag(el)) || loads(getComputedStyle(el)) || ["::before", "::after"].some((which) => drawsOne(getComputedStyle(el, which))))) found.push({ el, l, t, r, b });
+    }
+    return found;
+  };
+  const isBehind = (picture, { el, ground }, lines) =>
+    lines.some((line) => Math.min(picture.r, line.r) - Math.max(picture.l, line.l) > 2 && Math.min(picture.b, line.b) - Math.max(picture.t, line.t) > 2) &&
+    (picture.el === el || !within(el, picture.el)) && (!ground || within(ground, picture.el));
+
   const opened = async (picture) => {
     const letters = atob(picture), bytes = new Uint8Array(letters.length);
     for (let i = 0; i < bytes.length; i++) bytes[i] = letters.charCodeAt(i);
@@ -213,16 +233,18 @@
   // What is behind each text on the screen: `grounds`, the colours with the part of the text that stands on each. `covered`:
   // the part that something lies over; `on_top`: nothing does, nor anything that does not show. `middle`: it was read where a
   // person reads it, or as near to that as the page lets it. `moved`: it is not where it was when the picture was taken, or not
-  // as it was. `calm`: what `stirred` said before and after the picture, "" when that was not the same, and for how many ms.
+  // as it was; or it is not the text that was measured any more: it has other words, they have faded, or a picture is to come
+  // behind them. `coming`: they are clearer than they were, and not whole yet. `calm`: what `stirred` said before and after the picture, "" when that was not the same, and for how many ms.
   const readTexts = async (picture) => {
     const { texts } = asked;
     const before = calm, after = stirred(), ms = Math.min(calmFor(), performance.now() - scrolled);
-    const shown = await opened(picture);
+    const shown = await opened(picture), pictures = picturesHere();
     const found = withAll((untouchable) => here.map(({ n, sought, lines, ink, as }) => {
       waiting.delete(n);
-      const { el, needed } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines) };
-      const now = standing(n);
-      if (!now || now.as !== as) return { ...where, grounds: [], moved: true };
+      const { el, needed, words, seen } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines), coming: ink[3] > seen + 0.02 && ink[3] < 0.98 };
+      const now = standing(n), faded = ink[3] < seen - 0.02;
+      if (faded && !sought) waiting.add(n); // it may come when it is scrolled to
+      if (!now || now.as !== as || now.words !== words || faded || pictures.some((one) => isBehind(one, texts[n], lines))) return { ...where, grounds: [], moved: true };
       const pieces = piecesOf(lines), wide = pieces.reduce((sum, { w }) => sum + w, 0);
       const parts = new Map();
       let covered = 0, onTop = true;

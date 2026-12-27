@@ -195,6 +195,7 @@ async def test_a_text_that_can_be_read_on_what_lies_behind_it_is_judged_and_no_p
 # -- what nobody can tell ------------------------------------------------------------------------------------------
 
 LAID = ".v{position:absolute;inset:0;background:#0f6f74}"
+SLOW = "<div class=h><div class=b></div><p>Slow days</p></div>"
 UNKNOWN = {
     # The words are pale on each of these. A picture may come later or not at all, and a strong gradient is another ground at each letter.
     "a picture behind them": (HERO + ".b{width:100%;height:100%}", f"<div class=h><img class=b src='{PIXEL}' alt=''><p>{WORDS}</p></div>"),
@@ -292,6 +293,129 @@ async def test_a_text_that_fades_in_by_a_transition_is_read_as_it_ends(page: Any
     css = HERO + ".h p{color:#fff;opacity:0;transition:opacity 5s}.h p.on{opacity:1}"
     seen = await facts(page, BAND + "<script>requestAnimationFrame(()=>requestAnimationFrame(()=>document.querySelector('p').classList.add('on')))</script>", css)
     assert (pale(seen), seen.unknown_contrast) == ([], 0)
+
+
+# What changes between the moment a page is measured and the one in which its grounds are read. The page is measured at each
+# width first, so by then it has been scrolled and given another size.
+
+COMES_IN = "<script>for(const p of document.querySelectorAll('.w')){let n=0;new IntersectionObserver(([e])=>{%s}).observe(p)}</script>"
+WHITE_WORDS = HERO + ".h p{color:#fff}"
+
+
+async def test_words_that_have_gone_again_are_not_judged(page: Any) -> None:
+    """They come a moment after their part does, and go when it leaves the screen: to come back they take too long here."""
+    script = COMES_IN % "clearTimeout(p.t);if(e.isIntersecting)p.t=setTimeout(()=>p.classList.add('in'),n++?600000:0);else p.classList.remove('in')"
+    html = f"{BAND.replace('<p>', '<p class=w>')}{FAR}{BAND.replace(WORDS, 'Slow days in the summer')}{FAR}{script}"
+    seen = await looked(page, html, WHITE_WORDS + ".w{opacity:0}.w.in{opacity:1}", (375, 768, 1280))
+    assert [pale(one) for one in seen] == [[]] * 3
+    assert [[one.name for one in some.unread] for some in seen] == [[WORDS], [WORDS], []]  # the widest is read first
+
+
+async def test_words_that_come_back_when_they_are_scrolled_to_are_judged_there(page: Any) -> None:
+    script = (
+        "<script>let n=0;const p=document.querySelector('p');addEventListener('resize',()=>{if(innerWidth===375&&++n===2)p.style.opacity=0});"
+        "addEventListener('scroll',()=>{if(scrollY>9)p.style.opacity=1})</script>"
+    )
+    seen = await looked(page, f"<div style='height:640px'></div>{BAND}{FAR}{script}", WHITE_WORDS, (375, 1280))
+    assert [(pale(one), one.unknown_contrast) for one in seen] == [([], 0)] * 2
+
+
+async def test_words_whose_colour_is_not_there_yet_are_not_judged(page: Any) -> None:
+    turns = "<script>let n=0;addEventListener('resize',()=>{if(innerWidth===375&&++n===2)document.querySelector('p').style.color='rgb(255 255 255/0)'})</script>"
+    seen = await looked(page, BAND + turns, WHITE_WORDS, (375, 1280))
+    assert [(pale(one), one.unknown_contrast) for one in seen] == [([], 1), ([], 0)]
+
+
+@pytest.mark.parametrize(("then", "found"), [(0.4, ([], 1)), (0.9, ([], 0)), (1, ([], 0))])
+async def test_words_that_are_half_way_to_being_seen_are_not_called_pale(then: float, found: Any, page: Any) -> None:
+    """They come step by step, and each step takes longer than the look."""
+    steps = f"<script>let n=0;const p=document.querySelector('p');addEventListener('resize',()=>{{if(innerWidth===375&&++n===2)p.style.opacity={then}}})</script>"
+    [seen, _] = await looked(page, BAND + steps, WHITE_WORDS + ".h p{opacity:.2}", (375, 1280))
+    assert (pale(seen), seen.unknown_contrast) == found
+
+
+async def test_words_that_are_clearer_once_they_are_scrolled_to_are_judged(page: Any) -> None:
+    script = COMES_IN % "if(e.isIntersecting)p.classList.add('in')"
+    seen = await facts(page, f"{FAR}{BAND.replace('<p>', '<p class=w>')}{FAR}{script}", WHITE_WORDS + ".w{opacity:.15;transition:opacity .3s}.w.in{opacity:1}")
+    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+
+
+async def test_other_words_than_those_that_were_measured_are_not_judged(page: Any) -> None:
+    """A quote that turns, each on a band of its own: the first can be read, and it is not to be given the colours of the second."""
+    turns = (
+        "<script>let n=0;addEventListener('resize',()=>{if(innerWidth===375&&++n===2){document.querySelector('p').firstChild.data='Bring a coat and a good book';"
+        "document.querySelector('.b').style.background='#d5d7db'}})</script>"
+    )
+    seen = await looked(page, SLOW + turns, WHITE_WORDS, (375, 1280))
+    assert [(pale(one), [text.name for text in one.unread]) for one in seen] == [([], ["Slow days"]), ([], [])]
+
+
+# A photo that shows late, on a pale ground until then. None of them ever comes here: that is as it is in the moment before.
+LATE_PHOTO = {
+    "a band that asks for it": (".b.in{background-image:url(/photo.jpg)}", BAND, "b.classList.add('in')"),
+    "a band that asks for it by a script": ("", BAND, "b.style.backgroundImage='url(/photo.jpg)'"),
+    "a picture that is put in": (".b img{width:100%;height:100%}", BAND, "b.innerHTML='<img src=/photo.jpg alt>'"),
+    "a picture that is put in under the pale ground": (".h img{position:absolute;inset:0;width:100%;height:100%}", BAND, "b.insertAdjacentHTML('beforebegin','<img src=/photo.jpg alt>')"),
+    "one that the words themselves are given": (".h p.in{background-image:url(/photo.jpg)}", BAND, "b.nextElementSibling.classList.add('in')"),
+    "one that its parent draws": (".h.in::after{content:'';position:absolute;inset:0;z-index:0;background:url(/photo.jpg)}.h p{z-index:1}", BAND, "b.parentElement.classList.add('in')"),
+    "a drawing that is given one": (".b svg{width:100%;height:100%}", BAND, "b.innerHTML='<svg><image href=/photo.jpg width=100% height=100% /></svg>'"),
+    "a picture nobody sees until it has loaded": (
+        ".h img{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s}",
+        BAND.replace("<p>", "<img src=/photo.jpg alt onload='this.style.opacity=1'><p>"),
+        "",
+    ),
+    "a picture that is hidden until it has loaded": (
+        ".h img{position:absolute;inset:0;width:100%;height:100%;visibility:hidden}",
+        BAND.replace("<p>", "<img src=/photo.jpg alt onload=\"this.style.visibility='visible'\"><p>"),
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", LATE_PHOTO)
+async def test_the_ground_a_photo_will_cover_is_not_the_one_of_the_text(name: str, page: Any) -> None:
+    css, html, script = LATE_PHOTO[name]
+    watch = f"<script>const b=document.querySelector('.b');new IntersectionObserver(([e],o)=>{{if(e.isIntersecting){{{script};o.disconnect()}}}}).observe(b)</script>" if script else ""
+
+    async def answer(route: Any) -> None:
+        if "photo" in route.request.url:
+            await route.fulfill(status=404, body="")
+        else:
+            await route.fulfill(content_type="text/html", body=document(f"{FAR}{html}{FAR}{watch}", WHITE_WORDS + ".b{background:#e5e7eb}" + css))
+
+    await page.route("**/*", answer)
+    await page.goto("http://app.test/")
+    look = await LookMeter(widths=[375, 1280], limit=60).measure(page)
+    assert [(pale(seen), seen.unknown_contrast, len(seen.unread)) for seen in look.pages] == [([], 1, 1)] * 2
+
+
+async def test_a_photo_that_does_not_lie_behind_the_text_is_no_reason_to_be_silent(shared: Any) -> None:
+    hidden = "<img src=/photo.jpg alt style='position:absolute;inset:0;width:100%;height:100%;opacity:0'>"
+    card = f"<div class=h style='background:#fff'>{BAND.removeprefix('<div class=h>')}"  # solid, and above the photo
+    beside = f"{BAND}<img src=/photo.jpg alt width=90 height=90 style='opacity:0'>{BAND}"
+    loaded = BAND.replace("<p>", f"<img src='{PIXEL}' alt style='position:absolute;inset:0;width:100%;height:100%;opacity:0'><p>")  # shown under the pointer, say
+    underlined = BAND.replace("<p>", "<p class=u>") + "<style>.u::after{content:'';position:absolute;left:0;bottom:0;width:100%;height:3px;background:url(/line.svg)}</style>"
+    for html in (f"<div style='position:relative'>{hidden}{card}</div>", beside, loaded, underlined):
+        seen = await facts(shared, html, HERO)
+        assert (pale(seen), seen.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])] * html.count(WORDS), 0), html
+
+
+async def test_a_page_has_stood_still_since_it_was_settled_and_not_since_that_began(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    real, settled, calm = World.call, 0.0, []
+
+    async def call(world: World, name: str, *given: Any, **more: Any) -> Any:
+        nonlocal settled
+        answer = await real(world, name, *given, **more)
+        if name == "settle":
+            settled = time.monotonic()
+        elif name == "readTexts":
+            calm.append((answer["ms"], (time.monotonic() - settled) * 1000))
+        return answer
+
+    monkeypatch.setattr(World, "call", call)
+    # It writes into itself at each new size: to settle takes a tenth of a second more then.
+    await looked(page, BAND + "<script>addEventListener('resize',()=>{document.body.title=innerWidth})</script>", WHITE_WORDS, (375, 1280))
+    assert len(calm) == 2 and all(ms <= since for ms, since in calm), calm
 
 
 # -- where on the page ---------------------------------------------------------------------------------------------

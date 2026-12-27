@@ -527,10 +527,10 @@ async (options) => {
     }
     return [over(front, WHITE), over(back, WHITE)];
   };
-  // What is to be done about a text that `onScreen` cannot tell the ground of. "ask": a picture of the page shows it
-  // (`ground.js`). "fine": it can be read on every colour that lies there, whichever is on top, so nobody has to ask. "": not
-  // even a picture tells, because a photo may lie behind it, which can still be on its way or not come at all, or because the
-  // letters are not painted in the colour the style names.
+  // What is to be done about a text that `onScreen` cannot tell the ground of. An object: a picture of the page shows it
+  // (`ground.js`), and nothing outside its `ground` matters. "fine": it can be read on every colour that lies there, whichever
+  // is on top, so nobody has to ask. "": not even a picture tells, because a photo may lie behind it, which can still be on its
+  // way or not come at all, or because the letters are not painted in the colour the style names.
   const LOADED = /url\(/;
   const photo = (s) => s.backgroundImage !== "none" && !listed(s.backgroundImage).every((layer) => layer === "none" || /^[a-z-]*gradient\(/.test(layer));
   // In a drawing: a photo or a drawing of another file in it, or what no style tells of.
@@ -583,14 +583,15 @@ async (options) => {
       add(s);
       known &&= !drawing && !p.murky && (s.backdropFilter || "none") === "none";
     }
-    if (!known) return "ask";
+    const ask = { ground: ground && real(ground) };
+    if (!known) return ask;
     // Whatever is mixed of them is no darker than the darkest of each channel and no lighter than the lightest.
     const darkest = [0, 1, 2].map((i) => Math.min(...colours.map((c) => c[i]))), lightest = [0, 1, 2].map((i) => Math.max(...colours.map((c) => c[i])));
     const apart = [darkest, lightest].map((c) => {
       const letters = light(over(faded(ink, e.opacity), [...c, 1])), behind = light(c);
       return letters < behind ? (behind + 0.05) / (letters + 0.05) : -(letters + 0.05) / (behind + 0.05);
     });
-    return apart[0] * apart[1] > 0 && Math.min(...apart.map(Math.abs)) >= neededFor(e.s) ? "fine" : "ask";
+    return apart[0] * apart[1] > 0 && Math.min(...apart.map(Math.abs)) >= neededFor(e.s) ? "fine" : ask;
   };
   // WCAG 1.4.3: large is 18 pt, or 14 pt and bold.
   const neededFor = (s) => (px(s.fontSize) >= 24 || (px(s.fontSize) >= 18.66 && s.fontWeight >= 700) ? 3 : 4.5);
@@ -832,7 +833,8 @@ async (options) => {
 
   const legible = new Set(); // the elements whose text can be read as the page stands
   // Every text the styles do not tell enough of has a name in `facts.unread`. One that a picture of the page may tell of
-  // (`ground.js`) is asked about later, under the same number, so one without a name never is.
+  // (`ground.js`) is asked about later, under the same number, so one without a name never is. With it goes what it was now:
+  // its `words`, and how well they are `seen`, 0 to 1.
   const asked = [];
   for (const e of seen) {
     const read = contrastOf(e);
@@ -842,11 +844,12 @@ async (options) => {
       facts.unknown_contrast++;
       if (facts.unread.length === options.texts) continue;
       facts.unread.push(describe(e.el));
-      asked.push(what === "ask" ? { el: real(e.el), nodes: textNodesOf(e.el), needed: neededFor(e.s) } : null);
+      const nodes = textNodesOf(e.el), words = nodes.map((node) => node.data).join("\n");
+      asked.push(what ? { el: real(e.el), nodes, words, seen: paint(e.s.webkitTextFillColor || e.s.color)[3] * e.opacity, needed: neededFor(e.s), ...what } : null);
     } else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
     else if (read) legible.add(e.el);
   }
-  globalThis.contexer.unread.set(`${facts.width} ${options.scheme}`, { texts: asked, paint, through: seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el)) });
+  globalThis.contexer.unread.set(`${facts.width} ${options.scheme}`, { texts: asked, paint, photo, through: seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el)) });
   facts.cut_short = asked.some(Boolean); // until somebody has looked
 
   // -- small-target -----------------------------------------------------------------------------------------------

@@ -58,6 +58,7 @@ class Read(BaseModel):
     moved: bool = False
     on_top: bool = False  # nothing lies over it, not even something that cannot be seen
     middle: bool = False  # it stood in the middle of the screen, or as near to it as the page lets it
+    coming: bool = False  # it is clearer than it was, and not whole yet
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,8 @@ class _Reader:
             self.into.fine.discard(read.n)
             if verdict.fine:
                 self.into.fine.add(read.n)
+            elif read.coming:
+                pass  # they can be read when they are there, or nobody knows yet
             elif verdict.low and not read.middle:
                 self.again.append(read.n)
             elif verdict.low and (read.on_top or not verdict.hidden):
@@ -176,8 +179,8 @@ class _Reader:
 async def read_grounds(world: World, page: str, into: Grounds, seconds: float) -> None:
     """Look at the texts ``facts.js`` left for the picture, screen by screen from the top, and once more at those that are pale.
 
-    ``page``: its width and scheme, as ``facts.js`` keeps them. ``seconds``: how long the caller waits. Half of it is for the first look, so that something is left for the second one. What is
-    in ``into`` by then counts.
+    ``page``: its width and scheme, as ``facts.js`` keeps them. ``seconds``: how long the caller waits. Half of it is for the
+    first look, so that something is left for the second one. What is in ``into`` by then counts.
     """
     began, reader = time.monotonic(), _Reader(world, into)
     ask: dict[str, Any] | None = {"page": page, "some": "all", "middle": False}
