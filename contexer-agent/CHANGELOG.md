@@ -90,6 +90,9 @@
 
 ### Fixed
 
+- **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
+  "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
+  on the button. The coding task now says which word to show and which name goes in `aria-label`.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
   `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
   error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you

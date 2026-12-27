@@ -2286,6 +2286,13 @@ exact names the checks reference; do not start a dev server; do not install
 Playwright or browsers or write end-to-end tests; do not touch `.contexer/`
 and do not read `.contexer/runs` or `.contexer/shadow.git`; do not commit,
 push or rewrite history; no uncaught exceptions; reply with a short summary.
+Where the goal calls a button or a link by a word in quotes ('an "Edit"
+button') and the checks find it by a longer name that begins with it ("Edit
+Car loan"), a line says so: show the word, put the name in `aria-label`
+(`_words_shown`, #512). Seen live: the agent wrote the whole name on the
+button, as wide as its card on a phone. Nothing is said of a name the goal has
+too, or that a check looks for as a text. It is read from the goal and the
+checks alone, and it decides nothing.
 
 **Contexer's own records** (`agents/records.py`, #301). A coding agent once
 spent five minutes of a turn reading the run's trace and an earlier run's
