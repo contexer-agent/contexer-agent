@@ -428,6 +428,13 @@
   - `contexer verify` and the MCP replay name the browser too, and end as an error (exit code 3). A browser that started
     for the page and not for the checks was "needs action" (exit code 2) before.
   - An app that does not answer is handled as before.
+- **The end of a run that needs you is a few lines, not a page of running text (#492).** Seen live: a run ended with 45
+  lines in one paragraph. The same doubt was written out for each check it was true of, and the one thing to do stood in it
+  twice. When a run did not succeed and its reason is longer than 500 characters, the terminal now shows the outcome in a
+  sentence, each cause once with its checks by their titles, the earlier checks as a count, and what to do. That run ends in
+  14 lines. The whole reason is in the report, which is named there, and in `run.json`, `--json`, the commit message and
+  the pull request, as before. A short reason, every success, a run that was stopped and one that replayed no check are
+  printed as they were.
 
 ## 0.11.1 — 2026-12-25
 
