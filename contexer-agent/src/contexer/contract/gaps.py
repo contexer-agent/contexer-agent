@@ -59,12 +59,16 @@ EDIT_NOT_CANCELLED = "nothing checks that a cancelled edit keeps the old value"
 NOT_OWN_VALUE = "nothing checks that two items keep their own values"
 NOT_KEPT = "nothing checks that a saved change is still there after the page is opened again"
 NOT_REFUSED = "nothing checks that"
+# For a check that is asked for because something has to be gone: alone, an empty page passes it (gone.py, #381).
+_AND_WHAT_STAYS = " Expect also something that is still there then, by its role and its whole name, such as the heading of the list."
 
 # A goal that says a state is kept. "still" and "stays" alone are said of too much else to count.
 _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b", re.IGNORECASE)
 _PRESSES = ("click", "check", "uncheck")
 # A control the goal names for leaving things as they were. What it cancels did not happen.
 _CANCELS = ("cancel", "close", "dismiss", "discard")
+# What a control is called that takes something away. A cancel right after it answers the question it asks.
+TAKES_AWAY = ("delete", "remove", "clear", "erase")
 _QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,40})["'`”’]""")
 # A control whose own name says it switches something over a list.
 _TOGGLE_WORDS = frozenset({"only", "toggle"})
@@ -293,7 +297,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 Gap(
                     f"{ACROSS}{NEVER_OFF} {toggle.said} off again: no check presses it a second time and then reads the page",
                     f"Add a check that presses {toggle.said}, presses it again, and expects what it had shown to be gone again "
-                    "(a `hidden` expectation on something only the switched-on view shows).",
+                    f"(a `hidden` expectation on something only the switched-on view shows).{_AND_WHAT_STAYS}",
                 )
             )
 
@@ -305,7 +309,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
         several = len(families.get((role, verb), ())) > 1 or any(
             len(items) > 1 and any(used_items & items for _id, used_items in used) for items in families.values()
         )
-        twice = any(len(items) > 1 and _reads(dict(checks)[check_id]) for check_id, items in used)
+        twice = any((len(items) > 1 or _typed_for_two(dict(checks)[check_id], verb)) and _reads(dict(checks)[check_id]) for check_id, items in used)
         if used and several and not twice:
             gaps.append(
                 Gap(
@@ -330,10 +334,27 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 Gap(
                     f"{ACROSS}{NO_EMPTY_STATE}: every check that presses {toggle.said} also presses {makes[0].said}, so what it shows with nothing that matches is never read",
                     f"Add a check that presses {toggle.said} and nothing else that changes an item "
-                    "and expects exactly what the page shows then: the empty message, or that no item is listed.",
+                    f"and expects exactly what the page shows then: the empty message, or that no item is listed.{_AND_WHAT_STAYS}",
                 )
             )
     return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen) + _not_refused(goal, checks)
+
+
+def _typed_for_two(check: Check, verb: str) -> bool:
+    """Whether ``check`` presses one control of ``verb`` twice, with another text typed before each press: "Save note" for two notes (#477).
+
+    Between the two it presses only what it had pressed before the first one ("New note"), and no "Edit": that changes one item.
+    """
+    presses = _presses(check)
+    for first in (p for p in presses if p.verb == verb):
+        second = next((p for p in presses if p.at > first.at and p.target == first.target), None)
+        if second is None:
+            continue
+        before, between = ({_folded(s.value or "") for s in steps if s.action == "fill"} for steps in (check.steps[: first.at], check.steps[first.at : second.at]))
+        led_to, again = {p.name for p in presses if p.at < first.at}, {p.name for p in presses if first.at < p.at < second.at}
+        if before and between - before - {""} and again <= led_to and not any(_EDIT_NAME.search(name) for name in again):
+            return True
+    return False
 
 
 def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bool:
@@ -346,7 +367,8 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
 
     Seen live: the goal named "Cancel", one check pressed it right after opening the text box, and the seeded
     bug "Cancel saves the typed text" passed green. Said only of a name the goal uses, and only where some
-    check types into a field: a Cancel that answers a question has nothing typed to lose.
+    check types into a field. Not of a Cancel that answers a question, which has nothing typed to lose: every check that
+    presses it does so right after "Delete" or the like (#477).
     """
     if not any(step.action == "fill" and (step.value or "").strip() for _id, check in checks for step in check.steps):
         return []
@@ -363,7 +385,8 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
     gaps: list[Gap] = []
     commas = any(_THOUSANDS.search(text) for row in rows_in(seen or "") for text in row.texts)
     for name, control in said.items():
-        if any(_cancels_typed(check, name, commas) for _id, check in checks):
+        answers = [_answers_a_question(check, press) for _id, check in checks for press in _presses(check) if press.name == name]
+        if (answers and all(answers)) or any(_cancels_typed(check, name, commas) for _id, check in checks):
             continue
         gaps.append(
             Gap(
@@ -371,10 +394,16 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
                 f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
                 "expects that text to be hidden (a `hidden` expectation on the text"
                 f"{', a number with its commas as the page writes it' if commas else ''}). Where something was there before "
-                "(a saved note being edited), expect it to be visible still.",
+                f"(a saved note being edited), expect it to be visible still.{_AND_WHAT_STAYS}",
             )
         )
     return gaps
+
+
+def _answers_a_question(check: Check, press: _Press) -> bool:
+    """Whether ``press`` comes right after one of a control that takes something away. A wait between them is nothing done."""
+    before = next((p for p in reversed(_presses(check)) if p.at < press.at), None)
+    return before is not None and before.verb in TAKES_AWAY and all(step.action == "wait" for step in check.steps[before.at + 1 : press.at])
 
 
 def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
