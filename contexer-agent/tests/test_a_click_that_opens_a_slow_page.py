@@ -20,7 +20,7 @@ from typing import Any, cast
 import pytest
 
 from contexer.observer.network import Unanswered
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import EXPECT_TIMEOUT, Check, CheckResult
 from contexer.verification.runner import CheckRunner, _was_made
 
 pytestmark = pytest.mark.anyio
@@ -71,7 +71,7 @@ def slow() -> Iterator[Callable[..., str]]:
             def do_GET(self) -> None:
                 asked = self.path.startswith(("/next", "/endless", "/drawn", "/parts"))
                 opened.extend([self.path] if self.path == "/next/list" else [])
-                over.wait(seconds if self.path.startswith("/next") else {"/again": 1.0, "/drawn": 0.5}.get(self.path, 0.0))
+                over.wait(seconds if self.path.startswith("/next") else {"/again": 1.0, "/drawn": seconds or 0.5}.get(self.path, 0.0))
                 home = HOME.replace("'/next'", f"'{leads_to}/next'").replace("SECRET", "a/" * 48 + SECRET)
                 body = (DRAWN if self.path == "/drawn" else NEXT if asked else "<script>location.href = '/again'</script>" if self.path == "/again" else home).encode()
                 if self.path.endswith(("/list", "/times")):
@@ -125,8 +125,8 @@ HERE = {"kind": "visible", "target": {"role": "heading", "name": "Home"}}
 REPORTS = {"kind": "visible", "target": {"role": "heading", "name": "Reports"}}
 
 
-async def _run(url: str, *steps: dict[str, Any], expect: dict[str, Any] = REPORTS, opens_within: float = 15.0) -> CheckResult:
-    runner = CheckRunner(replay_failed=False, action_timeout=2.5, navigation_timeout=opens_within, secrets=[SECRET])
+async def _run(url: str, *steps: dict[str, Any], expect: dict[str, Any] = REPORTS, opens_within: float = 15.0, shows_within: float = EXPECT_TIMEOUT) -> CheckResult:
+    runner = CheckRunner(replay_failed=False, action_timeout=2.5, expect_timeout=shows_within, navigation_timeout=opens_within, secrets=[SECRET])
     check = Check.model_validate({"steps": [{"action": "goto", "value": "/"}, *steps], "expect": [expect]})
     [result] = await runner.run(url, [("c", check)])
     return result
@@ -392,7 +392,8 @@ def test_an_answer_that_opens_nothing_for_another_reason_is_waited_for_a_few_sec
 
 
 async def test_what_the_page_that_comes_draws_later_has_the_time_of_an_expectation(slow: Callable[..., str]) -> None:
-    result = await _run(slow(0.0), DRAWS, expect={"kind": "visible", "target": {"label": "Month"}})
+    """The page comes 4.3 s after the click and draws its field 2 s later: too late for 5 s from the click, with 3 s to spare from the page."""
+    result = await _run(slow(4.0), DRAWS, expect={"kind": "visible", "target": {"label": "Month"}}, shows_within=5.0)
     assert result.passed, result.summary()
 
 
