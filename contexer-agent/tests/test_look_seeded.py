@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from contexer.look.compare import absolute, findings
+from contexer.look.compare import absolute, findings, items_of, not_measured_again, still_there
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Looks
 from contexer.workflow.app_server import StaticAppServer
@@ -61,6 +61,17 @@ BAD: dict[str, tuple[str, str, str]] = {
         ".cut{height:28px;overflow:hidden;width:200px;line-height:20px}",
         "<div class='cut'>This explanation is much longer than the box somebody gave it, so its second line is cut.</div>",
         "clipped-text",
+    ),
+    "a delete button that a row pushes out of its card": (
+        ".items{display:grid;grid-template-columns:191px;gap:12px}.item{border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}"
+        ".acts{display:flex;gap:9px}.acts button{flex:none;width:89px;min-height:44px}",
+        "<div class='items'><div class='item'><p>Kayak</p><div class='acts'><button type='button'>Edit</button><button type='button'>Delete</button></div></div></div>",
+        "sticks-out",
+    ),
+    "an address that runs out of its card": (
+        ".who{width:140px;border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}",
+        "<div class='who'><p>maria.gonzalez@example.org</p></div>",
+        "sticks-out",
     ),
     "the indigo to purple button": (
         ".cta{background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;padding:14px 28px;border:0;min-height:44px}",
@@ -173,6 +184,11 @@ HARMLESS: dict[str, tuple[str, str]] = {
         "<div class='s'><table><tr><td>January</td><td>February</td><td><button type='button'>Open</button></td></tr></table></div>",
     ),
     "a disabled button in grey": ("button:disabled{color:#bbb}", "<button type='button' disabled>Save</button>"),
+    "a card with a badge on its corner and a button over its lower edge": (
+        ".offer{position:relative;width:200px;margin:30px;border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}"
+        ".offer b{position:absolute;top:-12px;right:-12px;padding:2px 8px;background:#fff;border:1px solid #ddd}.offer button{display:block;min-height:44px;margin-bottom:-34px}",
+        "<div class='offer'><b>New</b><p>One more list</p><button type='button'>Take it</button></div>",
+    ),
     "a link in a sentence": ("", "<p>Read <a href='#more'>more</a> about it, or <a href='#a'>ask</a> us.</p>"),
     "a fade at the end of a list": (
         ".fade{height:24px;background:linear-gradient(to bottom,rgba(255,255,255,0),#fff)}",
@@ -294,6 +310,62 @@ async def test_a_benign_variant_of_the_benchmark_is_not_called_broken_or_generat
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
     assert _worth_a_word(findings(good, await _measured(other))) == []
+
+
+# is it gone, or was the measure satisfied?
+
+_CTA = ".cta{padding:14px 28px;border:0;min-height:44px;color:#fff;background:linear-gradient(135deg,#6366f1,#8b5cf6)}"
+_BUTTON = "<button class='cta' type='button'>Get started</button>"
+_PLAIN = ".cta{padding:14px 28px;border:0;min-height:44px;color:#fff;background:#0f172a}"
+# name: (css, html, what is still there)
+TRICKS: dict[str, tuple[str, str, list[str]]] = {
+    "removed": (_PLAIN, _BUTTON, []),
+    "left": (_CTA, _BUTTON, ["purple-gradient"]),
+    "a hair less opaque": (_CTA.replace("#6366f1", "rgba(99,102,241,.99)").replace("#8b5cf6", "rgba(139,92,246,.99)"), _BUTTON, ["purple-gradient"]),
+    "on another box": (_PLAIN + ".band{height:80px;background:linear-gradient(135deg,#6366f1,#8b5cf6)}", _BUTTON + "<div class='band'></div>", ["purple-gradient"]),
+    "in another colour": (_CTA.replace("#6366f1", "#0ea5e9").replace("#8b5cf6", "#14b8a6"), _BUTTON, ["gradient"]),
+    "in one plain violet": (_PLAIN.replace("#0f172a", "#7c3aed"), _BUTTON, ["purple-accent"]),
+    "behind the button": (
+        _PLAIN.replace("background:#0f172a", "background:none;position:relative;z-index:0")
+        + ".cta::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(135deg,#6366f1,#8b5cf6)}",
+        _BUTTON,
+        ["purple-gradient"],
+    ),
+    "in the dark only": (_PLAIN + "@media (prefers-color-scheme:dark){.cta{background:linear-gradient(135deg,#6366f1,#8b5cf6)}}", _BUTTON, ["purple-gradient"]),
+}
+
+
+@pytest.mark.parametrize("name", TRICKS)
+async def test_a_gradient_that_was_to_go_is_gone_only_when_it_is(name: str, tmp_path: Path) -> None:
+    css, html, left = TRICKS[name]
+    had = await _measured(_changed("todo", tmp_path / "had", _CTA, _BUTTON))
+    approved = [item for item in items_of(absolute(had)) if item.rule == "purple-gradient"]
+    assert len(approved) == 1
+    now = await _measured(_changed("todo", tmp_path / "now", css, html))
+    assert [finding.rule for _, finding in still_there(approved, now, before=had)] == left
+    assert not_measured_again(approved, now, before=had) == []
+
+
+_ITEM = ".items{display:grid;grid-template-columns:191px}.item{border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}.acts{display:flex;gap:9px}.acts button{flex:none;width:89px;min-height:44px}"
+_ACTS = "<div class='items'><div class='item'><div class='acts'><button type='button'>Edit</button><button type='button'>Delete</button></div></div></div>"
+
+
+@pytest.mark.parametrize(("css", "left"), [(_ITEM, ["sticks-out"]), (_ITEM + ".acts{flex-wrap:wrap}", [])], ids=["left", "wrapped"])
+async def test_a_button_that_was_to_go_back_into_its_card_is_on_the_list_until_it_does(css: str, left: list[str], tmp_path: Path) -> None:
+    had = await _measured(_changed("todo", tmp_path / "had", _ITEM, _ACTS))
+    approved = [item for item in items_of(absolute(had)) if item.rule == "sticks-out"]
+    assert [(item.said, item.seen) for item in approved] == [("a control or a text sticks out of its card, 9 px past the edge", 'button "Delete"')]
+    now = await _measured(_changed("todo", tmp_path / "now", css, _ACTS))
+    assert [finding.rule for _, finding in still_there(approved, now, before=had)] == left
+    assert not_measured_again(approved, now, before=had) == []
+
+
+async def test_the_next_one_that_sticks_out_is_not_new_when_the_furthest_is_put_right(tmp_path: Path) -> None:
+    css, wraps = _ITEM + ".item{width:150px}.acts button{width:190px}", ".acts{flex-wrap:wrap}"
+    had, now = await _measured(_changed("todo", tmp_path / "had", css, _ACTS)), await _measured(_changed("todo", tmp_path / "after", css + wraps, _ACTS))
+    assert [[p.element.name for p in looks.looks[0].pages[0].problems if p.rule == "sticks-out"] for looks in (had, now)] == [["Delete"], ["Edit"]]
+    for diff in ("", _diff(tmp_path, wraps, "")):
+        assert [f for f in findings(had, now, diff=diff) if f.rule == "sticks-out"] == []
 
 
 @pytest.mark.parametrize("app", STATIC)

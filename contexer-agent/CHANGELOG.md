@@ -4,6 +4,16 @@
 
 ### Added
 
+- **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
+  generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
+  choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's
+  own words (`--like "a printed timetable"` says in words what you want). After your approval the coding agent does the
+  work. Checks made from the untouched pages prove that headings and controls are still there, and the pages are
+  measured again, also at four widths from 320 to 2560 px that are drawn by chance once the work is done. A run ends
+  Needs human when something on the approved list is left, a page could not be measured again, or the look you chose is
+  on no page. What is there at one of the four widths is compared with your app as it was found, which is started once
+  more for that. Texts that are new on a page are named, for you to say whether they are true. `--dry-run` only lists.
+  What a run may not say, and why a list you approved can hold it: decision 0008.
 - **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
   to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
   `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain
@@ -12,6 +22,8 @@
   one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
   more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
   requests. The report and `contexer look` name every page that was opened because of a link.
+- **`contexer look --plain`** prints without colour and with its marks as words, for a CI log, a pipe or a screen reader,
+  as `contexer run --plain` does (#514).
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
@@ -40,6 +52,16 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **What sticks out of its card is found (#511).** On a phone a row of buttons is often wider than the card it stands in.
+  The last button then runs over the card's border, and nothing said so: the page does not scroll sideways, and nothing is
+  cut off. A control or a text that runs over an edge of its card is now named, with how many px, at each width. So are a
+  long address that does not break, and the last lines of a text under a card with a fixed height. A card is a box with a
+  border or a shadow, or a rounded one with another colour than the page, and it may be a link as a whole. Of each card it
+  is one finding for each side, for what is out furthest. When that is put right, the next one at that side is not called
+  new: it was out before. What is put there on purpose is left alone: a badge or a close button on the corner, a button
+  pulled over the edge, a round button that rises out of a low bar, an open menu, a strip that scrolls. A pull explains as
+  many px as it pulls and no more, so a row with `margin: 0 -8px` does not hide a button that is 30 px out.
+  `allow = ["sticks-out"]` turns it off.
 - **A sign-in finds a test account in `.env.local` (#449).** Many Next.js and Vite projects keep everything there, and
   the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
   `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
@@ -64,6 +86,15 @@
   them. A lost field is sent for one repair with what was typed and what came back, and the run does not end as succeeded
   while it is still lost. The result also names the fields that were tried and kept their value, and those that could not be
   tried. It uses no model and adds no check.
+- **A run names a message that answers a press where nobody sees it (#508).** Seen live: "Save" with an amount of zero showed
+  "Enter an amount greater than 0." at the top of the page, 1,388 px above the window. All the checks passed, and to the
+  person the button did nothing. When a check ends with a click or Enter and the text it expects was not there before, the
+  same replay now measures where that text stands, without scrolling to it, and gives the page a second to scroll there or
+  set the focus on it. A text that stays outside the window is a note for a person with the button, the text and the
+  distance: in the result, the report and the pull request. Nothing is said when the person sees the same words, or another
+  text that came with the press, in the window, nor of a row of a list, a link or a button. It fails no check, takes no
+  "Succeeded" away and costs no turn of the coding agent, which is told where such a message belongs before it starts. The
+  size is the 1280 x 800 the checks run at; a phone's is not measured.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
@@ -77,6 +108,8 @@
   merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
   start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
   that ends for a reason of its own is not started again.
+- **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
+  the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
   `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
   error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
@@ -218,6 +251,11 @@
   had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
   server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
   a `goto` has. When it does not come, the check says which page the step asked for.
+- **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
+  their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
+  was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
+  radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

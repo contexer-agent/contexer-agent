@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
 from contexer.cli import app, look_cli, run_cli
-from contexer.cli.look_cli import _as_json, _pages_of, _render
+from contexer.cli.look_cli import _as_json, _page, _pages_of, _render
 from contexer.controller import RunSettings
 from contexer.look.models import Finding, Look, Looks, Origin, PageFacts
 from contexer.look.paths import MOST_LINKS
@@ -59,6 +61,22 @@ def test_a_plain_page_is_measured_and_nothing_is_wrong_with_it(project: Path) ->
     assert list((run / "look").glob("*.jpg"))
 
 
+def test_plain_says_it_in_words_and_without_colour(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As `contexer run --plain`, for a log, a pipe and a screen reader. It was "No such option"."""
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    _write(project, SLOP)
+    result = _look("--dir", str(project), "--width", "1280", "--plain")
+    assert result.exit_code == 0, result.output
+    assert "\x1b[" not in result.output and "contexer look, notes" in result.output
+    assert re.search(r"^  warning: A purple gradient, #6366f1 to #a855f7.*instead\.$", result.output, re.M), result.output  # one line, however long
+    assert not re.search("[·✓✗›│─]", result.output), result.output
+
+
+def test_plain_and_json_are_two_forms_of_output(project: Path) -> None:
+    result = _look("--dir", str(project), "--plain", "--json")
+    assert result.exit_code == 2 and "two forms of output" in result.output and not (project / ".contexer").exists()
+
+
 def test_what_is_new_since_a_saved_look_is_said_and_never_fails_the_command(project: Path, tmp_path: Path) -> None:
     kept = tmp_path / "before.json"
     saved = _look("--dir", str(project), "--save", str(kept))
@@ -96,6 +114,15 @@ def test_a_page_is_a_path_of_the_app_and_nothing_else(project: Path, asked: str)
     result = _look(asked, "--dir", str(project))
     assert result.exit_code == 2 and "a path of the app" in " ".join(result.output.replace("│", " ").split())
     assert not (project / ".contexer").exists()  # refused before anything was opened or written
+
+
+@pytest.mark.parametrize("asked", ["C:/Program Files/Git/", "C:/Program Files/Git/settings"])
+def test_a_page_that_git_bash_made_a_folder_of_says_what_to_write_for_the_start_page_too(asked: str) -> None:
+    """Without its slash ``/`` is nothing at all, so "without the slash" was no help for it."""
+    with pytest.raises(typer.BadParameter) as refused:
+        _page(asked)
+    assert str(refused.value).endswith('write settings, without the slash, and "" for the start page')
+    assert _page("") == "/" and _page("settings") == "/settings"
 
 
 @pytest.mark.parametrize("width", ["100", "9000"])

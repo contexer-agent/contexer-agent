@@ -20,6 +20,7 @@ from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 from contexer.contract.store import not_read
+from contexer.look.directions import wrong_with
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
 # Said before the question about checks that only `--yes` had approved: a run of the same goal, a resume with --pr.
@@ -50,15 +51,16 @@ def read_decision(typed: str) -> tuple[str, str]:
     return "correction", text
 
 
-def _ask_approval(console: Console, *, can_correct: bool = True, again: bool = False) -> tuple[str, str]:
+def _ask_approval(console: Console, *, can_correct: bool = True, again: bool = False, question: str = "") -> tuple[str, str]:
     """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used.
 
     ``again``: a run that was built against these checks asks about them again, so only y and n are answers.
+    ``question`` is asked where more is approved than checks (``deslop_cli.py``).
     """
     keys = f"y approve · n do not approve{'' if again else ' · e edit the checks in your editor'}"
     console.print(f"  [dim]{keys}{' · or type what to change' if can_correct and not again else ''}[/]")
     while True:
-        kind, text = read_decision(typer.prompt(APPROVE_QUESTION, default="", show_default=False))
+        kind, text = read_decision(typer.prompt(question or APPROVE_QUESTION, default="", show_default=False))
         if kind == "unclear":
             console.print(f"  '{escape(text)}' is not one of the keys. Nothing was approved.")
         elif again and kind in ("edit", "correction"):
@@ -162,6 +164,8 @@ def _edit_contract(console: Console, store: ContractStore, contract_id: str) -> 
         problem = f"its id changed from '{contract_id}' to '{edited.id}'"
     elif edited is not None and not any(c.check for c in edited.criteria):
         problem = "it has no check that can be run"
+    elif edited is not None and edited.restyle is not None and (wrong := wrong_with(edited.restyle)):
+        problem = f"the look in it cannot be used: {'; '.join(wrong)}"
     elif edited is not None:
         problem = not_read(edited)
     if problem or edited is None:

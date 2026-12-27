@@ -28,6 +28,7 @@ BrokenRule = Literal[
     "sideways-scroll",  # the page is wider than the screen
     "cut-off-control",  # a control that can be used lies outside the screen or is clipped, and cannot be scrolled to
     "clipped-text",  # text is cut by its box, with no ellipsis to say so
+    "sticks-out",  # a control or a text runs over the edge of the card it stands in
     "covered-control",  # another element takes the click
     "low-contrast",  # under 4.5:1, or 3:1 for large text (WCAG 2.2 AA, 1.4.3)
     "small-target",  # under 24 x 24 px with no room around it (WCAG 2.2 AA, 2.5.8)
@@ -60,6 +61,7 @@ BROKEN: tuple[str, ...] = (
     "cut-off-control",
     "covered-control",
     "clipped-text",
+    "sticks-out",
     "broken-image",
     "low-contrast",
     "small-target",
@@ -121,6 +123,9 @@ class Problem(BaseModel):
     when: Literal["", "hover", "focus"] = ""
     # low-contrast: the text's and the one behind it, "#2c4a4f", as they are on the screen and not in the style sheet.
     colours: list[str] = Field(default_factory=list)
+    # sticks-out: the card. Only what is out furthest at each side of it is listed, so the next one is known by its card.
+    card: Element | None = None
+    scrolls: bool = False  # and the page scrolls sideways because of it, which says it already
 
 
 class Used(BaseModel):
@@ -180,6 +185,44 @@ class PageFacts(BaseModel):
     texts: list[str] = Field(default_factory=list)  # what stands on the page to read, each text once, masked and cut like a name
 
 
+class Heading(BaseModel):
+    """One heading as it is laid out at the width a page is opened with."""
+
+    words: str = ""  # page text, masked and cut
+    font: str = ""  # the first font it asks for, as the page writes it: page text
+    size: float = 0.0  # px
+
+
+class Ground(BaseModel):
+    """One colour that something large stands on, and one of the things."""
+
+    colour: str  # "#rrggbb"
+    kind: Literal["section", "panel"]  # as wide as the page, or a box on it
+    area: float = 0.0  # of all of them together, in px²
+    count: int = 1
+    nested: bool = False  # one of them stands in another panel, or another panel in it
+    element: Element = Field(default_factory=Element)
+
+
+class Picture(BaseModel):
+    """Something to look at: a picture, or a block without a word in it that shapes are drawn in."""
+
+    kind: Literal["img", "svg", "canvas", "video", "drawn"]
+    width: float = 0.0
+    height: float = 0.0
+    element: Element = Field(default_factory=Element)
+
+
+class Parts(BaseModel):
+    """What a page is made of, for a run that replaces some of it and has to leave the rest (``parts.py``)."""
+
+    headings: list[Heading] = Field(default_factory=list)
+    text_font: str = ""  # the font most letters outside headings are set in, as the page writes it: page text
+    page: str = ""  # the colour the page itself stands on; "" where that is a gradient or a picture
+    grounds: list[Ground] = Field(default_factory=list)
+    pictures: list[Picture] = Field(default_factory=list)
+
+
 class Look(BaseModel):
     """One state of one page, at every width."""
 
@@ -206,6 +249,9 @@ class Look(BaseModel):
     # The cookies of the signed-in state it was opened with that were gone or empty after it, by name and place. For
     # `pages.py`, in the same go: it is in no file.
     lost_cookies: list[str] = Field(default_factory=list, exclude=True)
+    # The texts a person can read on it (`said.py`), masked. Only read where the looks of a page are to be replaced.
+    texts: list[str] = Field(default_factory=list)
+    parts: Parts | None = None  # read together with them, and None where they were not
 
 
 class Looks(BaseModel):
@@ -222,6 +268,10 @@ class Looks(BaseModel):
     # How many more pages these link to that were not opened, and why no more were, in Contexer's words (`pages.py`).
     not_opened: int = 0
     why_not_opened: str = ""
+    # Of an attempt that passed: the pages of a list to remove at widths nobody could know before (``drawn.py``), a look for each.
+    between: Looks | None = None
+    # Of ``between``: some of these pages on the code as it was found, at the widths where nobody could say otherwise whose a thing is.
+    as_found: Looks | None = None
 
     @property
     def measured(self) -> bool:

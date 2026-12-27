@@ -27,9 +27,9 @@ same app before the change (`look/`).
 
 - **What is measured.** The states the passed checks already end in, and the
   pages they open, at 375, 768 and 1280 px (`[look] widths`): what a person could
-  not use (sideways scroll, controls cut off or covered, clipped or pale text,
-  targets under 24 px, broken images), which colours, fonts, sizes, corners and
-  shadows are used, and raw facts about decoration.
+  not use (sideways scroll, controls cut off or covered, what sticks out of its
+  card, clipped or pale text, targets under 24 px, broken images), which colours,
+  fonts, sizes, corners and shadows are used, and raw facts about decoration.
 - **What is reported.** Only what is new to this app. A pattern that generated
   pages are known for has a name and a sentence of its own, but only if the app
   had none of it before. There is no score.
@@ -87,6 +87,8 @@ same app before the change (`look/`).
   loaded only on scrolling are not looked at. Hover, keyboard focus, dark mode and the
   app's own frames are. Pages no check opens are not, unless links are followed; the
   report names each page that was opened because of one.
+- [0008](0008-a-list-a-person-approved-to-go-decides.md) narrows this for one kind of
+  run: there a person approved a list of looks to go.
 - The page is the coding agent's, and one that wants to look well while it is
   measured can. The measure catches carelessness; it is no guard against a liar.
 - Moving to `repair` as the default needs a count of false alarms on real

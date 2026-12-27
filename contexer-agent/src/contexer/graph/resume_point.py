@@ -100,7 +100,7 @@ def asking_line(project: Path, run_id: str) -> str:
     if n is None or _finished(folder):
         return ""
     return (
-        f"Run {run_id} was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt "
+        f"Run {run_id} was ended while the project held the code as it was found, to compare the attempt with it. The files of attempt "
         f"{n} were not put back: `contexer restore {run_id} --attempt {n}` does that."
     )
 

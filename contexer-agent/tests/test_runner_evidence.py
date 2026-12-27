@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from contexer.controller.prompts import _cut
-from contexer.verification.checks import Check
+from contexer.verification.checks import Check, Step
 from contexer.verification.models import CriterionResult
-from contexer.verification.runner import CheckRunner
+from contexer.verification.runner import CheckRunner, describe_failed_action
 from contexer.workflow.app_server import StaticAppServer
 
 pytestmark = pytest.mark.anyio
@@ -19,6 +19,12 @@ APP = """<!doctype html>
   <label><input type="checkbox" id="stuck" aria-label="Stuck box"> Stuck</label>
   <label><input type="checkbox" id="ok" aria-label="Working box"> Working</label>
   <button disabled>Disabled action</button>
+  <input type="checkbox" disabled aria-label="Locked box">
+  <input type="radio" checked aria-label="Monthly">
+  <div style="position: relative; width: 300px; height: 60px">
+    <input type="checkbox" aria-label="Covered box"> <button>Covered button</button>
+    <div style="position: absolute; inset: 0; background: #eee"></div>
+  </div>
   <script>
     // A checkbox whose handler immediately undoes the click: the bug class
     // where the UI ignores the user.
@@ -58,6 +64,52 @@ async def test_checkbox_that_ignores_the_click_is_refuted_not_blocked(runner: Ch
     assert "stayed unchecked" in result.outcomes[0].actual
     verdict = CriterionResult(criterion_id="stuck", description="", passed=False, method="assertion", check_result=result)
     assert verdict.verdict == "refuted"
+
+
+@pytest.mark.parametrize(("action", "name", "why"), [
+    ("check", "Locked box", "the element is disabled"),
+    ("check", "Covered box", "another element of the page covered it"),
+    ("uncheck", "Monthly", "Cannot uncheck radio button"),
+])
+async def test_a_box_that_nothing_clicked_says_why_and_not_that_it_was_clicked(runner: CheckRunner, app_url: str, action: str, name: str, why: str) -> None:
+    """The coding agent reads this. Told that a click did nothing, it looks for a handler that works (#386)."""
+    role = "radio" if name == "Monthly" else "checkbox"
+    raw = {"steps": [{"action": action, "target": {"role": role, "name": name}}], "expect": [{"kind": "no_errors"}]}
+    [result] = await runner.run(app_url, [("box", check(raw))])
+    assert not result.passed and not result.blocked
+    assert why in result.outcomes[0].actual and "clicked it" not in result.outcomes[0].actual
+
+
+async def test_a_covered_button_says_so_too(runner: CheckRunner, app_url: str) -> None:
+    raw = {"steps": [{"action": "click", "target": {"role": "button", "name": "Covered button"}}], "expect": [{"kind": "no_errors"}]}
+    [result] = await runner.run(app_url, [("covered", check(raw))])
+    assert result.outcomes[0].actual == "another element of the page covered it"
+
+
+INTERCEPTS = "Locator.click: Timeout 1500ms exceeded.\nCall log:\n  - attempting click action\n    - <div></div> intercepts pointer events\n  - retrying click action\n"
+
+
+@pytest.mark.parametrize(("log", "covered"), [
+    (INTERCEPTS + "    - waiting for element to be visible, enabled and stable\n", True),
+    (INTERCEPTS + "    - element is not visible\n  - retrying click action\n", False),
+    (INTERCEPTS + "    - element is outside of the viewport\n  - retrying click action\n", False),
+    ('Locator.click: Timeout 1500ms exceeded.\nCall log:\n  - locator resolved to <p title="a div intercepts pointer events">…</p>\n', False),
+    (INTERCEPTS.replace("<div></div>", "2 × <b>…</b> from <div>…</div> subtree"), True),
+], ids=["to the end", "hidden after that", "out of sight after that", "a text of the page", "a part of what covers it, twice"])
+async def test_what_covered_it_is_said_only_when_that_was_the_last_reason(log: str, covered: bool) -> None:
+    class Gone:
+        async def count(self) -> int:
+            return 0
+
+        @property
+        def first(self) -> "Gone":
+            return self
+
+        async def is_enabled(self, **_k: object) -> bool:
+            return True
+
+    said = await describe_failed_action(Gone(), Step.model_validate({"action": "click", "target": {"role": "button", "name": "Add"}}), Exception(log))  # type: ignore[arg-type]
+    assert (said == "another element of the page covered it") is covered and (covered or said.startswith("the action did not complete: "))
 
 
 async def test_disabled_target_is_refuted_with_reason(runner: CheckRunner, app_url: str) -> None:

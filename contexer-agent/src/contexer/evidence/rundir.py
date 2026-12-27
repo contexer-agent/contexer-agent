@@ -12,6 +12,8 @@ from pathlib import Path
 from contexer.contract.store import ensure_contexer_dir
 
 RUNS_DIR = "runs"
+# How often a name is drawn for a run's folder before its start gives up.
+_DRAWS = 10
 # One line per run event, model call and tool call of a run (crew/transcript.py: Trace).
 TRACE_FILE = "trace.jsonl"
 # What the coding agent was sent for an attempt, masked, in that attempt's folder (graph/nodes.py: coder_turn).
@@ -26,6 +28,13 @@ class RunDir:
     @classmethod
     def create(cls, project_dir: str | Path) -> RunDir:
         root = ensure_contexer_dir(project_dir) / RUNS_DIR
+        for _ in range(_DRAWS - 1):
+            with contextlib.suppress(FileExistsError):  # another run of this second drew the same name (#524)
+                return cls._drawn(root)
+        return cls._drawn(root)
+
+    @classmethod
+    def _drawn(cls, root: Path) -> RunDir:
         run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
         path = root / run_id
         path.mkdir(parents=True, exist_ok=False)

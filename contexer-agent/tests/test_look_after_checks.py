@@ -72,10 +72,11 @@ def _presses(path: str, button: str) -> dict[str, Any]:
 CLEAR, DELETE = _presses("/checkout", "Clear the cart"), _presses("/posts/hello", "Delete")
 
 
-async def _run(root: Path, check: dict[str, Any], turns: list[Any], *, reset: bool = False, **settings: Any) -> Any:
+async def _run(root: Path, check: dict[str, Any], turns: list[Any], *, reset: bool = False, named: bool = False, **settings: Any) -> Any:
     project = root / "shop"
     project.mkdir()
-    more = f"reset = '\"{Path(sys.executable).as_posix()}\" reset.py'\n" if reset else ""
+    puts_it_back = f"'\"{Path(sys.executable).as_posix()}\" reset.py'\n"
+    more = (f"reset = {puts_it_back}" if reset else "") + (f"\n[app.data]\nfull = {puts_it_back}" if named else "")
     for name, text in {
         "app.py": SHOP, "shop.css": CSS, "part.html": "<p>old</p>", "data.json": DATA, ".gitignore": "data.json\n",
         "reset.py": f"import pathlib\npathlib.Path('data.json').write_text({DATA!r})\n", "contexer.toml": f"[app]\n{_start('app.py')}{more}",
@@ -90,8 +91,9 @@ def _said(outcome: Any) -> list[tuple[str, str]]:
     return [(found.rule or found.said, found.seen) for found in outcome.look.found]
 
 
-async def test_an_item_that_a_check_deleted_is_not_a_page_the_change_took_away(tmp_path: Path) -> None:
-    outcome = await _run(tmp_path, DELETE, [NEW])
+@pytest.mark.parametrize("named", [False, True], ids=["no command", "[app.data] only, which puts nothing back by itself"])
+async def test_an_item_that_a_check_deleted_is_not_a_page_the_change_took_away(named: bool, tmp_path: Path) -> None:
+    outcome = await _run(tmp_path, DELETE, [NEW], named=named)
     assert _said(outcome) == [] and outcome.look.rest >= 1  # and the start page was opened again
 
 

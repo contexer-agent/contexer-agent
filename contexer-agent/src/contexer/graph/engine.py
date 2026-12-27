@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
 from contexer.crew.transcript import Masker, Trace, repaired_calls
 from contexer.evidence.rundir import RUNS_DIR, RunDir, write_whole
+from contexer.evidence.test_report import AgentUsage
 from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
 from contexer.graph.context import (
     ASKING_FILE,
@@ -80,6 +82,7 @@ class GraphController:
         models: dict[str, BaseChatModel] | None = None,
         on_detail: DetailFn | None = None,
         escalation: CodingAgentAdapter | None = None,
+        spent: Sequence[AgentUsage] = (),
     ) -> None:
         self.project = Path(project_dir).resolve()
         self.agent = agent
@@ -99,6 +102,8 @@ class GraphController:
         # Whether Triage may stop the run to ask a question. Approvals do not depend on it.
         self.can_ask = (ask is not None) if can_ask is None else (can_ask and ask is not None)
         self.budget = budget
+        # What an agent used for this run before it began. ``budget`` has it already: it is counted there as it is spent.
+        self.spent = list(spent)
         # Called between attempts; returns a correction the person gave since, or None.
         self.corrections = corrections
         # Set as soon as a run ends, also when it is stopped with an exception.
@@ -183,7 +188,7 @@ class GraphController:
             decisions=[],
             asked=0,
             answer="",
-            agents=[],
+            agents=[row.model_dump(mode="json") for row in self.spent],
             cost_usd=0.0,
             elapsed=0.0,
             terminal="",
@@ -314,7 +319,7 @@ class GraphController:
             but = f", except {', '.join(left)}, which a program has open: it is as that replay left it" if left else ""
             ctx.event(
                 "revert",
-                f"This run was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt {asking} are back{but}.",
+                f"This run was ended while the project held the code as it was found, to compare the attempt with it. The files of attempt {asking} are back{but}.",
             )
         said = ""
         if put_back:
