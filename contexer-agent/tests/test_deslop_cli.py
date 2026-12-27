@@ -23,7 +23,7 @@ from contexer.cli import deslop_cli
 from contexer.cli.deslop_cli import read_numbers
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
-from contexer.contract.restyle import Item, Restyle
+from contexer.contract.restyle import Item, Restyle, Today
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller.prompts import restyle_brief
 from contexer.crew.designer import DesignResult
@@ -346,7 +346,7 @@ def test_a_person_is_shown_the_list_the_look_and_what_stays_and_the_run_does_the
 
 
 def test_neither_the_person_nor_the_coding_agent_is_told_a_ground_nobody_measured(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    css = SLOP_CSS + "body { background: linear-gradient(135deg, #ffecd2, #fcb69f); }\nheader b { background: #fde68a; }\n"
+    css = SLOP_CSS + "body { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; }\nheader b { background: #fde68a; color: #1a1a1a; }\n"
     (project / "style.css").write_text(css, encoding="utf-8")
     page = WITH_BANNER.replace("<h1>Todo</h1>", "<header><b>Beta</b> <b>New</b></header><h1>Todo</h1>")
     assert page != WITH_BANNER
@@ -489,19 +489,61 @@ class _OneLoop:
 
     def __init__(self) -> None:
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.closed_in: asyncio.AbstractEventLoop | None = None
+        self.root_async_client = self
 
     async def ask(self) -> None:
         self.loop = self.loop or asyncio.get_running_loop()
         if self.loop is not asyncio.get_running_loop():
             raise RuntimeError("Event loop is closed")
 
+    async def close(self) -> None:
+        self.closed_in = asyncio.get_running_loop()
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_connection_the_model_of_the_run_has_too_is_left_open(shared: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen live with an older library, which gives all models one: "The Reviewer did not finish (Connection error.)"."""
+
+    async def design(model: _OneLoop, **_k: Any) -> DesignResult:
+        await model.ask()
+        return DesignResult(list(CURATED[:3]), "ok")
+
+    monkeypatch.setattr(deslop_cli, "design", design)
+    one, of_the_run = _OneLoop(), _OneLoop()
+    one._client, of_the_run._client = object(), object()  # type: ignore[attr-defined]
+    if shared:
+        one._client = of_the_run._client  # type: ignore[attr-defined]
+    assert asyncio.run(deslop_cli._designed(of_the_run, one)).status == "ok"
+    assert (one.closed_in is None) == shared and of_the_run.closed_in is None
+
+
+@pytest.mark.parametrize(
+    ("today", "said"),
+    [
+        (Today(text_font="Lora", page="#fbfaf6"), False),
+        (Today(text_font="Lora"), True),  # a gradient, or a flat purple that goes: it does stand on a flat colour then
+        (Today(text_font="Lora", page="#2563eb"), True),  # one in the middle, on which no sample can be drawn
+        (Today(), True),  # nobody could read what it stands on
+    ],
+)
+def test_the_sample_of_the_own_look_is_said_to_stand_on_another_ground(today: Today, said: bool, tmp_path: Path) -> None:
+    own = CURATED[0].model_copy(update={"source": "own", "light": CURATED[0].light.model_copy(update={"paper": "#fbfaf6"})})
+    out = io.StringIO()
+    console = Console(file=out, width=200)
+    deslop_cli._print_looks(console, [own, CURATED[1]], DesignResult([own, CURATED[1]], "ok"), tmp_path / "looks.html", today)
+    assert ("The sample of your own look is drawn on a plain ground." in out.getvalue()) == said
+    assert "no flat colour" not in out.getvalue()
+
 
 def test_the_designer_can_be_asked_again_and_the_run_can_still_ask_its_model(project: Path, tmp_path: Path, asked: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:
     """Seen live in a new installation: after "more" or a wish "the designer agent could not be reached", each time."""
     given: list[Any] = []
+    asked_ones: list[_OneLoop] = []
 
     async def design(model: _OneLoop, **_k: Any) -> DesignResult:
         await model.ask()
+        asked_ones.append(model)
         return DesignResult(list(CURATED[:3]), "ok")
 
     monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: _OneLoop())
@@ -511,6 +553,8 @@ def test_the_designer_can_be_asked_again_and_the_run_can_still_ask_its_model(pro
     assert result.exit_code == 0, (result.output, result.exception)
     [model] = given
     asyncio.run(model.ask())
+    assert len(asked_ones) == 3 and all(one.closed_in is one.loop for one in asked_ones)
+    assert model.closed_in is None
 
 
 @pytest.mark.parametrize(("typed", "wish"), [("brutalist", "brutalist"), ("like a bus ticket", "like a bus ticket")])

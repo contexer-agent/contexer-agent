@@ -91,11 +91,16 @@ class Today(BaseModel):
     heading_font: str = ""  # a font code knows by name; "" where only the project can name it
     text_font: str = ""
     heading_sizes: list[int] = Field(default_factory=list)  # px, large to small
-    page: str = ""  # the colour the page stands on; "" where that is no flat colour
+    page: str = ""  # the colour the page stands on; "" where that is no flat colour, goes, or could not be read
     panels: list[str] = Field(default_factory=list)  # what cards and boxes stand on, the most used first
     sections: list[str] = Field(default_factory=list)  # and what is as wide as the page: a band, a footer
+    # As they are, the most used first: told where nothing was measured that they could be read on, and a look has to guess.
+    texts: list[str] = Field(default_factory=list)
+    accents: list[str] = Field(default_factory=list)  # what fills the buttons
+    dark: bool = False  # it has a dark mode
+    night: str = ""  # what the page stands on in it; "" where that was not measured, or goes
 
-    @field_validator("page", "panels", "sections")
+    @field_validator("page", "panels", "sections", "texts", "accents")
     @classmethod
     def _colours(cls, value: str | list[str]) -> str | list[str]:
         if any(one and not _HEX.fullmatch(one) for one in ([value] if isinstance(value, str) else value)):

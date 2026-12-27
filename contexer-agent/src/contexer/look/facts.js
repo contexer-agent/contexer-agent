@@ -672,7 +672,7 @@ async (options) => {
 
   // Whether a straight gradient gets so solid at that side of its box that what is under it goes, and lets it be seen
   // before: a fade. A bar of colour is solid all over, and a sheen, stripes or a round light are nowhere.
-  const solidAt = (image, side) =>
+  const solidAt = (image, side, opacity) =>
     listed(image).some((layer) => {
       const found = /^(-webkit-)?linear-gradient\((?:(?:to )?((?:left|right|top|bottom)[a-z ]*)|(-?[\d.e-]+)deg)?/.exec(layer);
       if (!found) return layer.startsWith("-webkit-gradient(linear");
@@ -683,31 +683,41 @@ async (options) => {
       const way = (one, other) => (old ? -1 : 1) * (sides.includes(one) - sides.includes(other));
       const x = sides ? way("right", "left") : Math.sin(turned), y = sides ? way("bottom", "top") : -Math.cos(turned);
       const towards = { right: x, left: -x, bottom: y, top: -y }[side];
-      const solid = partsOf(layer).filter(Boolean).map((colour) => colour[3]);
-      return Math.abs(towards) > 0.3 && Math.min(...solid) <= 0.2 && solid[towards > 0 ? solid.length - 1 : 0] >= 0.6;
+      const solid = partsOf(layer).filter(Boolean).map((colour) => colour[3] * opacity);
+      return Math.abs(towards) > 0.3 && Math.min(...solid) <= 0.4 && solid[towards > 0 ? solid.length - 1 : 0] >= 0.6;
     });
-  // Everything with a gradient that is laid over something, with its box. Looked for only when a text is cut.
+  // Every gradient that can lie over something, with its box and how solid it is as a whole. Looked for only when a text is
+  // cut. What is drawn before or after an element is placed in the first box around it that is positioned.
   let laid = null;
   const veils = () =>
-    (laid ||= seen.flatMap(({ el, s }) => {
-      const own = boxOf(el);
-      const drawn = layersBehind(el).map((l) => [l, { l: own.l + px(l.left), t: own.t + px(l.top), r: own.r - px(l.right), b: own.b - px(l.bottom) }]);
-      return [[s, own], ...drawn].filter(([one]) => laidOver(one) && one.backgroundImage !== "none").map(([one, box]) => ({ el, box, image: one.backgroundImage }));
+    (laid ||= seen.flatMap((e) => {
+      const drawn = layersBehind(e.el).filter((l) => laidOver(l) && l.backgroundImage !== "none" && !(l.zIndex < 0));
+      const own = e.s.position !== "static" && e.s.backgroundImage !== "none" ? [{ el: e.el, box: boxOf(e.el), image: e.s.backgroundImage, opacity: e.opacity }] : [];
+      if (!drawn.length) return own;
+      let n = e.el;
+      while (up(n) && styleOf(n).position === "static" && styleOf(n).transform === "none") n = up(n);
+      const around = boxOf(n);
+      const placed = (l) => ({ l: around.l + px(l.left), t: around.t + px(l.top), r: around.r - px(l.right), b: around.b - px(l.bottom) });
+      return own.concat(drawn.map((l) => ({ box: placed(l), image: l.backgroundImage, opacity: e.opacity * l.opacity, inside: e.el })));
     }));
   // A preview that fades out where it is cut is cut on purpose. The fade is in the box or laid over it from beside it.
-  const fades = ({ edge, side, line }) => {
+  const fades = (e, { edge, side, line }) => {
     const { el, box } = edge;
     const s = styleOf(el);
     if ((s.maskImage || s.webkitMaskImage || "none") !== "none") return true;
-    const fadesAt = (which) =>
+    const shown = (of) => ({ l: Math.max(of.l, box.l), t: Math.max(of.t, box.t), r: Math.min(of.r, box.r), b: Math.min(of.b, box.b) });
+    const fadesAt = (which, part) =>
       veils().some((veil) => {
+        if (veil.el && within(veil.el, e.el)) return false; // the ground the text stands on
         const past = which === "right" || which === "bottom" ? veil.box[which[0]] - box[which[0]] : box[which[0]] - veil.box[which[0]];
-        if (past < -2 || (past > 4 && !el.contains(veil.el))) return false; // it ends elsewhere, so that is where it is solid
-        const down = Math.min(veil.box.b, line.b) - Math.max(veil.box.t, line.t), along = Math.min(veil.box.r, box.r) - Math.max(veil.box.l, box.l);
-        return (which === "right" || which === "left" ? down > line.h * 0.4 : along > (box.r - box.l) * 0.4) && solidAt(veil.image, which);
+        if (past < -2 || (past > 4 && !within(el, veil.el || veil.inside))) return false; // it ends elsewhere, so that is where it is solid
+        const down = Math.min(veil.box.b, part.b) - Math.max(veil.box.t, part.t), along = Math.min(veil.box.r, part.r) - Math.max(veil.box.l, part.l);
+        const over = which === "right" || which === "left" ? down > (part.b - part.t) * 0.4 && along > 0 : along > (part.r - part.l) * 0.4 && down > 0;
+        return over && solidAt(veil.image, which, veil.opacity);
       });
-    // What goes on below and fades out there is a preview as a whole: nobody reads a long line of it there either.
-    return fadesAt(side) || (side !== "bottom" && el.scrollHeight > el.clientHeight + 1 && fadesAt("bottom"));
+    // Lines that keep their breaks, as those of a piece of code: where the box goes on below and fades out there, it is
+    // a preview as a whole, and nobody reads the end of a long line of it either.
+    return fadesAt(side, shown(line)) || (e.s.whiteSpace.startsWith("pre") && el.scrollHeight > el.clientHeight + 1 && fadesAt("bottom", { ...box, t: box.b - 1 }));
   };
   const clampedIn = (el, edge) => {
     for (let n = el; n; n = up(n)) {
@@ -750,8 +760,8 @@ async (options) => {
     // What is hidden from a screen reader and shown is a drawing, such as a piece of the product on its front page.
     if (!e.lines.length || e.moving || e.hidden || !readable(e.text)) continue;
     const cut = cutText(e);
-    if (!cut || (cut.edge.el && fades(cut)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
-    if (/left|right/.test(cut.side) && scrolledByScript(e.el, cut.edge)) continue;
+    if (!cut || (cut.edge.el && fades(e, cut)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
+    if (!/top|bottom/.test(cut.side) && scrolledByScript(e.el, cut.edge)) continue;
     cutShort.add(e.el);
     problem("clipped-text", e.el, cut.found);
   }

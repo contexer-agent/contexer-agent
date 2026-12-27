@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import ToolMessage
 
-from contexer.contract.restyle import Item
+from contexer.contract.restyle import Item, Today
 from contexer.crew.budget import Budget
 from contexer.crew.designer import design, designer_prompt
 from contexer.look.directions import (
@@ -80,6 +80,33 @@ async def test_it_is_told_what_the_app_says_what_goes_and_what_may_be_used() -> 
     assert "#9a3b1f" in task and "2 purple gradients" in task and "div.hero" not in task
     assert all(f"- {name}: " in task for name in (*FONTS, *DEVICES)) and "- Lora: " in task and "Skip All Tests" not in task
     assert "index column" in task[task.index("shown already") :]
+
+
+async def test_it_is_told_no_ground_the_app_does_not_have() -> None:
+    model = ScriptedChatModel(submit(directions=THREE))
+    own = own_direction(StyleValues(light=Colours(text=["#ffffff"], accent=["#0f766e"]), fonts=["Lora"]))
+    await ask(model, now=own, today=Today(text_font="Lora", texts=["#ffffff"], accents=["#0f766e"]))
+    task = str(model.seen[0][1].content)
+    [line] = [line for line in task.splitlines() if line.startswith("page ")]
+    assert line.startswith("page of no flat colour that stays, text #ffffff, accent #0f766e; fonts: Lora")
+
+
+@pytest.mark.parametrize(
+    ("today", "on"),
+    [
+        # White cards on a gradient, and on a blue in the middle: the page was told as white.
+        (Today(text_font="Lora", panels=["#ffffff"]), "page of no flat colour that stays, panels #ffffff, text #2b2119, accent #9a3b1f"),
+        (Today(text_font="Lora", page="#2563eb", panels=["#ffffff"]), "page #2563eb, panels #ffffff, text #2b2119, accent #9a3b1f"),
+        (Today(text_font="Lora", page="#ffffff"), "page #ffffff, text #2b2119, accent #9a3b1f"),
+        (Today(), "page not measured, text not measured, accent none"),
+    ],
+)
+async def test_what_the_page_stands_on_is_told_apart_from_its_panels(today: Today, on: str) -> None:
+    model = ScriptedChatModel(submit(directions=THREE))
+    own = own_direction(StyleValues(light=Colours(text=["#2b2119"], surface=["#ffffff"], accent=["#9a3b1f"]), fonts=["Lora"]))
+    await ask(model, now=own, today=today)
+    [line] = [line for line in str(model.seen[0][1].content).splitlines() if line.startswith("page ")]
+    assert line.startswith(f"{on}; fonts: Lora")
 
 
 async def test_what_code_refuses_is_said_once_and_may_be_mended() -> None:

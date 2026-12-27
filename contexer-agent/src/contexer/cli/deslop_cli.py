@@ -52,6 +52,7 @@ from contexer.crew.designer import DesignResult, design
 from contexer.evidence.rundir import RunDir, write_whole
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.session import VerificationSession
+from contexer.llm.chat import close_connections
 from contexer.look.compare import absolute, items_of, seen_whole
 from contexer.look.directions import AppWords, OwnStyle, app_kind, own_style, words_of
 from contexer.look.keep import MAX_KEPT_PAGES, apart, kept, named_in, openable, together, worded
@@ -573,7 +574,7 @@ def _the_look(
     if not going:
         refuse("everything that goes is on pages no check could be made for", "name one page to work on: `contexer deslop settings`.")
     values = style_values(found.looks, going)
-    today = values_of_today(found.looks, items_of(going))
+    today = values_of_today(found.looks, items_of(going), values.light.text, values.light.accent)
     own = own_style(values, found.looks, today)
     if chosen == "own" and own.direction is None:
         refuse(" ".join(own.said), "`--style fresh` offers three new looks.")
@@ -630,13 +631,15 @@ def _from_a_sheet(
     while True:
         with console.status("[dim]Making three looks...[/dim]"):
             made = asyncio.run(
-                design(
+                _designed(
+                    ready.model,
                     # A model of its own each time: its connection ends with this event loop, and the run needs one too.
                     run_cli.crew_model(ready.project) if ready.model is not None else None,
                     app_name=ready.project.name,
                     kind=kind,
                     words=found.words,
                     now=own.direction,
+                    today=today,
                     remove=items_of(going),
                     wish=wish,
                     allow_fonts=values.fonts,
@@ -710,6 +713,13 @@ def _count(found: _Found, made: DesignResult, cost: float | None) -> None:
     found.spent[0].add(made, cost)
 
 
+async def _designed(model_of_the_run: Any, model: Any, **given: Any) -> DesignResult:
+    try:
+        return await design(model, **given)
+    finally:
+        await close_connections(model, unless_used_by=model_of_the_run)
+
+
 def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path, today: Today) -> None:
     term.section(console, "What comes instead", f"{len(choice)} looks to choose from")
     for number, look in enumerate(choice, 1):
@@ -718,6 +728,8 @@ def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResu
         term.fields(console, rest, indent=6)
     for line in made.said:
         console.print(f"  [dim]{escape(line)}[/]", highlight=False)
+    if any(look.source == "own" and look.light.paper != today.page for look in choice):
+        console.print("  [dim]The sample of your own look is drawn on a plain ground.[/]", highlight=False)
     if made.cost_usd:
         console.print(f"  [dim]Asking for them cost ${made.cost_usd:.4f}.[/]", highlight=False)
     term.fields(console, [("Samples", f"{escape(term.path(page))} [dim]open it in a browser[/]")])

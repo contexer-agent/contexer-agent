@@ -176,22 +176,24 @@ async def redraft_once(
     ui_snapshot: str = "",
     secrets: Sequence[str] = (),
     origin: str = "",
+    on_ask: Callable[[], None] = lambda: None,
 ) -> Tried:
     """``contract`` and its replay ``preview``, or the redraft and its replay when that one is better.
 
     ``trial`` replays a draft on the app as it is (``None`` when it could not). ``ui_snapshot`` is what the
     draft was given of the app's pages, ``secrets`` what is masked in what the model is sent, ``origin`` where
-    a goal nobody typed came from. Nothing here raises: a redraft must never cost
-    a person their draft.
+    a goal nobody typed came from. ``on_ask`` is called before the model is asked. Nothing here raises: a redraft
+    must never cost a person their draft.
     """
     missed = missed_steps(contract, preview, ui_snapshot)
     if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
         return Tried(contract, preview)
     if not missed:
-        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin)
+        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin, on_ask=on_ask)
     said = f"Redrafted once: {_steps(len(missed))} named what the page does not have."
     checks = {c.id: c.check for c in contract.criteria if c.check is not None}
     asked = [(m.criterion_id, checks[m.criterion_id], m.line, m.near) for m in missed]
+    on_ask()
     try:
         answered = await analyzer.correct_targets(contract.goal, asked, ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
@@ -227,6 +229,7 @@ async def _flags_once(
     ui_snapshot: str,
     secrets: Sequence[str],
     origin: str,
+    on_ask: Callable[[], None],
 ) -> Tried:
     """The one redraft, spent on what code read in the draft: an expectation that cannot fail, a shape no check has."""
     seen = ui_snapshot or None
@@ -235,6 +238,7 @@ async def _flags_once(
     if not asked:
         return Tried(contract, preview)
     said = f"Redrafted once: {_flag_count(len(asked))} said what the checks cannot see."
+    on_ask()
     try:
         answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts, page_data), ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands

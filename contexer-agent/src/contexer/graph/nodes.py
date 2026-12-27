@@ -291,6 +291,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
         grounding = await _grounding(ctx, goal, data_is_back=data_is_back)
+        if grounding.sign_in is not None and not ctx.settings.signed_out:
+            behind = grounding.sign_in
+            told = f"\n\n{behind.example}" if behind.example else ""
+            return {"terminal": "needs_human", "reason": f"{_nothing_spent(behind.why)} Next: {behind.advice}{told}"}
         result = await run_intent(
             goal,
             intent_model,

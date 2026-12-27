@@ -237,6 +237,44 @@ BROKEN: dict[str, tuple[str, str, str, str]] = {  # name: (rule, css, html, how 
         f"<div class=c><p>{WORDS}</p></div>",
         f'p "{WORDS}"',
     ),
+    # A form answers for its fields by their names, so it is handled by a stand-in the browser does not know.
+    "text cut off above a form with a bar of colour": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}form{position:relative;margin-top:40px}form::before{content:'';position:absolute;inset:0 0 auto;height:4px;background:linear-gradient(90deg,#667eea,#764ba2)}",
+        f"<div class=c><p>{WORDS}</p></div><form><p>Letters by post</p></form>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a form that fades out below": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}.c::after{content:'';position:absolute;inset:0;background:linear-gradient(transparent,#fff)}",
+        f"<form class=c><p>{WORDS}</p></form>",
+        f'p "{WORDS}"',
+    ),
+    "a heading cut off at the side, far above the fade of its part of the page": (
+        "clipped-text",
+        ".h{position:relative;width:200px;height:300px;overflow:hidden}.h::after{content:'';position:absolute;inset:auto 0 0;height:60px;background:linear-gradient(transparent,#fff)}"
+        ".h i{position:absolute;left:0;bottom:-160px;width:200px;height:200px;border-radius:50%;background:#eef}p{white-space:nowrap}",
+        f"<div class=h><p>{WORDS}</p><i></i></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off in a box whose own ground gets solid to the side": (
+        "clipped-text",
+        ".r{position:absolute;width:120px;overflow:hidden;white-space:nowrap;background:linear-gradient(90deg,transparent,#a7f3d0)}",
+        f"<div class=r><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off over a ground that gets solid to the side": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}.c{z-index:0}.c::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,transparent,#a7f3d0)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off under a sheen that is faint as a whole": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}.c::after{content:'';position:absolute;inset:0;opacity:.08;background:linear-gradient(90deg,transparent,#667eea)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
     "a line cut through beside a bar of colour": (
         "clipped-text",
         ".n{position:relative;width:200px;height:34px;overflow:hidden}"
@@ -559,6 +597,24 @@ SILENT: dict[str, tuple[str, str]] = {  # name: (css, html)
     "a preview with its fade in a wrapper": (
         ".n{position:relative;width:200px;height:34px;overflow:hidden}.n i{position:absolute;inset:0;background:linear-gradient(transparent,#fff)}",
         f"<div class=n>{WORDS}<span><i></i></span></div>",
+    ),
+    "a preview with its fade pulled up over it": (
+        ".n{width:200px;height:34px;overflow:hidden}.m{position:relative;width:200px;height:30px;margin-top:-30px;background:linear-gradient(transparent,#fff)}",
+        f"<div class=n>{WORDS}</div><div class=m></div>",
+    ),
+    "a preview with a fade that sticks to its lower end": (
+        ".n{width:200px;height:82px;overflow:hidden}p{margin:0}.m{position:sticky;bottom:0;height:40px;background:linear-gradient(transparent,#fff)}",
+        f"<div class=n><p>{WORDS} {WORDS}</p><div class=m></div></div>",
+    ),
+    "a preview with a fade that is placed in the box around it": (
+        ".o{position:relative;width:200px;padding:20px 0}.n{height:34px;overflow:hidden}"
+        ".n::after{content:'';position:absolute;left:0;right:0;bottom:20px;height:30px;background:linear-gradient(transparent,#fff)}",
+        f"<div class=o><div class=n>{WORDS}</div></div>",
+    ),
+    "a preview with a fade that is never quite clear": (
+        ".n{position:relative;width:200px;height:34px;overflow:hidden}"
+        ".n::after{content:'';position:absolute;inset:auto 0 0;height:30px;background:linear-gradient(to top,rgba(255,255,255,.95),rgba(255,255,255,.3))}",
+        f"<div class=n>{WORDS}</div>",
     ),
     "a folded piece of code that fades out below, with a long line": (
         ".r{position:relative;width:200px;height:72px;overflow:hidden}pre{margin:0}.r::after{content:'';position:absolute;inset:auto 0 0;height:48px;background:linear-gradient(transparent,#fff)}",
