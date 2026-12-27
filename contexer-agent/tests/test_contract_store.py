@@ -168,7 +168,7 @@ def _restyle() -> Restyle:
         pages=["/", "/pricing"],
         remove=[Item(rule="purple-gradient", path="/", said="a purple gradient behind a button", seen='button.cta ("Start")')],
         direction=Direction(name="Ledger", light=light, heading_font="Georgia", body_font="Georgia", sizes=[14, 18, 28]),
-        today=Today(heading_font="Georgia", heading_sizes=[56, 32], page="#f6f3ec", panels=["#ffffff"]),
+        today=Today(heading_font="Georgia", heading_sizes=[56, 32], page="#f6f3ec", panels=["#ffffff"], texts=["#222222"], accents=["#0f766e"]),
         wish="like a printed ledger",
         guide="docs/DESIGN.md",
     )

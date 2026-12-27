@@ -624,12 +624,43 @@ def test_without_the_parts_of_the_pages_the_own_style_is_still_told() -> None:
     assert "keeps its colour" in said and own.light.accent in said and "recognised by" not in said
 
 
-def _own_and_told(parts: Parts, **light: list[str]) -> tuple[Any, str]:
-    looks = Looks(looks=[Look(path="/", pages=[PageFacts(width=1280, height=800)], parts=parts)])
+def _own_and_told(parts: Parts, dark: Colours | None = None, night: str = "", **light: list[str]) -> tuple[Any, str]:
+    pages = [PageFacts(width=1280, height=800)]
+    if dark:
+        body = [Used(prop="colour", role="surface", value=night, element=Element(tag="body"))] if night else []
+        pages.append(PageFacts(width=1280, height=800, scheme="dark", used=body))
+    looks = Looks(looks=[Look(path="/", pages=pages, parts=parts)])
     colours = {"text": ["#1f2937"], "surface": ["#fde68a"], "accent": ["#0f766e"]} | light
-    style, today = own_style(StyleValues(light=Colours(**colours), fonts=["Lora"]), looks, values_of_today(looks)), values_of_today(looks)
+    today = values_of_today(looks, texts=colours["text"], accents=colours["accent"])
+    style = own_style(StyleValues(light=Colours(**colours), dark=dark, fonts=["Lora"]), looks, today)
     assert style.direction is not None and problems_of(style.direction) == []
-    return style, for_the_coder(style.direction, dark=False, today=today)
+    return style, for_the_coder(style.direction, dark=dark is not None, today=today)
+
+
+@pytest.mark.parametrize(
+    ("page", "texts", "accents"),
+    [
+        ("", ["#ffffff", "#e0e7ff"], ["#0f766e"]),
+        ("", ["#ffffff"], ["#2563eb"]),
+        ("", ["#444444", "#9ca3af"], ["#facc15"]),
+        ("#2563eb", ["#ffffff"], ["#facc15"]),  # a flat colour in the middle: nothing is worked out against another one
+    ],
+)
+def test_without_a_ground_to_read_on_the_colours_are_told_as_they_are(page: str, texts: list[str], accents: list[str]) -> None:
+    """Of white words on a gradient a grey was made that is on no page, and told as measured."""
+    style, said = _own_and_told(Parts(text_font="Lora", page=page, grounds=[]), text=texts, accent=accents)
+    [line] = [line for line in said.splitlines() if line.startswith("- Text")]
+    assert set(re.findall("#[0-9a-f]{6}", line)) == {*texts, *accents} and style.said == []
+    assert ("one flat colour on which its texts can be read" in said) == (not page)
+
+
+def test_the_apps_own_dark_mode_is_only_told_with_a_ground_it_has() -> None:
+    flat = Parts(text_font="Lora", page="#fafaf9", grounds=[])
+    night = Colours(text=["#f5f5f4"], surface=["#422006"], accent=["#2dd4bf"])
+    style, said = _own_and_told(flat, dark=night)
+    assert style.direction.dark is None and "#422006" not in said
+    style, said = _own_and_told(flat, dark=night, night="#0b1020")
+    assert style.direction.dark.paper == "#0b1020" and "paper #0b1020" in said and "#422006" not in said and "surface" not in said
 
 
 def test_the_colour_of_a_label_is_not_told_as_what_the_page_stands_on() -> None:

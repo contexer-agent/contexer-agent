@@ -29,7 +29,7 @@ from importlib.resources import files
 from typing import Any, Literal
 
 from contexer.contract.restyle import Item, Today
-from contexer.look.colour import delta_e, oklch, parse_hex
+from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.keep import worded
 from contexer.look.models import Element, Ground, Look, Looks, Parts, Picture
 from contexer.look.rules import PURPLE_TINT_HUES, is_purple
@@ -400,10 +400,10 @@ def steady(parts: Parts, first: Parts) -> Parts:
 # -- the values of today ------------------------------------------------------------------------------------------
 
 
-def values_of_today(looks: Looks, remove: Sequence[Item] = ()) -> Today:
+def values_of_today(looks: Looks, remove: Sequence[Item] = (), texts: Sequence[str] = (), accents: Sequence[str] = ()) -> Today:
     """What the pages have by role, without what the list takes away: what a replacement is taken from.
 
-    By the elements themselves. ``PageFacts.used`` keeps for each value how often it is used and one element: the white of
+    ``texts`` and ``accents`` are colours ``strays.py: style_values`` found. The rest is told by the elements themselves. ``PageFacts.used`` keeps for each value how often it is used and one element: the white of
     a page's cards is noted there as the colour of the words on its buttons, and the font of its headings as that of its name.
     """
     fonts, letters, sizes, pages = Counter[str](), Counter[str](), Counter[int](), Counter[str]()
@@ -427,6 +427,8 @@ def values_of_today(looks: Looks, remove: Sequence[Item] = ()) -> Today:
         page=_first(pages),
         panels=[colour for colour, area in grounds["panel"].most_common(3) if area >= MIN_GROUND],
         sections=[colour for colour, area in grounds["section"].most_common(3) if area >= MIN_GROUND],
+        texts=[to_hex(colour) for one in texts if (colour := parse_hex(one))][:3],
+        accents=[to_hex(colour) for one in accents if (colour := parse_hex(one))][:2],
     )
 
 

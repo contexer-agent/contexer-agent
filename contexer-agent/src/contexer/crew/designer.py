@@ -23,7 +23,7 @@ from typing import Literal
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
 
-from contexer.contract.restyle import Direction, Item, Palette
+from contexer.contract.restyle import Direction, Item, Palette, Today
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.untrusted import untrusted
@@ -111,6 +111,7 @@ async def design(
     kind: str,
     words: look.AppWords,
     now: Direction | None = None,
+    today: Today | None = None,
     remove: Sequence[Item] = (),
     wish: str = "",
     allow_fonts: Sequence[str] = (),
@@ -123,7 +124,7 @@ async def design(
 ) -> DesignResult:
     """Three looks for the app, from ``model`` as far as code lets them through and from the list made by hand for the rest.
 
-    ``kind`` is what ``app_kind`` said, ``now`` the app's own style (``own_direction``), ``allow_fonts`` the fonts it loads,
+    ``kind`` is what ``app_kind`` said, ``now`` the app's own style (``own_direction``), ``today`` its colours as they were measured, ``allow_fonts`` the fonts it loads,
     ``dark`` whether it has a dark mode, and ``taken`` the looks the person has seen already. Without a model the list alone
     answers. Nothing here raises for a model: a person still gets a choice, and ``said`` says where it is from.
     """
@@ -157,7 +158,7 @@ async def design(
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         check=check,
     )
-    task = _task(app_name, kind, words, now, remove, wish, allow_fonts, seen, dark=dark)
+    task = _task(app_name, kind, words, now, today, remove, wish, allow_fonts, seen, dark=dark)
     ran = await run_agent(spec, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     last = _standing(ran.output, allow_fonts, seen, dark=dark)[0]
     stand = max(last, first or [], key=len)  # asked to mend one, a model may spoil the others or give no answer at all
@@ -277,6 +278,7 @@ def _task(
     kind: str,
     words: look.AppWords,
     now: Direction | None,
+    today: Today | None,
     remove: Sequence[Item],
     wish: str,
     allow_fonts: Sequence[str],
@@ -294,7 +296,7 @@ def _task(
         "It has a dark mode: hand in both palettes." if dark else "It has no dark mode: leave `dark` out.",
         "",
         "## The style it has, without what goes",
-        _style(now) if now else "Nothing worth keeping: greys and a plain font.",
+        _style(now, today) if now else "Nothing worth keeping: greys and a plain font.",
         "",
     ]
     if remove:
@@ -342,12 +344,15 @@ def _listed(texts: Sequence[str]) -> str:
     return " | ".join(short for text in list(dict.fromkeys(texts))[:_MAX_WORDS] if (short := _short(text)))
 
 
-def _style(direction: Direction) -> str:
-    """A look in one line of values code checked: no name and no idea."""
+def _style(direction: Direction, today: Today | None = None) -> str:
+    """A look in one line of values code checked: no name and no idea. Of the app's own no ground is told that it does not have."""
     light = direction.light
     fonts = dict.fromkeys(name if name in look.FONTS else font_name(name) for name in (direction.heading_font, direction.body_font))
     device = f", device: {direction.device}" if direction.device in look.DEVICES else ""
+    on = f"page {light.paper}, surface {light.surface}, text {light.ink}, accent {light.accent}"
+    if today is not None and not look.read_on(light, today):
+        on = f"page {today.page or 'of no flat colour'}, text {' and '.join(today.texts) or 'not measured'}, accent {' and '.join(today.accents) or 'none'}"
     return (
-        f"page {light.paper}, surface {light.surface}, text {light.ink}, accent {light.accent}; fonts: {', '.join(fonts)}; "
+        f"{on}; fonts: {', '.join(fonts)}; "
         f"corners {direction.radius}px{device}"
     )

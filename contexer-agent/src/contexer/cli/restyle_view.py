@@ -18,7 +18,7 @@ from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract
 from contexer.contract.restyle import Direction, Restyle, Today
-from contexer.look.directions import wrong_with
+from contexer.look.directions import read_on, wrong_with
 from contexer.look.models import Finding
 from contexer.look.words import widths_said
 
@@ -81,8 +81,12 @@ def look_rows(console: Console, look: Direction, today: Today | None = None) -> 
     fonts = " and ".join(dict.fromkeys((look.heading_font, look.body_font)))
     corners = f"{look.radius} px" if look.radius else "square"
     light = look.light
-    page, surface = (light.paper, light.surface) if today is None else (today.page, next(iter(today.panels), ""))
-    named = [(what, colour) for what, colour in (("text", light.ink), ("page", page), ("surface", surface), ("accent", light.accent)) if colour]
+    text, page, surface, accent = light.ink, light.paper, light.surface, light.accent
+    if today is not None:
+        page, surface = today.page, next(iter(today.panels), "")
+        if not read_on(light, today):
+            text, accent = next(iter(today.texts), ""), next(iter(today.accents), "")
+    named = [(what, colour) for what, colour in (("text", text), ("page", page), ("surface", surface), ("accent", accent)) if colour]
     # The app's own has no name to be known by: its sentence says what it is.
     called = escape(look.idea) if look.source == "own" and look.idea else f"{escape(look.name)}{f' [dim]· {escape(look.idea)}[/]' if look.idea else ''}"
     return [

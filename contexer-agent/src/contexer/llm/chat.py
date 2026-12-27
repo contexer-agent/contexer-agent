@@ -517,3 +517,16 @@ def _cannot_call_tools(label: str) -> str:
         f"The {label} cannot call tools, which Contexer's agents need. "
         "Choose a model that supports tool calling (`contexer models` marks them)."
     )
+
+
+async def close_connections(model: object) -> None:
+    """Close what a model opened, in the event loop it was used in. For a model that is asked in a loop of its own.
+
+    Left alone it is closed when Python clears the model away, in whatever loop runs then. The connection belongs to a loop
+    that has ended by then, so that fails, and the person reads a traceback in the middle of something else.
+    """
+    held = getattr(model, "__dict__", {})  # not `getattr` for each: that would make a client of Claude's that was not needed yet
+    for name in ("root_async_client", "_async_client"):
+        close = getattr(held.get(name), "close", None)
+        if close is not None:
+            await close()

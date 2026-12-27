@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import socket
@@ -10,6 +11,7 @@ import socketserver
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import version
 from typing import Any
 
 import httpx
@@ -26,6 +28,7 @@ from contexer.llm.chat import (
     ToolCallingError,
     chat_model,
     check_tool_calling,
+    close_connections,
     require_tools,
     resolve_model,
     supports_tools,
@@ -401,15 +404,40 @@ def local_provider() -> Iterator[str]:
     server.server_close()
 
 
+@pytest.mark.skipif(
+    tuple(int(part) for part in version("langchain-openai").split(".")[:3] if part.isdigit()) < (1, 8, 2),
+    reason="this environment has an older langchain-openai than pyproject.toml asks for: install the project again",
+)
 def test_each_new_model_can_be_asked_in_an_event_loop_of_its_own(local_provider: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """`contexer deslop` asks the Designer again for "more", each time in a loop of its own. langchain-openai before 1.8.2
     gave every model the same connection, which ends with the loop that opened it: with openai 3.76 every second call failed."""
     config = _config(monkeypatch, compiler_provider="custom", llm_base_url=local_provider)
 
     async def ask() -> Any:
-        return (await chat_model("custom", "some-model", config=config).ainvoke("Are you there?")).content
+        model = chat_model("custom", "some-model", config=config)
+        try:
+            return (await model.ainvoke("Are you there?")).content
+        finally:
+            await close_connections(model)
+
+    async def later() -> list[str]:
+        """A connection nobody closed is closed when Python clears the model away, in the loop that runs then: a person read a traceback."""
+        wrong: list[str] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: wrong.append(str(context.get("exception"))))
+        gc.collect()
+        await asyncio.sleep(0.1)
+        gc.collect()
+        await asyncio.sleep(0)
+        return wrong
 
     assert [asyncio.run(ask()) for _ in range(4)] == ["here"] * 4
+    assert asyncio.run(later()) == []
+
+
+async def test_closing_leaves_alone_what_has_no_connection() -> None:
+    await close_connections(None)
+    await close_connections(ScriptedChatModel(says("hello")))
+    await close_connections(chat_model("anthropic", "some-model", config=ContexerConfig(anthropic_api_key="a-key")))
 
 
 async def test_a_provider_that_refuses_tools_gives_an_error_naming_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
