@@ -556,6 +556,69 @@ class Unanswered:
         return any(since <= at <= until and request.method in _READS for request, at in self._open.items())
 
 
+class AnswerTo:
+    """What one step made the page ask for, and whether that has its answer: the last step of a sign-in (#359).
+
+    ``begin`` is called right before the step. Not every request is the step's, and an app that polls always has one. So
+    ``first`` holds the ones sent before any of them had its answer and until ``sent`` is called, and what is written after
+    that until a write had its answer, as a form may ask for a token first. ``then`` holds what comes later: it may still
+    say how it went (who is signed in), or be a poll. What the page had asked for before the step is in neither, unless the
+    step writes to the same address, as every request of a GraphQL app does.
+    """
+
+    def __init__(self, page: Page, clock: Callable[[], float] = time.monotonic) -> None:
+        self._page, self._clock = page, clock
+        self._known: set[tuple[str, str]] = set()
+        self._first: dict[Any, float] = {}
+        self._then: dict[Any, float] = {}
+        self._begun = self._sent = False
+        self.answered = self._written = False  # whether one of the first has its answer, and whether one that writes has
+        self.left = False  # another page is there: what this one waited for is over
+        page.on("request", self._begins)
+        page.on("requestfinished", self._ends)
+        page.on("requestfailed", self._ends)
+        page.on("domcontentloaded", lambda _page: self._leaves())
+
+    def begin(self) -> None:
+        self._first.clear()
+        self._then.clear()
+        self._begun, self._sent, self.answered, self._written, self.left = True, False, False, False, False
+
+    def sent(self) -> None:
+        self._sent = True
+
+    def _begins(self, request: Any) -> None:
+        writes = request.method not in _READS
+        if request.resource_type not in _BY_SCRIPT and (not writes or request.resource_type in ("ping", "document")):
+            return  # the page that a form opens is waited for as a page
+        key = (request.method, request.url.partition("#")[0].partition("?")[0])
+        known = key in self._known
+        self._known.add(key)
+        if not self._begun or (known and not (writes and not self._sent)):
+            return
+        early = not self._sent and not self.answered
+        (self._first if early or (writes and not self._written) else self._then)[request] = self._clock()
+
+    def _ends(self, request: Any) -> None:
+        self._then.pop(request, None)
+        if self._first.pop(request, None) is not None:
+            self.answered = True
+            self._written = self._written or request.method not in _READS
+
+    def _leaves(self) -> None:
+        if self._begun:
+            self._first.clear()
+            self._then.clear()
+            self.left = True
+
+    def first(self, mask: Callable[[str], str] = str) -> list[str]:
+        """The step's own requests with no answer yet, as ``POST /api/login``."""
+        return [_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS] for request in self._first]
+
+    def then(self) -> bool:
+        return bool(self._then)
+
+
 def watch_answers(page: Page, log: RequestLog) -> None:
     """Note in ``log`` every request of ``page`` to the app's own server, and how it ended."""
     page.on("request", log.sent)

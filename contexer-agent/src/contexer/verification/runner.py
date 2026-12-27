@@ -25,6 +25,7 @@ from contexer.browser.stuck import PageStuck, answering
 from contexer.observer.browser import did_not_start
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
+    AnswerTo,
     NetworkErrors,
     RateLimits,
     RequestLog,
@@ -138,6 +139,11 @@ SIGN_IN_EXPECT_SECONDS = 20.0
 # A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
+# What a sign-in is told whose every expectation held before its last step (#359). Never a failure: it may have worked.
+CANNOT_TELL = (
+    "every `expect` of [auth] already held before the last step of the sign-in, so it cannot tell a refusal from a sign-in: "
+    "expect something only a signed-in page shows, such as its \"Sign out\" button or its address"
+)
 # Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
 _FIRST_PAGE_POLL = 0.2
 # A page is quiet when no request was under way for this long, as Playwright's "networkidle" counts it.
@@ -514,6 +520,8 @@ class CheckRunner:
         # What the check on each page expects to come with its last press, from that step on (sight.py, #508).
         self._awaited: weakref.WeakKeyDictionary[Any, sight.Awaited] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
+        # ``CANNOT_TELL`` when that is so of the last sign-in, else "".
+        self.sign_in_doubt = ""
         # The `[auth]` address, and what signs the replay in again: set by the session that signed in. With no
         # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
         self.sign_in_page = ""
@@ -887,6 +895,7 @@ class CheckRunner:
                 patient.expect_timeout *= timeout_scale
                 patient.first_text_timeout *= timeout_scale
                 patient.cold = first_load > 0
+                patient.sign_in_doubt = self.sign_in_doubt = ""
                 result, page = await patient._exercise_until_stuck(
                     context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
                 )
@@ -906,6 +915,7 @@ class CheckRunner:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
                     with masking(self.secrets), masking(credential_values(base_url)), masking(_typed_values(flow)):
                         raise SignInError(_without_queries(masked_first("; ".join(problem))))
+                self.sign_in_doubt = patient.sign_in_doubt
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
                 return cast(dict[str, Any], await context.storage_state())
@@ -1187,6 +1197,8 @@ class CheckRunner:
             watch_answers(page, asked)
             open_requests = Unanswered(page, clock=lambda: time.monotonic())
             self._asked[page] = asked
+            told = None if stay_on_app else AnswerTo(page)  # a sign-in: whether its last step has its answer (#359)
+            held: list[bool] = []  # which expectations held before that step
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
@@ -1271,6 +1283,9 @@ class CheckRunner:
                     firsts.update(known)
                     await self._first_texts(page, compared, None, asked_for, firsts, at_once=True)
 
+                if told is not None and acting and n == acting[-1]:
+                    held = [(await self._probe(page, exp, _First()))[0] for exp in check.expect if exp.kind != "no_errors"]
+                    told.begin()
                 self._begun[page] = False
                 try:
                     await self.perform(page, step, url, came=came, leaves=leaves, before_instead=read_again)
@@ -1335,6 +1350,16 @@ class CheckRunner:
             await page.wait_for_timeout(self.settle_ms)
             if late := await self._page_is_here(page, open_requests):
                 return finish(False, failed_step=f"{did} ({late})"), page
+            answered = False  # by the app, to the last step of a sign-in, on the page that is still open
+            if told is not None and acting and (any(held) or not held):  # what held before the step says nothing of the answer
+                told.sent()
+                silent = await self._let_it_answer(page, told, open_requests, max(time.monotonic() + self.expect_timeout, started + first_load))
+                self.sign_in_doubt = CANNOT_TELL if all(held) else ""
+                if silent and all(held):
+                    return finish(False, failed_step=f"{did} ({silent}; {CANNOT_TELL})"), page
+                if late := await self._page_is_here(page, open_requests):
+                    return finish(False, failed_step=f"{did} ({late})"), page
+                answered = not told.left
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
                 never = ExpectationOutcome(
@@ -1373,7 +1398,7 @@ class CheckRunner:
                 if exp.kind != "no_errors" and i not in blank:
                     await judge(i, exp)
             if blank:
-                not_done = await self._until_drawn(page, open_requests)
+                not_done = "" if answered else await self._until_drawn(page, open_requests)
                 for i, exp in blank.items():
                     await judge(i, exp)
             if any(exp.kind == "no_errors" for exp in check.expect):
@@ -1440,6 +1465,37 @@ class CheckRunner:
             done = done + 1 if timers == 0 and not waits else 0
             await asyncio.sleep(0.1)
         return sent.writes(acted_at[0], mask_here())
+
+    async def _let_it_answer(self, page: Page, told: AnswerTo, sent: Unanswered, ends: float) -> str:
+        """Wait until the app has answered the last step of a sign-in (#359); '' then, else what had no answer at ``ends``.
+
+        What the step sent is waited for, which can be a moment after it, and what follows for ``QUIET_TIMEOUT_MS`` at most:
+        it can be a poll. Over when another page is on its way or there. Of several requests one answered is enough:
+        another may be of a tracker.
+        """
+        began = time.monotonic()
+
+        async def still(busy: Callable[[], object], until: float) -> bool:
+            since = time.monotonic()
+            while not (told.left or sent.coming() or page.is_closed()):
+                drawn = False
+                with contextlib.suppress(Exception):  # another page is being opened, or this one is busy with the answer
+                    drawn = await asyncio.wait_for(page.evaluate("true"), 2.0)
+                now = time.monotonic()
+                if busy() or not drawn:
+                    since = now
+                if now - since >= (_STILL_SECONDS if told.answered else _SENT_WITHIN_MS / 1000):
+                    return True
+                if now >= until:
+                    return False
+                await asyncio.sleep(0.05)
+            return True
+
+        if not await still(told.first, ends) and not told.answered and (waits := told.first(mask_here())):
+            return f"{', '.join(waits[:3])} had no answer after {time.monotonic() - began:.0f} s"
+        if told.answered:
+            await still(told.then, time.monotonic() + QUIET_TIMEOUT_MS / 1000)
+        return ""
 
     async def _until_drawn(self, page: Page, sent: Unanswered) -> str:
         """Wait until the page is done, so that what is not on it is not only missing yet; why it was not in ``drawn_timeout``.

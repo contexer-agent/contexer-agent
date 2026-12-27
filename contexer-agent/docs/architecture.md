@@ -1242,8 +1242,19 @@ steps are not slow to report and a splash is waited behind. A click or key
 press does not wait for the page it opens within its own 3 s
 (`CheckRunner.cold`); `_opened` waits for it after the step, with what is left
 of the deadline, and the step fails when it does not come: the page that was
-left says nothing about the answer. Only a page load is waited for that way,
-not a `fetch`. The expectations are judged one after another, as in every
+left says nothing about the answer. A form that sends the password with
+`fetch` opens no page: what held before the click still holds, and says nothing
+(#359). So each expectation is looked at once right before the last step that
+acts. When one holds already, `_let_it_answer` waits after the step until what it
+sent has its answer (`observer/network.py: AnswerTo`), as long as an expectation
+has: its first requests, and a later one that writes while none that writes was
+answered (a token is asked for first). What follows gets `QUIET_TIMEOUT_MS`, and
+what the page asked for before the step nothing: it is a poll. The wait ends when
+another page comes. With no answer in time the sign-in failed, unless another
+expectation can still tell. When every expectation held before the step and the
+sign-in was accepted, a refusal in other words would have been too: the result
+has a caveat that says so and what to expect instead (`CANNOT_TELL`). When none
+held, nothing is waited for but the expectations. The expectations are judged one after another, as in every
 check, and each has its own 20 s; past them it is asked again while code or a
 slow answer is on its way, or came within `_STEADY` (5 s), until the deadline.
 A page that stands still is not taken for a refusal: it may wait for a

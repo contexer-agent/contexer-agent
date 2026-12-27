@@ -602,6 +602,9 @@ class VerificationSession:
         lacks = app.lacks_of_env() if app is not None and decision.outcome != "pass" else ""
         if lacks and lacks not in made.decision.caveats:
             made.decision.caveats.append(lacks)
+        doubt = self.verifier.runner.sign_in_doubt if self._signed_in_state is not None else ""
+        if doubt and (line := f"The sign-in may not have worked: {doubt}.") not in made.decision.caveats:
+            made.decision.caveats.insert(0, line)  # the checks may have run signed out (#359): first, as a long list is cut
         return made
 
 
