@@ -468,13 +468,6 @@ async def test_a_page_that_only_looks_broken_is_left_alone(name: str, shared: An
 UNKNOWN = {
     "a picture behind it": (".p{background-image:url(" + PIXEL + ");color:#fff}", "<p class=p>Kept</p>"),
     "a gradient behind it": (".p{background:linear-gradient(#fff,#eee);color:#ddd}", "<p class=p>Kept</p>"),
-    "a gradient of one colour that is only a line": ("p{background:linear-gradient(#fff,#fff) 0 100%/100% 2px no-repeat;color:#ccc}", "<p>Kept</p>"),
-    "a dark box under the header above it": (
-        "header{position:absolute;top:0;left:0;right:0;padding:16px;color:#fff}.hero{background:#0b1020;height:200px}",
-        "<header>Acme</header><section class=hero></section>",
-    ),
-    "a dark box in the same cell of a grid": (".h{display:grid}.h>*{grid-area:1/1}.b{background:#0b1020;min-height:200px}p{color:#fff}", "<div class=h><div class=b></div><p>Kept</p></div>"),
-    "a dark box it was pulled over": (".b{height:160px;background:#123}p{margin-top:-80px;color:#fff}", "<div class=b></div><p>Kept</p>"),
     "a blend": ("p{mix-blend-mode:multiply;color:#ccc}", "<p>Kept</p>"),
     "a filter": ("p{filter:contrast(.4);color:#ccc}", "<p>Kept</p>"),
     "a gradient painted into it": ("p{background:linear-gradient(#111,#ccc);background-clip:text;color:transparent}", "<p>Kept</p>"),
@@ -482,6 +475,15 @@ UNKNOWN = {
         ".h{position:relative;height:80px}.h img{position:absolute;inset:0;width:100%;height:100%}.h p{position:relative;color:#fff}",
         f"<div class=h><img src='{PIXEL}' alt=''><p>Kept</p></div>",
     ),
+}
+# What the styles do not tell and the picture of the page does (test_look_ground.py): white on a dark box that is not around it.
+TOLD_BY_THE_PICTURE = {
+    "a dark box under the header above it": (
+        "header{position:absolute;top:0;left:0;right:0;padding:16px;color:#fff}.hero{background:#0b1020;height:200px}",
+        "<header>Acme</header><section class=hero></section>",
+    ),
+    "a dark box in the same cell of a grid": (".h{display:grid}.h>*{grid-area:1/1}.b{background:#0b1020;min-height:200px}p{color:#fff}", "<div class=h><div class=b></div><p>Kept</p></div>"),
+    "a dark box it was pulled over": (".b{height:160px;background:#123}p{margin-top:-80px;color:#fff}", "<div class=b></div><p>Kept</p>"),
     "a layer drawn by its parent": (
         ".h{position:relative;height:80px}.h::before{content:'';position:absolute;inset:0;background:#123}.h p{position:relative;color:#fff}",
         "<div class=h><p>Kept</p></div>",
@@ -494,6 +496,18 @@ async def test_contrast_nobody_can_tell_is_counted_and_never_a_problem(name: str
     css, html = UNKNOWN[name]
     seen = await facts(shared, html, css)
     assert (rules(seen), seen.unknown_contrast) == ([], 1)
+
+
+@pytest.mark.parametrize("name", TOLD_BY_THE_PICTURE)
+async def test_a_text_on_a_box_that_is_not_around_it_is_judged_by_that_box(name: str, shared: Any) -> None:
+    css, html = TOLD_BY_THE_PICTURE[name]
+    seen = await facts(shared, html, css)
+    assert (rules(seen), seen.unknown_contrast) == ([], 0)
+
+
+async def test_a_gradient_that_is_only_a_line_is_no_ground(shared: Any) -> None:
+    seen = await facts(shared, "<p>Kept</p>", "p{background:linear-gradient(#fff,#fff) 0 100%/100% 2px no-repeat;color:#ccc}")
+    assert [(p.rule, p.found, p.colours) for p in seen.problems] == [("low-contrast", "1.60:1", ["#cccccc", "#ffffff"])]
 
 
 async def test_the_numbers_of_each_problem(shared: Any) -> None:

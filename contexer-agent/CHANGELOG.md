@@ -25,6 +25,12 @@
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
+- **A text is also too pale on what only lies behind it (#490).** Dark words on a dark band that is drawn beside them in
+  the document, or by the `::before` of a card, were counted as "not judged", because the styles do not say what is on
+  top. The colour is now read from the screen, so such a text is named with both colours like any other, also one that
+  has the very colour of what it stands on. A photo, a strong gradient, a shadow around the letters, and a text that is
+  covered or still on its way are not judged, as before. A page that has such texts takes a few tenths of a second longer
+  for each width, and no more than a second and a half is spent on reading them.
 - **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.

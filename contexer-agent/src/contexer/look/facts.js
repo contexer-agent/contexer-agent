@@ -454,6 +454,8 @@ async (options) => {
   const meets = (a, b, by = 0) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > by && Math.min(a.b, b.b) - Math.max(a.t, b.t) > by;
   const holds = (outer, box) => outer.l <= box.l + 2 && outer.r >= box.r - 2 && outer.t <= box.t + 2 && outer.b >= box.b - 2;
   const laidOver = (s) => s.position === "absolute" || s.position === "fixed";
+  // One that is as thin as an underline or a bar beside the text is not behind it.
+  const wide = (l, e) => px(l.width) > 4 && px(l.height) > e.lines[0].h * 0.4;
   const fills = (s) => s.backgroundImage !== "none" || paint(s.backgroundColor)[3] > 0;
   // The colours of one gradient, part by part: null for a part that is none (a direction, or one that cannot be read).
   const partsOf = memo((layer) => {
@@ -477,7 +479,7 @@ async (options) => {
   };
   // What could lie between a text and the colour behind it: every picture and every filled box that is not around it.
   // Also one that is not positioned: a header is laid over the box after it, and two boxes can share a cell of a grid.
-  const painters = seen.filter((e) => PICTURES.has(e.tag) || fills(e.s)).map((e) => ({ el: e.el, box: boxOf(e.el) }));
+  const painters = seen.filter((e) => PICTURES.has(e.tag) || fills(e.s)).map((e) => ({ el: e.el, tag: e.tag, murky: e.murky, box: boxOf(e.el) }));
   const union = (boxes) => {
     const l = Math.min(...boxes.map((b) => b.l)), t = Math.min(...boxes.map((b) => b.t));
     const r = Math.max(...boxes.map((b) => b.r)), b = Math.max(...boxes.map((x) => x.b));
@@ -497,8 +499,7 @@ async (options) => {
       const s = styleOf(n);
       const everywhere = n === root || (n === body && !fills(rootStyle)); // a page's background is the whole screen's
       if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text") return null;
-      // One that is as thin as an underline or a bar beside the text is not behind it.
-      if (layersBehind(n).some((l) => laidOver(l) && fills(l) && px(l.width) > 4 && px(l.height) > e.lines[0].h * 0.4)) return null;
+      if (layersBehind(n).some((l) => laidOver(l) && fills(l) && wide(l, e))) return null;
       const fade = () => {
         if (s.opacity < 1) (front = faded(front, +s.opacity)), (back = faded(back, +s.opacity)), (around /= s.opacity);
       };
@@ -525,6 +526,71 @@ async (options) => {
     }
     return [over(front, WHITE), over(back, WHITE)];
   };
+  // What is to be done about a text that `onScreen` cannot tell the ground of. "ask": a picture of the page shows it
+  // (`ground.js`). "fine": it can be read on every colour that lies there, whichever is on top, so nobody has to ask. "": not
+  // even a picture tells, because a photo may lie behind it, which can still be on its way or not come at all, or because the
+  // letters are not painted in the colour the style names.
+  const photo = (s) => s.backgroundImage !== "none" && !listed(s.backgroundImage).every((layer) => layer === "none" || /^[a-z-]*gradient\(/.test(layer));
+  const MOVES = "image, foreignObject, animate, animateTransform, animateMotion, set"; // in a drawing: a photo in it, or what no style tells of
+  const unclear = (e) => {
+    const ink = paint(e.s.webkitTextFillColor || e.s.color);
+    if (e.murky || ink[3] <= UNSEEN || e.s.textShadow !== "none" || px(e.s.webkitTextStrokeWidth) > 0) return "";
+    const text = union(e.lines);
+    const below = (box) => e.lines.some((line) => meets(box, line));
+    const colours = []; // every one that may lie behind it
+    let known = !/dark/.test(rootStyle.colorScheme); // whether those are all
+    const add = (s) => {
+      if (paint(s.backgroundColor)[3] > 0) colours.push(paint(s.backgroundColor));
+      for (const layer of s.backgroundImage === "none" ? [] : listed(s.backgroundImage)) {
+        const parts = partsOf(layer);
+        known &&= parts.length > 1 && parts.slice(1).every(Boolean) && !/ in (?:ok|lab|lch|hsl|hwb|xyz|srgb-linear|display|a98|pro|rec)/.test(layer);
+        colours.push(...parts.filter(Boolean));
+      }
+    };
+    let around = e.opacity, filled = false, fades = null, ground = null;
+    for (let n = e.el; n && !ground; n = up(n)) {
+      const s = styleOf(n);
+      const everywhere = n === root || (n === body && !fills(rootStyle));
+      if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text" || (s.maskImage || s.webkitMaskImage || "none") !== "none") return "";
+      for (const l of layersBehind(n)) {
+        if (/url\(/.test(l.content)) return "";
+        if (!laidOver(l) || !fills(l) || !wide(l, e)) continue;
+        if (photo(l)) return "";
+        add(l);
+        known &&= l.filter === "none" && l.mixBlendMode === "normal";
+      }
+      if (fills(s) && (everywhere || below(boxOf(n)))) {
+        if (photo(s)) return "";
+        filled = true;
+        add(s);
+      }
+      if (!/^(?:none|blur\([^)]*\))$/.test(s.backdropFilter || "none")) known = false;
+      if (s.opacity < 1) {
+        if (filled) return ""; // what fills it is faded with the text, and its own colour is not on the screen
+        (fades = n), (around /= s.opacity);
+      }
+      const colour = (everywhere || holds(boxOf(n), text)) && fills(s) ? fillOf(s) : null;
+      if (colour && colour[3] >= 0.999 && around >= 0.999) ground = n;
+    }
+    if (!ground) colours.push(WHITE);
+    for (const p of painters) {
+      if (p.el === e.el || !below(p.box) || within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
+      const s = styleOf(p.el), drawing = PICTURES.has(p.tag);
+      if (photo(s) || (drawing && (p.tag !== "svg" || p.el.querySelector(MOVES))) || (fades && within(fades, p.el))) return "";
+      add(s);
+      known &&= !drawing && !p.murky && (s.backdropFilter || "none") === "none";
+    }
+    if (!known) return "ask";
+    // Whatever is mixed of them is no darker than the darkest of each channel and no lighter than the lightest.
+    const darkest = [0, 1, 2].map((i) => Math.min(...colours.map((c) => c[i]))), lightest = [0, 1, 2].map((i) => Math.max(...colours.map((c) => c[i])));
+    const apart = [darkest, lightest].map((c) => {
+      const letters = light(over(faded(ink, e.opacity), [...c, 1])), behind = light(c);
+      return letters < behind ? (behind + 0.05) / (letters + 0.05) : -(letters + 0.05) / (behind + 0.05);
+    });
+    return apart[0] * apart[1] > 0 && Math.min(...apart.map(Math.abs)) >= neededFor(e.s) ? "fine" : "ask";
+  };
+  // WCAG 1.4.3: large is 18 pt, or 14 pt and bold.
+  const neededFor = (s) => (px(s.fontSize) >= 24 || (px(s.fontSize) >= 18.66 && s.fontWeight >= 700) ? 3 : 4.5);
   // How well the text of `e` can be read: null when nobody has to read it, "unknown", or its contrast and the least one.
   const contrastOf = (e) => {
     if (!e.lines.length || e.hidden || e.off || !readable(e.text)) return null;
@@ -536,9 +602,7 @@ async (options) => {
     if (ink[3] <= UNSEEN) return null; // it is not shown
     const [a, b] = colours.map(light);
     const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-    const size = px(e.s.fontSize);
-    // WCAG 1.4.3: large is 18 pt, or 14 pt and bold.
-    const needed = size >= 24 || (size >= 18.66 && e.s.fontWeight >= 700) ? 3 : 4.5;
+    const needed = neededFor(e.s);
     // Rounded down: 4.499 is not 4.5.
     const said = { found: `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`, needed: `${needed}:1`, colours: colours.map((c) => hex(c.map(Math.round))) };
     return { low: ratio < needed - 1e-9, ratio, ...said };
@@ -722,12 +786,19 @@ async (options) => {
   // -- low-contrast -----------------------------------------------------------------------------------------------
 
   const legible = new Set(); // the elements whose text can be read as the page stands
+  const unread = []; // the texts that are looked for in a picture of the page (`ground.js`)
   for (const e of seen) {
     const read = contrastOf(e);
-    if (read === "unknown") facts.unknown_contrast++;
-    else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
+    if (read === "unknown") {
+      const what = unclear(e);
+      if (what === "fine") continue;
+      facts.unknown_contrast++;
+      if (what === "ask") unread.push({ el: behind.get(e.el) || e.el, nodes: textNodesOf(e.el), needed: neededFor(e.s), called: () => describe(e.el) });
+    } else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
     else if (read) legible.add(e.el);
   }
+  globalThis.contexer.unread = { texts: unread, paint };
+  facts.for_the_picture = unread.length;
 
   // -- small-target -----------------------------------------------------------------------------------------------
   {

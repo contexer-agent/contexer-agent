@@ -172,7 +172,10 @@ class PageFacts(BaseModel):
     tried: list[Literal["hover", "focus", "dark"]] = Field(default_factory=list)
     elements: int = 0  # visible elements looked at
     truncated: bool = False  # the page has more elements than are looked at
-    unknown_contrast: int = 0  # texts over an image, a gradient or a see-through layer: not judged, never failed
+    unknown_contrast: int = 0  # texts over an image, a gradient or another layer: not judged, never failed
+    # Those of them that the picture of the screen (ground.py) did not decide: covered, on the move, too far down, or a hair
+    # from enough. One that is pale in another look may have been so in this one.
+    unread: list[Element] = Field(default_factory=list)
     frames_left_out: int = 0  # frames of another site: not the app's, so not looked at
     problems: list[Problem] = Field(default_factory=list)
     used: list[Used] = Field(default_factory=list)

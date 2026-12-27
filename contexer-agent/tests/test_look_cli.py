@@ -341,7 +341,7 @@ def test_contrast_that_could_not_be_judged_is_said() -> None:
     pages = [PageFacts(width=375, height=800, elements=9, unknown_contrast=4), PageFacts(width=1280, height=800, elements=9, unknown_contrast=7)]
     dialog = Look(path="/", after="a/opens", as_opened=False, pages=[pages[0]])
     looks = Looks(looks=[Look(path="/", pages=pages), dialog, Look(path="/b", pages=[pages[0]])], widths=[375, 1280])
-    assert look_cli._left_out(looks) == ["11 texts lie over an image, a gradient or a see-through layer: contrast not judged."]
+    assert look_cli._left_out(looks) == ["11 texts lie over an image, a gradient or another layer: contrast not judged."]
     one = PageFacts(width=375, height=800, elements=9, unknown_contrast=1)
     assert look_cli._left_out(Looks(looks=[Look(path="/", pages=[one])], widths=[375]))[0].startswith("1 text lies over")
     listed = _as_json(cast(Any, SimpleNamespace(path=Path("."))), looks, [])["pages"]

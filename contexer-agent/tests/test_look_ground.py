@@ -1,0 +1,530 @@
+"""What stands behind a text is read from the picture of the page where the style sheets do not tell (`look/ground.py`).
+
+A real Chromium paints each page here. Most of these are about silence: a text nobody can judge is counted and never a
+problem, and a wrong "hard to read" costs more than a missed one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from contexer.browser.launch import chromium, close_browser
+from contexer.look import ground, measure
+from contexer.look.compare import absolute, findings, items_of, not_measured_again
+from contexer.look.ground import Ground, Read, told
+from contexer.look.measure import LookMeter
+from contexer.look.models import Element, Look, Looks, PageFacts, Problem
+
+pytestmark = pytest.mark.anyio
+
+BASE = "body{margin:0;font:16px/1.5 sans-serif;color:#111;background:#fff}p,h1{margin:0}"
+PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+WORDS = "Notes, lists and plans for anyone who likes to keep them in one place."
+# A band behind the words of a hero: beside them in the document, and placed under them.
+HERO = ".h{position:relative;padding:40px 20px}.b{position:absolute;inset:0;background:#0f6f74}.h p,.h h1{position:relative;color:#2c4a4f}"
+BAND = f"<div class=h><div class=b></div><p>{WORDS}</p></div>"
+FAR = "<div style='height:2400px'></div>"
+
+
+@pytest.fixture(scope="module")
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def a_slow_machine_has_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 20.0)
+
+
+@pytest.fixture(scope="module")
+async def browser() -> AsyncIterator[Any]:
+    async with chromium() as started:
+        yield started
+
+
+@pytest.fixture(scope="module")
+async def shared(browser: Any) -> AsyncIterator[Any]:
+    context = await browser.new_context(viewport={"width": 1280, "height": 800})
+    yield await context.new_page()
+    await close_browser(context)
+
+
+@pytest.fixture
+async def page(browser: Any) -> AsyncIterator[Any]:
+    context = await browser.new_context(viewport={"width": 1280, "height": 800})
+    yield await context.new_page()
+    await close_browser(context)
+
+
+def document(html: str, css: str = "") -> str:
+    return f"<!doctype html><html lang=en><head><meta charset=utf-8><style>{BASE}{css}</style></head><body>{html}</body></html>"
+
+
+async def looked(page: Any, html: str, css: str = "", widths: tuple[int, ...] = (375,)) -> list[PageFacts]:
+    await page.set_content(document(html, css))
+    look = await LookMeter(widths=widths, limit=60).measure(page)
+    assert look.problem == ""
+    return look.pages
+
+
+async def facts(page: Any, html: str, css: str = "", width: int = 375) -> PageFacts:
+    [seen] = await looked(page, html, css, (width,))
+    return seen
+
+
+def pale(seen: PageFacts) -> list[tuple[str, list[str]]]:
+    assert {p.rule for p in seen.problems} <= {"low-contrast"}
+    return [(p.found, p.colours) for p in seen.problems]
+
+
+# -- what is hard to read ------------------------------------------------------------------------------------------
+
+HARD: dict[str, tuple[str, str, str, list[str]]] = {  # name: (css, html, contrast, the two colours on the screen)
+    "dark words on a solid band beside them": (HERO, BAND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
+    "a band that takes no clicks": (HERO + ".b{pointer-events:none}", BAND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
+    "a band that its parent draws": (
+        ".h{position:relative;padding:40px 20px}.h::before{content:'';position:absolute;inset:0;background:#0f6f74}.h p{position:relative;color:#2c4a4f}",
+        f"<div class=h><p>{WORDS}</p></div>",
+        "1.61:1",
+        ["#2c4a4f", "#0f6f74"],
+    ),
+    "a wave that is drawn": (
+        HERO + ".b{background:none;width:100%;height:100%}",
+        f"<div class=h><svg class=b preserveAspectRatio=none viewBox='0 0 10 10'><path fill='#0f6f74' d='M0 0H10V10H0z'/></svg><p>{WORDS}</p></div>",
+        "1.61:1",
+        ["#2c4a4f", "#0f6f74"],
+    ),
+    "large bold words": (
+        HERO + ".h h1{font:900 44px/1.1 'Arial Black',Impact,sans-serif;color:#3d8d91}",
+        "<div class=h><div class=b></div><h1>MWM HOME</h1></div>",
+        "1.52:1",
+        ["#3d8d91", "#0f6f74"],
+    ),
+    "small thin words": (HERO + ".h p{font:300 11px/1.4 sans-serif}", BAND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
+    "a card that lets the band through": (
+        HERO + ".c{position:relative;background:rgb(255 255 255/.9)}.h p{color:#bbb}",
+        f"<div class=h><div class=b></div><div class=c><p>{WORDS}</p></div></div>",
+        "1.66:1",
+        ["#bbbbbb", "#e7f1f1"],
+    ),
+    "words that are see-through on a band": (HERO + ".h p{color:#000;opacity:.4}", BAND, "1.87:1", ["#094346", "#0f6f74"]),
+    "a band under most of the words": (HERO + ".b{left:25%}", BAND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
+    "a link that is laid over the card": (
+        HERO + ".h a{position:absolute;inset:0}",
+        f"<div class=h><div class=b></div><p>{WORDS}</p><a href=/notes aria-label=Notes></a></div>",
+        "1.61:1",
+        ["#2c4a4f", "#0f6f74"],
+    ),
+    "in a shadow root": (
+        "",
+        f"<x-a></x-a><script>document.querySelector('x-a').attachShadow({{mode:'open'}}).innerHTML=`<style>{HERO}p{{margin:0}}</style>{BAND}`</script>",
+        "1.61:1",
+        ["#2c4a4f", "#0f6f74"],
+    ),
+    # What a run left behind: a line that lost the colour of its own has that of the card it stands on now.
+    "words in the very colour of the card": (
+        ".c{position:relative;overflow:hidden;background:#0f6f74;padding:40px 20px;color:#fff}.c::before{content:'';position:absolute;right:-60px;top:-60px;width:200px;height:200px;"
+        "border-radius:50%;background:#f2b544;opacity:.35}.c::after{content:'';position:absolute;left:-80px;bottom:-160px;width:200px;height:200px;border-radius:50%;"
+        "border:40px solid rgb(255 255 255/.05)}.c div{position:relative;z-index:1}.k{font:700 13px/1.5 sans-serif;letter-spacing:.2em;color:#0f6f74}",
+        "<div class=c><div><span class=k>News for members</span></div></div>",
+        "1.00:1",
+        ["#0f6f74", "#0f6f74"],
+    ),
+    "words in nearly the colour of the band": (HERO + ".h p{color:#107075}", BAND, "1.01:1", ["#107075", "#0f6f74"]),
+    "words a shade off the band": (HERO + ".h p{color:#1a7a7f}", BAND, "1.16:1", ["#1a7a7f", "#0f6f74"]),
+    "white words where the band went white": (HERO + ".b{background:#fff;pointer-events:none}.h p{color:#fff}", BAND, "1.00:1", ["#ffffff", "#ffffff"]),
+}
+
+
+@pytest.mark.parametrize("name", HARD)
+async def test_a_text_that_is_hard_to_read_on_what_lies_behind_it_is_a_problem_with_both_colours(name: str, shared: Any) -> None:
+    css, html, found, colours = HARD[name]
+    seen = await facts(shared, html, css)
+    assert (pale(seen), seen.unknown_contrast, seen.unread) == ([(found, colours)], 0, [])
+
+
+async def test_a_faint_gradient_is_one_ground(shared: Any) -> None:
+    seen = await facts(shared, f"<p>{WORDS}</p>", "p{background:linear-gradient(#fff,#f4f4f4);color:#ccc}")
+    [(found, [ink, behind])] = pale(seen)
+    assert ink == "#cccccc" and "#f4f4f4" <= behind <= "#ffffff" and 1.45 <= float(found.removesuffix(":1")) <= 1.6
+
+
+# -- what can be read ----------------------------------------------------------------------------------------------
+
+READABLE = {
+    "dark words on a pale band": (HERO + ".b{background:#cfe8e6}", BAND),
+    "white words on a dark band": (HERO + ".h p{color:#fff}", BAND),
+    "large words that need less": (HERO + ".h h1{font-size:32px;color:#8fc3c6}", "<div class=h><div class=b></div><h1>Notes</h1></div>"),
+    "white words on a dark box under the header": (
+        "header{position:absolute;top:0;left:0;right:0;padding:16px;color:#fff}.hero{background:#0b1020;height:200px}",
+        "<header>Acme</header><section class=hero></section>",
+    ),
+    "white words on a box in the same cell of a grid": (
+        ".h{display:grid}.h>*{grid-area:1/1}.b{background:#0b1020;min-height:200px}p{color:#fff}",
+        f"<div class=h><div class=b></div><p>{WORDS}</p></div>",
+    ),
+    "words on a faint grid of lines": (
+        HERO + ".b{background:repeating-linear-gradient(90deg,#e8e8e8 0 1px,#fff 1px 40px)}",
+        BAND,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", READABLE)
+async def test_a_text_that_can_be_read_on_what_lies_behind_it_is_judged_and_no_problem(name: str, shared: Any) -> None:
+    css, html = READABLE[name]
+    seen = await facts(shared, html, css)
+    assert (pale(seen), seen.unknown_contrast, seen.unread) == ([], 0, [])
+
+
+# -- what nobody can tell ------------------------------------------------------------------------------------------
+
+LAID = ".v{position:absolute;inset:0;background:#0f6f74}"
+UNKNOWN = {
+    # The words are pale on each of these. A picture may come later or not at all, and a strong gradient is another ground at each letter.
+    "a picture behind them": (HERO + ".b{width:100%;height:100%}", f"<div class=h><img class=b src='{PIXEL}' alt=''><p>{WORDS}</p></div>"),
+    "a picture that did not come": (HERO + ".b{background:#fff url(/nothing.jpg)}.h p{color:#fff}", BAND),
+    "a picture under a band": (HERO + ".h{background:url(/nothing.jpg)}.b{background:rgb(255 255 255/.5)}.h p{color:#fff}", BAND),
+    "a film": (HERO + ".b{width:100%;height:100%}", f"<div class=h><video class=b></video><p>{WORDS}</p></div>"),
+    "a strong gradient": (HERO + ".b{background:linear-gradient(90deg,#2c4a4f,#9fd0d2)}", BAND),
+    "a gradient down the lines": (HERO + ".b{background:linear-gradient(#0f6f74,#fff)}", BAND),
+    "stripes": (HERO + ".b{background:repeating-linear-gradient(45deg,#0f6f74 0 9px,#e8f4f4 9px 18px)}", BAND),
+    "a band under half of the words": (HERO + ".b{left:50%}", BAND),
+    # The letters are not painted in the colour the style names, or not only.
+    "a shadow around the letters": (HERO + ".h p{text-shadow:0 0 3px #fff}", BAND),
+    "an outline around the letters": (HERO + ".h p{-webkit-text-stroke:1px #fff}", BAND),
+    "a gradient painted into them": (HERO + ".h p{background:linear-gradient(#111,#222);background-clip:text;color:transparent}", BAND),
+    "a blend": (HERO + ".h p{mix-blend-mode:difference}", BAND),
+    "a filter": (HERO + ".h p{filter:brightness(6)}", BAND),
+    "a mask": (HERO + ".h p{mask-image:linear-gradient(#000,transparent)}", BAND),
+    "letters of another colour": (HERO + ".h p::first-line{color:#fff}.h p{white-space:nowrap}", "<div class=h><div class=b></div><p>Slow days</p></div>"),
+    "a faded card in the band's colour": (
+        HERO + ".c{position:relative;opacity:.5;background:#fff}",
+        f"<div class=h><div class=b></div><div class=c><p>{WORDS}</p></div></div>",
+    ),
+    # A little under what is needed is a matter of how the colours are rounded.
+}
+
+
+@pytest.mark.parametrize("name", UNKNOWN)
+async def test_a_text_nobody_can_judge_is_counted_and_never_a_problem(name: str, shared: Any) -> None:
+    css, html = UNKNOWN[name]
+    seen = await facts(shared, html, css)
+    assert (pale(seen), seen.unknown_contrast, seen.unread) == ([], 1, [])
+
+
+COVERED = {
+    "something that covers them": (HERO + LAID, f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
+    "a cover that takes no clicks": (HERO + LAID + ".v{pointer-events:none}", f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
+    "a cover in the colour of the words": (HERO + LAID + ".v{background:#2c4a4f}", f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
+    "such a cover that takes no clicks": (
+        HERO + LAID + ".v{background:#2c4a4f;pointer-events:none}",
+        f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>",
+    ),
+    "a veil": (HERO + LAID + ".v{background:rgb(255 255 255/.8);pointer-events:none}", f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
+}
+
+
+@pytest.mark.parametrize("name", COVERED)
+async def test_a_text_that_something_covers_is_not_read(name: str, shared: Any) -> None:
+    css, html = COVERED[name]
+    seen = await facts(shared, html, css)
+    assert (pale(seen), seen.unknown_contrast) == ([], 1)
+
+
+async def test_of_two_slides_on_each_other_only_the_one_on_top_is_read(shared: Any) -> None:
+    """The one below has the letters of the other in its box, in its own ink: only the browser knows whose they are."""
+    css = ".s{position:relative;height:200px}.s div{position:absolute;inset:0;padding:20px}.s i{position:absolute;inset:0;z-index:-1}.s p{color:#fff;position:relative}"
+    slides = f"<div class=s><div style='z-index:1'><i style='background:#0f6f74'></i><p class=one>{WORDS}</p></div><div style='z-index:2'><i style='background:#f2b544'></i><p class=two>{WORDS}</p></div></div>"
+    seen = await facts(shared, slides, css)
+    assert [(p.element.classes, p.colours) for p in seen.problems] == [(["two"], ["#ffffff", "#f2b544"])]
+    assert (seen.unknown_contrast, [one.classes for one in seen.unread]) == (1, [["one"]])
+
+
+FADING = {
+    "words that fade in": "p.style.opacity=(n%40)/40",
+    "words that take their colour": "p.style.color=`rgb(${15+n%200},111,116)`",
+    "words that come from the side": "p.style.transform=`translateX(${n%60}px)`",
+    "a band that changes": "document.querySelector('.b').style.background=`hsl(${n*3%360} 60% 40%)`",
+}
+
+
+@pytest.mark.parametrize("name", FADING)
+async def test_a_text_that_is_still_on_its_way_is_no_problem(name: str, page: Any) -> None:
+    script = "<script>let n=0;const p=document.querySelector('p');setInterval(()=>{n++;" + FADING[name] + "},16)</script>"
+    seen = await facts(page, BAND + script, HERO)
+    assert pale(seen) == []
+
+
+async def test_a_text_that_fades_in_by_a_transition_is_read_as_it_ends(page: Any) -> None:
+    css = HERO + ".h p{color:#fff;opacity:0;transition:opacity 5s}.h p.on{opacity:1}"
+    seen = await facts(page, BAND + "<script>requestAnimationFrame(()=>requestAnimationFrame(()=>document.querySelector('p').classList.add('on')))</script>", css)
+    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+
+
+# -- where on the page ---------------------------------------------------------------------------------------------
+
+
+async def test_a_text_further_down_is_scrolled_to_and_the_page_is_put_back(page: Any) -> None:
+    html = f"<div class=bar>Contexer</div>{FAR}<div class=in>{BAND.replace('<p>', '<p id=in>')}{FAR}</div>{FAR}{BAND}{FAR}"
+    css = HERO + ".bar{position:sticky;top:0;z-index:9;height:70px;background:#0f6f74;color:#fff}.in{height:300px;overflow:auto}"
+    await page.set_content(document(html, css))
+    before = await page.evaluate("document.documentElement.outerHTML")
+    look = await LookMeter(widths=[375], limit=60).measure(page)
+    assert [pale(seen) for seen in look.pages] == [[("1.61:1", ["#2c4a4f", "#0f6f74"])] * 2]
+    assert await page.evaluate("[scrollY, document.querySelector('.in').scrollTop, document.adoptedStyleSheets.length]") == [0, 0, 0]
+    assert await page.evaluate("document.documentElement.outerHTML") == before
+
+
+async def test_a_text_behind_a_bar_at_the_foot_of_the_screen_is_read_once_it_is_scrolled_to(shared: Any) -> None:
+    html = f"<div style='height:690px'></div>{BAND}{FAR}<div class=bar>We use cookies</div>"
+    seen = await facts(shared, html, HERO + ".bar{position:fixed;bottom:0;left:0;right:0;height:160px;background:#222;color:#fff}")
+    assert (pale(seen), seen.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 0)
+
+
+async def test_the_page_is_told_of_nothing_but_the_scrolling(page: Any) -> None:
+    await page.set_content(document(BAND + FAR + BAND, HERO))
+    await page.set_viewport_size({"width": 375, "height": 812})
+    await page.wait_for_timeout(200)
+    await page.evaluate(
+        "() => { window.heard = new Set(); for (const t of ['resize','blur','focus','visibilitychange','mousemove','pointermove','transitionrun','beforeprint','selectionchange'])"
+        " addEventListener(t, () => heard.add(t), true); visualViewport.addEventListener('resize', () => heard.add('zoom'));"
+        " new MutationObserver(() => heard.add('written')).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }"
+    )
+    look = await LookMeter(widths=[375], limit=60).measure(page)
+    assert len(pale(look.pages[0])) == 2
+    assert await page.evaluate("[...heard]") == []
+
+
+async def test_each_width_and_the_dark_are_read_for_themselves(page: Any) -> None:
+    css = HERO + "@media(max-width:500px){.b{background:#cfe8e6}}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}.b{background:#222}.h p{color:#333}}"
+    seen = await looked(page, BAND, css, (375, 1280))
+    assert [(one.width, one.scheme, pale(one)) for one in seen] == [
+        (375, "light", []),
+        (1280, "light", [("1.61:1", ["#2c4a4f", "#0f6f74"])]),
+        (1280, "dark", [("1.25:1", ["#333333", "#222222"])]),
+    ]
+    assert [one.unknown_contrast for one in seen] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("scale", [2, 1.5])
+async def test_a_screen_with_more_pixels_shows_the_same(browser: Any, scale: float) -> None:
+    context = await browser.new_context(viewport={"width": 375, "height": 812}, device_scale_factor=scale)
+    try:
+        seen = await facts(await context.new_page(), BAND + FAR + BAND, HERO)
+    finally:
+        await close_browser(context)
+    assert (pale(seen), seen.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])] * 2, 0)
+
+
+async def test_what_somebody_marked_is_not_read_as_a_band(page: Any) -> None:
+    await page.set_content(document(BAND, HERO))
+    await page.evaluate("getSelection().selectAllChildren(document.querySelector('p'))")
+    [seen] = (await LookMeter(widths=[375], limit=60).measure(page)).pages
+    assert (pale(seen), seen.unknown_contrast) == ([], 1)
+
+
+async def test_the_name_of_a_pale_text_is_masked_like_any_other(shared: Any) -> None:
+    from contexer.verification.checks import masking
+
+    with masking(["wild orchid!"]):
+        seen = await facts(shared, "<div class=h><div class=b></div><p>The wild orchid! of the day</p></div>", HERO)
+    [problem] = seen.problems
+    assert "orchid" not in seen.model_dump_json() and problem.element.name
+
+
+# -- what it costs -------------------------------------------------------------------------------------------------
+
+
+async def test_a_page_with_no_such_text_has_no_picture_taken(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(*_: Any) -> str:
+        raise AssertionError("nobody needs one")
+
+    monkeypatch.setattr(ground, "picture", never)
+    seen = await facts(shared, f"<h1>Notes</h1><p>{WORDS}</p><img src='{PIXEL}' alt=Desk width=90 height=90>")
+    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+
+
+async def test_a_page_of_five_hundred_such_texts_is_not_much_slower(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = 0
+    real = ground.picture
+
+    async def counted(world: Any, part: Any) -> str:
+        nonlocal taken
+        taken += 1
+        return await real(world, part)
+
+    monkeypatch.setattr(ground, "picture", counted)
+    rows = "".join(f"<div class=h><div class=b></div><p>Row {n} of them all</p></div>" for n in range(500))
+    began = time.monotonic()
+    seen = await facts(shared, rows, HERO.replace("40px 20px", "10px 20px"))
+    took = time.monotonic() - began
+    print("500 texts:", taken, "pictures,", round(took, 2), "s,", len(seen.problems), "pale,", seen.unknown_contrast, "not judged")
+    assert 0 < taken <= 2 * ground.MOST_SCREENS and took < 6
+    assert len(seen.problems) + seen.unknown_contrast == 500 and len(seen.problems) >= 10
+    assert 0 < len(seen.unread) <= 100  # it says which it did not get to
+
+
+@pytest.mark.parametrize("way", ["no picture", "one that is no picture", "a slow one"])
+async def test_a_browser_that_gives_no_picture_leaves_the_text_not_judged(way: str, shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def picture(*_: Any) -> str:
+        if way == "a slow one":
+            await asyncio.sleep(30)
+        if way == "no picture":
+            raise RuntimeError("Unable to capture screenshot")
+        return "aGVsbG8="
+
+    monkeypatch.setattr(ground, "picture", picture)
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 0.5)
+    began = time.monotonic()
+    seen = await facts(shared, BAND + "<p style='color:#ddd'>Pale by its style</p>", HERO)
+    assert ([p.found for p in seen.problems], seen.unknown_contrast, len(seen.unread)) == (["1.35:1"], 1, 1)
+    assert time.monotonic() - began < 5
+
+
+async def test_the_grounds_leave_the_other_widths_their_time(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def picture(*_: Any) -> str:
+        await asyncio.sleep(30)
+        return ""
+
+    monkeypatch.setattr(ground, "picture", picture)
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 5.0)
+    await shared.set_content(document(BAND, HERO))
+    look = await LookMeter(widths=[375, 768, 1280], limit=8).measure(shared)
+    assert ([seen.width for seen in look.pages], look.problem) == ([375, 768, 1280], "")
+
+
+async def test_a_pale_text_that_cannot_be_named_stays_not_judged(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fails(*_: Any) -> None:
+        raise RuntimeError("Execution context was destroyed")
+
+    monkeypatch.setattr(measure, "name_texts", fails)
+    seen = await facts(shared, BAND, HERO)
+    assert (pale(seen), seen.unknown_contrast) == ([], 1)
+
+
+async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> None:
+    """Part of it was under a bar, and scrolled free of it all of it stands on something else."""
+
+    class World:
+        answers = [_read((TEAL, 0.7), covered=0.3), _read((WHITE, 1.0))]
+
+        async def call(self, name: str, argument: Any = None) -> Any:
+            if name == "nextTexts":
+                return {"x": 0, "y": 0, "width": 9, "height": 9} if self.answers else None
+            return {"found": [self.answers.pop(0).model_dump()], "calm": "1", "ms": 500.0} if name == "readTexts" else "1"
+
+        async def send(self, *_: Any, **__: Any) -> dict[str, str]:
+            return {"data": ""}
+
+    found = ground.Grounds()
+    await ground.read_grounds(World(), found, 5.0)  # type: ignore[arg-type]
+    assert (found.low, found.fine, found.unclear) == ({}, {0}, set())
+
+
+# -- what the numbers mean -----------------------------------------------------------------------------------------
+
+TEAL, WHITE = (15, 111, 116), (255, 255, 255)
+
+
+def _read(*grounds: tuple[tuple[int, int, int], float], ink: Any = (44, 74, 79, 1.0), needed: float = 4.5, **more: Any) -> Read:
+    return Read(n=0, needed=needed, ink=ink, grounds=[Ground(colour=colour, part=part) for colour, part in grounds], **more)
+
+
+def test_a_ground_is_the_one_colour_under_most_of_the_text() -> None:
+    assert told(_read((TEAL, 1.0))).low
+    assert told(_read((TEAL, 0.65), (WHITE, 0.35))).low
+    assert told(_read((TEAL, 0.35), ((12, 108, 113), 0.35), (WHITE, 0.3))).low  # two shades nobody tells apart
+    for unclear in (_read((TEAL, 0.5), (WHITE, 0.5)), _read((TEAL, 0.5)), _read(), _read((WHITE, 0.8), (TEAL, 0.2))):
+        verdict = told(unclear)
+        assert not verdict.low and not verdict.fine
+    assert told(_read((WHITE, 1.0))).fine
+
+
+def test_a_text_that_is_pale_on_each_thing_it_crosses_is_pale() -> None:
+    """A line in the colour of its card, over a faint ring on that card: half of it has to stand on one colour, and no more."""
+    ring, night = (27, 118, 123), (13, 42, 46)
+    assert told(_read((TEAL, 0.57), (ring, 0.29), ink=(*TEAL, 1.0))).low
+    assert not told(_read((TEAL, 0.55), (WHITE, 0.45))).low
+    assert not told(_read((TEAL, 0.4), (night, 0.4))).low  # it is pale on both, and neither is its ground
+    # Where no letters are to be seen the browser is asked who is on top, also when that is so on a part of it only.
+    assert told(_read((ring, 0.6), (TEAL, 0.4), ink=(*TEAL, 1.0))).hidden and not told(_read((TEAL, 1.0))).hidden
+
+
+def test_a_contrast_that_is_nearly_enough_is_neither() -> None:
+    grey = {"#767676": 118, "#777777": 119, "#7b7b7b": 123, "#808080": 128}
+    said = {name: told(_read((WHITE, 1.0), ink=(n, n, n, 1.0))) for name, n in grey.items()}
+    assert {name: (one.fine, one.low) for name, one in said.items()} == {
+        "#767676": (True, False),
+        "#777777": (False, False),
+        "#7b7b7b": (False, True),  # 4.23:1
+        "#808080": (False, True),
+    }
+
+
+@pytest.mark.parametrize("wrong", [{"ink": (300, 0, 0, 1.0)}, {"needed": 0}, {"ink": (0, 0, 0, 7.0)}, {"grounds": [{"colour": (0, 0, -1), "part": 1.0}]}, {"grounds": [{"colour": (0, 0, 0), "part": 3.0}]}])
+def test_numbers_that_cannot_be_are_refused(wrong: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        Read.model_validate({"n": 0, "needed": 4.5, "ink": (0, 0, 0, 1.0), "grounds": [], **wrong})
+
+
+# -- compared with the page before -----------------------------------------------------------------------------------
+
+INTRO = Element(tag="p", name=WORDS[:60], classes=["hero-intro"])
+
+
+def _looks(*problems: Problem, unread: tuple[Element, ...] = ()) -> Looks:
+    pages = [PageFacts(width=375, height=812, elements=9, problems=list(problems), unknown_contrast=len(unread), unread=list(unread))]
+    return Looks(looks=[Look(path="/", pages=pages)], widths=[375])
+
+
+LOW = Problem(rule="low-contrast", element=INTRO, found="1.61:1", needed="4.5:1", colours=["#2c4a4f", "#0f6f74"])
+
+
+def test_a_text_that_was_never_seen_before_is_not_said_to_be_new() -> None:
+    """The slide that happened to be on top, or the end of a long page: it may have been as pale before."""
+    assert [f.origin for f in findings(_looks(), _looks(LOW))] == ["new"]
+    assert [f.origin for f in findings(_looks(unread=(INTRO,)), _looks(LOW))] == ["unclear"]
+    assert [f.origin for f in findings(_looks(unread=(Element(tag="p", name="Another"),)), _looks(LOW))] == ["new"]
+    named = "diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1,0 +1 @@\n+.hero-intro { color: #2c4a4f }\n"
+    assert [f.origin for f in findings(_looks(unread=(INTRO,)), _looks(LOW), diff=named)] == ["new"]
+
+
+def test_a_pale_text_that_was_not_seen_again_is_not_gone() -> None:
+    before = _looks(LOW)
+    [item] = items_of(absolute(before))
+    assert not_measured_again([item], _looks(), before=before) == []
+    assert not_measured_again([item], _looks(unread=(INTRO,)), before=before) == [item]
+    assert not_measured_again([item], _looks(unread=(Element(tag="p", name="Another"),)), before=before) == []
+
+
+async def test_a_text_that_nearly_had_enough_is_not_new_when_it_has_a_hair_less(page: Any) -> None:
+    """4.35:1 is so near to 4.5:1 that nobody said a word; 4.23:1 is not."""
+    looks = []
+    for grey in ("#797979", "#7b7b7b"):
+        await page.set_content(document(BAND, HERO + f".b{{background:#fff}}.h p{{color:{grey}}}"))
+        meter = LookMeter(widths=[375], limit=60)
+        await meter.measure(page)
+        looks.append(meter.result())
+    assert [(pale(look.pages[0]), look.pages[0].unknown_contrast, len(look.pages[0].unread)) for one in looks for look in one.looks] == [
+        ([], 1, 1),
+        ([("4.23:1", ["#7b7b7b", "#ffffff"])], 0, 0),
+    ]
+    assert [f.origin for f in findings(*looks) if f.rule == "low-contrast"] == ["unclear"]
+
+
+async def test_a_band_that_became_solid_is_new_with_both_colours(page: Any) -> None:
+    looks = []
+    for band in ("rgb(15 111 116/.1)", "#0f6f74"):
+        await page.set_content(document(BAND, HERO + f".b{{background:{band}}}"))
+        meter = LookMeter(widths=[375], limit=60)
+        await meter.measure(page)
+        looks.append(meter.result())
+    [found] = [f for f in findings(*looks) if f.rule == "low-contrast"]
+    assert (found.origin, found.said) == ("new", "a text has a contrast of 1.6:1")
+    assert "(#2c4a4f on #0f6f74)" in found.elements[0]

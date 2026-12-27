@@ -36,6 +36,14 @@ same app before the change (`look/`).
 - **What nobody can tell is said so.** A state that was never measured before
   the change is held against it only when the diff names the element. Otherwise
   the origin is `unclear`: counted, not held.
+- **What lies behind a text may be read from a picture.** Style sheets do not tell what a
+  text stands on when that is not around it, such as a band under a hero. The browser
+  has painted both, so the colour is read from the screen, by code and on this machine:
+  no picture is kept or sent for it. A text counts as pale only when at least half of it
+  stands on one colour, most of it is too pale on what it stands on, and it stays so. Its
+  letters have to be in the picture; when they have the very colour of the ground, the
+  browser has to say that nothing covers them. Over a photo or a strong gradient nobody
+  can tell: counted as not judged.
 - **It never decides.** No finding changes a verdict, an exit code, a pull
   request's draft state or the gate. `[look] mode = "report"`, the default, tells
   a person. `"repair"` also lets it start the one repair turn a review may start.

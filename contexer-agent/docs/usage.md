@@ -1432,9 +1432,15 @@ At the widest width it also looks at what the pointer and the keyboard change, a
 the page's own dark mode, at the app's own frames, and at parts that show only when
 they are scrolled to.
 
+Whether a text is too pale is read from the styles. Where these do not tell what lies
+behind it, such as a coloured band under the words of a hero, it is read from the
+screen, when most of the text stands on one plain colour or on a faint gradient.
+
 What it does not see: menus no check opened, frames of another site, what is loaded
-only on scrolling, and text over an image or a gradient (its contrast is counted
-as not judged, and that is said). It has no opinion on whether a layout is good.
+only on scrolling, and whether a text can be read over a photo or a strong gradient,
+with a shadow or an outline around its letters, or where something lies over it (its
+contrast is counted as not judged, and that is said). It has no opinion on whether a
+layout is good.
 While a page is measured, the data it asks your server for is held back: measuring a
 page that a check opened uses up no request limit and changes nothing. The pages
 opened before the first turn are requests of their own, at most ten and ten more for
