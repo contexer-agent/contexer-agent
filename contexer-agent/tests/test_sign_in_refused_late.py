@@ -2,7 +2,7 @@
 
 A form that sends the password with ``fetch`` leaves the page as it is until the answer is there. What held before the
 click still holds then, and says nothing. So the answer is waited for, and not every request: an app that polls always
-has one. Where every expectation held before, a refusal in other words still passes, and that is said.
+has one. Where every expectation held before the sign-in was sent, a refusal in other words still passes, and that is said.
 
 The page, the browser and the server are real, and the server answers late.
 """
@@ -13,11 +13,11 @@ import http.server
 import json
 import socketserver
 import threading
-import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 from contexer.appserver import open_app
@@ -42,7 +42,9 @@ async function signIn() {
   if (answer.ok) return signedIn();
   main.innerHTML = '<p role="alert">Wrong password</p>';
 }
-function signedIn() { main.innerHTML = "<p>Your orders</p><button>Sign out</button>"; }
+function signedIn() {
+  main.innerHTML = '<p>Your orders</p><button>Sign out</button><button onclick="this.remove()">Skip the tour</button><label>Search <input></label>';
+}
 document.getElementById("go").onclick = signIn;
 /*MORE*/
 </script>
@@ -60,23 +62,50 @@ POLLS_OFTEN = 'setInterval(() => fetch("/api/news"), 120);'
 POLLS_BY_TIMER = 'const poll = async () => { await fetch("/api/news"); setTimeout(poll, 60); }; poll();'
 HOLDS_ONE_OPEN = 'const wait = async () => { await fetch("/api/hang").catch(() => 0); wait(); }; wait();'
 HOLDS_ONE_OPEN_ONCE_IN = 'const shown = signedIn; signedIn = () => { shown(); fetch("/api/hang"); };'
+# What the page sends as it has the answer, before that answer has ended: seen of an app that asks for a new token at once.
+WRITES_ONCE_IN = 'const shown = signedIn; signedIn = () => { shown(); post("/api/hang"); };'
+
+
+def before_it(sends: str) -> str:
+    """A page whose button sends something else first, and does not wait for it."""
+    return f'document.getElementById("go").onclick = () => {{ {sends}; signIn(); }};'
+
+
+TRACKER = 'fetch("/api/track", { method: "POST", body: "{}" })'
+TRACKER_HANGS = 'fetch("/api/hang", { method: "POST", body: "{}" })'
+TRACKER_IS_NOT_THERE = 'fetch("http://127.0.0.1:1/", { method: "POST", mode: "no-cors", body: "{}" }).catch(() => 0)'
+BEACON_HANGS = 'navigator.sendBeacon("/api/hang", "{}")'
+PICTURE_HANGS = 'new Image().src = "/api/hang"'
+GOES_ELSEWHERE = """
+document.getElementById("go").onclick = async () => { await post("/api/login"); location.href = "/refused"; };
+"""
+READS_THE_ANSWER = """
+document.getElementById("go").onclick = async () => {
+  const answer = await post("/api/in-parts", { password: document.getElementById("password").value });
+  if ((await answer.json()).ok) return signedIn();
+  main.innerHTML = '<p role="alert">Wrong password</p>';
+};
+"""
+REFUSED = """<!doctype html><title>Shop</title><h1>Shop</h1><main></main>
+<script>fetch("/api/slow-who").then(() => { document.querySelector("main").textContent = "Wrong password"; });</script>"""
 
 WRONG = {"kind": "hidden", "target": {"text": "Wrong password"}}
 SHOP = {"kind": "visible", "target": {"role": "heading", "name": "Shop"}}
 HELLO = {"kind": "visible", "target": {"text": "Welcome back"}}
 SIGN_OUT = {"kind": "visible", "target": {"role": "button", "name": "Sign out"}}
+ANOTHER_PAGE = {"kind": "url", "changed": True}
 
 
-def flow(*expect: dict[str, Any], password: str = "right") -> Check:
-    return Check.model_validate(
-        {
-            "steps": [
-                {"action": "fill", "target": {"label": "Password"}, "value": password},
-                {"action": "click", "target": {"role": "button", "name": "Sign in"}},
-            ],
-            "expect": list(expect),
-        }
-    )
+def press(name: str) -> dict[str, Any]:
+    return {"action": "click", "target": {"role": "button", "name": name}}
+
+
+def fill(label: str, value: str) -> dict[str, Any]:
+    return {"action": "fill", "target": {"label": label}, "value": value}
+
+
+def flow(*expect: dict[str, Any], password: str = "right", then: Sequence[dict[str, Any]] = ()) -> Check:
+    return Check.model_validate({"steps": [fill("Password", password), press("Sign in"), *then], "expect": list(expect)})
 
 
 class Shop:
@@ -84,7 +113,6 @@ class Shop:
 
     def __init__(self) -> None:
         self.more, self.late = "", 0.0
-        self.answered_at = 0.0  # when the last sign-in had its answer
         self.over = threading.Event()
         shop = self
 
@@ -102,19 +130,31 @@ class Shop:
                 if self.path == "/":
                     return self.answer(200, PAGE.replace("/*MORE*/", shop.more), "text/html")
                 if self.path == "/api/hang":
-                    shop.over.wait(60)
-                if self.path == "/api/slow-who":
+                    shop.over.wait(600)
+                if self.path in ("/api/slow-who", "/refused"):
                     shop.over.wait(shop.late)
-                    return self.answer(403, "{}")
+                    return self.answer(403, "{}") if self.path != "/refused" else self.answer(200, REFUSED, "text/html")
                 return self.answer(200, "{}")
 
             def do_POST(self) -> None:
                 given = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                if "slow-who" not in shop.more:
-                    shop.over.wait(shop.late)
+                if self.path == "/api/hang":
+                    shop.over.wait(600)
+                if self.path == "/api/track":
+                    return self.answer(200, "{}")
                 right = given.get("password", "right") == "right"
+                if self.path == "/api/in-parts":  # that there is an answer is known at once, and what it says comes late
+                    said = json.dumps({"ok": right}).encode()
+                    self.send_response(200)
+                    self.send_header("content-length", str(len(said)))
+                    self.end_headers()
+                    self.wfile.flush()
+                    shop.over.wait(shop.late)
+                    self.wfile.write(said)
+                    return None
+                if "password" in given:
+                    shop.over.wait(shop.late)
                 self.answer(200 if right else 401, "{}", cookie="session=1; path=/" if right else "")
-                shop.answered_at = time.monotonic()
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -166,12 +206,28 @@ async def test_the_answer_is_waited_for_longer_than_a_page_is_to_be_drawn(shop: 
         await runner.sign_in(shop.url, "/", flow(WRONG, password="wrong"))
 
 
-@pytest.mark.parametrize("more", [TOKEN_FIRST, A_MOMENT_LATER, ASKS_WHO], ids=["a token first", "sent a moment later", "asks who it is"])
+@pytest.mark.parametrize(
+    "more",
+    [TOKEN_FIRST, A_MOMENT_LATER, ASKS_WHO, READS_THE_ANSWER, GOES_ELSEWHERE],
+    ids=["a token first", "sent a moment later", "asks who it is", "the answer says it later", "another page says it"],
+)
 async def test_the_answer_may_be_to_a_later_request(shop: Shop, more: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 5.0)
     shop.late, shop.more = 1.5, more
     with pytest.raises(SignInError):
         await CheckRunner().sign_in(shop.url, "/", flow(HELLO, password="wrong"))
+
+
+@pytest.mark.parametrize(
+    ("more", "expect"),
+    [(before_it(TRACKER_IS_NOT_THERE), HELLO), (before_it(TRACKER), WRONG), (GOES_ELSEWHERE, WRONG)],
+    ids=["a tracker that is not there", "a tracker that is answered first", "another page draws it late"],
+)
+async def test_a_refusal_that_comes_after_the_answer_to_something_else(shop: Shop, more: str, expect: dict[str, Any]) -> None:
+    """Later than what follows an answer gets (3 s)."""
+    shop.late, shop.more = 4.0 if more != GOES_ELSEWHERE else 1.5, more
+    with pytest.raises(SignInError):
+        await CheckRunner(expect_timeout=1.0).sign_in(shop.url, "/", flow(expect, password="wrong"))
 
 
 @pytest.mark.parametrize("expect", [WRONG, SHOP, SIGN_OUT], ids=["hidden", "on every page", "only signed in"])
@@ -181,14 +237,35 @@ async def test_a_sign_in_that_works_is_accepted_with_its_session(shop: Shop, exp
     assert cookies(state) == ["session"]
 
 
-@pytest.mark.parametrize("more", [POLLS_OFTEN, POLLS_BY_TIMER, HOLDS_ONE_OPEN, HOLDS_ONE_OPEN_ONCE_IN], ids=["often", "by a timer", "holds one open", "holds one open once in"])
+NEVER_ENDS = {
+    "polls often": POLLS_OFTEN,
+    "polls by a timer": POLLS_BY_TIMER,
+    "holds one open": HOLDS_ONE_OPEN,
+    "holds one open once in": HOLDS_ONE_OPEN_ONCE_IN,
+    "writes once in": WRITES_ONCE_IN,
+    "a beacon": before_it(BEACON_HANGS),
+    "a picture": before_it(PICTURE_HANGS),
+}
+
+
+@pytest.mark.parametrize("late", [0.0, 0.5])
+@pytest.mark.parametrize("more", NEVER_ENDS.values(), ids=NEVER_ENDS)
 @pytest.mark.parametrize("expect", [WRONG, SHOP], ids=["hidden", "on every page"])
-async def test_an_app_that_polls_is_not_waited_for_up_to_the_limit(shop: Shop, more: str, expect: dict[str, Any]) -> None:
-    shop.late, shop.more = 0.5, more
-    state = await CheckRunner().sign_in(shop.url, "/", flow(expect))
-    took = time.monotonic() - shop.answered_at
-    assert cookies(state) == ["session"]
-    assert took < 8.0  # the limits are 10 s for a page to be drawn and 20 s for the answer; a busy computer needs some of it
+async def test_what_never_ends_is_not_waited_for(shop: Shop, more: str, expect: dict[str, Any], late: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both limits are ten minutes here, so a sign-in that waits for one of them does not come back within the one it is given."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 600.0)
+    shop.late, shop.more = late, more
+    runner = CheckRunner()
+    runner.drawn_timeout = 600.0
+    with anyio.fail_after(60):
+        assert cookies(await runner.sign_in(shop.url, "/", flow(expect))) == ["session"]
+
+
+async def test_a_tracker_that_hangs_is_not_the_answer(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 600.0)
+    shop.late, shop.more = 0.5, before_it(TRACKER_HANGS)
+    with anyio.fail_after(60):
+        assert cookies(await CheckRunner().sign_in(shop.url, "/", flow(SHOP))) == ["session"]
 
 
 async def _never(*_: Any) -> str:
@@ -203,14 +280,88 @@ async def test_what_only_the_signed_in_page_has_needs_no_other_wait(shop: Shop, 
     assert runner.sign_in_doubt == ""
 
 
-async def test_no_answer_in_time_is_no_sign_in(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("more", ["", POLLS_OFTEN, TOKEN_FIRST], ids=["one request", "an answer to a poll", "an answer to what came first"])
+async def test_no_answer_in_time_is_no_sign_in(shop: Shop, more: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1.5)
-    shop.late = 30.0
+    shop.late, shop.more = 60.0, more
     with pytest.raises(SignInError) as failed:
         await CheckRunner(expect_timeout=1.0).sign_in(shop.url, "/", flow(SHOP))
     said = str(failed.value)
     assert "POST /api/login had no answer" in said
     assert "cannot tell a refusal from a sign-in" in said and "only a signed-in page shows" in said
+
+
+async def test_a_first_sign_in_has_the_time_of_its_pages(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dev server compiles the route that answers the form when it is asked for the first time (#337)."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1.0)
+    shop.late = 4.0
+    state = await CheckRunner(expect_timeout=1.0).sign_in(shop.url, "/", flow(SHOP), first_load=60.0)
+    assert cookies(state) == ["session"]
+
+
+async def test_an_expectation_that_can_tell_has_its_own_time_after_the_answer_is_late(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 3.0)
+    shop.late = 4.5
+    runner = CheckRunner(expect_timeout=1.0)
+    assert cookies(await runner.sign_in(shop.url, "/", flow(SHOP, SIGN_OUT))) == ["session"]
+    assert runner.sign_in_doubt == ""
+
+
+SKIP = press("Skip the tour")
+IS_THERE_BEFORE = {"action": "click", "target": {"role": "heading", "name": "Shop"}}
+
+
+@pytest.mark.parametrize("expect", [SIGN_OUT, SHOP], ids=["only signed in", "on every page"])
+async def test_a_step_on_the_signed_in_page_says_that_the_sign_in_worked(shop: Shop, expect: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before that last step "Sign out" is there, and that says nothing against it: the sign-in was sent earlier."""
+    monkeypatch.setattr(CheckRunner, "_let_it_answer", _never)
+    runner = CheckRunner()
+    assert cookies(await runner.sign_in(shop.url, "/", flow(expect, then=[SKIP]))) == ["session"]
+    assert runner.sign_in_doubt == ""
+    with pytest.raises(SignInError, match="Skip the tour"):
+        await runner.sign_in(shop.url, "/", flow(expect, password="wrong", then=[SKIP]))
+
+
+async def test_a_later_step_on_what_every_page_has_says_nothing(shop: Shop) -> None:
+    shop.late = 1.5
+    runner = CheckRunner()
+    assert cookies(await runner.sign_in(shop.url, "/", flow(SHOP, then=[IS_THERE_BEFORE]))) == ["session"]
+    assert "cannot tell a refusal" in runner.sign_in_doubt
+    with pytest.raises(SignInError, match="Wrong password"):
+        await runner.sign_in(shop.url, "/", flow(HELLO, password="wrong", then=[IS_THERE_BEFORE]))
+
+
+async def test_an_address_that_has_to_change_can_tell(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What `changed` compares with is what was there first: before the sign-in is sent it is not so."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 2.0)
+    shop.more = 'const shown = signedIn; signedIn = () => { history.pushState({}, "", "/orders"); shown(); };'
+    runner = CheckRunner(expect_timeout=1.0)
+    assert cookies(await runner.sign_in(shop.url, "/", flow(ANOTHER_PAGE))) == ["session"]
+    assert runner.sign_in_doubt == ""
+    with pytest.raises(SignInError, match="page URL changes"):
+        await runner.sign_in(shop.url, "/", flow(ANOTHER_PAGE, password="wrong"))
+
+
+ENTER = {"action": "press", "target": {"label": "Search"}, "value": "Enter"}
+
+
+@pytest.mark.parametrize(
+    ("steps", "secrets", "sends"),
+    [
+        ([fill("Password", "pw"), press("Sign in")], ["pw"], 2),
+        ([fill("Email", "ada"), press("Next"), fill("Password", "pw"), press("Sign in"), SKIP], ["pw"], 4),
+        ([fill("Password", "pw"), press("Sign in"), fill("Search", "milk"), ENTER], ["pw"], 2),
+        ([fill("Password", "pw"), press("Sign in"), fill("Code", "123456"), press("Verify"), SKIP], ["pw", "123456"], 4),
+        ([fill("Name", "ada"), press("Enter the shop"), SKIP], [], 2),
+        ([fill("Password", "pw"), {"action": "check", "target": {"label": "Stay signed in"}}, press("Sign in")], ["pw"], 3),
+        ([press("Continue as a guest"), SKIP], [], 1),
+        ([fill("Email", "ada"), press("Next"), fill("Code", "123456")], ["123456"], 3),
+        ([{"action": "goto", "value": "/demo"}], [], 0),
+    ],
+    ids=["a password", "in two parts", "a search after it", "a code after it", "no password", "a box between", "nothing is typed", "sent by itself", "an address"],
+)
+def test_which_step_sends_a_sign_in(steps: list[dict[str, Any]], secrets: list[str], sends: int) -> None:
+    assert runner_module._sends(Check.model_validate({"steps": steps, "expect": [SHOP]}), secrets) == sends
 
 
 async def test_an_expect_that_cannot_tell_is_said_with_the_result(shop: Shop, tmp_path: Path) -> None:

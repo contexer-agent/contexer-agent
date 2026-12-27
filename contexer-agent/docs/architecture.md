@@ -1244,17 +1244,25 @@ press does not wait for the page it opens within its own 3 s
 of the deadline, and the step fails when it does not come: the page that was
 left says nothing about the answer. A form that sends the password with
 `fetch` opens no page: what held before the click still holds, and says nothing
-(#359). So each expectation is looked at once right before the last step that
-acts. When one holds already, `_let_it_answer` waits after the step until what it
-sent has its answer (`observer/network.py: AnswerTo`), as long as an expectation
-has: its first requests, and a later one that writes while none that writes was
-answered (a token is asked for first). What follows gets `QUIET_TIMEOUT_MS`, and
-what the page asked for before the step nothing: it is a poll. The wait ends when
-another page comes. With no answer in time the sign-in failed, unless another
-expectation can still tell. When every expectation held before the step and the
-sign-in was accepted, a refusal in other words would have been too: the result
-has a caveat that says so and what to expect instead (`CANNOT_TELL`). When none
-held, nothing is waited for but the expectations. The expectations are judged one after another, as in every
+(#359). So each expectation is looked at once right before the step that sends
+the sign-in: the first click or press after the last password or code is typed
+(`_sends`). When one holds already, `_let_it_answer` waits after the steps until
+what that step sent has its answer (`observer/network.py: AnswerTo`), as long as
+an expectation has: its first requests, and a later one that writes while none
+that writes was answered (a token is asked for first). An answer counts from its
+first byte, before the page's script can send the next request. What follows, and
+what is still open once a write has its answer, gets `QUIET_TIMEOUT_MS` (it may be
+of a tracker), and what the page asked for before the step nothing: it is a poll.
+So a password that is sent only after another write had its answer (a challenge)
+gets that short wait too, and a slower refusal is missed; the caveat below says so.
+The wait ends when another page comes. With no answer in time the sign-in failed,
+unless another expectation can still tell. When every expectation held before the
+step and the sign-in was accepted, a refusal in other words would have been too:
+the result has a caveat that says so and what to expect instead (`CANNOT_TELL`,
+`RunResult.sign_in_doubt`), and so has the end of a run, once. When none held,
+nothing is waited for but the expectations. A later step on something that was not
+there before ("Skip the tour") says itself that the sign-in worked: then there is
+no such wait and no such caveat. The expectations are judged one after another, as in every
 check, and each has its own 20 s; past them it is asked again while code or a
 slow answer is on its way, or came within `_STEADY` (5 s), until the deadline.
 A page that stands still is not taken for a refusal: it may wait for a

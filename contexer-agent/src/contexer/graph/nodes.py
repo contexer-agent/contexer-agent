@@ -1726,6 +1726,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(uninstalled)
         elif uninstalled and uninstalled not in reason:
             reason = f"{reason} {uninstalled}".strip()
+        # Or about the app as somebody who is not signed in sees it, when the sign-in cannot tell that it was refused (#359).
+        unsure = left.sign_in_doubt if left is not None and terminal != "tampered" else ""
+        if unsure and terminal == "succeeded":
+            caveats.append(unsure)
+        elif unsure:
+            reason = f"{reason} {unsure}".strip()
         # A variable of `.env` the app was not given and its log names: no turn can settle that, and the agent was not told.
         lacks = advice_in(ctx.app_error) or (ctx.app.lacks_of_env() if ctx.app is not None else "")
         if lacks and terminal not in ("succeeded", "tampered") and lacks not in reason:

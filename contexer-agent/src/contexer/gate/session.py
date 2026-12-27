@@ -577,6 +577,7 @@ class VerificationSession:
         require_approval: bool = True,
         error: str | None = None,
     ) -> RunResult:
+        doubt = self.verifier.runner.sign_in_doubt if self._signed_in_state is not None else ""
         made = RunResult(
             run_id=self.run.run_id,
             project_dir=str(self.project_dir),
@@ -597,14 +598,12 @@ class VerificationSession:
             browser=self.browser,
             no_browser=self.no_browser,
             install_problem=app.install_problem if app else "",
+            sign_in_doubt=f"The sign-in may not have worked: {doubt}." if doubt else "",
         )
         made.decision = made.told(decision)
         lacks = app.lacks_of_env() if app is not None and decision.outcome != "pass" else ""
         if lacks and lacks not in made.decision.caveats:
             made.decision.caveats.append(lacks)
-        doubt = self.verifier.runner.sign_in_doubt if self._signed_in_state is not None else ""
-        if doubt and (line := f"The sign-in may not have worked: {doubt}.") not in made.decision.caveats:
-            made.decision.caveats.insert(0, line)  # the checks may have run signed out (#359): first, as a long list is cut
         return made
 
 

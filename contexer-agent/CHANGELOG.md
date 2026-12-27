@@ -127,9 +127,10 @@
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
 - **A refused sign-in no longer counts as signed in because its `expect` already held (#359).** Where the form sends the
   password with `fetch`, a text that every page has was there before the answer, and the checks then ran signed out. When
-  something in `expect` holds before the last step, the app's answer to that step is waited for now, 20 s at most, and an
-  app that polls is not waited for. When all of `expect` held before, the result says that it cannot tell a refusal from a
-  sign-in and what to expect instead. An `expect` that names something only a signed-in page has is as fast as before.
+  something in `expect` holds before the click that sends the password, the app's answer to it is waited for now, 20 s at
+  most, and an app that polls or a tracker that hangs is not waited for. When all of `expect` held before, the result and the
+  end of a run say that it cannot tell a refusal from a sign-in and what to expect instead. An `expect` that names something
+  only a signed-in page has is as fast as before.
 - **`--yes` no longer pays for a coding turn on two checks that no correct app can pass both (#317).** Contexer said "[a]
   and [b] cannot both pass" and approved them all the same. When such a pair is left after the model's one correction,
   `contexer run --yes` now ends before the coding agent starts, with exit code 2 instead of going on: it names the checks
