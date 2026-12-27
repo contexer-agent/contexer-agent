@@ -40,8 +40,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
   names it (`ServiceStartError`). Its folder is inside the project.
 - `RunningApp.start`, the first: services, install when due (its script may need one), app. A service that fails while an
   install is due is started again after it; the others stay up (#360).
-- `RunningApp.restart`: stop the app, install when due beside the services, services and app again: all ran old code
-  (#341). A failed install is made once more the other way round, then the app is started without it.
+- `RunningApp.restart`: stop the app, decide anew what starts it (files can become a server, and back), install
+  when due beside the services, services and app again: all ran old code (#341). A failed install is made once more the other way round, then the app is started without it.
 - A service that outlives its command (a container) is kept at a restart, and that is said. Nothing is ended by its
   port, and a port held at the first start is refused. One that Contexer picked is picked once more (#504).
 - An error that is `quick` (a process ended) may be tried again; a wait that ran out is not.
@@ -50,6 +50,6 @@ Gets the target app running for a verification, and puts its data back. Group: P
 
 ## Tests
 
-`tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
+`tests/test_devserver*.py`, `tests/test_started_otherwise.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
 `tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`,
 `tests/test_outlived_service.py`, `tests/test_first_install.py`, `tests/test_live_server*.py`. Reference: `docs/architecture.md`.

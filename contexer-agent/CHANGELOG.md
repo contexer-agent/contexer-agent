@@ -147,8 +147,12 @@
   - A failed check says "seen to fail" in the terminal, as in the report. It said "proven".
   - `look` and `deslop` name `contexer doctor --start`: `contexer doctor` alone starts nothing.
   - An `index.html` beside a `package.json` that only names tools such as Prettier, ESLint or a test runner is served as it
-    is. With anything else in it, or a file of a server or a build, Contexer asks for the start command as before, now with
-    an example.
+    is, when every other file is one a page can use and no page or script asks for something that is no file there, such as
+    `/api/tasks`. With anything else Contexer asks for the start command as before, now with an example.
+- **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
+  the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
+  "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
+  with an install when one is due.
 - **Ctrl+C ends a command without a traceback (#539).** During `contexer verify` it ended in `ValueError: I/O operation on
   closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
   draft` and `doctor --start` now close the app and the browser, say "Stopped" with what is left on disk, and exit 130.

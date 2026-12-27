@@ -196,7 +196,7 @@ async def on_the_found_code(
     try:
         problem = _put_in(ctx, found)
         app.needs_install = due
-        if not problem and app.restartable:
+        if not problem and (app.restartable or app.is_stale()):
             try:
                 _restart(ctx, app, "on the code as it was found")
                 problem = _not_that_code(app)
@@ -210,7 +210,7 @@ async def on_the_found_code(
             app.install_problem = installed  # how the install of that code's packages went is not about the attempt's
         ctx.app_is_new = False
         _put_back(ctx, app, n, held)
-    if due or (start_again and app.restartable):
+    if due or (start_again and (app.restartable or app.is_stale())):
         try:
             _restart(ctx, app, f"on the files of attempt {n}")
             ctx.app_is_new = True

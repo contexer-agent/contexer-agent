@@ -79,7 +79,8 @@ def start_advice(project: Path) -> str:
     return say_the_start(project, example.lines, known=example.known)
 
 
-def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> StartPlan:
+def plan_start(project_dir: str | Path, settings: AppSettings | None = None, was_on: int | None = None) -> StartPlan:
+    """How the project's app is started, as its files are now. ``was_on``: its port until now, kept when the project names none."""
     project = Path(project_dir).resolve()
     settings = settings or AppSettings()
     pkg = _read_package_json(project)
@@ -88,7 +89,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
     install = _install_argv(manager, project, named_in) if pkg is not None and settings.install else None
 
     if settings.start:
-        port = settings.port or free_port()
+        port = settings.port or was_on or free_port()
         command = settings.start.replace("{port}", str(port))
         return StartPlan(
             argv=shell_argv(command),
@@ -120,7 +121,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
     body = scripts[script]
     framework = detect_framework(body, pkg)
     pinned = _PORT_IN_SCRIPT.search(body)
-    port = int(pinned.group(1)) if pinned else (settings.port or free_port())
+    port = int(pinned.group(1)) if pinned else (settings.port or was_on or free_port())
     extra = [] if pinned else _port_args(framework, port)
     argv = _run_script_argv(manager, script, extra)
     env = {**given_to_the_app(settings), "PORT": str(port), "BROWSER": "none", "HOST": HOST, **settings.env}

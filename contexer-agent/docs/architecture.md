@@ -1345,6 +1345,14 @@ use), and `result`.
    serve the wrong app, and every check would judge that.
 3. Otherwise → `dev`: a start plan and a `DevServer`.
 
+Which of 2 and 3 it is holds for the files as they are. When files changed,
+the next start decides again (`RunningApp.is_stale`, `_decide_again`): a page
+that was given a `server.js` and a `dev` script stops being served as a file
+and is started, with its install, and an app that became plain files is
+served. It keeps the address, unless the project names a port now. A project
+that is neither after a turn fails its attempt with the reason, as
+`contexer verify` would.
+
 Every start failure becomes `AppStartError` with the log tail; the server is
 always stopped on exit.
 
@@ -4857,7 +4865,7 @@ flowchart LR
   count as one, since the running app writes it by itself: the check is flaky, and the reason
   names the database, because a migration can be the fix. There is no
   restart when nothing changed, for an app at `--url`, or for a static site with no
-  services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
+  services that still is one. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
   reason for this restart. The cost is one start of the app for each attempt that changed
   files.

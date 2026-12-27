@@ -458,7 +458,7 @@ async def _open_the_rest(ctx: RunContext, n: int, after: Looks, before: Looks) -
     if not pages.any:
         return ""
     app = ctx.app
-    if app is None or (app.restartable and app.files_changed):
+    if app is None or app.is_stale():
         return "the app was not running any more"
     if session.routes_error is not None or (session.auth is not None and ctx.signed_in_state is None):
         return "nothing had signed in to the app" if session.routes_error is None else session.routes_error.rstrip(".")
