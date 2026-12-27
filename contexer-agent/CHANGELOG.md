@@ -156,8 +156,10 @@
 - **An order check that passes when nothing is sorted is flagged, also in a list that shows the newest item first (#367).**
   Seen live: for "pinned entries are listed before the others" a check added two entries and pinned the second. The guestbook
   lists the newest first, so the order was there before the pin, and an app with no sorting was proven 6 of 6. The flag knew
-  only lists that add at the end. The model that drafts is told to write two such checks that add the entries in opposite
-  ways: an app that does not sort fails one of them, and a right app passes both. Such a pair gets no flag.
+  only lists that add at the end, and only an order over a role, not over a test id. It says what settles it: a second check
+  that adds the entries the other way round, when each of the two orders only the entries it added. An app that does not sort
+  fails one of them and a right app passes both, also one that keeps its rows. Such a pair gets no flag, and an order limited
+  to a check's own tag (`listitem "q7"`) is no longer said to pass in no correct app.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

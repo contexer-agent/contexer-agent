@@ -4,13 +4,18 @@ Seen live: for "pinned entries are listed before the others" the drafted check a
 expected ascending order. The guestbook lists the newest entry first, so the order was there before the pin, and the same
 app with no sorting at all was verified 6 of 6. The flag of #322 knew only a list that puts new items last.
 
-With two items the order is always there in one of the two kinds of list. Two checks that add them in opposite ways prove
-it for both: that is asked of the drafting model, and one such check alone is flagged. Code changes no check.
+With two items the order is always there in one of the two kinds of list, so one such check alone is flagged. Two checks that
+add them in opposite ways prove it for both, when each orders only the items it added: over every item of an app that keeps its
+rows, each reads the other's as well and a right app fails. Code changes no check.
 """
 
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +25,9 @@ from typer.testing import CliRunner
 from contexer.cli import app as cli
 from contexer.cli import run_cli
 from contexer.contract import Contract, ContractStore
-from contexer.contract.lint import contract_flags
-from contexer.contract.owndata import ORDER_ALREADY
-from contexer.contract.sendback import notes
+from contexer.contract.lint import check_flags, contract_flags
+from contexer.contract.owndata import ORDER_ALREADY, order_flags
+from contexer.contract.sendback import notes, settle
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.crew.intent import run_intent
 from contexer.verification.checks import Check
@@ -61,16 +66,41 @@ def _page(*, newest_first: bool, sorts: bool) -> str:
     return PAGE.replace("NEWEST_FIRST", str(newest_first).lower()).replace("SORTS", str(sorts).lower())
 
 
-def _pins_alpha(*added: str, pinned: str = "q7 alpha", control: str = "Pin", direction: str = "ascending") -> Check:
-    steps: list[dict[str, Any]] = []
+Steps = list[dict[str, Any]]
+SIGN = {"action": "click", "target": {"role": "button", "name": "Sign"}}
+
+
+def _pins_alpha(
+    *added: str,
+    pinned: str = "q7 alpha",
+    control: str = "Pin",
+    direction: str = "ascending",
+    over: dict[str, Any] | None = None,
+    before: Steps | None = None,
+    after: Steps | None = None,
+    **more: Any,
+) -> Check:
+    steps: Steps = list(before or [])
     for name in added:
-        steps += [{"action": "fill", "target": {"label": "Name"}, "value": name}, {"action": "click", "target": {"role": "button", "name": "Sign"}}]
-    steps.append({"action": "click", "target": {"role": "button", "name": control, "within": {"role": "listitem", "name": pinned}}})
-    order = {"kind": "order", "target": {"role": "listitem"}, "direction": direction}
-    return Check.model_validate({"steps": steps, "expect": [order, {"kind": "no_errors"}]})
+        steps += [{"action": "fill", "target": {"label": "Name"}, "value": name}, SIGN]
+    steps.append(_press(control, pinned))
+    order = {"kind": "order", "target": over or {"role": "listitem"}, "direction": direction}
+    return Check.model_validate({"steps": [*steps, *(after or [])], "expect": [order, {"kind": "no_errors"}], **more})
+
+
+def _press(control: str, item: str) -> dict[str, Any]:
+    return {"action": "click", "target": {"role": "button", "name": control, "within": {"role": "listitem", "name": item}}}
+
+
+def _own(tag: str) -> dict[str, Any]:
+    """The items of the check with that tag, and no other: what each of two such checks orders."""
+    return {"role": "listitem", "name": tag}
 
 
 FIRST, LAST = _pins_alpha("q7 alpha", "q7 beta"), _pins_alpha("q7 beta", "q7 alpha")
+# The two that prove it for both kinds of list.
+OWN_FIRST = _pins_alpha("q7 alpha", "q7 beta", over=_own("q7"))
+OWN_LAST = _pins_alpha("q8 beta", "q8 alpha", pinned="q8 alpha", over=_own("q8"))
 
 
 def _draft(name: str, check: Check) -> dict[str, Any]:
@@ -101,29 +131,149 @@ async def test_the_two_checks_tell_a_right_app_from_one_that_does_not_sort(tmp_p
         assert [r.passed for r in results] == ([False, True] if newest_first else [True, False])
 
 
+# The same guestbook with its rows on the server, as an app with a database has them.
+KEEPS = (
+    PAGE.replace("const entries = [];", "let entries = [];")
+    .replace("entry.pinned = !entry.pinned; show();", 'send("/pin/" + entry.id);')
+    .replace('entries.push({ name: document.querySelector("#name").value, pinned: false });\n  show();', 'send("/rows", document.querySelector("#name").value);')
+    .replace(
+        "</script>",
+        """const send = async (path, body) => { await fetch(path, { method: "POST", body }); await load(); };
+const load = async () => { entries = await (await fetch("/rows")).json(); show(); };
+load();
+</script>""",
+    )
+)
+
+
+@contextmanager
+def _keeps_its_rows(*, newest_first: bool, sorts: bool) -> Iterator[str]:
+    rows: list[dict[str, Any]] = []
+    page = KEEPS.replace("NEWEST_FIRST", str(newest_first).lower()).replace("SORTS", str(sorts).lower())
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self, body: str) -> None:
+            raw = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            self._answer(json.dumps(rows) if self.path == "/rows" else page)
+
+        def do_POST(self) -> None:
+            said = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            if self.path == "/rows":
+                rows.append({"id": len(rows), "name": said, "pinned": False})
+            else:
+                row = rows[int(self.path.rsplit("/", 1)[1])]
+                row["pinned"] = not row["pinned"]
+            self._answer("")
+
+        def log_message(self, *_args: Any) -> None: ...
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def _verdicts(url: str, **checks: Check) -> dict[str, bool]:
+    results = await CheckRunner(action_timeout=3, expect_timeout=1.5).run(url, list(checks.items()))
+    return {r.criterion_id: r.passed for r in results}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("newest_first", [True, False], ids=["the newest first", "the newest last"])
+async def test_a_right_app_that_keeps_its_rows_passes_the_two_that_each_order_their_own_items(newest_first: bool) -> None:
+    """Over every item a right app fails: what the first check left is in the list the second one reads."""
+    over_all = _pins_alpha("q8 beta", "q8 alpha", pinned="q8 alpha")
+    with _keeps_its_rows(newest_first=newest_first, sorts=True) as url:
+        assert (await _verdicts(url, first=FIRST, last=over_all)) == {"first": True, "last": False}
+    assert _flags(first=FIRST, last=over_all).keys() == {"first", "last"}
+
+    with _keeps_its_rows(newest_first=newest_first, sorts=True) as url:
+        assert (await _verdicts(url, first=OWN_FIRST, last=OWN_LAST)) == {"first": True, "last": True}
+    assert contract_flags(_contract(first=OWN_FIRST, last=OWN_LAST)) == {}
+
+    with _keeps_its_rows(newest_first=newest_first, sorts=False) as url:
+        assert sorted((await _verdicts(url, first=OWN_FIRST, last=OWN_LAST)).values()) == [False, True]
+
+
 def test_one_check_alone_is_flagged_for_the_kind_of_list_it_passes_in() -> None:
     """The live one is the second: `gamma` and then `delta`, which is pinned."""
     [[last]] = _flags(only=FIRST).values()
     assert "where new items go last" in last and '"q7 alpha" is added first' in last and 'even if "pin" moves nothing' in last
     [[first]] = _flags(only=_pins_alpha("q2 gamma", "q2 delta", pinned="q2 delta")).values()
     assert "where new items go first" in first and '"q2 gamma" is added first' in first
-    assert "a second check that adds them the other way round" in first
+    assert "a second check that adds them the other way round" in first and "each of the two orders only the items it added" in first
+
+
+@pytest.mark.parametrize("over", [{"test_id": "entry"}, {"css": "#list li"}], ids=["a test id", "css"])
+def test_an_order_over_a_test_id_is_flagged_too_and_says_what_it_takes_for_granted(over: dict[str, Any]) -> None:
+    """The live one read `test_id: entry`. The check does not say what such an element reads, so the flag does."""
+    [[flag]] = _flags(only=_pins_alpha("q2 gamma", "q2 delta", pinned="q2 delta", over=over)).values()
+    assert "where new items go first" in flag and "if what it reads begins with that name" in flag
+    [[of_items]] = _flags(only=LAST).values()
+    assert "if what it reads" not in of_items
+    assert _flags(only=_pins_alpha("q2 delta", "q2 gamma", pinned="q2 gamma", over=over)) == {}  # it wants the one left alone first
+    # Nothing says whose items it reads, so a second one beside it settles nothing.
+    both = {"one": _pins_alpha("q7 alpha", "q7 beta", over=over), "other": _pins_alpha("q8 beta", "q8 alpha", pinned="q8 alpha", over=over)}
+    assert _flags(**both).keys() == {"one", "other"}
 
 
 def test_two_checks_that_add_in_opposite_ways_are_not_flagged() -> None:
-    assert _flags(one=FIRST, other=LAST) == {}
-    assert _flags(one=FIRST, other=_pins_alpha("q8 delta", "q8 gamma", pinned="q8 gamma", direction="descending")) == {}
-    against = _pins_alpha("q8 gamma", "q8 delta", pinned="q8 delta", direction="descending")  # no app passes it: it has a flag of its own
-    assert _flags(one=FIRST, other=against).keys() == {"one"}
+    assert _flags(one=OWN_FIRST, other=OWN_LAST) == {}
+    down = _pins_alpha("q8 delta", "q8 gamma", pinned="q8 gamma", direction="descending", over=_own("q8"))
+    assert _flags(one=OWN_FIRST, other=down) == {}
+    against = _pins_alpha("q8 gamma", "q8 delta", pinned="q8 delta", direction="descending", over=_own("q8"))  # no app passes it: another flag says so
+    assert _flags(one=OWN_FIRST, other=against).keys() == {"one"}
 
 
-def test_two_checks_that_add_in_the_same_way_are_both_flagged() -> None:
-    assert _flags(one=LAST, other=_pins_alpha("q8 beta", "q8 alpha", pinned="q8 alpha")).keys() == {"one", "other"}
+def test_the_tag_an_order_is_limited_to_is_not_read_as_an_item_left_alone() -> None:
+    """It was: "q7" sorts before "q7 alpha", so the one order that is right was said to pass in no correct app, and went back."""
+    assert order_flags(OWN_FIRST, GOAL) == []
+    assert order_flags(_pins_alpha("q7 alpha", "q7 beta", pinned="q7 beta", over=_own("q7")), GOAL)  # the item left alone sorts first
+
+
+def _q8(*added: str, **more: Any) -> Check:
+    return _pins_alpha(*(added or ("q8 beta", "q8 alpha")), **{"pinned": "q8 alpha", "over": _own("q8"), **more})
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(_q8("q8 alpha", "q8 beta"), id="adds them in the same way"),
+        pytest.param(_q8(over={"role": "listitem"}), id="orders every item"),
+        pytest.param(_q8(over=_own("alpha")), id="orders one of its two"),
+        pytest.param(_pins_alpha("q7 delta", "q7 gamma", pinned="q7 gamma", over=_own("q7")), id="has the same tag"),
+        pytest.param(_q8(after=[_press("Unpin", "q8 alpha"), _press("Pin", "q8 alpha")]), id="presses more"),
+        pytest.param(_q8(after=[_press("Pin", "q8 alpha")]), id="presses it twice"),
+        pytest.param(_q8(before=[{"action": "goto", "value": "/archive"}]), id="begins on another page"),
+        pytest.param(_q8(after=[{"action": "goto", "value": "/archive"}]), id="reads another page"),
+        pytest.param(_q8(data="full"), id="begins with other data"),
+        pytest.param(_q8(login=False), id="is signed out"),
+    ],
+)
+def test_a_second_check_that_is_not_the_same_the_other_way_round_settles_nothing(other: Check) -> None:
+    assert "one" in _flags(one=OWN_FIRST, other=other)
+
+
+def test_a_third_check_that_adds_such_an_item_makes_the_order_no_longer_its_own() -> None:
+    adds = Check.model_validate(
+        {"steps": [{"action": "fill", "target": {"label": "Name"}, "value": "q8 omega"}, SIGN], "expect": [{"kind": "visible", "target": _own("q8 omega")}]}
+    )
+    assert _flags(one=OWN_FIRST, other=OWN_LAST, third=adds).keys() == {"one", "other"}
 
 
 def test_a_check_of_another_control_does_not_settle_it() -> None:
     goal = "Let me pin or star an entry. Pinned entries are listed first. Starred entries are listed first."
-    assert _flags(goal, one=FIRST, other=_pins_alpha("q8 beta", "q8 alpha", pinned="q8 alpha", control="Star")).keys() == {"one", "other"}
+    assert _flags(goal, one=OWN_FIRST, other=_q8(control="Star")).keys() == {"one", "other"}
 
 
 def test_nothing_is_said_where_no_list_has_the_order_already_or_the_goal_names_another() -> None:
@@ -132,10 +282,27 @@ def test_nothing_is_said_where_no_list_has_the_order_already_or_the_goal_names_a
     assert _flags(goal="Let me pin an entry. Entries are sorted by name. Pinned ones come first.", only=LAST) == {}
 
 
-def test_it_does_not_go_back_and_the_model_is_told_how_to_prove_it() -> None:
+def test_it_does_not_go_back_and_the_model_is_not_told_to_write_two() -> None:
+    """Two that each order every item fail a right app that keeps its rows, and no model was tried yet with words that say whose."""
     assert not [note for note in notes(GOAL, [("only", "Pinned entries come first", LAST)]) if ORDER_ALREADY in note.flag]
     told = " ".join(CHECK_DSL_GUIDE.split())
-    assert "write two checks that add two items in opposite orders" in told and "acts only on the item that sorts first in the alphabet" in told
+    assert "two checks" not in told and "add two items, act on the one that sorts first in the alphabet" in told
+
+
+def _shows(control: str, item: str, *steps: dict[str, Any]) -> Check:
+    signed = {"action": "fill", "target": {"label": "Name"}, "value": item}
+    return Check.model_validate({"steps": [signed, SIGN, *steps], "expect": [{"kind": "visible", "target": _press(control, item)["target"]}]})
+
+
+def test_a_new_check_that_closes_a_gap_is_not_thrown_away_for_it() -> None:
+    """No check pins two items, and the one that comes back does. It has this flag, as every such check has that is alone."""
+    pinned = _shows("Unpin", "q7 alpha", _press("Pin", "q7 alpha"))
+    unpinned = _shows("Pin", "q6 beta", _press("Pin", "q6 beta"), _press("Unpin", "q6 beta"))
+    drafts = [("pinned", "Pinning shows it", pinned), ("unpinned", "Unpinning shows it", unpinned)]
+    two = ("two", "Two pinned entries come first", _q8("q8 gamma", "q8 beta", "q8 alpha", pinned="q8 beta", after=[_press("Pin", "q8 alpha")]))
+
+    assert [flag for flag in check_flags(two[2], goal=GOAL) if ORDER_ALREADY in flag]
+    assert settle(GOAL, drafts, [two]) == [*drafts, two]
 
 
 # -- it is shown, and it holds nothing up --------------------------------------------------------------------------------

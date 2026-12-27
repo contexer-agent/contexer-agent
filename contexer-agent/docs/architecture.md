@@ -3041,10 +3041,18 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   With two items the order is always there in one of two kinds of list,
   one that puts new items last or one that puts them first, and the check
   does not say which the app has. So the flag names the kind, and it is
-  not said when another check of the contract presses the same control and
-  adds the items the other way round: a list that is not sorted fails one
-  of the two, and a right app passes both. The drafting model is told to
-  write the two. Three items and the middle one do not do it: where the two
+  not said when another check of the contract is the same one with its items
+  added the other way round (`_settles`): a list that is not sorted fails one
+  of the two, and a right app passes both. The same one: the steps, the data
+  and the sign-in differ in nothing but the names. And each has to order only
+  the items it added, `{"role": "listitem", "name": "q8"}` with the tag no
+  other check of the contract types: over every item, a right app that keeps
+  its rows fails the second check on the rows of the first. The drafting
+  model is not told to write the two yet: that wording needs a try with a
+  real model first. Over a test id or css, as in the check seen live, the
+  flag also says that it holds if what such an element reads begins with the
+  item's name, because the check does not tell; no two such checks settle it.
+  Three items and the middle one do not do it: where the two
   that are left alone stand is the app's own affair, so an order over all
   three fails a right app in one kind of list. The flag does not go back
   and does not count against what comes back (`sendback.py: _faults`),

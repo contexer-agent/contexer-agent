@@ -17,7 +17,8 @@ Each repair turn spent on such a check changes code that was right. Two rules, r
 - ``order_flags``: an order by text that puts an item the check leaves alone before one it acts on, under a goal
   that says what is acted on comes first.
 - ``order_already_flags``: one the items may have as they are added, in a list that puts new items last or in one that puts
-  them first (#367). It proves nothing there. Two checks that add them in opposite ways prove it for both.
+  them first (#367). It proves nothing there. Two checks that add them in opposite ways, each ordering only the items it
+  added, prove it for both.
 """
 
 from __future__ import annotations
@@ -183,47 +184,82 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
     return found
 
 
-def _holds_unmoved(check: Check, goal: str) -> dict[str, tuple[Expectation, str, bool]]:
-    """The control a goal puts items first with -> the order ``check`` expects of them, the item it adds first, and whether that
+def _added(check: Check, scope: Locator) -> list[str]:
+    """What ``check`` types into the field that gave ``scope`` the start of its name: how the items it adds begin, in that order."""
+    fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
+    heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
+    return [step.value or "" for step in fills if step.target in heads]
+
+
+def _holds_unmoved(check: Check, goal: str) -> dict[str, tuple[Expectation, list[str], bool]]:
+    """The control a goal puts items first with -> the order ``check`` expects of them, the items it adds, and whether that
     order is there before the press in a list that puts new items first (True) or last (False).
 
-    With two items it always is in one of the two, and which one an app has is not known from the check (#367).
+    With two items it always is in one of the two, and which one an app has is not known from the check (#367). The order may
+    be over a test id or css too, as in the check seen live: what such an element reads is not known, and the flag says so.
     """
-    found: dict[str, tuple[Expectation, str, bool]] = {}
+    found: dict[str, tuple[Expectation, list[str], bool]] = {}
     for expectation in check.expect:
         target = expectation.target
-        if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
+        if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None:
             continue
-        acted = [(scope, control) for scope, control in acted_on(check) if scope.role == target.role and scope.name and _puts_first(goal, control)]
+        if not (target.role or target.test_id or target.css):
+            continue  # a text or a label is that of one element, and has a flag of its own (lint.py)
+        acted = [(scope, control) for scope, control in acted_on(check) if scope.name and _puts_first(goal, control)]
+        acted = [(scope, control) for scope, control in acted if target.role is None or scope.role == target.role]
         for scope, control in acted[:1]:
-            fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
-            heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
-            added = [step.value or "" for step in fills if step.target in heads]
-            if len(added) < 2 or any(flagged is expectation for flagged, _flag in order_flags(check, goal)):
+            added = _added(check, scope)
+            if len(added) < 2 or any(_wanted_before(name, scope.name or "", expectation) for name in _left_alone(check, scope, [s for s, _c in acted])):
                 continue
             direction = expectation.direction or "ascending"
             for new_first, shown in ((False, added), (True, added[::-1])):
                 if not order_problem(shown, "text", direction):
-                    found.setdefault(control, (expectation, added[0], new_first))
+                    found.setdefault(control, (expectation, added, new_first))
     return found
+
+
+def _only_its_own(order: Expectation, added: Sequence[str], check: Check, beside: Sequence[Check]) -> bool:
+    """Whether ``order`` is over the items ``check`` adds and no other check of the contract types: all of them have its name."""
+    tag = order.target.name if order.target is not None and order.target.role else None
+    if not tag or not all(_folded(tag) in _folded(name) for name in added):
+        return False
+    return not any(_folded(tag) in _folded(typed) for other in beside if other is not check for typed in _typed(other))
+
+
+def _but_for_its_names(check: Check, order: Expectation, added: Sequence[str]) -> tuple[object, ...]:
+    """What ``check`` begins with and does, without the names of its items and its tag: the same in two that differ in nothing else."""
+    names = [*added, (order.target.name if order.target is not None else None) or added[0]]
+    own = re.compile("|".join(rf"(?<!\w){re.escape(name)}(?!\w)" for name in sorted(names, key=len, reverse=True)), re.IGNORECASE)
+    return check.data, check.login, *(own.sub("#", step.model_dump_json(exclude_none=True)) for step in check.steps)
 
 
 def order_already_flags(check: Check, goal: str, beside: Sequence[Check] = ()) -> list[str]:
     """An order the items may have before anything is done to them: such a check passes with a control that does nothing (#322, #367).
 
-    Not said when one of ``beside``, the other checks of the contract, presses the same control and adds the items the other
-    way round: a list that is not sorted then fails one of the two, whichever end it puts new items at.
+    Not said when one of ``beside``, the other checks of the contract, does the same and adds the items the other way round: a
+    list that is not sorted then fails one of the two, whichever end it puts new items at. Each has to order only its own items:
+    in an app that keeps its rows a right one fails when the order is over what the other added too.
     """
     found: list[str] = []
-    for control, (expectation, first, new_first) in _holds_unmoved(check, goal).items():
-        others = [_holds_unmoved(other, goal).get(control) for other in beside if other is not check]
-        if any(other is not None and other[2] is not new_first for other in others):
+    for control, (expectation, added, new_first) in _holds_unmoved(check, goal).items():
+        if any(_settles(check, other, control, goal, beside) for other in beside if other is not check):
             continue
+        reads = "" if expectation.target is not None and expectation.target.role else ", if what it reads begins with that name"
         found.append(
-            f'"{expectation.describe()}": {ORDER_ALREADY}. "{first}" is added first, so where new items go {"first" if new_first else "last"} '
-            f'this passes even if "{control}" moves nothing; a second check that adds them the other way round settles it'
+            f'"{expectation.describe()}": {ORDER_ALREADY}. "{added[0]}" is added first, so where new items go {"first" if new_first else "last"} '
+            f'this passes even if "{control}" moves nothing{reads}; a second check that adds them the other way round settles it, '
+            "when each of the two orders only the items it added"
         )
     return found
+
+
+def _settles(check: Check, other: Check, control: str, goal: str, beside: Sequence[Check]) -> bool:
+    """Whether ``other`` is ``check`` with its items added the other way round, and each of the two orders only its own."""
+    one, two = _holds_unmoved(check, goal).get(control), _holds_unmoved(other, goal).get(control)
+    if one is None or two is None or one[2] is two[2]:
+        return False
+    alike = _but_for_its_names(check, one[0], one[1]) == _but_for_its_names(other, two[0], two[1])
+    return alike and _only_its_own(one[0], one[1], check, beside) and _only_its_own(two[0], two[1], other, beside)
 
 
 def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:
@@ -233,14 +269,16 @@ def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:
 
 
 def _left_alone(check: Check, scope: Locator, acted: Sequence[Locator]) -> list[str]:
-    """The other items of the check nothing was done to: named in it, or typed into the field that gave ``scope`` the start of its name."""
+    """The other items of the check nothing was done to: named in it, or typed into the field that gave ``scope`` the start of its name.
+
+    A name that an item acted on holds too, as the tag "q7" of an order over the check's own items, is no other item.
+    """
     names = [scope.name or "" for scope in acted]
     places = [t for e in check.expect for t in (e.target, e.within, e.target.within if e.target is not None else None)]
     places += [step.target.within for step in check.steps if step.target is not None]
-    found = [t.name for t in places if t is not None and t.role == scope.role and t.name and t.name not in names]
-    fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
-    heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
-    found += [step.value or "" for step in fills if step.target in heads and not any(_starts(name, step.value or "") for name in names)]
+    found = [t.name for t in places if t is not None and t.role == scope.role and t.name]
+    found = [name for name in found if not any(_folded(name) in _folded(held) for held in names)]
+    found += [typed for typed in _added(check, scope) if not any(_starts(name, typed) for name in names)]
     return list(dict.fromkeys(found))
 
 
