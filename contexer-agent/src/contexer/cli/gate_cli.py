@@ -529,8 +529,21 @@ def from_origin(contract: Contract, origin: str) -> Contract:
     return contract.model_copy(update={"origin": origin})
 
 
+def draft_steps(analyzer: GoalAnalyzer, session: VerificationSession) -> tuple[str, str, str]:
+    """What drafting on the app is doing, in the order it is done, for ``term.working``."""
+    first = "Signing in, then reading the first page" if session.auth is not None else "Reading the first page"
+    asks = "Asking the model for the checks, which can take some minutes" if analyzer.llm_provider is not None else "Drafting the checks without a model"
+    return first, "Reading the pages the goal is about", asks
+
+
 async def try_draft(
-    session: VerificationSession, app: RunningApp, analyzer: GoalAnalyzer, drafted: Contract, ui_snapshot: str, origin: str = ""
+    session: VerificationSession,
+    app: RunningApp,
+    analyzer: GoalAnalyzer,
+    drafted: Contract,
+    ui_snapshot: str,
+    origin: str = "",
+    on_step: Callable[[str], None] = lambda _step: None,
 ) -> tuple[Contract, RunResult | None]:
     """A draft tried on the app as it is, and drafted once more when its steps name what the page does not have (#287).
 
@@ -542,15 +555,22 @@ async def try_draft(
     below runs. The contract a drafting model returns does not say where its goal came from.
     """
     drafted = from_origin(drafted, origin)
+    if not why_not_tried(drafted):
+        count = len(drafted.criteria)
+        on_step(f"Trying {count} {'check' if count == 1 else 'checks'} on the app as it is")
     preview = await preview_draft(session, app, drafted)
     if ended_on_the_sign_in(_tried_results(preview), drafted.goal) is not None:
         return drafted, preview  # another draft would end there too (#407)
 
     async def trial(again: Contract) -> RunResult | None:
+        on_step("Trying the new draft on the app")
         return await preview_draft(session, app, again)
 
+    def asking() -> None:
+        on_step("Asking the model once more, about what did not fit the app or the goal")
+
     tried = await redraft_once(
-        analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin
+        analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin, on_ask=asking
     )
     analyzer.redraft_line = tried.line
     return tried.contract, tried.preview
@@ -581,6 +601,7 @@ async def draft_on_the_app(
     *,
     on_start_error: Callable[[AppStartError], None] | None = None,
     signed_out: bool = False,
+    on_step: Callable[[str], None] = lambda _step: None,
 ) -> DraftedOnTheApp:
     """Draft a goal's checks on the running app and try them there: all of ``contract draft`` but the saving and the printing.
 
@@ -588,21 +609,27 @@ async def draft_on_the_app(
     ``on_start_error`` is told when the app does not start, before the model is asked. Raises ``SignInFailed``,
     also before it, where the signed-out site would be read instead (#337), and ``SignInNeeded`` where the goal is about
     a page behind a sign-in and there is no ``[auth]`` (#407), unless ``signed_out`` says that this is meant.
+    ``on_step`` is told what is done next (``term.working``).
     """
     grounding = Grounding()
     session = VerificationSession(project_dir, RunDir.create(project_dir))
+    first, pages, asks = draft_steps(analyzer, session)
     try:
-        with open_app(project_dir, url) as app:
+        with open_app(project_dir, url, on_status=on_step) as app:
+            on_step(first)
             await session.observe_to_draft(app)
+            on_step(pages)
             grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
             if grounding.sign_in is not None and not signed_out:
                 raise SignInNeeded(grounding.sign_in)
+            on_step(asks)
             drafted = await session.compile(goal, analyzer, contract_id, app.repo_context, ui_snapshot=grounding.ui_snapshot)
-            contract, preview = await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
+            contract, preview = await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, on_step=on_step)
             return DraftedOnTheApp(contract, preview, grounding)
     except AppStartError as exc:
         if on_start_error is not None:
             on_start_error(exc)
+        on_step(asks)
         not_started = GateDecision(outcome="error", reasons=["the app did not start"])  # why is in ``start_error``
         preview = session.result(None, [], not_started, require_approval=False)
         return DraftedOnTheApp(await session.compile(goal, analyzer, contract_id), preview, grounding, str(exc))
@@ -1062,9 +1089,9 @@ def contract_draft(
         term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
 
     try:
-        with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
+        with term.working(console, "Starting the app" if url is None else "Opening the app") as step:
             contract, preview, grounding, _ = asyncio.run(
-                draft_on_the_app(project_dir, goal, analyzer, cid, url, on_start_error=no_app, signed_out=signed_out)
+                draft_on_the_app(project_dir, goal, analyzer, cid, url, on_start_error=no_app, signed_out=signed_out, on_step=step)
             )
     except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)
         say_auth_example(console, exc)

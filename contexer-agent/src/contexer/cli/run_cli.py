@@ -28,6 +28,7 @@ from contexer.cli import live_site, term
 from contexer.cli.gate_cli import (
     SignedOutOption,
     compiler_llm,
+    draft_steps,
     from_origin,
     headed_refusal,
     id_for_a_goal,
@@ -1112,22 +1113,27 @@ def _draft(
     """
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
-    async def compile_contract() -> tuple[Contract, RunResult | None]:
+    async def compile_contract(on_step: Callable[[str], None]) -> tuple[Contract, RunResult | None]:
         run_dir = RunDir.create(project)
         session = VerificationSession(project, run_dir)
         cid = contract_id or store.unique_id(goal)
+        first, pages, asks = draft_steps(analyzer, session)
         try:
-            with open_app(project, url) as app:
+            with open_app(project, url, on_status=on_step) as app:
+                on_step(first)
                 await session.observe_to_draft(app, origin=origin)
+                on_step(pages)
                 grounding = await read_goal_pages(session, app, goal)
                 if grounding.sign_in is not None and not signed_out:
                     raise SignInNeeded(grounding.sign_in)
                 if read is not None:
                     read.append(grounding)
+                on_step(asks)
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
-                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
+                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin, on_step)
         except AppStartError as exc:
             # nothing runs yet: the checks define the contract
+            on_step(asks)
             drafted = from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin)
             if why_not_tried(drafted):
                 return drafted, None
@@ -1135,8 +1141,8 @@ def _draft(
             not_started = GateDecision(outcome="error", reasons=[f"the app did not start ({why})"])
             return drafted, session.result(None, [], not_started, require_approval=False)
 
-    with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
-        contract, preview = asyncio.run(compile_contract())
+    with term.working(console, "Starting the app" if url is None else "Opening the app") as step:
+        contract, preview = asyncio.run(compile_contract(step))
     if not contract.nothing_tests_the_goal():  # such a draft is not written here: the caller says why, in its own form
         store.save(contract)
     return contract, preview, analyzer
