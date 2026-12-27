@@ -42,8 +42,9 @@ same app before the change (`look/`).
   no picture is kept or sent for it. A text counts as pale only when at least half of it
   stands on one colour, most of it is too pale on what it stands on, it is so in the
   middle of the screen, where a person reads it, and it stays so. A layer that stays on
-  the screen lies behind the whole page, not behind the first screen alone, and it can turn
-  with each part of the page: there a second look puts the text in the very middle. Its
+  the screen lies behind the whole page, not behind the first screen alone. Such a layer, or
+  the page itself where it shows through, can turn with each part of the page: there a
+  second look puts the text in the very middle. Its
   letters have to be in the picture; when they have the very colour of the ground, the
   browser has to say that nothing covers them. Over a photo or a strong gradient nobody
   can tell: counted as not judged, and named, so that a comparison calls such a text

@@ -998,6 +998,31 @@ async def test_a_layer_that_turns_with_each_part_is_read_when_it_has(name: str, 
     assert pale(seen) == []
 
 
+OVER_THE_PAGE = {
+    "a faint band": "background:#ffffff08",
+    "a glow": "background:radial-gradient(#ffffff10,transparent)",
+}
+
+
+@pytest.mark.parametrize("padding", ["300px 20px", "790px 20px 0"], ids=["in the middle of a part", "at the foot of a part"])
+@pytest.mark.parametrize("band", OVER_THE_PAGE.values(), ids=OVER_THE_PAGE)
+@pytest.mark.parametrize("name", WITH_THE_PART)
+async def test_a_page_that_turns_with_each_part_is_read_when_it_has(name: str, band: str, padding: str, page: Any) -> None:
+    """The page itself takes the colour of the part in the middle of the screen, and what lies on it lets that through."""
+    css = "body{color:#111;background:#fafafa;transition:background .4s}.d{color:#fff}h1{position:relative;margin:0}.v{position:absolute;inset:0;" + band + "}"
+    css += f"section{{position:relative;height:900px;box-sizing:border-box;padding:{padding}}}"
+    parts = "".join(f"<section {'class=d' if n == 'Second' else ''}><i class=v></i><h1>{n} words</h1></section>" for n in ("First", "Second", "Third"))
+    turns = TURNS.replace("querySelector('.layer')", "body") + WITH_THE_PART[name]
+    seen = await facts(page, f"{parts}<script>{turns}</script>", css)
+    assert pale(seen) == []
+
+
+async def test_a_text_that_is_hard_to_read_on_what_lets_the_page_through_is_named(shared: Any) -> None:
+    glow = "section{position:relative;height:900px;padding:300px 20px}h1{position:relative}.v{position:absolute;inset:0;background:radial-gradient(#ffffff10,transparent)}"
+    seen = await facts(shared, "<section><i class=v></i><h1>First words</h1></section>" * 2, "body{background:#fafafa;color:#ddd}" + glow)
+    assert (pale(seen), seen.unknown_contrast) == ([("1.30:1", ["#dddddd", "#fafafa"])] * 2, 0)
+
+
 # -- what the numbers mean -----------------------------------------------------------------------------------------
 
 TEAL, WHITE = (15, 111, 116), (255, 255, 255)

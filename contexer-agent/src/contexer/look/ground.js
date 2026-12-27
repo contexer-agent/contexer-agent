@@ -49,8 +49,8 @@
   // Whether a text stands where a person reads it: not at the edge of the screen, but for the top of a page nobody scrolled.
   const heightOf = (lines) => (Math.min(...lines.map((r) => r.t)) + Math.max(...lines.map((r) => r.b))) / 2 / innerHeight;
   const inMiddle = (lines) => heightOf(lines) <= 0.75 && (heightOf(lines) >= 0.25 || !scrolled);
-  // A layer that stays on the screen often takes the colour of the part of the page that is in the very middle of it. So a text
-  // on such a layer is hard to read when it is so there too.
+  // A layer that stays on the screen, or the page itself, often takes the colour of the part that is in the very middle of the
+  // screen. So a text on such a one is hard to read when it is so there too.
   const MIDST = 0.08;
   const inMidst = (lines) => Math.abs(heightOf(lines) - 0.5) <= MIDST;
 

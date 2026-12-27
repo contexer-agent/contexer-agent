@@ -466,18 +466,26 @@ async (options) => {
       return colour && colourOf(colour[0]);
     });
   });
+  const WHOLE = /^(?:auto|cover|100%)(?: (?:auto|100%))?$/; // the size of a layer that fills its box
   // The one colour a box is filled with; null when it is a picture, or a gradient that changes. `linear-gradient(#fff,
   // #fff)` over the whole box is a colour as well: it is how one is laid over a picture or another colour.
   const fillOf = (s) => {
     const colour = paint(s.backgroundColor);
     if (s.backgroundImage === "none") return colour;
-    if (!listed(s.backgroundSize).every((size) => /^(?:auto|cover|100%)(?: (?:auto|100%))?$/.test(size))) return null;
+    if (!listed(s.backgroundSize).every((size) => WHOLE.test(size))) return null;
     const flats = listed(s.backgroundImage).map((layer) => {
       const [first, ...rest] = partsOf(layer);
       return rest.length && rest.every((c) => c && String(c) === String(rest[0])) && (!first || String(first) === String(rest[0])) ? rest[0] : null;
     });
     return flats.every(Boolean) ? flats.reduceRight((below, layer) => over(layer, below), colour) : null;
   };
+  // Whether nothing shines through what fills a box, whichever colours it has.
+  const opaque = (s) =>
+    paint(s.backgroundColor)[3] >= 0.999 ||
+    (s.backgroundImage !== "none" && listed(s.backgroundSize).every((size) => WHOLE.test(size)) && listed(s.backgroundImage).some((layer) => {
+      const [first, ...rest] = partsOf(layer);
+      return rest.length > 0 && [first || rest[0], ...rest].every((c) => c && c[3] >= 0.999);
+    }));
   // These boxes are of the page at its top, and what stays on the screen while it is scrolled lies behind other parts of it then.
   // One that covers the middle of the screen, where a text is read, is taken to be as long as the page, or, when it only sticks,
   // as what it stands in. A bar or a button at an edge is no ground of the texts that pass under it.
@@ -496,7 +504,7 @@ async (options) => {
   // Also one that is not positioned: a header is laid over the box after it, and two boxes can share a cell of a grid.
   const painters = seen
     .filter((e) => PICTURES.has(e.tag) || fills(e.s))
-    .map((e) => ({ el: e.el, tag: e.tag, murky: e.murky, box: boxOf(e.el), stays: staysIn(e.el), scrolledOver: scrolledOver(e.el) }));
+    .map((e) => ({ el: e.el, tag: e.tag, murky: e.murky, opacity: e.opacity, box: boxOf(e.el), stays: staysIn(e.el), scrolledOver: scrolledOver(e.el) }));
   const boxBehind = (p, e) => (p.stays && !within(p.stays, e.el) ? p.scrolledOver : p.box);
   const union = (boxes) => {
     const l = Math.min(...boxes.map((b) => b.l)), t = Math.min(...boxes.map((b) => b.t));
@@ -552,8 +560,8 @@ async (options) => {
     return [over(front, WHITE), over(back, WHITE)];
   };
   // What is to be done about a text that `onScreen` cannot tell the ground of. An object: a picture of the page shows it
-  // (`ground.js`), and nothing outside its `ground` matters; with `turns` a part of that stays on the screen while the text is
-  // scrolled over it, and may have another colour for each part of the page. "fine": it can be read on every colour that lies there, whichever
+  // (`ground.js`), and nothing outside its `ground` matters; with `turns` the text is scrolled over a part of that, a layer that
+  // stays on the screen or the page itself, which may take another colour for each part of the page. "fine": it can be read on every colour that lies there, whichever
   // is on top, so nobody has to ask. "": not even a picture tells, because a photo may lie behind it, which can still be on its
   // way or not come at all, or because the letters are not painted in the colour the style names.
   const LOADED = /url\(/;
@@ -575,7 +583,9 @@ async (options) => {
         colours.push(...parts.filter(Boolean));
       }
     };
-    let around = e.opacity, filled = false, fades = null, ground = null, turns = false;
+    let around = e.opacity, filled = false, fades = null, ground = null;
+    let turns = false, covered = scroller.scrollHeight <= height + 1; // whether the page itself cannot be seen behind it, or does not scroll
+    const covers = (s, w, h) => opaque(s) && w >= text.w - 4 && h >= text.h - 4 && h <= height; // what is higher may turn as the page does
     for (let n = e.el; n && !ground; n = up(n)) {
       const s = styleOf(n);
       const everywhere = n === root || (n === body && !fills(rootStyle));
@@ -585,12 +595,14 @@ async (options) => {
         if (!laidOver(l) || !fills(l) || !wide(l, e)) continue;
         if (photo(l)) return "";
         add(l);
+        covered ||= around >= 0.999 && l.opacity >= 0.999 && covers(l, px(l.width), px(l.height));
         known &&= l.filter === "none" && l.mixBlendMode === "normal";
       }
       if (fills(s) && (everywhere || below(boxOf(n)))) {
         if (photo(s)) return "";
         filled = true;
         add(s);
+        covered ||= !everywhere && around >= 0.999 && holds(boxOf(n), text) && covers(s, boxOf(n).w, boxOf(n).h);
       }
       if (!/^(?:none|blur\([^)]*\))$/.test(s.backdropFilter || "none")) known = false;
       if (s.opacity < 1) {
@@ -607,9 +619,10 @@ async (options) => {
       if (photo(s) || LOADED.test(s.maskImage) || (drawing && (p.tag !== "svg" || p.el.querySelector(MOVES))) || (fades && within(fades, p.el))) return "";
       add(s);
       known &&= !drawing && !p.murky && (s.backdropFilter || "none") === "none";
-      turns ||= !!p.stays && !within(p.stays, e.el);
+      if (p.stays && !within(p.stays, e.el)) turns = true;
+      else covered ||= !drawing && !p.murky && p.opacity >= 0.999 && holds(p.box, text) && covers(s, p.box.w, p.box.h);
     }
-    const ask = { ground: ground && real(ground), turns };
+    const ask = { ground: ground && real(ground), turns: turns || !covered };
     if (!known) return ask;
     // Whatever is mixed of them is no darker than the darkest of each channel and no lighter than the lightest.
     const darkest = [0, 1, 2].map((i) => Math.min(...colours.map((c) => c[i]))), lightest = [0, 1, 2].map((i) => Math.max(...colours.map((c) => c[i])));

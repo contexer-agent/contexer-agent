@@ -63,7 +63,7 @@ class Read(BaseModel):
     on_top: bool = False  # nothing lies over it, not even something that cannot be seen
     middle: bool = False  # it stood in the middle of the screen, or as near to it as the page lets it
     coming: bool = False  # it is clearer than it was, and not whole yet, or it is so faint that it waits for that
-    turns: bool = False  # it is scrolled over something that stays on the screen, and may take another colour for each part of the page
+    turns: bool = False  # what it is scrolled over may take another colour for each part: a layer that stays on the screen, or the page
 
 
 @dataclass(frozen=True)
