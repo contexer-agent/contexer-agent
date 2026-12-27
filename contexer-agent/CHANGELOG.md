@@ -72,6 +72,11 @@
 
 ### Fixed
 
+- **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
+  and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
+  still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
+  heading is known again now when no other item there had the name in it and it still says all it said before. A longer
+  name in a list where the item was never seen is still another item.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
