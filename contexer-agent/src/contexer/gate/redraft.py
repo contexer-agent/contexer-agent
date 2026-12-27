@@ -35,6 +35,7 @@ from dataclasses import dataclass
 
 from contexer.contract import Contract
 from contexer.contract.drafted import as_drafted
+from contexer.contract.lint import approval_flags
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
 from contexer.pagefacts import PageRow, rows_in
@@ -247,7 +248,6 @@ async def _flags_once(
     # ``settle`` takes only what closes something. The number of flags does not say it: a check that closes one may reveal another (#326).
     if settled == drafts:
         return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")
-    left = len(notes(contract.goal, settled, seen))
     checks = {check_id: check for check_id, _d, check in settled}
     known = {c.id for c in contract.criteria}
     criteria = [c.model_copy(update={"check": checks[c.id]}) if c.id in checks else c for c in contract.criteria]
@@ -265,4 +265,6 @@ async def _flags_once(
             again = None
         if again is None or again.decision.outcome == "error":
             return _not_kept(contract, preview, said, "it could not be tried on the app")
+    # What the person is shown, also what goes back to no model (#497), and the fields no check changes, which are said apart.
+    left = len(approval_flags(redrafted, seen)) + sum(note.of_the_page for note in notes(contract.goal, settled, seen))
     return Tried(redrafted, again, f"{said} The redraft is kept: {'no flag is' if not left else _flag_count(left) + (' is' if left == 1 else ' are')} left.")

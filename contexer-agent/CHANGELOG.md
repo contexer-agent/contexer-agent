@@ -12,6 +12,8 @@
   one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
   more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
   requests. The report and `contexer look` name every page that was opened because of a link.
+- **`contexer look --plain`** prints without colour and with its marks as words, for a CI log, a pipe or a screen reader,
+  as `contexer run --plain` does (#514).
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
@@ -130,6 +132,12 @@
   an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
 - **A check that "Cancel" keeps an item is no longer flagged as saying nothing (#481).** After "Delete Buy milk" and "Cancel",
   that `text "Buy milk" is visible` was said to hold before the steps ran. That it still does is what such a check asks.
+- **A text that is cut off is found also in a card with a round light in its corner (#494).** Any gradient over a box
+  counted as a preview that fades out on purpose. So the text said nothing, and a change that took only the light away
+  was told that the cut-off text came with it. A fade is now what hides the text at the edge where it is cut: a bar of
+  colour, a sheen or stripes are none.
+- **A folded text whose fade lies over it from beside its box is no longer reported as cut off (#506).** Nor is one with
+  the fade in a wrapper inside the box.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
@@ -197,6 +205,10 @@
   printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
   signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
   live line says the same. `contexer run` does it too when it drafts without its own agents.
+- **A check that loads the page again before it reads a value is not flagged any more (#344).** "Fill, save, open the page
+  again, the field has the value" was said to pass whatever the app does. It is the check "still there after reloading" needs.
+- **"No flag is left" is said only when none is shown (#497).** After its one redraft a draft could say so right under a check
+  with a flag: only what goes back to the model was counted.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app

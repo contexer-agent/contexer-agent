@@ -262,7 +262,8 @@ async def test_a_scope_called_exactly_that_wins_over_one_that_only_holds_the_nam
 
 
 @pytest.mark.anyio
-async def test_a_scope_that_is_not_there_yet_is_waited_for(runner: CheckRunner, app_url: str) -> None:
+async def test_a_scope_that_is_not_there_yet_is_waited_for(app_url: str) -> None:
+    runner = CheckRunner(action_timeout=10.0, replay_failed=False)  # it comes after 0.4 s, and later on a busy computer
     result = await ran(runner, app_url, [{"action": "click", "target": button("Mark applied", "Card late")}], status("Card late", "Applied"))
     assert result.passed, result.summary()
 

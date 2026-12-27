@@ -6,6 +6,7 @@ four. Nobody was told of the fifth, a date; it cannot be edited in what was buil
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import time
@@ -19,17 +20,19 @@ from contexer.agents import ScriptedAgent
 from contexer.browser.launch import chromium
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
+from contexer.contract.lint import READS_BACK_ONE, approval_flags
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.contract.unused import UnusedField, find_unused, still_unused, unused_lines
 from contexer.controller import RunSettings
 from contexer.crew.intent import run_intent
+from contexer.gate.redraft import redraft_once
 from contexer.github.handoff import pull_request_body
 from contexer.github.issues import draft_comment
 from contexer.graph import GraphController
 from contexer.pagefacts import PageFields, PageRow, fact_lines, fields_in
 from contexer.verification.checks import Check
 from contexer.verification.readfacts import read_facts
-from contexer.workflow.criteria import page_data
+from contexer.workflow.criteria import GoalAnalyzer, page_data
 from tests import loan_page
 from tests.fakes import AgentScript, submit
 from tests.loan_page import GOAL, OPEN, SAVE, check, fill, shows
@@ -63,6 +66,22 @@ LOANS = [PageRow(heading="Saved loans", name=name, texts=[name, *lines]) for nam
 def _lines_of_a_row(goal: str, drafts: list[dict[str, Any]], *groups: PageFields) -> list[str]:
     """As ``_lines``, on a page that has the list too, for ``goal``."""
     return unused_lines(find_unused(_of(*drafts), "\n".join(fact_lines(LOANS, groups or [FORM], goal)), goal))
+
+
+def test_a_field_that_no_check_changes_is_counted_among_what_is_left(fake_llm: Any) -> None:
+    """It is said on a line of its own, and not as the flag of a check (#497)."""
+    amount = {"kind": "value", "target": fill("Loan amount", "8123")["target"], "equals": "8123"}  # it reads back what it typed
+    flagged = {**EDITS["check"], "expect": [amount, *EDITS["check"]["expect"]]}
+    contract = Contract.model_validate({"id": "c", "goal": GOAL, "criteria": [{"id": "edit", "description": EDITS["description"], "check": flagged}]})
+    model = fake_llm(json.dumps({"checks": [{"id": "edit", "description": "An edit is saved", "check": EDITS["check"]}]}))
+
+    async def trial(_contract: Contract) -> None:
+        return None
+
+    tried = asyncio.run(redraft_once(GoalAnalyzer(llm_provider=model), contract, None, trial, ui_snapshot=SEEN))
+    shown = approval_flags(tried.contract, SEEN)
+    assert len(model.prompts) == 1 and not any(READS_BACK_ONE in flag for flag in shown) and _lines([EDITS]) == [LINE]
+    assert tried.line.endswith(f"The redraft is kept: {len(shown) + 1} flags are left.")
 
 
 # -- the rule ----------------------------------------------------------------------------------------
