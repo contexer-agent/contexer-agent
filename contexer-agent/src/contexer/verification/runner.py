@@ -11,7 +11,7 @@ import os
 import re
 import time
 import weakref
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -531,6 +531,7 @@ class CheckRunner:
         self._responses: weakref.WeakKeyDictionary[Any, tuple[int, str]] = weakref.WeakKeyDictionary()
         # What the app's own server was asked by the check on each page, and how it answered (#353).
         self._asked: weakref.WeakKeyDictionary[Any, RequestLog] = weakref.WeakKeyDictionary()
+        self._begun: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()  # whether the driver was told to act for the step under way
 
     async def run(
         self,
@@ -1219,11 +1220,17 @@ class CheckRunner:
                         at_home[i] = await self._read_or_none(page, exp, 0.0) if exp.target is not None else None
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
-            for n, step in enumerate(check.steps, 1):
+            did, again = "the opening of the page", 0  # what may have opened a page, and the step that is tried once more
+            todo = deque(enumerate(check.steps, 1))
+            while todo:
+                n, step = todo.popleft()
                 got_to = n
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
+                late, began = await self._page_is_here(page, open_requests), time.monotonic()
+                if late and step.action != "goto":
+                    return finish(False, failed_step=f"{did} ({late})"), page
                 elsewhere = _left_app(page.url, url) if stay_on_app else ""
                 if elsewhere:
                     # An earlier step (a link, a redirect) took the page to another site. Nothing is typed or
@@ -1241,6 +1248,7 @@ class CheckRunner:
                 came = (n not in acting and n != first_at) or await self._first_texts(page, compared, step.target, asked_for, firsts)
                 if step.action not in ("goto", "request", "wait"):
                     acted_at.append(time.monotonic())
+                self._begun[page] = False
                 try:
                     if not came and step.target is not None:  # it was waited for as long as the step would
                         scope, problem, missing = await _within(page, step.target)
@@ -1249,7 +1257,20 @@ class CheckRunner:
                         raise _NotDone(f"Locator.{step.action}: Timeout {self.action_timeout * 1000:.0f}ms exceeded.")
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
+                    did = did if step.action in ("wait", "request") else f"step {n} '{step.describe()}'"
                 except Exception as exc:
+                    another_page = open_requests.coming() is not None or open_requests.came_at >= began
+                    made = _was_made(step.action, exc, self._begun[page]) if another_page and again != n and step.target is not None else None
+                    if made is not None:
+                        # A page that is on its way, or just came, used up the step's time (#482). What was made is done.
+                        # What was not is tried on that page, from the top: it may be one of another site. A box is looked
+                        # at there too, as the driver does when that page is fast: one that has its tick gets no click.
+                        if made:
+                            acted, did = True, f"step {n} '{step.describe()}'"
+                        if not made or step.action in ("check", "uncheck"):
+                            again = n
+                            todo.appendleft((n, step))
+                        continue
                     failed = f"step {n} '{step.describe()}' ({_short(exc)})"
                     if step.target is None:
                         return finish(False, failed_step=failed), page
@@ -1294,6 +1315,8 @@ class CheckRunner:
             if not firsts:
                 await self._first_texts(page, compared, None, asked_for, firsts)
             await page.wait_for_timeout(self.settle_ms)
+            if late := await self._page_is_here(page, open_requests):
+                return finish(False, failed_step=f"{did} ({late})"), page
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
                 never = ExpectationOutcome(
@@ -1306,7 +1329,14 @@ class CheckRunner:
             outcomes: dict[int, ExpectationOutcome] = {}
             typed = [step.value for step in check.steps if step.action == "fill" and step.value]  # as written: ${NAME} stays a name
 
-            def coming() -> bool:
+            ends = time.monotonic() + self.navigation_timeout
+
+            def coming(looked_at: float) -> bool:
+                # A page that a step opens a moment later: what is expected has its time once that page is here (#482). A look
+                # that began before it was here says nothing of it, and on a busy computer one look can take all of that time.
+                now = time.monotonic()
+                if now < ends and open_requests.came_since(min(looked_at, now - self.expect_timeout)):
+                    return True
                 # Seen on a Next.js app: its sign-in route and the page after it are compiled once the form is sent.
                 return under_way is not None and time.monotonic() - started < first_load and under_way.compiling(_STEADY)
 
@@ -1349,6 +1379,22 @@ class CheckRunner:
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, _short(exc))
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
+
+    async def _page_is_here(self, page: Page, sent: Unanswered) -> str:
+        """Wait for the page that is on its way in place of this one: it has the time of a ``goto`` (#482). Why it is not here.
+
+        One that opens another as soon as it is here is not followed for longer than that either. One that comes in parts
+        is here when all of it is, as for a ``goto``, and one that never comes to its end is used as it is when the time is up.
+        """
+        ends = time.monotonic() + self.navigation_timeout
+        while (coming := sent.coming(mask_here())) is not None and time.monotonic() < ends and not page.is_closed():
+            asked, at = coming
+            if time.monotonic() - at >= self.navigation_timeout:
+                return f"the page it opens did not come within {self.navigation_timeout:g} s: {asked} had no answer"
+            await asyncio.sleep(0.05)
+        while sent.in_parts and time.monotonic() < min(ends, sent.came_at + self.navigation_timeout) and not page.is_closed():
+            await asyncio.sleep(0.05)
+        return ""
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
         """Wait until what the steps at ``acted_at`` made the page save has its answer; what has none in ``save_timeout``.
@@ -1485,6 +1531,7 @@ class CheckRunner:
             await self._note_holders(page, file_input)
             await file_input.first.wait_for(state="attached", timeout=timeout)
             named = [file_input.nth(i) for i in range(min(await file_input.count(), _VISIBILITY_SCAN_LIMIT))]
+            self._begun[page] = True
             await self._upload(page, named, found, timeout)
             return
 
@@ -1499,6 +1546,7 @@ class CheckRunner:
             await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
             await self._note_holders(page, target)
             timeout = max(1.0, timeout - (time.monotonic() - began) * 1000)
+        self._begun[page] = True
         await _act(target, step.action, value, timeout, cold=self.cold)
 
     async def _perform_within(self, page: Page, step: Step, value: str, found: Upload | None, timeout: float) -> None:
@@ -1521,6 +1569,7 @@ class CheckRunner:
                 elements = (await target.element_handles())[:_VISIBILITY_SCAN_LIMIT]
                 if not elements:
                     raise _Left
+                self._begun[page] = True
                 if found is not None:
                     await self._upload(page, elements, found, looks.left())
                 elif step.action in ("check", "uncheck"):
@@ -1531,7 +1580,7 @@ class CheckRunner:
                 if _had_left(exc) and not looks.over():
                     continue
                 self._note_several(page, looks.target, len(matched), at)
-                raise looks.told(exc) from None
+                raise looks.told(exc) from _Log(str(exc))
             self._note_several(page, looks.target, len(matched), at)
             return
 
@@ -1632,13 +1681,15 @@ class CheckRunner:
         exp: Expectation,
         before: _First,
         typed: Sequence[str] = (),
-        coming: Callable[[], bool] = lambda: False,
+        coming: Callable[[float], bool] = lambda _looked_at: False,
     ) -> ExpectationOutcome:
-        """``coming`` says whether what the expectation is about is still on its way when its own time is over (#337)."""
+        """``coming``, given when the last look began, says whether what the expectation is about is still on its way when
+        its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
         gone = 0
         while True:
+            looked_at = time.monotonic()
             passed, actual = await self._probe(page, exp, before)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
@@ -1646,7 +1697,7 @@ class CheckRunner:
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
                 continue
-            if passed or (time.monotonic() >= deadline and not coming()):
+            if passed or (time.monotonic() >= deadline and not coming(looked_at)):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
@@ -2537,6 +2588,31 @@ async def _others(page: Page, loc: Locator) -> dict[str, int]:
     called = await exact.element_handles() if exact is not None else []
     name = loc.name or loc.text or loc.label or loc.placeholder
     return dict(await held.evaluate_all(_OTHERS_JS, [called, name]))
+
+
+class _Log(Exception):
+    """The driver's own words, behind an error that says it in ours."""
+
+
+def _was_made(action: str, exc: Exception, begun: bool) -> bool | None:
+    """Whether a step that failed while another page was on its way was made, and only that page was waited for.
+
+    None when it cannot be told: the step has failed then, for made twice it could do its work twice, and taken for made
+    it could pass a check whose step never was. ``begun`` is whether the driver was told to act. The log of a time that ran
+    out says the rest, by whole lines: the element as the page has it is in it too, on a line of its own.
+    """
+    if not begun:
+        return False
+    said = f"{exc}\n{exc.__cause__ or ''}"
+    log = [line.strip(" -") for line in said.splitlines()]
+    if action == "upload" or not _short(exc).endswith("ms exceeded."):
+        return None
+    if action == "press":
+        return any(line.startswith("elementHandle.press(") for line in log)
+    if "click action done" in log:
+        return True
+    ticks_in_a_row = action in ("check", "uncheck") and isinstance(exc, _NotDone)  # one click at most, and no log of it
+    return None if ticks_in_a_row or "performing click action" in log else False
 
 
 class _NotDone(Exception):

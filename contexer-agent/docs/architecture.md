@@ -892,6 +892,24 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- The page a step opens is not part of the step (`_page_is_here`, #482): it
+  has the time of a `goto`, 15 s from when it was asked for, before the next
+  step and before what is expected, and it is there when all of its HTML is: a
+  page that is streamed shows its frame first. The driver waits for it within the click's
+  own 3 s, so a click that ran out of time while a page is on its way counts as
+  made when the driver's log says it was (`_was_made`), and is never made twice.
+  A step that only looked for its target while a page was on its way is tried
+  once more on that page, after the same look whether it still is a page of the
+  app. When it cannot be told, the step has failed, as before. A box is looked at
+  again on the page that came, as the driver does when that page is fast; one in
+  a row (`within`) gets one click at most, so there the step fails when the page
+  needs longer than the step has. An expectation has its time
+  again on a page that comes while it is looked at, at most 15 s in all, and a
+  look that began before that page was here does not count (`came_since`). A page
+  whose answer has ended is on its way until the browser opens it, for 5 s at
+  most: a busy computer needs seconds for that. A page
+  that does not come is a failure of the step that opened it, with its address
+  and without near matches. A file that is saved and a frame open no page.
 - What a page with nothing on it satisfies too is judged after the other
   expectations, and only when the page is done (`_until_drawn`, #325):
   `hidden`, a count without a minimum, `unchecked`, and a text or value that
@@ -5749,7 +5767,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`) |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`). The macOS job took 34 to 42 minutes on 2026-12-27 and has a limit of 75 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 
