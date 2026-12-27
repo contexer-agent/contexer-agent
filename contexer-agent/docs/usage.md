@@ -1456,9 +1456,11 @@ Whether a text is too pale is read from the styles. Where these do not tell what
 behind it, such as a coloured band under the words of a hero, it is read from the
 screen, when most of the text stands on one plain colour or on a faint gradient. The
 page is scrolled for that when all else is measured, to the places where such texts
-stand, so it may ask for a picture then that it would otherwise load later. That ends
-after three seconds at each width, and once more in the dark; when it was not enough for
-every such text, or no picture of the page could be read, it is said.
+stand, so it may ask for a picture then that it would otherwise load later. It goes on
+until every such text was looked at, for up to three seconds at each width, and once more
+in the dark; when that was not enough, or no picture of the page could be read, it is
+said. Under a veil that fills the screen, such as one behind a question about cookies,
+nothing is scrolled to: all of it is covered.
 
 What it does not see: menus no check opened, frames of another site, what is loaded
 only on scrolling, and whether a text can be read over a photo or a strong gradient or

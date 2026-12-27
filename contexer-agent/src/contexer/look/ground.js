@@ -53,6 +53,7 @@
   };
 
   let waiting = new Set(); // the numbers of the texts nobody has looked at
+  let rest = waiting; // those, while others are looked at once more
   let middle = false; // only where a person reads them
   let here = []; // those on the screen now, as they stood when they were asked for
   let part = null; // of the screen: what they take up of it
@@ -62,15 +63,15 @@
   let turn = 0;
 
   // Bring texts that wait to be read onto the screen: the part of the screen to take a picture of, null when none is left.
-  // `ask`: wait for these from now on (`some`: "all" of them, or their numbers), and take only those in the `middle` of the
-  // screen. `page`: of which width and scheme. What is on the screen as it is is read without scrolling.
+  // `ask`: wait for these from now on (`some`: "all" of them, the "rest" of those, or their numbers), and take only those in the
+  // `middle` of the screen. `page`: of which width and scheme. What is on the screen as it is is read without scrolling.
   const nextTexts = async (ask) => {
     if (ask && ask.page) asked = globalThis.contexer.unread.get(ask.page);
     const { texts } = asked;
     if (ask) {
-      waiting = new Set(ask.some === "all" ? [...texts.keys()].filter((n) => texts[n]) : ask.some);
+      if (ask.some === "all") (rest = new Set([...texts.keys()].filter((n) => texts[n]))), (scrolled = 0);
+      waiting = ask.some === "all" || ask.some === "rest" ? rest : new Set(ask.some);
       middle = ask.middle;
-      if (ask.some === "all") scrolled = 0;
     }
     const now = ++turn;
     const marked = getSelection();
@@ -149,10 +150,12 @@
       for (const [root, sheets] of had) root.adoptedStyleSheets = sheets;
     }
   };
+  let cover = null; // what `over` found last to cover a text
   // What lies over `el` at this point: "covered" by something that shows or cut off there, "under" something that does not
   // show, "" when it is on top itself.
   const over = (el, x, y, untouchable) => {
-    const lost = untouchable.some(({ el: one, box }) => box.left <= x && x <= box.right && box.top <= y && y <= box.bottom && !within(one, el) && !within(el, one) && shows(one, x, y));
+    const lost = untouchable.find(({ el: one, box }) => box.left <= x && x <= box.right && box.top <= y && y <= box.bottom && !within(one, el) && !within(el, one) && shows(one, x, y));
+    cover = lost ? lost.el : null;
     if (lost) return "covered";
     let said = "";
     for (let inner = el, root = dom.root(el); ; inner = root.host, root = dom.root(inner)) { // out of each shadow root it stands in
@@ -160,10 +163,23 @@
       const hits = from.prototype.elementsFromPoint.call(root, x, y);
       // Something it stands in can lie over it too, with what is drawn before or after its content.
       const own = hits.findIndex((hit) => within(inner, hit)), at = own < 0 ? hits.findIndex((hit) => within(hit, inner)) : own;
-      if (at < 0 || hits.slice(0, at).some((hit) => shows(hit, x, y))) return "covered";
+      cover = at < 0 ? hits[0] : hits.slice(0, at).find((hit) => shows(hit, x, y));
+      if (at < 0 || cover) return "covered";
       if (at > 0 || own < 0) said = "under";
       if (from === Document) return said;
     }
+  };
+
+  // What stays where it is on the screen: a veil that fills it, or what makes a veil of the browser's own, covers all that is
+  // scrolled under it. So nobody has to scroll to more of that.
+  const stays = (el) => {
+    for (let n = el; n; n = up(n)) if (dom.matches(n, ":modal") || getComputedStyle(n).position === "fixed") return n;
+    return null;
+  };
+  const veils = (one) => {
+    if (!one || dom.matches(one, ":modal")) return !!one;
+    const { left, top, right, bottom } = dom.box(one);
+    return left <= 1 && top <= 1 && right >= innerWidth - 1 && bottom >= innerHeight - 1;
   };
 
   // The photos and other pictures on this part of the screen. One that lies behind a text now was not there when the page was
@@ -247,20 +263,19 @@
       if (!now || now.as !== as || now.words !== words || faded || pictures.some((one) => isBehind(one, texts[n], lines))) return { ...where, grounds: [], moved: true };
       const pieces = piecesOf(lines), wide = pieces.reduce((sum, { w }) => sum + w, 0);
       const parts = new Map();
-      let covered = 0, onTop = true;
+      let covered = 0, onTop = true, veil = null;
       for (const piece of pieces) {
         const above = over(el, (piece.l + piece.r) / 2, (piece.t + piece.b) / 2, untouchable);
         onTop &&= !above;
         const ground = above === "covered" ? null : groundOf(piece, ink, shown);
-        if (above === "covered") covered += piece.w / wide;
+        if (above === "covered") (covered += piece.w / wide), (veil = stays(cover));
         if (ground) parts.set(ground.join(), (parts.get(ground.join()) || 0) + piece.w / wide);
       }
       if (covered > 0.1 && !sought) waiting.add(n); // one under a bar at the edge of the screen may be free of it when it is scrolled to
+      if (covered > 0.1 && !stays(el) && veils(veil)) for (const other of waiting) if (!stays(texts[other].el)) waiting.delete(other);
       return { ...where, grounds: [...parts].map(([colour, part]) => ({ colour: colour.split(",").map(Number), part })), covered, on_top: onTop };
     }));
     return { found, calm: before === after ? after : "", ms };
   };
-  // How many still wait, of those that have a line to be read.
-  const textsLeft = () => [...waiting].map(standing).filter((one) => one && one.lines.length).length;
-  return { nextTexts, readTexts, textsLeft, putTextsBack };
+  return { nextTexts, readTexts, putTextsBack };
 }

@@ -349,7 +349,7 @@ class Screens:
             shown = self.screens.pop(0)
             assert shown is not None
             return {"found": [one.model_dump() for one in shown[1]], "calm": shown[2], "ms": self.ms}
-        return len(self.screens) if name == "textsLeft" else self.now
+        return self.now
 
     async def send(self, *_: Any, **__: Any) -> Any:
         self.asked += 1
@@ -450,15 +450,48 @@ async def test_a_person_can_read_that_it_was_a_fault_and_not_the_time() -> None:
 
 async def test_a_text_that_was_not_seen_in_the_middle_in_time_is_said_to_be_left() -> None:
     """Pale at the foot of the screen, and each screen after that shows others only."""
-    others = [(0, [read((WHITE, 1.0), n=1)], "1") for _ in range(2 * ground.MOST_SCREENS)]
-    world = Screens((0, [read((TEAL, 1.0), middle=False)], "1"), None, *others)
-    world.call = _none_left(world.call)  # type: ignore[method-assign]
-    left = await _measured(world, INTRO, NOTE)
+    others = [(0.4, [read((WHITE, 1.0), n=1)], "1") for _ in range(20)]
+    left = await _measured(Screens((0, [read((TEAL, 1.0), middle=False)], "1"), None, *others), INTRO, NOTE)
     assert (left.problems, [one.name for one in left.unread], left.cut_short) == ([], [INTRO.name], True)
 
 
-def _none_left(call: Any) -> Any:
-    async def answer(name: str, argument: Any = None, **more: Any) -> Any:
-        return 0 if name == "textsLeft" else await call(name, argument, **more)
+class Rows:
+    """A long page to ``ground.py``: one text on each screen, and with each screen something stirs. ``trip``: what a screen takes."""
 
-    return answer
+    def __init__(self, *rows: Read, trip: float = 0.01) -> None:
+        self.rows, self.trip, self.first, self.now, self.stirs, self.seen = rows, trip, [], [], 0, []
+
+    async def call(self, name: str, ask: Any = None, **_: Any) -> Any:
+        if name == "nextTexts":
+            await asyncio.sleep(self.trip)
+            if ask and ask["some"] == "all":
+                self.first = self.now = list(range(len(self.rows)))
+            elif ask:
+                self.now = self.first if ask["some"] == "rest" else list(ask["some"])
+            self.stirs += 1
+            return {"x": 0, "y": 0, "width": 9, "height": 9} if self.now else None
+        if name == "readTexts":
+            self.seen.append(self.now.pop(0))
+            return {"found": [self.rows[self.seen[-1]].model_copy(update={"n": self.seen[-1]}).model_dump()], "calm": str(self.stirs), "ms": 0}
+        return str(self.stirs)
+
+    async def send(self, *_: Any, **__: Any) -> Any:
+        screen = {"pageX": 0, "pageY": 0, "clientWidth": 375, "clientHeight": 812}
+        return {"data": "", "cssLayoutViewport": screen, "cssVisualViewport": {"scale": 1}}
+
+
+async def test_a_long_page_is_read_to_its_end_when_there_is_time() -> None:
+    rows = [read((TEAL, 1.0)) if n % 10 == 0 else read((WHITE, 1.0)) for n in range(40)]
+    seen = await _measured(Rows(*rows), *MANY[:40])
+    assert ([one.element for one in seen.problems], seen.unread, seen.cut_short) == (MANY[:40:10], [], False)
+
+
+async def test_a_page_that_is_too_long_is_read_until_the_time_is_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first words are pale, and something stirs with every screen: a second look at them comes before the end of the page."""
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 2.0)
+    page, began = Rows(read((TEAL, 1.0)), *[read((WHITE, 1.0))] * 139, trip=0.05), time.monotonic()
+    seen = await _measured(page, *MANY)
+    took = time.monotonic() - began
+    assert ([one.element for one in seen.problems], seen.cut_short) == ([MANY[0]], True)
+    assert seen.unread == MANY[max(page.seen) + 1 :] or seen.unread == MANY[max(page.seen) :]  # the last one was on its way
+    assert max(page.seen) > 9 and 1.7 < took < 3  # it goes on after the half in which it looks for the first time

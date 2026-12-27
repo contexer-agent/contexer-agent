@@ -381,7 +381,7 @@ class LookMeter:
         facts.problems += [low_contrast(names[n], told) for n, told in found.low.items()][:room]
         facts.unread = [name for n, name in enumerate(names) if n not in found.low and n not in found.fine]
         facts.unknown_contrast -= len(names) - len(facts.unread)
-        facts.cut_short = bool(slow) or found.cut_short
+        facts.cut_short = bool(slow) or facts.unknown_contrast > len(facts.unread)  # no more of them are named than are looked at
 
     # -- pictures
 

@@ -694,9 +694,37 @@ async def test_a_page_of_five_hundred_such_texts_takes_a_few_pictures_and_says_w
     seen = await facts(shared, rows, HERO.replace("40px 20px", "10px 20px"))
     took = time.monotonic() - began
     print("500 texts:", len(taken), "pictures,", round(took, 2), "s,", len(seen.problems), "pale,", seen.unknown_contrast, "not judged")
-    assert 0 < len(taken) <= 2 * ground.MOST_SCREENS  # they are what takes the time: the seconds depend on the machine
-    assert len(seen.problems) + seen.unknown_contrast == 500 and len(seen.problems) >= 10
-    assert (len(seen.unread), seen.cut_short) == (min(seen.unknown_contrast, 400 - len(seen.problems)), True)  # it says which it did not get to
+    assert 0 < len(taken) <= 80  # they are what takes the time: the seconds depend on the machine
+    # It names 400 of them, all of which are looked at, and as many are a problem as a page can have.
+    assert (len(seen.problems), seen.unknown_contrast, seen.unread, seen.cut_short) == (MOST_PER_RULE, 100, [], True)
+
+
+async def test_every_section_of_a_long_page_is_read(shared: Any) -> None:
+    bands = "".join(f"<div class=h style='height:700px'><div class=b></div><p>{WORDS}</p><p style='color:#fff'>Section {n}</p></div>" for n in "abcdefghijkl")
+    seen = await facts(shared, bands, HERO)
+    assert (pale(seen), seen.unknown_contrast, seen.cut_short) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])] * 12, 0, False)
+
+
+VEILS = {
+    "a veil under a question": "<div style='position:fixed;inset:0;background:rgb(0 0 0/.5)'></div><div class=ask><p>May we keep a cookie?</p></div>",
+    "a question that is open over the page": "<dialog class=ask id=d><p>May we keep a cookie?</p></dialog><script>d.showModal()</script>",
+}
+
+
+@pytest.mark.parametrize("name", VEILS)
+async def test_nobody_scrolls_through_a_page_under_a_veil(name: str, page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """All of it is covered, wherever it is scrolled to, and that is no matter of time. What lies on the veil is read."""
+    taken = _count_pictures(monkeypatch)
+    ask = ".ask{position:fixed;left:0;right:0;bottom:0;padding:30px;border:0}.ask::before{content:'';position:absolute;inset:0;background:#0f6f74}.ask p{position:relative;color:#2c4a4f}"
+    seen = await facts(page, (BAND + FAR) * 9 + VEILS[name], WHITE_WORDS + ask)
+    assert (pale(seen), seen.unknown_contrast, seen.cut_short) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 9, False)
+    assert len(taken) <= 3
+
+
+async def test_a_bar_that_is_fixed_covers_only_what_lies_under_it(shared: Any) -> None:
+    bar = "<div style='position:fixed;left:0;right:0;bottom:0;height:90%;background:#fff'></div>"
+    shown = await facts(shared, (BAND + FAR) * 4 + bar, HERO)
+    assert (len(shown.problems), shown.unknown_contrast) == (1, 3)  # the first stands above it, and each is scrolled to
 
 
 async def test_as_much_is_read_as_the_time_allows(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -802,8 +830,6 @@ async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> Non
         async def call(self, name: str, argument: Any = None) -> Any:
             if name == "nextTexts":
                 return {"x": 0, "y": 0, "width": 9, "height": 9} if self.answers else None
-            if name == "textsLeft":
-                return len(self.answers)
             return {"found": [self.answers.pop(0).model_dump()], "calm": "1", "ms": 500.0} if name == "readTexts" else "1"
 
         async def send(self, *_: Any, **__: Any) -> dict[str, Any]:
@@ -812,7 +838,7 @@ async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> Non
 
     found = ground.Grounds()
     await ground.read_grounds(World(), "375 light", found, 5.0)  # type: ignore[arg-type]
-    assert (found.low, found.fine, found.cut_short) == ({}, {0}, False)
+    assert (found.low, found.fine) == ({}, {0})
 
 
 # -- what the numbers mean -----------------------------------------------------------------------------------------

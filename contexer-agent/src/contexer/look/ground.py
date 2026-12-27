@@ -31,7 +31,6 @@ from contexer.look.colour import contrast, to_hex
 from contexer.look.models import Element, Problem
 from contexer.look.world import World
 
-MOST_SCREENS = 6  # at one width: each is scrolled to, and takes less than a tenth of a second
 AGAIN_SECONDS = 0.15  # how long a pale text has to be one, as measure.py: _AGAIN_SECONDS
 HALF, MOST, ALL = 0.5, 0.6, 0.9  # of a text: what has to stand on one colour; and on such it is pale on, or can be read on
 ONE_SHADE, NO_LETTERS = 8, 4  # as in ground.js, of 255
@@ -80,7 +79,6 @@ class Grounds:
 
     low: dict[int, Told] = field(default_factory=dict)  # by the number of the text
     fine: set[int] = field(default_factory=set)
-    cut_short: bool = False  # it would have taken too long to look at every one
 
 
 def told(read: Read) -> Told:
@@ -159,43 +157,51 @@ class _Reader:
             if calm and pale.calm == calm and time.monotonic() - pale.since >= AGAIN_SECONDS:
                 self.into.low[n] = self.pale.pop(n).told
 
-    async def twice(self) -> None:
-        """Look once more at those beside which something stirred. A page that never stands still can have a text that does."""
-        for _ in range(MOST_SCREENS):
-            if not self.pale:
-                return
-            await asyncio.sleep(max(0.0, max(pale.since for pale in self.pale.values()) + AGAIN_SECONDS - time.monotonic()))
-            self.stays(await self.world.call("stirred"))
-            first, self.pale = self.pale, {}
-            if not first or (reads := await self.screen({"some": list(first), "middle": True})) is None:
-                return
+    async def in_the_middle(self) -> None:
+        """Bring those that were pale near the edge of the screen to where a person reads them."""
+        asked, self.again = list(dict.fromkeys(self.again)), []
+        ask: dict[str, Any] | None = {"some": asked, "middle": True}
+        while asked and await self.screen(ask) is not None:
+            ask = None
+
+    async def twice(self, last: bool) -> None:
+        """Look once more at those beside which something stirred. A page that never stands still can have a text that does.
+
+        ``last``: there is nothing else to be read, so it is waited for those beside which nothing did.
+        """
+        calm = await self.world.call("stirred")
+        now = {n: pale for n, pale in self.pale.items() if last or pale.calm != calm}
+        if not now:
+            return
+        await asyncio.sleep(max(0.0, max(pale.since for pale in now.values()) + AGAIN_SECONDS - time.monotonic()))
+        self.stays(await self.world.call("stirred"))
+        first = {n: self.pale.pop(n) for n in now if n in self.pale}
+        ask: dict[str, Any] | None = {"some": list(first), "middle": True}
+        while first and (reads := await self.screen(ask)) is not None:
+            ask = None
             for read in reads:
-                was, now = first.pop(read.n, None), self.pale.pop(read.n, None)
-                if was is not None and now is not None and was.read.ink == read.ink and _apart(was.told.ground, now.told.ground) <= ONE_SHADE:
-                    self.into.low[read.n] = now.told
-            self.pale = first
+                was, is_now = first.pop(read.n, None), self.pale.pop(read.n, None)
+                if was is not None and is_now is not None and was.read.ink == read.ink and _apart(was.told.ground, is_now.told.ground) <= ONE_SHADE:
+                    self.into.low[read.n] = is_now.told
 
 
 async def read_grounds(world: World, page: str, into: Grounds, seconds: float) -> None:
     """Look at the texts ``facts.js`` left for the picture, screen by screen from the top, and once more at those that are pale.
 
-    ``page``: its width and scheme, as ``facts.js`` keeps them. ``seconds``: how long the caller waits. Half of it is for the
-    first look, so that something is left for the second one. What is in ``into`` by then counts.
+    ``page``: its width and scheme, as ``facts.js`` keeps them. ``seconds``: how long the caller waits, and nothing else ends this
+    before every text was looked at. What is in ``into`` by then counts. So after half of the time that is left the second looks have
+    their turn, and then the first look goes on.
     """
-    began, reader = time.monotonic(), _Reader(world, into)
+    over, reader = time.monotonic() + seconds, _Reader(world, into)
     ask: dict[str, Any] | None = {"page": page, "some": "all", "middle": False}
-    screens, more = 0, True
-    while more and screens < MOST_SCREENS and time.monotonic() - began <= seconds / 2:
-        more, ask, screens = await reader.screen(ask) is not None, None, screens + 1
-    into.cut_short = more and await world.call("textsLeft") > 0
-    for _ in range(MOST_SCREENS):
-        if not reader.again:
-            break
-        asked = dict.fromkeys(reader.again)
-        reads = await reader.screen({"some": list(asked), "middle": True})
-        reader.again = [n for n in asked if n not in {read.n for read in reads}] if reads is not None else []
-    into.cut_short |= bool(reader.again)
-    await reader.twice()
+    more = True
+    while more:
+        until = (time.monotonic() + over) / 2
+        while (more := await reader.screen(ask) is not None) and time.monotonic() < until:
+            ask = None
+        await reader.in_the_middle()
+        await reader.twice(last=not more)
+        ask = {"some": "rest", "middle": False}
 
 
 def low_contrast(element: Element, verdict: Told) -> Problem:
