@@ -23,6 +23,7 @@ from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real, unapproved_refusal
+from contexer.cli.restyle_view import print_restyle, refuse_a_bad_look
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit, contracts_at
@@ -110,6 +111,7 @@ def register(app: typer.Typer, only: str | None = None) -> None:
         return
     from contexer.cli.bench_cli import bench
     from contexer.cli.demo_cli import demo
+    from contexer.cli.deslop_cli import deslop
     from contexer.cli.doctor_cli import doctor
     from contexer.cli.hook_cli import hook_app
     from contexer.cli.init_cli import init
@@ -132,6 +134,7 @@ def register(app: typer.Typer, only: str | None = None) -> None:
     app.command("run", rich_help_panel=build)(run)
     app.command("verify", rich_help_panel=build)(verify)
     app.command("look", rich_help_panel=build)(look)
+    app.command("deslop", rich_help_panel=build)(deslop)
     app.add_typer(contract_app, name="contract", rich_help_panel=build)
     app.add_typer(runs_app, name="runs", rich_help_panel=build)
     app.command("restore", rich_help_panel=build)(restore)
@@ -925,6 +928,8 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True,
 
     ``seen``: the text of the pages the contract was just drafted from, for the flags (``contract/lint.py``).
     """
+    if contract.restyle is not None:  # approved with the checks, so read wherever they are
+        print_restyle(console, contract.restyle)
     executable = sum(1 for c in contract.criteria if c.check)
     term.section(console, "Definition of done", f"{contract.id} · {executable} of {len(contract.criteria)} checks run in a browser")
     flags = contract_flags(contract, seen)
@@ -1047,6 +1052,7 @@ def contract_approve(
     for line in _load_or_exit(store, contract_id).unchecked_lines():  # approving these checks approves leaving this out
         term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
     before = _load_or_exit(store, contract_id)
+    refuse_a_bad_look(console, before, store.path_for(contract_id))
     if before.narrowed:  # said before the approval that settles it
         print_readings(console, before.narrowed)
         console.print()

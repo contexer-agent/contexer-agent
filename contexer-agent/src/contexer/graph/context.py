@@ -384,13 +384,14 @@ class RunContext:
         """A correction the person gave since the last time this was asked, or ''.
 
         Without a model nothing can redraft the checks, so the correction is reported and dropped
-        rather than half-applied.
+        rather than half-applied. A run that replaces how the pages look drafts nothing from one (graph/restyle.py).
         """
+        drafts = self.contract is None or self.contract.restyle is None
         text = (self.pending_correction or "").strip()
         self.pending_correction = None
         if not text and self.corrections is not None:
             text = (self.corrections() or "").strip()
-        if text and self.model is None:
+        if text and self.model is None and drafts:
             self.event(
                 "strategy",
                 "A correction was given, but no model is configured to redraft the checks, so it was not applied. "

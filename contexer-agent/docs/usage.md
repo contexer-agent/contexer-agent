@@ -1386,7 +1386,7 @@ the terminal and the pull request then name what is new:
 
 | Kind | What is reported |
 | --- | --- |
-| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; a control or a text sticks out of its card; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it |
 | Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards, indigo or violet buttons, rows of feature cards, a pill over the headline, cards that lift under the pointer |
 | New to this app | A colour, font, text size, corner or shadow the app did not use before |
 
@@ -1479,6 +1479,76 @@ signed-out checks. They are opened `[checks] pause` apart, and none is opened af
 your app answered `429`. Measuring takes about a second a check, and stops after a
 minute in one replay; the report says when pages were left out. That time counts
 towards the hour a run may take, as the replays do.
+
+### Replace what looks generated
+
+`contexer look` only tells. `contexer deslop` has your coding agent take it out:
+
+```bash
+contexer deslop --dry-run                  # only the list; nothing is changed
+contexer deslop                            # asks what goes and which look comes
+contexer deslop settings --style own       # one page, in the app's own style
+contexer deslop --linked                   # and pages that those link to, up to 12 in all
+contexer deslop --style fresh --pick 2     # the second of three new looks
+contexer deslop --like "a printed timetable"
+```
+
+1. **The list.** The pages are measured and what stands out is numbered: what looks
+   generated, what strays from the app's own style, what is broken. Take things off it
+   with `not 3 5`, or have only a few go with `only 1 2`. `none` and `q` end it there.
+   Without a page's name these are the start page and those your approved checks open. A
+   page that is only linked to is left out, and counted, until you name it or ask for
+   `--linked`. The run opens these pages and no others, whatever `linked_pages` says.
+2. **The look that comes.** `own` keeps the app's style: only what is on the list
+   changes, and where something has to take its place it is a value the app already
+   uses. `fresh` offers three new looks, drawn side by side with your app's own words
+   in `.contexer/runs/<id>/looks.html`; the command prints the path. One of Contexer's
+   agents proposes them from what the app is about; code checks that every text can be
+   read and that the fonts need no download. `--like`, or a sentence instead of a number,
+   says in your own words what you want. Without a model the looks come from a fixed list
+   of Contexer's own, chosen by the kind of app, and your words do not change them: that
+   is said, and `--yes --like` is refused.
+3. **Your approval.** Before you approve, you see what goes, what comes and what
+   stays. What stays is checks: each page opens without errors and still has its main
+   heading and controls. They were replayed on the app as it is; one that did not pass
+   there is dropped, and that is said. A page that opens with an error already is named
+   with the first of its errors.
+4. **The run.** An ordinary run: the coding agent works, the checks are replayed, and
+   the pages are measured again whatever `[look] mode` says. When the checks pass, they
+   are also opened at four other widths, which are drawn by chance only then: a phone, a
+   large phone or small tablet, a laptop, and a screen of up to 2560 px. Each page is
+   opened anew for each, which takes about 15 seconds a page. What is left of the list
+   gets one repair turn, which is undone if it breaks a check. Where something of the kind
+   is there at such a width, your app as it was found is started once more and opened at
+   that width: the files of the attempt are taken out for that and put back. What your app
+   had there already, like a banner it shows on large screens only, is told to you in one
+   line and stays. What it did not have there is left of the list.
+
+It ends as succeeded when the checks pass and everything you approved to go is gone.
+It ends **Needs human**, with a draft pull request, when something is left, when a page
+could not be measured again (at the usual widths or at the others), when something at one
+of the others may be what was to go and your app as it was found could not be asked (it
+runs at `--url`, it did not start, or it showed the change still, from a build folder or
+a database that git ignores), when `own` was chosen and the app has another heading font
+or page colour than before (or nobody could compare them), or when a new look was chosen
+and its page colour is on no page or most headings are not in its font. A text or a
+picture that is no longer there is named and holds the pull request as a draft. A text
+that is new on a page is named too and holds nothing: only you can say whether it is
+true. The report and the pull request list what you approved to go, and what became of
+each thing. After Ctrl+C the report lists it too, and says what nobody had measured by
+then.
+
+`--yes` takes the whole list, and the app's own style when it has one; the approval is
+recorded as not reviewed by a person. Without a terminal and without `--yes` it does not
+start; `--dry-run` works everywhere. With `--json` the first event (`deslop`) is the list
+and the second (`approved`) names the contract, the style and the look that comes.
+
+"Gone" is a measurement. Whether the new page is a good one is for you to see: the report
+shows it before and after. Three things a measurement
+cannot help: a page that shows something else each time it is opened is judged by what it
+showed; a page can tell a driven browser from yours (`navigator.webdriver`); and an app that
+logs how wide its visitors' windows are tells the coding agent the widths of the attempt
+before, though never those of the next.
 
 ## Gate merges in CI
 

@@ -110,7 +110,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
-| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. |
+| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. For `contexer deslop` also the looks that may come (`directions.py`) and what has to stay (`keep.py`, `parts.py`) |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
@@ -358,11 +358,15 @@ one that was gone until its time was over, and a correct page failed.
   everything it reads first, and looks again only when the driver says that
   this element had left the page before anything was done to it. A time that
   ran out says no such thing: the click may have gone through and its page be
-  slow to open. A box is clicked once, and is then read in the row as it is
-  drawn now until it is as wanted or the time is over; the driver's own
-  `check` clicks a second time when the first click drew the row anew with
-  the box not ticked yet. A box that is as wanted already is not clicked, so
-  it may be locked.
+  slow to open. A box is clicked once, and is then read until it is as
+  wanted or the time is over, one that is drawn anew in the row as it is drawn
+  now; the driver's own `check` clicks a second time when the first click drew
+  the row anew with the box not ticked yet. A box that is as wanted already is not clicked, so
+  it may be locked. A box in no row is ticked the same way (`_click_box`, #387),
+  and only one that had its click is said to have been clicked (`_Unticked`).
+  The element that was clicked is the one that is read, as long as it is on the
+  page: its name may say what the next click does ("Unselect row"), and another
+  box may have the old name now.
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two
@@ -936,10 +940,9 @@ into.
   made when the driver's log says it was (`_was_made`), and is never made twice.
   A step that only looked for its target while a page was on its way is tried
   once more on that page, after the same look whether it still is a page of the
-  app. When it cannot be told, the step has failed, as before. A box is looked at
-  again on the page that came, as the driver does when that page is fast; one in
-  a row (`within`) gets one click at most, so there the step fails when the page
-  needs longer than the step has. An expectation has its time
+  app. When it cannot be told, the step has failed, as before. A box that was
+  clicked is read again on the page that came, and gets no second click. An
+  expectation has its time
   again on a page that comes while it is looked at, at most 15 s in all, and a
   look that began before that page was here does not count (`came_since`). A page
   whose answer has ended is on its way until the browser opens it, for 5 s at
@@ -1758,6 +1761,9 @@ the attempt (`ask_the_found_code`):
   cannot be, the run ends on that and names `contexer restore RUN --attempt N`.
   A database that a program opened in the meantime is named with that command,
   and the run goes on.
+- **Who else asks**: a run that replaces how the pages look opens a few of them on
+  that code, by the same function (`on_the_found_code`; decision 0008). It starts
+  the app again on the attempt's files at once, for the build that start makes.
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
   changed and removed when they are back. `runs show` reads it and names the
@@ -5043,6 +5049,7 @@ and is not checked again.
 | Challenger | none (only `submit`) | No. It can only set a confirmed bug aside, with a reason |
 | Triage | none (only `submit`) | No. It chooses one of the moves code lists as legal; no move ends a run as succeeded |
 | Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more. A path that is not there is answered with up to 10 names of the nearest folder, none of them one the tools would refuse to open |
+| Designer | none | No. It is given words from the pages and hands in values. Code checks each colour, font and size (`look/directions.py: problems_of`); its name for a look and its sentence are shown to the person only and never reach the coding agent |
 | Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
@@ -6067,6 +6074,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
   `contexer runs` reads each run's `run.json`.
 - How a page looks is measured where a check ends or a page opens, and never
   decides (decision 0006): no menu no check opened, no frame of another site.
+  Only a list a person approved to go holds a run (decision 0008).
 - `sessionStorage` sign-ins are not carried over.
 - Draft quality depends on the model (33/40 seeded bugs from one-line goals on
   the pinned free model on 2026-10-26; 46/46 with hand-written contracts on

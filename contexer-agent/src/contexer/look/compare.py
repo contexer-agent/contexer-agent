@@ -1,5 +1,5 @@
-"""What a change did to how the app looks: ``findings(before, after)``. And with nothing to compare, all that is broken or looks
-generated in one look (``absolute``).
+"""What a change did to how the app looks: ``findings(before, after)``. And with nothing to compare, for somebody who wants the
+generated look out of an app: all it has (``absolute``), and what of that is still there afterwards (``still_there``).
 
 The facts say what a page has. What is worth a word is what it has now and did not have before, so every thing seen
 after the change gets an origin: "new", "before", or "unclear" when it was seen in a state nobody had measured, or
@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import NamedTuple
 
+from contexer.contract.restyle import Item
 from contexer.look.change import Change
 from contexer.look.classes import plain_class, says_which
 from contexer.look.colour import RGB, alike, parse_hex, to_hex
@@ -44,10 +45,10 @@ from contexer.look.models import (
     family_of,
 )
 from contexer.look.paths import of_one_thing
-from contexer.look.rules import MIN_STOP_ALPHA, Signal, is_purple, signals, styles
-from contexer.look.strays import strays
+from contexer.look.rules import MIN_STOP_ALPHA, Signal, every_signal, is_purple, signals, styles
+from contexer.look.strays import left_over, strays
 from contexer.look.values import ANOTHER_FONT, CONTENT_TAGS, Alikes, font_name, readable, shadow_layers, written_font
-from contexer.look.words import decoration_said, named, problem_said, severity, value_said, when_said
+from contexer.look.words import decoration_said, named, problem_said, seen, severity, value_said, when_said
 
 MAX_VALUES = 5  # of one kind that are listed; the rest are counted
 # What was broken before is said again when it got this much worse, and for a length by more than anybody overlooks.
@@ -87,21 +88,39 @@ def findings(
     """
     judge = _Judge(None if new_app else before, Change(diff), new_app)
     places = _places(after)
+    broken = _said_once(_broken(judge, places), allow)
     decorations = list(_decorations(judge, places))
     slop = _merged((s for s in decorations if not s.by_day_too), _slop_said)
     for finding in slop:
         finding.asked_for = asks_for(goal, finding.rule)
-    return _in_order([*_merged(_broken(judge, places), _broken_said), *slop, *_drift(judge, places, decorations, goal)], allow)
+    return _in_order([*_merged(broken, _broken_said), *slop, *_drift(judge, places, decorations, goal)], allow)
 
 
 def absolute(looks: Looks, allow: Sequence[str] = ()) -> list[Finding]:
     """All that is broken, looks generated or strays from the app's own style in one look, each rule once for each page.
 
-    Nobody says that a change made any of it.
+    The list a person takes things off before they are removed. Nobody says that a change made any of it.
     """
     places = _places(looks)
     generated = (s for s in _generated(places) if not s.by_day_too)
-    return _in_order([*_merged(_all_broken(places), _broken_said), *_merged(generated, _slop_said), *strays(looks)], allow)
+    broken = _said_once(_all_broken(places), allow)
+    return _in_order([*_merged(broken, _broken_said), *_merged(generated, _slop_said), *strays(looks)], allow)
+
+
+def _said_once(broken: Iterable[_Seen], allow: Sequence[str]) -> list[_Seen]:
+    """Without what sticks out of its card and makes the page scroll sideways, where that is said, and without the controls
+    that lie under the next card because they stick out of their own, where this is."""
+    things = [s for s in broken if s.rule not in allow]
+    scrolls = {s.place.at for s in things if s.rule == "sideways-scroll"}
+    things = [s for s in things if not (s.scrolls and s.place.at in scrolls)]
+    out = Counter((s.place.at, s.key) for s in things if s.rule == "sticks-out")
+    left = []
+    for s in things:
+        if s.rule == "covered-control" and out[s.place.at, s.key] > 0:
+            out[s.place.at, s.key] -= 1
+        else:
+            left.append(s)
+    return left
 
 
 def _in_order(found: Iterable[Finding], allow: Sequence[str]) -> list[Finding]:
@@ -175,10 +194,24 @@ class _Key(NamedTuple):
         return [("hash", self.tag, self.role)] if self.written and not self.classes else []
 
 
+def says_which_one(key: _Key) -> bool:
+    """Whether there is anything to know the element by. ``card`` and ``py-24`` are on any number of them."""
+    return bool(key.name or key.id or any(map(says_which, key.classes)))
+
+
+def the_same_one(one: _Key, other: _Key) -> bool:
+    """Whether two that differ have something in common that says which one it is: ``hero`` is on ``hero hero-xl``."""
+    named = one.name and (one.role, one.name) == (other.role, other.name)
+    return bool(named or (one.id and one.id == other.id) or any(says_which(name) for name in {*one.classes} & {*other.classes}))
+
+
 @lru_cache(maxsize=50_000)
 def _key(tag: str, role: str, name: str, id: str, classes: _Mark) -> _Key:
-    plain = " ".join(_NUMBERS.sub("#", name.casefold()).split())
-    return _Key(tag, role, plain, id, tuple(sorted({c for c in map(plain_class, classes) if c})), tuple(sorted(set(classes))))
+    return _Key(tag, role, _plain(name), id, tuple(sorted({c for c in map(plain_class, classes) if c})), tuple(sorted(set(classes))))
+
+
+def _plain(words: str) -> str:
+    return " ".join(_NUMBERS.sub("#", words.casefold()).split())
 
 
 def _paired(now: Sequence[_Key], then: Sequence[_Key]) -> dict[int, int]:
@@ -264,12 +297,21 @@ def _problems(places: Sequence[_Place]) -> Iterator[tuple[_Place, _Broken]]:
 class _Then:
     """The problems of one rule in one look from before, the worst first."""
 
-    def __init__(self, keys: Sequence[_Key], bad: Sequence[float]) -> None:
-        self.keys, self.bad = keys, bad
+    def __init__(self, its: _Broken) -> None:
+        keys = its.keys
+        self.keys, self.bad, self.cards = keys, its.bad, _cards_of(its.problems)
         self._marks = {mark for key in keys for mark in _any_mark(key)}
 
     def has_like(self, keys: Iterable[_Key]) -> bool:
         return any(mark in self._marks for key in keys for mark in _any_mark(key))
+
+
+_SIDE = re.compile(r" past the (\w+) edge$")
+
+
+def _cards_of(problems: Sequence[Problem]) -> list[tuple[str, _Key] | None]:
+    """Of each thing that sticks out the side and the card. None when its look, an older one, does not name the card."""
+    return [(side[1], _Key.of(p.card)) if p.card and (side := _SIDE.search(p.found)) else None for p in problems]
 
 
 def _any_mark(key: _Key) -> list[_Mark]:
@@ -320,7 +362,7 @@ class _Before:
             self.overflow[path, width] = max(*its.bad, self.overflow.get((path, width), 0.0))
         if len(its.keys) >= MOST_PER_RULE:
             self._full.add((path, width, its.rule, its.state))
-        self.problems.setdefault((path, width, its.rule, its.state), []).append(_Then(its.keys, its.bad))
+        self.problems.setdefault((path, width, its.rule, its.state), []).append(_Then(its))
 
     def missing(self, look: Look) -> bool:
         """The page was asked for and was not there, or had no dark mode, so what it has now is new.
@@ -458,6 +500,7 @@ class _Seen(NamedTuple):
     by_day_too: bool = False  # it is seen in dark mode, and the light page has it as well
     signal: Signal | None = None
     pair: tuple[str, ...] = ()  # `Problem.colours`
+    scrolls: bool = False  # `Problem.scrolls`
 
     @property
     def named(self) -> str:
@@ -472,7 +515,7 @@ class _Seen(NamedTuple):
 def _all_broken(places: Sequence[_Place]) -> Iterator[_Seen]:
     for place, its in _problems(places):
         for problem, key, bad in zip(its.problems, its.keys, its.bad):
-            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state, pair=tuple(problem.colours))
+            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state, pair=tuple(problem.colours), scrolls=problem.scrolls)
 
 
 def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
@@ -484,7 +527,8 @@ def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
                 # sideways is a fact about the page: it was there to be seen, whichever element is named.
                 seen_before = its.rule == "sideways-scroll" or (n in worse and its.rule == "low-contrast")
                 origin = judge.origin(place, problem.element, its.rule, its.state, was_there=seen_before)
-                yield _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state, pair=tuple(problem.colours))
+                one = _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state)
+                yield one._replace(pair=tuple(problem.colours), scrolls=problem.scrolls)
 
 
 def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], set[int]]:
@@ -510,7 +554,29 @@ def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], s
                 pairs = _paired(keys, look.keys)
                 there |= pairs.keys()
                 old |= {n for n, m in pairs.items() if not _much_worse(rule, look.bad[m], bad[n])}
-    return old | _like_the_old_ones(rule, keys, bad, old & there), there - old
+    old |= _like_the_old_ones(rule, keys, bad, old & there)
+    if rule == "sticks-out":
+        for look in before.problems.get((path, width, rule, its.state), ()):
+            old |= _behind_the_furthest(its, look, old | there)
+    return old, there - old
+
+
+def _behind_the_furthest(its: _Broken, look: _Then, told: set[int]) -> set[int]:
+    """Those out of a card that something was out of before, at that side and by about as much or more.
+
+    A look names of each card what is out furthest. When that is put right the next one is named, and it was out as well.
+    ``told``: those that are known by themselves, and each has a card of its own.
+    """
+    known = _paired([its.keys[n] for n in sorted(told)], look.keys)
+    spare = [m for m in range(len(look.keys)) if m not in known.values()]
+    now = _cards_of(its.problems)
+    behind: set[int] = set()
+    for side in {card[0] for card in now if card}:
+        ours = [(n, card[1]) for n, card in enumerate(now) if card and card[0] == side and n not in told]
+        theirs = [(m, card[1]) for m in spare if (card := look.cards[m]) and card[0] == side]
+        pairs = _paired([key for _, key in ours], [key for _, key in theirs])
+        behind |= {ours[a][0] for a, b in pairs.items() if not _much_worse(its.rule, look.bad[theirs[b][0]], its.bad[ours[a][0]])}
+    return behind
 
 
 def _like_the_old_ones(rule: str, keys: Sequence[_Key], bad: Sequence[float], old: set[int]) -> set[int]:
@@ -530,7 +596,7 @@ def _much_worse(rule: str, then: float, now: float) -> bool:
         return False
     if rule == "low-contrast":  # the ratio, less being worse
         return then / now >= MUCH_WORSE
-    return rule in ("sideways-scroll", "cut-off-control") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
+    return rule in ("sideways-scroll", "cut-off-control", "sticks-out") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
 
 
 def _generated(places: Sequence[_Place], signals_of: Callable[[PageFacts], list[Signal]] = signals) -> Iterator[_Seen]:
@@ -604,10 +670,15 @@ def _each_pair_first(worst: Sequence[_Seen]) -> list[_Seen]:
 
 def _how_many(members: Iterable[_Seen]) -> int:
     """The elements: each is counted once, not at each width and in each look."""
+    return _each(members).total()
+
+
+def _each(members: Iterable[_Seen]) -> Counter[_Key]:
+    """How many there are of each that nothing tells apart: the most at one place."""
     most: Counter[_Key] = Counter()
     for here in _by_place(members).values():
         most |= Counter(s.key for s in here)
-    return most.total()
+    return most
 
 
 def _by_place(members: Iterable[_Seen]) -> dict[tuple[int, int, str], list[_Seen]]:
@@ -802,8 +873,127 @@ def _value_finding(rule: str, value: _Value, left_out: int, goal: str) -> Findin
     )
 
 
+# is it gone?
+
+
+def items_of(findings: Iterable[Finding]) -> list[Item]:
+    """What ``absolute`` found, as a person approves it to go."""
+    return [
+        Item(rule=f.rule, path=f.path, said=f.said, seen=seen(f.model_copy(update={"path": ""})), count=f.count, when=f.when) for f in findings
+    ]
+
+
+def still_there(approved: Sequence[Item], after: Looks, *, before: Looks | None = None, named: Look | None = None) -> list[tuple[Item, Finding]]:
+    """What a person approved to remove and a page still has, whichever element has it now, however few are left.
+
+    ``before``: the look the list was made from. With it a gradient that went to another page or got another colour is found
+    too, and what the person kept, or was never asked about because it was no pattern, is not held against the change.
+    What is not in the answer is gone only if it was measured: see :func:`not_measured_again`. ``named``: the look that was
+    chosen instead, whose own values are no strays (``strays.py: near_copies``).
+    """
+    return _still_there(approved, after, before, _Had(approved, before), named)
+
+
+def _still_there(approved: Sequence[Item], after: Looks, before: Looks | None, had: _Had, named: Look | None = None) -> list[tuple[Item, Finding]]:
+    now: dict[tuple[str, str], list[_Seen]] = {}
+    for s in _every_thing(_places(after)):
+        if not had.came_with_the_data(s):
+            now.setdefault((s.rule, s.place.look.path), []).append(s)
+    over = left_over(before, after, named=named) if before else []
+    values = {(f.rule, f.path): f for f in (*over, *strays(after, named=named))}
+    exactly = {(item.rule, item.path, item.when) for item in approved}
+    found: list[tuple[Item, Finding]] = []
+    moved: set[tuple[str, str]] = set()  # said of one item, not of each
+    for item in approved:
+        if item.rule in DRIFT:
+            left = values.get((item.rule, item.path))
+        else:
+            left = _left_of(item, had.less_kept(now, item.rule, item.path), exactly)
+            if left is None and item.path in had.paths:
+                left = _in_disguise(item, now, had, exactly) or _elsewhere(item, now, had, moved)
+        if left is not None:
+            found.append((item, left))
+    return found
+
+
+def _every_thing(places: Sequence[_Place]) -> list[_Seen]:
+    """All that is broken or decorated, patterns or not: one tile that is left of nine is no pattern."""
+    return [*_all_broken(places), *(s for s in _generated(places, every_signal) if not s.by_day_too)]
+
+
 _STATE_OF = {when_said(scheme, state): state for scheme in ("light", "dark") for state in ("", "hover", "focus")}
 _DARK = {when_said("dark", state) for state in ("", "hover", "focus")}
+
+
+def _left_of(item: Item, seen_now: Sequence[_Seen], exactly: set[tuple[str, str, str]]) -> Finding | None:
+    """Those of ``seen_now`` that are what ``item`` says. Gone by day and still there by night is still there."""
+    state = _STATE_OF.get(item.when, "")
+    here = [s for s in seen_now if s.when == item.when]
+    if not here:
+        here = [s for s in seen_now if s.state == state and (s.rule, s.place.look.path, s.when) not in exactly]
+    return next(iter(_merged(here, _broken_said if item.rule in BROKEN else _slop_said)), None)
+
+
+def _in_disguise(item: Item, now: Mapping[tuple[str, str], list[_Seen]], had: _Had, exactly: set[tuple[str, str, str]]) -> Finding | None:
+    on_the_list = {(rule, path) for rule, path, _ in exactly}
+    for rule in _IN_DISGUISE.get(item.rule, ()):
+        if (rule, item.path) in on_the_list or (rule == "purple-accent" and had.anywhere(rule)):
+            continue  # it is asked after itself, or a violet button is how the app's buttons are
+        left = _left_of(item, had.less_kept(now, rule, item.path), exactly)
+        if left is not None:
+            return left
+    return None
+
+
+def _elsewhere(item: Item, now: Mapping[tuple[str, str], list[_Seen]], had: _Had, moved: set[tuple[str, str]]) -> Finding | None:
+    """The same kind of decoration on a page that had none of it before."""
+    for (rule, path), things in now.items():
+        if rule == item.rule and rule in SLOP and path != item.path and path in had.paths and (rule, path) not in had.any and (rule, path) not in moved:
+            moved.add((rule, path))
+            return _left_of(item, things, set())
+    return None
+
+
+class _Had:
+    """What the pages had when a person was asked: what of it is to go, and what they kept or were not asked about."""
+
+    def __init__(self, approved: Sequence[Item], before: Looks | None) -> None:
+        places = _places(before) if before else []
+        wanted = {(item.rule, item.path, item.when) for item in approved}
+        self.paths = {place.look.path for place in places}
+        self._words = {(place.look.path, _plain(text)) for place in places for text in place.page.texts}
+        asked = [*_all_broken(places), *(s for s in _generated(places) if not s.by_day_too)]
+        self.to_go = [s for s in asked if (s.rule, s.place.look.path, s.when) in wanted]
+        self._to_go = {(s.rule, s.place.look.path, s.key) for s in self.to_go}
+        self._kept: dict[tuple[str, str], list[_Seen]] = {}
+        self.any: set[tuple[str, str]] = set()
+        for s in _every_thing(places):
+            path = s.place.look.path
+            self.any.add((s.rule, path))
+            if (s.rule, path, s.key) not in self._to_go:
+                self._kept.setdefault((s.rule, path), []).append(s)
+
+    def anywhere(self, rule: str) -> bool:
+        return any(rule == other for other, _ in self.any)
+
+    def came_with_the_data(self, s: _Seen) -> bool:
+        """A pale text the page did not say before, seen once checks had changed the app's data: "Your cart is empty" is as old as the app."""
+        return s.place.look.after_checks and s.rule == "low-contrast" and bool(s.key.name) and (s.place.look.path, s.key.name) not in self._words
+
+    def is_to_go(self, rule: str, path: str, key: _Key) -> bool:
+        return (rule, path, key) in self._to_go
+
+    def kept(self, rule: str, path: str) -> list[_Seen]:
+        return self._kept.get((rule, path), [])
+
+    def less_kept(self, now: Mapping[tuple[str, str], list[_Seen]], rule: str, path: str) -> list[_Seen]:
+        there, kept = now.get((rule, path), []), self.kept(rule, path)
+        if not kept:
+            return there
+        keys = {s.key for s in kept}
+        # One that was kept may have another name now. It is one more only when there are more than were kept.
+        more = _how_many(there) > _how_many(kept)
+        return [s for s in there if self.is_to_go(rule, path, s.key) or (more and s.key not in keys)]
 
 
 def seen_whole(look: Look, widths: Iterable[int], when: str = "", *, dark: bool = False) -> bool:
@@ -817,3 +1007,30 @@ def seen_whole(look: Look, widths: Iterable[int], when: str = "", *, dark: bool 
     tried = {what for page in look.pages for what in page.tried} | {page.scheme for page in look.pages}
     state = _STATE_OF.get(when, "")
     return (not state or state in tried) and (not (dark or when in _DARK) or "dark" in tried)
+
+
+def not_measured_again(approved: Sequence[Item], after: Looks, *, before: Looks | None = None, named: Look | None = None) -> list[Item]:
+    """What nobody may call gone, though it was not seen: its page, its width or its state was not looked at again, or not all of it."""
+    had = _Had(approved, before)
+    there = [item for item, _ in _still_there(approved, after, before, had, named)]
+    dark_before = {look.path for look in (before.looks if before else ()) for page in look.pages if page.scheme == "dark"}
+    widths = set((before or after).widths)
+
+    def looked_at(item: Item, way: str) -> bool:
+        """Whether its page was measured whole, reached in this way: '' is as it opens."""
+        for look in after.looks:
+            if look.path != item.path or look.missing or (not look.as_opened if way == "" else look.after != way):
+                continue
+            if seen_whole(look, widths, item.when, dark=item.path in dark_before):
+                return True
+        return False
+
+    return [item for item in approved if item not in there and not all(looked_at(item, way) for way in _ways_to(item, had.to_go))]
+
+
+def _ways_to(item: Item, seen_then: Iterable[_Seen]) -> set[str]:
+    """How the page was reached when the thing was on it: '' as it opens, and a check's name for what only its steps brought up."""
+    its = [s for s in seen_then if (s.rule, s.place.look.path, s.when) == (item.rule, item.path, item.when)]
+    as_opened = {s.key for s in its if s.place.look.as_opened}
+    ways = {s.place.look.after for s in its if s.key not in as_opened}
+    return ways | {""} if as_opened or not ways else ways

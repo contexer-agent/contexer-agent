@@ -58,6 +58,7 @@ from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.left_behind import checks_need_note, config_files, left_behind, left_behind_note
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
+from contexer.look.words import widths_said
 from contexer.oneline import drawn, shorten
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 from contexer.secretfiles import is_secret_file
@@ -1308,6 +1309,7 @@ def pull_request_body(
                 how = "" if r.proven else (" *(LLM-judged)*" if r.method == "judgment" else " *(heuristic)*")
                 lines.append(f"| {mark} | {_md(r.description)}{how} | {_md(r.evidence, 200)} |")
             lines.append("")
+    lines += _restyle_lines(outcome)
     if screenshots is not None:
         lines += _screenshot_lines(screenshots)
     others = [r for r in (final.contracts if final is not None else []) if r.contract.id != contract.id]
@@ -1341,6 +1343,38 @@ def pull_request_body(
         "in Chromium against the app as changed here, and the contract's checks replay on later pull requests.",
     ]
     return "\n".join(lines) + "\n"
+
+
+# Of a list that was approved to go: more of it than this is in the report. What is left of it stands first.
+_MOST_RESTYLED = 40
+_RESTYLED = {"still there": "❌", "unclear": "❔", "not measured": "❔", "gone": "✅"}
+
+
+def _restyle_lines(outcome: RunOutcome) -> list[str]:
+    """What a person approved to go from the pages and what became of it (``contexer deslop``); none for another run.
+
+    A page has a say in its own address and a model in the name of a look, so both are masked and made plain like the rest.
+    """
+    restyle = outcome.look.restyle if outcome.look is not None else None
+    if restyle is None or not restyle.items:
+        return []
+    gone = sum(item.state == "gone" for item in restyle.items)
+    comes = f"a new look, {_md(masked_first(restyle.look), 60)}" if restyle.style == "fresh" else "the app's own style"
+    lines = [
+        "### What was approved to go",
+        "",
+        f"{gone} of {len(restyle.items)} gone, as the browser measured it after the change. What comes instead: {comes}.",
+        "",
+        "| | What | Page | Now |",
+        "|---|---|---|---|",
+    ]
+    listed = sorted(restyle.items, key=lambda item: list(_RESTYLED).index(item.state))
+    for item in listed[:_MOST_RESTYLED]:
+        where = f" at {widths_said(item.widths)}" if item.widths else ""
+        lines.append(f"| {_RESTYLED[item.state]} | {_md(masked_first(item.said), 200)} | {_md(masked_first(item.path), 80)} | {item.state}{where} |")
+    if more := len(listed) - _MOST_RESTYLED:
+        lines += ["", f"and {more} more, in the report."] if more > 0 else []
+    return [*lines, ""]
 
 
 def _refuted_check_lines(outcome: RunOutcome) -> list[str]:

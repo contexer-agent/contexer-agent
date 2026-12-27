@@ -8,6 +8,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | File | What it holds |
 | --- | --- |
 | `models.py` | `Contract`, `Approval`: the hash, the state, `slugify` |
+| `restyle.py` | What goes from the pages, what comes |
 | `store.py` | `ContractStore`: `.contexer/contracts`; `ensure_contexer_dir` |
 | `reading.py` | `Narrowed`: the smaller reading of a goal |
 | `history.py` | What a commit holds |
@@ -28,7 +29,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `otherfields.py` | The check code makes to change those fields |
 | `drafted.py` | `mended`: what code does to a draft |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
-| `runrecord.py` | A run's record in `~/.contexer/runs/`, for a resume |
+| `runrecord.py` | A run's record, for a resume |
 | `unproven.py` | Approved contracts that never passed |
 
 ## Inputs
@@ -41,7 +42,6 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 - `gate/`, `graph/`, `controller/`, `cli/`, `crew/`, `github/` and `integrations/` load, approve and read contracts.
 - `intent/` and `skills/` use `ensure_contexer_dir`, which also writes its `.gitignore`.
-- Contracts are committed; runs stay local.
 
 ## Rules
 

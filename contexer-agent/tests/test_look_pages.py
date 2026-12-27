@@ -285,3 +285,23 @@ def test_a_page_that_signs_out_is_noticed_when_it_is_the_first_one_too() -> None
         for path in pages:
             looks.append(Look(path=path, pages=FACTS, lost_cookies=["sid"] if path == first else []))
         assert pages.signed_out is ended, first
+
+
+@pytest.mark.parametrize(
+    ("known", "links", "opened"),
+    [
+        (["/"], ["/index.html", "/about.html"], ["/", "/about.html"]),
+        (["/index.html"], ["/"], ["/index.html"]),
+        (["/shop"], ["/shop/index.htm", "/index.html", "/"], ["/shop", "/index.html"]),
+        (["/index.html#/"], ["/index.html#/settings"], ["/index.html#/", "/index.html#/settings"]),
+        (["/"], ["/reindex.html", "/index.html/more"], ["/", "/reindex.html", "/index.html/more"]),
+        (["/", "/index.html"], [], ["/", "/index.html"]),  # a person named both
+    ],
+)
+def test_the_page_a_folder_opens_with_is_one_page_under_both_its_names(known: list[str], links: list[str], opened: list[str]) -> None:
+    looks: list[Look] = []
+    asked = []
+    for path in Pages(known, looks, most=10, linked=10):
+        asked.append(path)
+        looks.append(Look(path=path, links=links if len(asked) == 1 else []))
+    assert asked == opened

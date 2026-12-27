@@ -65,6 +65,7 @@ the external coding agent (Claude Code, Codex, OpenCode), unchanged.
 | Tester | Uses the running app like a user: clicks, types, signs in, tries edge cases, reads console and network errors | browser tools, run a check, record a finding | findings with replayable steps |
 | Reviewer | Reads the coding agent's diff against the intent: wrong logic, missing cases, secrets, weakened tests | diff, read file, grep, run tests / lint / typecheck | findings with file, line and the line's own text; code looks for the quoted line, and a finding about code that is not there stays low |
 | Diagnoser | Works out the likely cause of each confirmed failure, or says that it is not in the code, and writes the fix prompt | failure evidence (failed requests and console errors too), the checks that pass, diff, server log, read file | quoted lines code looks up, where the cause is, repair prompt |
+| Designer | Only in `contexer deslop`: proposes three looks for the app, from what it is about. A person chooses one | none | colours, fonts, sizes; code checks each and fills up from a list made by hand |
 | Triage | Picks the next move from a fixed menu | none | one validated decision |
 
 Triage's menu: repair in the same session, start a fresh approach, roll back
@@ -127,9 +128,11 @@ A hosted version would add Postgres. Nothing in Phases 0–5 needs a server.
 | Evals | The seeded-bug benchmark (7 apps, 40 bugs, benign variants) | Measures what the Tester must do |
 | Coding agents | The adapters in `agents/` | Unchanged |
 
-Versions, from the T0.2 spike on 2026-11-15: `langchain-core` 1.8.1,
-`langchain-openai` 1.8.0 and `langchain-anthropic` 1.7.10 are the floors in
-`pyproject.toml`, each capped below 2.0.
+Versions: `langchain-core` 1.8.4, `langchain-openai` 1.8.2 and
+`langchain-anthropic` 1.7.12 are the floors in `pyproject.toml`, each capped
+below 2.0. The T0.2 spike of 2026-11-15 ran on 1.8.1, 1.8.0 and 1.7.10; before
+the floors of the last two, all models of one library shared one connection,
+which ends with the event loop that opened it.
 
 **The T3.1 spike, 2026-11-18.** A three-node graph (draft, an `approve`
 node that calls `interrupt`, a `work` node that loops) on `langgraph` 1.2.22

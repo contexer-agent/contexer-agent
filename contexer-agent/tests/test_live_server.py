@@ -364,6 +364,42 @@ def test_look_says_it_and_asks_nothing(project: Path, monkeypatch: pytest.Monkey
     assert "API_URL is not set" in out and "the app was asked for" in out
 
 
+@pytest.mark.parametrize("dry", [True, False])
+def test_deslop_asks_before_it_starts_the_app_and_a_list_alone_only_says_it(project: Path, monkeypatch: pytest.MonkeyPatch, dry: bool) -> None:
+    """Its checks act on the app like those of a run. A list only opens pages, like ``contexer look``."""
+    opened: list[int] = []
+
+    def open_app(*_a: Any, **_k: Any) -> Any:
+        opened.append(1)
+        raise AppStartError("the app was asked for")
+
+    monkeypatch.setattr("contexer.cli.look_cli.open_app", open_app)
+    monkeypatch.setattr("contexer.cli.deslop_cli.is_interactive", lambda: True)
+    turns = project.parent / "turns.json"
+    turns.write_text(json.dumps([{"app.js": ""}]), encoding="utf-8")
+    code, out = _call(project, "deslop", "--style", "own", *(["--dry-run"] if dry else ["--agent", "scripted", "--model", str(turns)]), typed="\n")
+    assert "API_URL is not set" in out and HOST in out and "allow_hosts" in out, out
+    assert (bool(opened), "Go on" in out) == (dry, not dry), out
+    assert dry or code == 2
+
+
+def test_a_deslop_nobody_is_asked_about_keeps_it_for_its_report(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    kept: list[Any] = []
+
+    def read_the_app(*_a: Any, **_k: Any) -> Any:
+        raise SystemExit(0)
+
+    monkeypatch.setattr("contexer.cli.deslop_cli._read_the_app", read_the_app)
+    prepare = run_cli.prepare
+    monkeypatch.setattr("contexer.cli.deslop_cli.prepare", lambda *a, **k: kept.append(prepare(*a, **k)) or kept[-1])
+    turns = project.parent / "turns.json"
+    turns.write_text(json.dumps([{"app.js": ""}]), encoding="utf-8")
+    result = CliRunner().invoke(app, ["deslop", "--style", "own", "--yes", "--json", "--agent", "scripted", "--model", str(turns), "--dir", str(project)], env={"COLUMNS": "300"})
+    assert "API_URL is not set" in result.stderr and "API_URL" not in result.stdout, result.output
+    [line] = kept[0].settings.live_servers
+    assert "API_URL is not set" in line and HOST in line
+
+
 def test_a_draft_for_an_issue_says_it_on_the_issue(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """It tries steps on the app that nobody has approved."""
     posted: list[str] = []
