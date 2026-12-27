@@ -71,12 +71,13 @@
   }
 
   // -- pictures ---------------------------------------------------------------------------------------------------
+  const fades = (image) => /transparent|rgba\([^)]*,\s*0\)|\/\s*0\)/.test(image);
   // A shape somebody sees: not a blurred spot of light, and not a gradient that fades out into what is behind it.
   const shape = (el) => {
     const { style, box } = of(el);
     if (box.width < 2 || box.height < 2 || /blur/.test(style.filter) || PICTURES.includes(dom.tag(el))) return false;
     if (painted(style.backgroundColor)[3] >= 10) return true;
-    if (/gradient/.test(style.backgroundImage) && !/transparent|rgba\([^)]*,\s*0\)|\/\s*0\)/.test(style.backgroundImage)) return true;
+    if (/gradient/.test(style.backgroundImage) && !fades(style.backgroundImage)) return true;
     return ["Top", "Right", "Bottom", "Left"].some((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10);
   };
   const drawn = (el) => {
@@ -118,6 +119,47 @@
     grounds.set(key, one);
   }
 
+  // -- boxes ------------------------------------------------------------------------------------------------------
+  // What a person sees as a box: it has a fill, a shadow or an edge around it. No box is a line under something, a spot of
+  // light that fades out into what is behind it, or a gradient that only letters are painted in.
+  const NOTHING = /rgba\([^)]*,\s*0\)|\binset\b/;
+  const edged = (el) => {
+    const { style } = of(el);
+    if (/blur/.test(style.filter)) return false;
+    if (!/text/.test(style.backgroundClip) && (painted(style.backgroundColor)[3] >= 10 || (!plain(el) && !fades(style.backgroundImage)))) return true;
+    if (style.boxShadow !== "none" && style.boxShadow.split(/,(?![^(]*\))/).some((one) => !NOTHING.test(one))) return true;
+    return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10).length >= 3;
+  };
+  // The largest of the four. A value that is worked out from the size of the box is another one in a lower box: not read.
+  const cornerOf = (el) => {
+    const { style, box } = of(el), shorter = Math.min(box.width, box.height);
+    let most = null;
+    for (const at of ["TopLeft", "TopRight", "BottomRight", "BottomLeft"]) {
+      const [, number, unit] = /^([\d.]+(?:e\+?\d+)?)(px|%)(?: |$)/.exec(style[`border${at}Radius`]) || [];
+      if (!unit) return null;
+      const size = Math.round(Number(number) * 10) / 10, radius = unit === "%" ? (size * shorter) / 100 : size;
+      if (!most || radius > most.radius) most = { corner: size >= (unit === "%" ? 50 : 200) ? "pill" : `${size}${unit}`, radius };
+    }
+    const round = most.radius > 0 && most.radius >= shorter / 2 - 1;
+    return { corner: most.corner, radius: Math.round(Math.min(most.radius, shorter / 2) * 10) / 10, round };
+  };
+  // Its text as a number: enough to find the box again, and no text that has to be masked.
+  const says = (el) => {
+    const words = flat(dom.text(el));
+    let sum = 0x811c9dc5;
+    for (let at = 0; at < words.length; at += 1) sum = Math.imul(sum ^ words.charCodeAt(at), 0x01000193) >>> 0;
+    return words && `${words.length}-${sum.toString(36)}`;
+  };
+  const boxes = [];
+  for (const el of all) {
+    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || dom.closest(el, CONTROL) || within(el, drawings)) continue;
+    const { box } = of(el);
+    if (box.width >= 0.9 * innerWidth || box.width * box.height < 8000 || box.height < 40 || PICTURES.includes(dom.tag(el)) || !edged(el)) continue;
+    const corner = cornerOf(el);
+    if (corner) boxes.push({ el, area: Math.round(box.width * box.height), ...corner });
+  }
+  const largest = boxes.sort((one, other) => other.area - one.area).slice(0, most);
+
   // -- letters ----------------------------------------------------------------------------------------------------
   const HEADING = "h1, h2, h3, h4, h5, h6, [role=heading]";
   const headings = [], fonts = new Map();
@@ -140,6 +182,7 @@
     text_font: text ? text[0].slice(0, letters) : "",
     page,
     grounds: [...grounds.values()].sort((one, other) => other.area - one.area).slice(0, most),
+    boxes: largest.map(({ el, ...one }) => ({ ...one, says: says(el), element: describe(el) })),
     pictures,
   };
 }

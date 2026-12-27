@@ -117,7 +117,8 @@ nothing said so.
   the app's look, so a change that is not on the list is a fault. The pages are
   compared with those from before: the font of the headings and of the text, the
   size of a heading that says the same (more than 15 percent), the colours that
-  the page, its sections and its panels stand on, and the pictures. What the list
+  the page, its sections and its panels stand on, the corners of its boxes (more
+  than 2 px), and the pictures. What the list
   is about may change. For a colour or a font that is the whole list and not the
   part of it on that page: pages share a stylesheet. A change starts the one
   repair.
