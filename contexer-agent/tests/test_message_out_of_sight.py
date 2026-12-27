@@ -113,6 +113,18 @@ OUT: dict[str, tuple[Case, str]] = {
         (page("at('top').append(Object.assign(message(), { className: 'intro message', role: null }))", above='<p class="intro">Your loans.</p>'), SAVE, [shows(ZERO)]),
         "above",
     ),
+    "beside a block that shares its utility classes": (
+        (page("at('top').append(Object.assign(document.createElement('div'), { className: 'message mb-4 rounded border-rose-500 text-sm', textContent: message().textContent }))",
+              above='<div class="mb-4 rounded border-amber-400 text-sm">Guest mode cannot save anything.</div>'), SAVE, [shows(ZERO)]),
+        "above",
+    ),
+    "a warning beside an information": (
+        (page("at('top').append(Object.assign(document.createElement('div'), { className: 'message alert alert-danger', textContent: message().textContent }))",
+              above='<div class="alert alert-info">Rates changed today</div>'), SAVE, [shows(ZERO)]),
+        "above",
+    ),
+    "a label has the word the check looks for": ((page(), SAVE, [{**ALERT, "contains": "amount"}]), "above"),
+    "a hint says it, and said it before": ((page(form=FORM.replace("<button", f"<small>Euros. <b>{ZERO}</b></small><button")), SAVE, [ALERT]), "above"),
     "it quotes what was typed": ((page("at('top').append(message(`\"${amount.value}\" is not an amount`))"), [types("abc"), press("Save")], [shows("is not an amount")]), "above"),
 }
 
@@ -153,6 +165,9 @@ QUIET: dict[str, Case] = {
     "the same words in a longer line": (
         page("at('top').append(message('There is a problem: enter an amount greater than 0.')); at('save').insertAdjacentHTML('afterend', '<p>Enter an amount <b>greater than 0</b></p>')"),
         SAVE, [ALERT],
+    ),  # fmt: skip
+    "a place near the button that said something else before": (
+        page(TOP + f"at('state').textContent = '{ZERO}'", form=FORM + '<p id="state">Not saved yet</p>'), SAVE, [ALERT],
     ),  # fmt: skip
     "a toast, and a word in the header": (
         page("at('toast').textContent = 'Loan saved.'; at('top').innerHTML = '<b class=\"message\">All changes saved</b>'", form=FORM + '<div id="toast" style="position: fixed; bottom: 9px"></div>'),
@@ -323,7 +338,7 @@ MANY = "<i></i>" * (sight.MOST_ELEMENTS + 100)
 PIN = TEST_SECRET_PREFIX + "PIN"
 COSTS: dict[str, Case] = {
     "many elements": (page(below=MANY, script=_ASKED.format(then="at('save').hidden = true")), SAVE, [shows(ZERO)]),
-    "a slow answer": (page(script=_ASKED.format(then="const till = Date.now() + 400; while (Date.now() < till);")), SAVE, [shows(ZERO)]),
+    "a slow answer": (page(script=_ASKED.format(then="const till = Date.now() + 900; while (Date.now() < till);")), SAVE, [shows(ZERO)]),
     "an endless loop": (page(TOP + "window.getComputedStyle = () => { while (true); }"), SAVE, [shows(ZERO)]),
     "a small page": (page(), SAVE, [shows(ZERO)]),
     "a typed secret": (page("at('top').append(message(`The PIN ${amount.value} is wrong`))"), [types("${" + PIN + "}"), press("Save")], [shows("is wrong")]),
@@ -384,6 +399,7 @@ def test_a_page_that_loops_while_it_is_measured_stays_a_pass(tmp_path: Path) -> 
 def test_a_value_the_check_typed_is_masked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(PIN, "zebra-quartz-81")
     monkeypatch.setattr(sight, "LOOK_SECONDS", 20.0)
+    monkeypatch.setattr(sight, "MEASURE_SECONDS", 30.0)
     result = _costs(tmp_path, "a typed secret")
     [seen_there] = result.out_of_sight
     assert "is wrong" in seen_there.text and "zebra" not in result.model_dump_json()
@@ -500,7 +516,15 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture
+def unhurried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both looks have time, as in ``seen``: a computer under load drops one, and then there is no note."""
+    monkeypatch.setattr(sight, "LOOK_SECONDS", 20.0)
+    monkeypatch.setattr(sight, "MEASURE_SECONDS", 30.0)
+
+
 @pytest.mark.anyio
+@pytest.mark.usefixtures("unhurried")
 async def test_a_run_pays_no_turn_for_it_and_ends_as_succeeded(tmp_path: Path) -> None:
     outcome, prompts = await _run(tmp_path, GOAL, [page(), page("at('save').after(message())")])
     assert len(prompts) == 1 and outcome.terminal == "succeeded" and not outcome.first_line and not outcome.caveats
@@ -509,6 +533,7 @@ async def test_a_run_pays_no_turn_for_it_and_ends_as_succeeded(tmp_path: Path) -
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("unhurried")
 async def test_the_person_is_shown_it_in_the_pull_request_and_the_report(tmp_path: Path) -> None:
     from contexer.github.handoff import _review_lines
 

@@ -3348,7 +3348,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
 
     Neither look may cost a check its pass. The one before the
     press is left out on a page of more than 5,000 elements
-    (`MOST_ELEMENTS`) and dropped after 0.1 s (`LOOK_SECONDS`): a
+    (`MOST_ELEMENTS`) and dropped after 0.3 s (`LOOK_SECONDS`): a
     button may be there for a moment only. The measuring begins
     when the verdict is made and its evidence kept, and has 3 s
     (`MEASURE_SECONDS`), so a page that starts an endless loop
@@ -3357,13 +3357,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
 
     Nothing is said when the person sees something of the answer:
     one of the texts that came with the press is in the window,
-    or an element there says the same words (an alert at the top,
-    and the same beside the field), or what came around the text
+    or an element there says the same words since then (an alert at
+    the top, and the same beside the field; a label or a hint that
+    said them before is no answer), or what came around the text
     begins in the window (a report that opens below the button).
     Nor of a row, which is an element in a list or a table, a text
     the check typed, or one block of several of a kind of which
-    others were there before (the same tag and parts, and a class
-    in common; the block that was there around a field is none);
+    others were there before (the same tag and parts, and all the
+    classes of one of the two in the other: with one in common a
+    message was taken for a row of the block beside it, as both have
+    the classes that set their size; the block that was there
+    around a field is none);
     of a value that changed where it stood ("Draft" to
     "Published", "Loans: 3" to "Loans: 4"); of what is in a link,
     a button or a label, a text with no word, or one for screen

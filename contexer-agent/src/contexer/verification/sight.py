@@ -41,7 +41,8 @@ NEAR_EDGE = 100
 # A page with more elements than this is not looked at before a press: on 5,000 the look takes 30 ms, on 20,000 it can take 200.
 MOST_ELEMENTS = 5_000
 # Seconds that look may take. The button may be there for a moment only, so a look that is late is dropped and the press made.
-LOOK_SECONDS = 0.1
+# With 0.1 s a busy machine dropped 4 of 55 looks at a small page.
+LOOK_SECONDS = 0.3
 # Seconds for all of the measuring after the verdict, for a page that stops answering.
 MEASURE_SECONDS = 3.0
 # How much of the text a result keeps: enough to know a long message again in the goal.
@@ -55,14 +56,14 @@ _CONTROLS = frozenset(
 )  # fmt: skip
 
 # The page just before the press: its lines of text, the same without their numbers, the elements a person could read a text
-# in, and the blocks around those. It stays in the page, which may be long.
+# in, each with its own text, and the blocks around those. It stays in the page, which may be long.
 SAID = """() => {
   const lines = (document.documentElement.innerText || '').split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean);
-  const places = new WeakSet(), blocks = new WeakSet(), texts = document.createTreeWalker(document.documentElement, 4);
+  const places = new WeakMap(), blocks = new WeakSet(), texts = document.createTreeWalker(document.documentElement, 4);
   while (texts.nextNode()) {
     const place = texts.currentNode.parentElement;
     if (!place || !texts.currentNode.data.trim() || place.getClientRects().length === 0) continue;
-    places.add(place);
+    places.set(place, (places.get(place) || '') + texts.currentNode.data);
     for (let p = place; p && !blocks.has(p); p = p.parentElement) blocks.add(p);
   }
   return { lines: new Set(lines), counts: new Set(lines.map((line) => line.replace(/\\d[\\d.,]*/g, '#'))), places, blocks };
@@ -99,13 +100,16 @@ STANDS = """(el, [{ lines: before, counts, places, blocks }, words, edge, whole]
 
   const clean = (text) => (text || '').replace(/\\s+/g, ' ').trim();
   const says = clean(el.innerText);
-  // The smallest elements that hold these words, wherever they are: is one in the window?
+  // What stood there before the press and says the same is no answer to it: a label, a hint.
+  const ownText = (n) => [...n.childNodes].filter((part) => part.nodeType === 3 && part.data.trim()).map((part) => part.data).join('');
+  const isOld = (n) => [n, ...n.querySelectorAll('*')].every((part) => (places.get(part) || '') === ownText(part));
+  // The smallest elements that hold these words, wherever they are: did one come into the window?
   const seen = (wanted) => {
     const holds = (n) => clean(n.textContent).toLowerCase().includes(wanted.toLowerCase());
     const search = (n) => {
       const parts = [...n.children].filter(holds);
       if (parts.length > 0) return parts.some(search);
-      const far = n.contains(el) || el.contains(n) ? null : outside(n);
+      const far = n.contains(el) || el.contains(n) || isOld(n) ? null : outside(n);
       return far !== null && Math.abs(far) < edge;
     };
     return Boolean(wanted) && holds(document.body) && search(document.body);
@@ -120,11 +124,12 @@ STANDS = """(el, [{ lines: before, counts, places, blocks }, words, edge, whole]
   const FIELD = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,select';
   const CONTROL = 'a,button,[role=button],[role=link],summary,option,label';
   const classesOf = (n) => (n.getAttribute('class') || '').split(/\\s+/).filter(Boolean).sort();
-  // Of one kind: a card that has a class more is one of the cards. Two paragraphs often share a class and are no list.
+  // Of one kind: a card that has a class more is one of the cards. One class of several in common says nothing: a block and a
+  // message share those that set their size ("p-4 text-sm"). Two paragraphs often have one the other has too, and are no list.
   const alike = (n, s) => {
     if (n.localName !== s.localName || n.getAttribute('role') !== s.getAttribute('role') || partsOf(n) !== partsOf(s)) return false;
-    const own = classesOf(n), theirs = classesOf(s);
-    return own.join(' ') === theirs.join(' ') || (n.localName !== 'p' && own.some((name) => theirs.includes(name)));
+    const [few, more] = [classesOf(n), classesOf(s)].sort((one, other) => one.length - other.length);
+    return few.join(' ') === more.join(' ') || (n.localName !== 'p' && few.length > 0 && few.every((name) => more.includes(name)));
   };
   const partsOf = (n) => [...n.querySelectorAll(':scope > *')].map((part) => part.localName).join(' ');
   // One of several blocks of one kind, of which others were there before the press: a row, however the list is made. Not the
