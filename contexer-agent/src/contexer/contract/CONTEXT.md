@@ -8,26 +8,26 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | File | What it holds |
 | --- | --- |
 | `models.py` | `Contract`, `Approval`: the hash, the state, `slugify` |
-| `store.py` | `ContractStore` under `.contexer/contracts`; `ensure_contexer_dir` |
+| `store.py` | `ContractStore`: `.contexer/contracts`; `ensure_contexer_dir` |
 | `reading.py` | `Narrowed`: the smaller reading of a goal |
 | `history.py` | What a commit holds |
 | `keys.py` | The keys a contract file may hold |
 | `coverage.py` | Do checks expect what the goal says |
 | `claims.py` | A part of the goal no check shows |
-| `lint.py` | `check_flags`, `contract_flags`: what always passes, or cannot pass. Never a refusal |
+| `lint.py` | What always passes, or cannot pass. Never a refusal |
 | `gaps.py` | What the checks leave out |
 | `filters.py` | Checks no correct app passes |
 | `owndata.py` | A check that finds its own data, or an order against the goal |
-| `untouched.py` | A value of an untouched row the page does not say |
+| `untouched.py` | A value of an untouched row the page lacks |
 | `stays.py` | Whether a check says so: other rows stay |
-| `openform.py` | An open form: its row, its values |
+| `openform.py` | An open form: its row and values |
+| `leftout.py` | Values the new form has no field for |
 | `plainrow.py` | A list item the page does not have |
 | `gone.py` | Checks on what is gone |
 | `unused.py` | A form field no check changes: a note |
-| `otherfields.py` | The check made to change those fields |
-| `leftout.py` | Those the new form has not |
-| `drafted.py` | What code does to a draft |
-| `sendback.py` | What goes back once, what is kept |
+| `otherfields.py` | The check code makes to change those fields |
+| `drafted.py` | `mended`: what code does to a draft |
+| `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
 | `runrecord.py` | A run's record in `~/.contexer/runs/`, for a resume |
 | `unproven.py` | Approved contracts that never passed |
 
