@@ -1135,7 +1135,9 @@ OWN_LOOK = (
     "colour, font, size, corners, spacing and place, and its style rules stay as they are written: do not tidy them up, and do not bring them into line."
 )
 OWN_LOOK_RULES = (
-    "A gradient becomes one flat colour, the one of the app that comes nearest to it. Text that was painted with one takes the colour of the text around it.",
+    "A gradient becomes one flat colour, the one of the app that comes nearest to it. One that is see-through or fades out was never a full colour: keep it as pale as it was, or take it out when "
+    "it was only decoration. Text that was painted with one takes the colour of the text around it.",
+    "Every text that stands on something you change can be read on it afterwards, also when another element lies between the two. Where it cannot, change the ground and not the text.",
     "A drawing, a picture or an icon stays, in its place and its size. When its gradient or its glow is on the list, paint the same shapes in flat colours of "
     "the app.",
     "Contexer compares the pages with those from before: the fonts, the size of the headings, what the page and its parts stand on, and the pictures. A change "
