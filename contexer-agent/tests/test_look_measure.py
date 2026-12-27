@@ -1163,10 +1163,12 @@ async def test_the_words_of_a_long_log_are_not_looked_at_one_by_one(space: str, 
           const real = Range.prototype.setStart;
           let ranges = 0;
           Range.prototype.setStart = function (...at) { ranges++; return real.apply(this, at); };
+          globalThis.contexer = { unread: new Map() }; // `page.js` makes it, and it is not here
           try {
             const facts = await (0, eval)(`(${source})`)(options);
             return { ranges, rules: facts.problems.map((one) => one.rule) };
           } finally {
+            delete globalThis.contexer;
             Range.prototype.setStart = real;
           }
         }""",
