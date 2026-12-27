@@ -1784,7 +1784,9 @@ class CheckRunner:
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
                 continue
-            if passed or (time.monotonic() >= deadline and not unanswered and not coming(looked_at)):
+            # By a look that began when the time was over: the next page can come in the middle of one, which then has the
+            # answers of two pages (#544).
+            if passed or (looked_at >= deadline and not unanswered and not coming(looked_at)):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual

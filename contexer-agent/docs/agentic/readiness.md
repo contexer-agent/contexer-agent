@@ -76,7 +76,7 @@ Still open:
 6. **A resume cannot tell a person's edits from what a killed turn left.**
    It keeps both and says so; it does not ask first.
 
-Not measured: macOS (never run), Codex (never run live), a cheaper model
+Not measured: Codex (never run live), a cheaper model
 per agent (only one model is deployed), a project that is not a web app
 (nothing but a browser can prove a check).
 

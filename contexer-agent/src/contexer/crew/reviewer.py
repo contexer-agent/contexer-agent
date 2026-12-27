@@ -417,26 +417,31 @@ class _FileDiff:
 
 
 def _parse(diff: str) -> list[_FileDiff]:
+    """The files of a diff. Only a line feed ends a line, as in git, and a hunk is as long as its header says: a file can hold a
+    carriage return, or a line that looks like the header of the next file, and what stands behind it is still added."""
     files: list[_FileDiff] = []
     current: _FileDiff | None = None
     old_path = ""
-    old_line = new_line = 0
+    old_line = new_line = old_end = new_end = 0
     old_side = False
-    for raw in diff.splitlines():
+    for raw in diff.removesuffix("\n").split("\n"):
+        raw = raw.removesuffix("\r")
+        in_hunk = current is not None and (old_line < old_end or new_line < new_end)
         if raw.startswith("diff --git "):
-            current, old_path, old_side = None, "", False
-        elif raw.startswith("--- "):
+            current, old_path, old_side, old_end, new_end = None, "", False, 0, 0
+        elif raw.startswith("--- ") and not in_hunk:
             old_path = _path(raw[4:])
             current, old_side = None, True
-        elif raw.startswith("+++ "):
+        elif raw.startswith("+++ ") and not in_hunk:
             new_path = _path(raw[4:])
             current = _FileDiff(new_path or old_path)
             current.deleted = not new_path
             current.created = old_side and not old_path
             files.append(current)
         elif raw.startswith("@@"):
-            match = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", raw)
-            old_line, new_line = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+            match = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?", raw)
+            old_line, new_line = (int(match.group(1)), int(match.group(3))) if match else (0, 0)
+            old_end, new_end = (old_line + int(match.group(2) or 1), new_line + int(match.group(4) or 1)) if match else (0, 0)
         elif current is None:
             continue
         elif raw.startswith("+"):
