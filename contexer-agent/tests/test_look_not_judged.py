@@ -212,6 +212,14 @@ def test_the_approved_text_is_not_gone_where_nobody_could_judge_it() -> None:
     assert len(_at_431(page(INTRO), page(unread=[INTRO]), page(INTRO)).there) == 1
 
 
+def test_one_opening_of_the_page_that_shows_the_text_is_enough() -> None:
+    before = looks(page(INTRO))
+    covered, shown = page(unread=[INTRO], width=431), page(texts=[INTRO.name], width=431)
+    both = looks(look(covered), look(shown), widths=[431])
+    assert drawn.compared(listed(before), both, looks(), before=before).unread == []
+    assert [widths for _, widths in drawn.compared(listed(before), looks(covered, widths=[431]), looks(), before=before).unread] == [[431]]
+
+
 # -- a look that could not name every text (one of an earlier version, or a page of very many) ------------------------------
 
 
@@ -437,3 +445,19 @@ async def test_a_person_can_read_that_it_was_a_fault_and_not_the_time() -> None:
     [line], said = _left_out(looks(broken)), graph_look._left_out(looks(broken))
     for one in (line, said):
         assert "too long" not in one and "picture of the page could not be read" in one, one
+
+
+async def test_a_text_that_was_not_seen_in_the_middle_in_time_is_said_to_be_left() -> None:
+    """Pale at the foot of the screen, and each screen after that shows others only."""
+    others = [(0, [read((WHITE, 1.0), n=1)], "1") for _ in range(2 * ground.MOST_SCREENS)]
+    world = Screens((0, [read((TEAL, 1.0), middle=False)], "1"), None, *others)
+    world.call = _none_left(world.call)  # type: ignore[method-assign]
+    left = await _measured(world, INTRO, NOTE)
+    assert (left.problems, [one.name for one in left.unread], left.cut_short) == ([], [INTRO.name], True)
+
+
+def _none_left(call: Any) -> Any:
+    async def answer(name: str, argument: Any = None, **more: Any) -> Any:
+        return 0 if name == "textsLeft" else await call(name, argument, **more)
+
+    return answer

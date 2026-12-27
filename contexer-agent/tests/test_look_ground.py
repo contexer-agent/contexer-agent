@@ -18,7 +18,7 @@ from contexer.look import ground, measure
 from contexer.look.compare import absolute, findings, items_of, not_measured_again
 from contexer.look.ground import Ground, Read, told
 from contexer.look.measure import LookMeter
-from contexer.look.models import Element, Look, Looks, PageFacts, Problem
+from contexer.look.models import MOST_PER_RULE, Element, Look, Looks, PageFacts, Problem
 from contexer.look.world import World
 
 pytestmark = pytest.mark.anyio
@@ -77,6 +77,19 @@ async def looked(page: Any, html: str, css: str = "", widths: tuple[int, ...] = 
 async def facts(page: Any, html: str, css: str = "", width: int = 375) -> PageFacts:
     [seen] = await looked(page, html, css, (width,))
     return seen
+
+
+def _count_pictures(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The parts of the screen that pictures are taken of from now on."""
+    taken: list[Any] = []
+    real = ground.picture
+
+    async def counted(world: Any, part: Any) -> str:
+        taken.append(part)
+        return await real(world, part)
+
+    monkeypatch.setattr(ground, "picture", counted)
+    return taken
 
 
 def pale(seen: PageFacts) -> list[tuple[str, list[str]]]:
@@ -196,6 +209,7 @@ async def test_a_text_that_can_be_read_on_what_lies_behind_it_is_judged_and_no_p
 
 LAID = ".v{position:absolute;inset:0;background:#0f6f74}"
 SLOW = "<div class=h><div class=b></div><p>Slow days</p></div>"
+ONE_LINE = HERO + ".h p{white-space:nowrap}"
 UNKNOWN = {
     # The words are pale on each of these. A picture may come later or not at all, and a strong gradient is another ground at each letter.
     "a picture behind them": (HERO + ".b{width:100%;height:100%}", f"<div class=h><img class=b src='{PIXEL}' alt=''><p>{WORDS}</p></div>"),
@@ -213,7 +227,12 @@ UNKNOWN = {
     "a blend": (HERO + ".h p{mix-blend-mode:difference}", BAND),
     "a filter": (HERO + ".h p{filter:brightness(6)}", BAND),
     "a mask": (HERO + ".h p{mask-image:linear-gradient(#000,transparent)}", BAND),
-    "letters of another colour": (HERO + ".h p::first-line{color:#fff}.h p{white-space:nowrap}", "<div class=h><div class=b></div><p>Slow days</p></div>"),
+    "letters of another colour": (ONE_LINE + ".h p::first-line{color:#fff}", SLOW),
+    # Each of these has one thing only that tells: a third colour in the letters, letters that are not in the ink, and letters
+    # where there can be none.
+    "a white line through the letters": (HERO + ".h p{text-decoration:line-through 4px #fff}", BAND),
+    "letters half as strong as their colour": (ONE_LINE + ".h p::first-line{color:#196267}", SLOW),
+    "white letters that are said to be in the colour of the band": (ONE_LINE + ".h p{color:#0f6f74}.h p::first-line{color:#fff}", SLOW),
     "a faded card in the band's colour": (
         HERO + ".c{position:relative;opacity:.5;background:#fff}",
         f"<div class=h><div class=b></div><div class=c><p>{WORDS}</p></div></div>",
@@ -222,9 +241,36 @@ UNKNOWN = {
     "a band cut out by a picture": (HERO + ".b{mask-image:url(/wave.svg)}", BAND),
     "a drawing out of another file": (
         HERO + ".b{background:none;width:100%;height:100%}",
-        f"<div class=h><svg class=b viewBox='0 0 10 10'><rect width=10 height=10 fill='#0f6f74'/><use href='/wave.svg#top'/></svg><p>{WORDS}</p></div>",
+        f"<div class=h><svg class=b preserveAspectRatio=none viewBox='0 0 10 10'><rect width=10 height=10 fill='#0f6f74'/><use href='/wave.svg#top'/></svg><p>{WORDS}</p></div>",
     ),
+    "a picture that its parent draws": (HERO + ".b{display:none}.h::before{content:'';position:absolute;inset:0;background:#0f6f74 url(/nothing.jpg)}", BAND),
+    "a band of its parent's that a picture cuts out": (
+        HERO + ".b{display:none}.h::before{content:'';position:absolute;inset:0;background:#0f6f74;mask-image:url(/wave.svg)}",
+        BAND,
+    ),
+    "a picture that is the content of what its parent draws": (HERO + ".h::before{content:url(/nothing.jpg);position:absolute;inset:0;background:#0f6f74}", BAND),
+    "a band that is faded together with the words": (HERO + ".h{opacity:.6}", BAND),
 }
+# Of these the style sheets say that no picture of the page will tell, so none is taken.
+NOT_ASKED = [
+    "a picture behind them",
+    "a picture that did not come",
+    "a picture under a band",
+    "a film",
+    "a shadow around the letters",
+    "an outline around the letters",
+    "a gradient painted into them",
+    "a blend",
+    "a filter",
+    "a mask",
+    "a faded card in the band's colour",
+    "a band cut out by a picture",
+    "a drawing out of another file",
+    "a picture that its parent draws",
+    "a band of its parent's that a picture cuts out",
+    "a picture that is the content of what its parent draws",
+    "a band that is faded together with the words",
+]
 
 
 @pytest.mark.parametrize("name", UNKNOWN)
@@ -232,6 +278,14 @@ async def test_a_text_nobody_can_judge_is_counted_and_never_a_problem(name: str,
     css, html = UNKNOWN[name]
     seen = await facts(shared, html, css)
     assert (pale(seen), seen.unknown_contrast, len(seen.unread)) == ([], 1, 1)
+
+
+@pytest.mark.parametrize("name", NOT_ASKED)
+async def test_a_text_that_no_picture_can_tell_of_has_none_taken(name: str, shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = _count_pictures(monkeypatch)
+    css, html = UNKNOWN[name]
+    seen = await facts(shared, html, css)
+    assert (taken, pale(seen), seen.unknown_contrast) == ([], [], 1)
 
 
 # The large words of the cover can be read on it, and small ones in the same colour could not.
@@ -551,6 +605,11 @@ async def test_what_somebody_marked_is_not_read_as_a_band(page: Any) -> None:
     await page.evaluate("getSelection().selectAllChildren(document.querySelector('p'))")
     [seen] = (await LookMeter(widths=[375], limit=60).measure(page)).pages
     assert (pale(seen), seen.unknown_contrast) == ([], 1)
+    # White words, in a page that gives what is marked a pale ground and leaves the letters as they are.
+    await page.set_content(document(BAND, WHITE_WORDS + "::selection{background:#ddd}"))
+    await page.evaluate("getSelection().selectAllChildren(document.querySelector('p'))")
+    [seen] = (await LookMeter(widths=[375], limit=60).measure(page)).pages
+    assert (pale(seen), seen.unknown_contrast) == ([], 1)
 
 
 async def test_the_name_of_a_pale_text_is_masked_like_any_other(shared: Any) -> None:
@@ -575,21 +634,13 @@ async def test_a_page_with_no_such_text_has_no_picture_taken(shared: Any, monkey
 
 
 async def test_a_page_of_five_hundred_such_texts_takes_a_few_pictures_and_says_what_is_left(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    taken = 0
-    real = ground.picture
-
-    async def counted(world: Any, part: Any) -> str:
-        nonlocal taken
-        taken += 1
-        return await real(world, part)
-
-    monkeypatch.setattr(ground, "picture", counted)
+    taken = _count_pictures(monkeypatch)
     rows = "".join(f"<div class=h><div class=b></div><p>Row {n} of them all</p></div>" for n in range(500))
     began = time.monotonic()
     seen = await facts(shared, rows, HERO.replace("40px 20px", "10px 20px"))
     took = time.monotonic() - began
-    print("500 texts:", taken, "pictures,", round(took, 2), "s,", len(seen.problems), "pale,", seen.unknown_contrast, "not judged")
-    assert 0 < taken <= 2 * ground.MOST_SCREENS  # they are what takes the time: the seconds depend on the machine
+    print("500 texts:", len(taken), "pictures,", round(took, 2), "s,", len(seen.problems), "pale,", seen.unknown_contrast, "not judged")
+    assert 0 < len(taken) <= 2 * ground.MOST_SCREENS  # they are what takes the time: the seconds depend on the machine
     assert len(seen.problems) + seen.unknown_contrast == 500 and len(seen.problems) >= 10
     assert (len(seen.unread), seen.cut_short) == (min(seen.unknown_contrast, 400 - len(seen.problems)), True)  # it says which it did not get to
 
@@ -680,6 +731,12 @@ async def test_an_element_that_cannot_be_read_costs_itself_and_no_other(shared: 
     seen = await facts(shared, "".join(BAND.replace(WORDS, words) for words in ("Slow days", "Long days", "Dark days", "Late days")) + FAR + BAND, HERO)
     assert [one.name for one in seen.unread] == ["Slow days", "Long days"]
     assert ([one.element.name for one in seen.problems], seen.cut_short, seen.no_picture) == (["Dark days", "Late days", WORDS], False, False)
+
+
+async def test_a_page_has_no_more_pale_texts_than_a_page_can_have(shared: Any) -> None:
+    by_style = "".join(f"<p style='color:#ddd'>Pale by its style, {n} of them</p>" for n in range(MOST_PER_RULE - 1))
+    seen = await facts(shared, BAND + BAND.replace(WORDS, "Slow days") + by_style, HERO)
+    assert (len(seen.problems), len({one.element.name for one in seen.problems} & {WORDS, "Slow days"})) == (MOST_PER_RULE, 1)
 
 
 async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> None:
