@@ -201,7 +201,8 @@ async def test_the_repair_is_told_what_is_gone_already_and_has_to_stay_gone(proj
     left, gone = agent.prompts[1].split("gone now", 1)
     assert "A coloured glow" in left and "purple gradient" not in left
     assert THE_GRADIENT.said in gone and "coloured glow" not in gone.split("\n\n")[0]
-    assert "What was not on the list" not in agent.prompts[1]  # which list
+    # Nothing but the list was changed, so it is not asked to put anything back: asked for that, it undid the gradients too.
+    assert "put it back" not in agent.prompts[1] and "Leave everything else as it is now" in agent.prompts[1]
 
 
 async def test_a_gradient_that_moved_to_another_element_is_not_gone(project: Path) -> None:

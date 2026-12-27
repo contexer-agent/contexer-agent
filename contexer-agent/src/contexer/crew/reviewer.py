@@ -2164,18 +2164,19 @@ def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
 
 
 _INTO_THE_LOOK = "Replace what was to go with the look you were given, and bring back what is gone and was not to go."
+_ONLY_THIS = "What was to go and is still there: replace it, in the app's own style. Leave everything else as it is now, also what you changed before."
 _BACK_TO_ITS_OWN = (
     "What was to go and is still there: replace it. What you changed and nobody had approved to go: put it back as it was, the same font, size, colour and place. Where the project is in git, `git diff` shows what you "
     "changed. Leave the rest alone."
 )
 
 
-def restyle_repair_prompt(left: Sequence[ReviewNote], others: Sequence[ReviewNote], *, gone: Sequence[str] = (), own: bool = False) -> str:
+def restyle_repair_prompt(left: Sequence[ReviewNote], others: Sequence[ReviewNote], *, gone: Sequence[str] = (), own: bool = False, put_back: bool = False) -> str:
     """The one repair when every check passed and the pages are not as it was approved. ``others`` are the review's other notes.
 
     ``gone``: what of the approved list is gone already, in Contexer's own words. The turn may start without the first one's
-    conversation, and it is asked to put things back. ``own``: the app was to keep its look, so what was not to go goes back
-    to what it was.
+    conversation, and take the rest for all of it. ``own``: the app keeps its look. ``put_back``: something changed that was to
+    stay. Only then it is asked to put things back: a turn that was asked without a reason undid what was gone as well.
     """
     lines = [
         "Every check passed in the browser. The pages were measured again, and this is not as it was approved. Each point is a "
@@ -2193,7 +2194,7 @@ def restyle_repair_prompt(left: Sequence[ReviewNote], others: Sequence[ReviewNot
         [
             "\n".join(lines),
             *rest,
-            f"{_BACK_TO_ITS_OWN if own else _INTO_THE_LOOK} Hiding, shrinking or removing content is not a fix: whatever a person could "
+            f"{_INTO_THE_LOOK if not own else _BACK_TO_ITS_OWN if put_back else _ONLY_THIS} Hiding, shrinking or removing content is not a fix: whatever a person could "
             "read or use on the pages has to be there. Every check passed with the code as it is: they are run again after this turn, "
             f"and if any of them fails, this turn is undone. Do not edit contexer.toml or anything under .contexer/. {KEEP_THE_GOAL}",
             "When you are done, reply with one line saying what you changed.",

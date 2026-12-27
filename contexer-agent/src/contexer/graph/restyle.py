@@ -38,7 +38,7 @@ import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from contexer.contract import Contract
 from contexer.contract.restyle import Direction, Item, Restyle
@@ -704,10 +704,19 @@ def what_became_of_it(ctx: RunContext, n: int | None) -> RestyleSummary | None:
     )
 
 
-def gone_already(ctx: RunContext, n: int) -> list[str]:
-    """What of the approved list was seen to be gone after attempt ``n``, for the turn that repairs the rest."""
-    now = what_became_of_it(ctx, n)
-    return [item.said for item in now.items if item.state == "gone"] if now is not None else []
+class ForTheRepair(TypedDict):
+    """What the turn that repairs the rest is told beside the notes (``crew/reviewer.py: restyle_repair_prompt``)."""
+
+    gone: list[str]  # of the approved list, in Contexer's own words
+    own: bool
+    put_back: bool  # something changed that was to stay
+
+
+def for_the_repair(ctx: RunContext, n: int) -> ForTheRepair:
+    now, restyle = what_became_of_it(ctx, n), restyle_of(ctx.contract)
+    gone = [item.said for item in now.items if item.state == "gone"] if now is not None else []
+    put_back = restyle is not None and any(not one.unsure for one in _compared(ctx, restyle, n).changes)
+    return ForTheRepair(gone=gone, own=keeps_its_look(ctx), put_back=put_back)
 
 
 def left_by_a_cut_short_run(ctx: RunContext, n: int | None) -> tuple[LookSummary | None, str]:
