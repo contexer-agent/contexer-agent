@@ -300,7 +300,7 @@ def test_the_apps_pale_class_on_a_page_that_had_none_of_it_is_the_app() -> None:
     assert findings(before, _looks(_look("/b", problems=[_pale("Hint", "muted")]))) == []
 
 
-@pytest.mark.parametrize("rule", ["cut-off-control", "covered-control", "clipped-text", "broken-image", "sideways-scroll"])
+@pytest.mark.parametrize("rule", ["cut-off-control", "covered-control", "clipped-text", "sticks-out", "broken-image", "sideways-scroll"])
 @pytest.mark.parametrize("known", [{"classes": "topbar"}, {"id": "topbar"}])
 def test_the_apps_own_broken_part_on_another_page_is_the_app_at_the_same_width(rule: str, known: dict[str, str]) -> None:
     """One header, broken on every page at 375 px: a new page that has it did not break it."""
@@ -323,6 +323,8 @@ def test_a_broken_part_known_by_its_name_alone_is_not_the_one_of_another_page() 
         ("cut-off-control", "12 px past the edge", "300 px past the edge", True),
         ("cut-off-control", "100 px past the edge", "140 px past the edge", False),
         ("cut-off-control", "", "140 px past the edge", False),  # nobody knows how much it was
+        ("sticks-out", "9 px past the right edge", "60 px past the right edge", True),
+        ("sticks-out", "9 px past the right edge", "12 px past the lower edge", False),
         ("sideways-scroll", "2 px wider than the screen", "4 px wider than the screen", False),  # nobody sees two pixels
         ("small-target", "20 x 20 px", "8 x 8 px", False),
     ],

@@ -50,6 +50,12 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **What sticks out of its card is found (#511).** On a phone a row of buttons is often wider than the card it stands in.
+  The last button then runs over the card's border, and nothing said so: the page does not scroll sideways, and nothing is
+  cut off. A control or a text that runs over an edge of its card is now named, with how many px, at each width. So are a
+  long address that does not break, and the last lines of a text under a card with a fixed height. Of each card it is one
+  finding for each side, for what is out furthest. What is put there on purpose is left alone: a badge or a close button on
+  the corner, a button pulled over the edge, an open menu, a strip that scrolls. `allow = ["sticks-out"]` turns it off.
 - **A sign-in finds a test account in `.env.local` (#449).** Many Next.js and Vite projects keep everything there, and
   the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
   `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken

@@ -49,6 +49,7 @@ _NEEDED = {
     "cut-off-control": "Let the row wrap or shrink until each control is on the screen.",
     "covered-control": "A click there goes to the other element: give each of them its own room.",
     "clipped-text": "Let the box grow or the text wrap, or end the line with an ellipsis.",
+    "sticks-out": "Let the row wrap, the word break or the card grow until all of it is inside. Do not cut it off.",
     "broken-image": "Correct its address or add the file.",
     "low-contrast": "Text needs 4.5:1, or 3:1 when it is large. The colours named are those on the screen: where the style sheet gives the text "
     "another, a stronger rule wins.",
@@ -208,6 +209,9 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     if rule == "clipped-text":
         what = f"{n} texts are cut off by their boxes" if many else "a text is cut off by its box"
         return f"{what}, {'up to ' if many else ''}{number_said(_cut_px(numbers))} px of a line" if numbers else what
+    if rule == "sticks-out":
+        what = f"{n} controls or texts stick out of their cards" if many else "a control or a text sticks out of its card"
+        return f"{what}, {'up to ' if many else ''}{amount} px past the edge" if amount else what
     if rule == "broken-image":
         return f"{n} images did not load" if many else "an image did not load"
     if rule == "low-contrast":

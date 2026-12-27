@@ -545,7 +545,7 @@ def _much_worse(rule: str, then: float, now: float) -> bool:
         return False
     if rule == "low-contrast":  # the ratio, less being worse
         return then / now >= MUCH_WORSE
-    return rule in ("sideways-scroll", "cut-off-control") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
+    return rule in ("sideways-scroll", "cut-off-control", "sticks-out") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
 
 
 def _generated(places: Sequence[_Place], signals_of: Callable[[PageFacts], list[Signal]] = signals) -> Iterator[_Seen]:

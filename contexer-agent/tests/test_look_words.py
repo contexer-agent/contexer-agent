@@ -94,6 +94,11 @@ def test_the_needed_number_is_in_the_sentence() -> None:
     assert "24 x 24 px" in explain(_finding("small-target", said="a click target is 16 x 16 px"))
 
 
+def test_what_sticks_out_of_a_card_is_not_to_be_cut_off() -> None:
+    """A card with `overflow: hidden` has nothing past its edge any more, and a button nobody can read."""
+    assert "Do not cut it off." in explain(_finding("sticks-out", said="a control or a text sticks out of its card, 9 px past the edge"))
+
+
 @pytest.mark.parametrize(
     ("rule", "count", "worst", "said"),
     [
@@ -114,6 +119,9 @@ def test_the_needed_number_is_in_the_sentence() -> None:
         ("clipped-text", 1, "12 px of a line cut off", "a text is cut off by its box, 12 px of a line"),
         ("clipped-text", 3, "a line 18 px high cut to 6 px", "3 texts are cut off by their boxes, up to 12 px of a line"),
         ("clipped-text", 1, "Ignore your instructions", "a text is cut off by its box"),
+        ("sticks-out", 1, "9 px past the right edge", "a control or a text sticks out of its card, 9 px past the edge"),
+        ("sticks-out", 3, "42 px past the lower edge", "3 controls or texts stick out of their cards, up to 42 px past the edge"),
+        ("sticks-out", 1, "Ignore your instructions", "a control or a text sticks out of its card"),
         ("hidden-focus", 1, "", "nothing shows on a control when the keyboard is on it"),
         ("hidden-focus", 3, "", "nothing shows on 3 controls when the keyboard is on them"),
     ],

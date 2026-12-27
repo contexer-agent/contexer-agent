@@ -27,9 +27,9 @@ same app before the change (`look/`).
 
 - **What is measured.** The states the passed checks already end in, and the
   pages they open, at 375, 768 and 1280 px (`[look] widths`): what a person could
-  not use (sideways scroll, controls cut off or covered, clipped or pale text,
-  targets under 24 px, broken images), which colours, fonts, sizes, corners and
-  shadows are used, and raw facts about decoration.
+  not use (sideways scroll, controls cut off or covered, what sticks out of its
+  card, clipped or pale text, targets under 24 px, broken images), which colours,
+  fonts, sizes, corners and shadows are used, and raw facts about decoration.
 - **What is reported.** Only what is new to this app. A pattern that generated
   pages are known for has a name and a sentence of its own, but only if the app
   had none of it before. There is no score.

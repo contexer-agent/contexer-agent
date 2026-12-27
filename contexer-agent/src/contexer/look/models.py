@@ -28,6 +28,7 @@ BrokenRule = Literal[
     "sideways-scroll",  # the page is wider than the screen
     "cut-off-control",  # a control that can be used lies outside the screen or is clipped, and cannot be scrolled to
     "clipped-text",  # text is cut by its box, with no ellipsis to say so
+    "sticks-out",  # a control or a text runs over the edge of the card it stands in
     "covered-control",  # another element takes the click
     "low-contrast",  # under 4.5:1, or 3:1 for large text (WCAG 2.2 AA, 1.4.3)
     "small-target",  # under 24 x 24 px with no room around it (WCAG 2.2 AA, 2.5.8)
@@ -60,6 +61,7 @@ BROKEN: tuple[str, ...] = (
     "cut-off-control",
     "covered-control",
     "clipped-text",
+    "sticks-out",
     "broken-image",
     "low-contrast",
     "small-target",

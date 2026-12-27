@@ -574,6 +574,7 @@ async (options) => {
   }
 
   // -- sideways-scroll --------------------------------------------------------------------------------------------
+  let widest = null; // the element that is said to make the page wide
   if (!options.framed) { // a frame has a size of its own, and one that is narrower than what is in it is made to scroll
     const ownScroll = !fromBody && /auto|scroll/.test(styleOf(body).overflowX) ? body.scrollWidth - body.clientWidth : 0;
     const wider = Math.max(pageCuts ? 0 : scroller.scrollWidth - width, ownScroll);
@@ -603,7 +604,8 @@ async (options) => {
       const cause =
         inner(outside.filter((e) => leastWidth(e) > width)) || inner(outside.filter(unbreakable)) || outside.find(placed) || outside[0] ||
         inside.find((e) => e.lines.some((line) => passes(line, e)));
-      problem("sideways-scroll", cause ? cause.el : body, `${Math.round(wider)} px wider than the screen`);
+      widest = cause ? cause.el : body;
+      problem("sideways-scroll", widest, `${Math.round(wider)} px wider than the screen`);
     }
   }
 
@@ -743,12 +745,15 @@ async (options) => {
     }
     return worst;
   };
+  const cutShort = new Set(); // the elements whose text is said to be cut
   for (const e of seen) {
     // What is hidden from a screen reader and shown is a drawing, such as a piece of the product on its front page.
     if (!e.lines.length || e.moving || e.hidden || !readable(e.text)) continue;
     const cut = cutText(e);
     if (!cut || (cut.edge.el && fades(cut)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
-    if (/top|bottom/.test(cut.side) || !scrolledByScript(e.el, cut.edge)) problem("clipped-text", e.el, cut.found);
+    if (/left|right/.test(cut.side) && scrolledByScript(e.el, cut.edge)) continue;
+    cutShort.add(e.el);
+    problem("clipped-text", e.el, cut.found);
   }
 
   // -- low-contrast -----------------------------------------------------------------------------------------------
@@ -990,6 +995,104 @@ async (options) => {
       .map(({ el, ...one }) => ({ ...one, element: describe(el) }));
   }
 
+  // -- sticks-out: here, because what a card is needs the borders and shadows as they are read above ---------------
+
+  // A box that is a card: an edge or a shadow of its own, and round or filled. Not a control and not a chip, which is
+  // lower than 40 px or narrower than 80.
+  const isCard = memo((el) => {
+    const s = styleOf(el);
+    const { w, h } = boxOf(el);
+    if (w < 80 || h < 40 || !/block|flex|grid|list-item|flow-root/.test(s.display) || el.matches(CONTROL) || el.matches("html, body, pre, code, hr, fieldset")) return false;
+    const edged = borderOf(el).filter((side) => side.width).length >= 3 || shadowsOf(s.boxShadow).some((l) => !l.inset);
+    return edged && (cornerOf(el) >= 1 || fills(s));
+  });
+  {
+    const SLIGHT = 2; // px: what rounding leaves, and more than anybody sees
+    const idle = (value, still) => value === "none" || (value.match(/-?[\d.]+/g) || []).every((n) => +n === still);
+    // Whether somebody wrote it larger than what it stands in: `200%`, `calc(100% + 40px)`, as an entry over two days of a
+    // calendar has it. `width: 100%` that its padding makes too wide is a mistake.
+    const larger = (el, side) => {
+      const written = String(el.computedStyleMap().get(side) || "");
+      return /100% \+|\+ 100%/.test(written) || (written.match(/[\d.]+(?=%)/g) || []).some((n) => +n > 100);
+    };
+    // The ways an element was put over an edge on purpose: pulled by a negative margin, moved from its place, made that
+    // large, or by a transform. One that moves by nothing is what an animation leaves behind.
+    const putThere = memo((el) => {
+      const s = styleOf(el);
+      if (!idle(s.translate, 0) || !idle(s.rotate, 0) || !idle(s.scale, 1) || (s.transform !== "none" && !new DOMMatrixReadOnly(s.transform).isIdentity)) return { x: true, y: true };
+      const along = (...sides) => sides.some((side) => px(s[`margin${side}`]) < -SLIGHT || (s.position === "relative" && Math.abs(px(s[side.toLowerCase()])) > SLIGHT));
+      return { x: along("Left", "Right") || larger(el, "width"), y: along("Top", "Bottom") || larger(el, "height") };
+    });
+    // The sides of a card where a person sees it end.
+    const edgesOf = memo((el) => {
+      const shadow = shadowsOf(styleOf(el).boxShadow).some((l) => !l.inset);
+      const [upper, right, lower, left] = borderOf(el).map((side) => shadow || (side.width > 0 && side.colour[3] > UNSEEN));
+      return { upper, right, lower, left };
+    });
+    const inCard = memo((el) => (isCard(el) && entryOf.has(el)) || (!!up(el) && inCard(up(el))));
+    // The boxes of its letters. Where spaces are kept, a line can end in blanks that nobody sees: there, those of its words.
+    const lettersOf = (e) => {
+      if (!/^(?:pre|pre-wrap|break-spaces)$/.test(e.s.whiteSpace)) return e.lines;
+      return textNodesOf(e.el).flatMap((node) =>
+        [...node.data.matchAll(/\S+/g)].flatMap(({ index, 0: word }) => {
+          ranged.setStart(node, index);
+          ranged.setEnd(node, index + word.length);
+          return [...ranged.getClientRects()].map(sides).filter((r) => r.w >= 1 && r.h >= 1);
+        }),
+      );
+    };
+    const found = [];
+    for (const e of seen) {
+      if (e.moving || e.hidden || cutShort.has(e.el) || !inCard(e.el)) continue;
+      const control = closest(e.el, CONTROL);
+      if (control && lost.has(entryOf.get(control))) continue;
+      // What a person sees of it: the letters of a text, and what is drawn of a control. The room around the words of a
+      // plain link is not. A line is higher than its letters, so up to a third of it can be over the edge.
+      const parts = [];
+      const add = (box, chain, least) => {
+        const part = drawn(box, chain);
+        if (part.w >= 1 && part.h >= 1 && part.r > 1 && reachable(part, chain)) parts.push({ box: part, least });
+      };
+      if (control || readable(e.text)) for (const line of lettersOf(e)) add({ ...line, r: line.r - Math.max(0, px(e.s.letterSpacing)) }, cutInside(e.el), line.h / 3);
+      // A field with no edge and no fill is drawn by the box around it.
+      const byBrowser = PICTURES.has(e.tag) || (e.tag === "input" && /^(?:checkbox|radio|range|color|file)$/.test(e.el.type));
+      const isDrawn = byBrowser || fills(e.s) || borderOf(e.el).some((side) => side.width) || shadowsOf(e.s.boxShadow).length;
+      if (control && isDrawn) add(boxOf(e.el), cutAround(e.el), SLIGHT);
+      let x = parts.length > 0, y = x; // whether nothing on the way to the card put it there on purpose
+      for (let n = e.el, out = false; n && (x || y) && !out; n = up(n)) {
+        if (isCard(n) && entryOf.has(n)) {
+          const card = boxOf(n), edges = edgesOf(n);
+          for (const { box, least } of parts) {
+            const past = { right: x ? box.r - card.r : 0, left: x ? card.l - box.l : 0, lower: y ? box.b - card.b : 0, upper: y ? card.t - box.t : 0 };
+            for (const [side, by] of Object.entries(past)) {
+              if (!edges[side] || by <= (/right|left/.test(side) ? SLIGHT : least)) continue;
+              found.push({ card: n, side, by, el: control && within(n, control) ? control : e.el, wide: box.r > screen.r + 1 });
+              out = true; // and so perhaps out of the card around this one: once is enough
+            }
+          }
+        }
+        if (laidOver(styleOf(n)) || n.matches(POPUP)) break;
+        const { x: across, y: down } = putThere(n);
+        (x &&= !across), (y &&= !down);
+      }
+    }
+    // Where the page scrolls sideways because of one of them, that says it of each card with something past the screen.
+    const said = widest && found.some((one) => one.wide && widest !== one.card && within(one.card, widest) && (within(widest, one.el) || within(one.el, widest)));
+    const furthest = new Map(); // of each card one for each side
+    for (const one of found) {
+      if (!furthest.has(one.card)) furthest.set(one.card, {});
+      const most = furthest.get(one.card);
+      if (!most[one.side] || one.by > most[one.side].by) most[one.side] = one;
+    }
+    for (const most of furthest.values()) {
+      const named = new Set(); // what is out at two sides is one thing
+      for (const { el, by, side, wide } of Object.values(most).sort((a, b) => b.by - a.by)) {
+        if (!named.has(el) && !(said && wide)) problem("sticks-out", el, `${Math.round(by)} px past the ${side} edge`);
+        named.add(el);
+      }
+    }
+  }
+
   // -- decoration -------------------------------------------------------------------------------------------------
   {
     const kinds = {};
@@ -1015,15 +1118,6 @@ async (options) => {
     const emojiOnly = (text) => onlyEmoji.test(text) && !FLAG.test(text);
     const icons = [];
 
-    // A box that is a card: an edge or a shadow of its own, and round or filled. Not a control and not a chip, which is
-    // lower than 40 px or narrower than 80.
-    const isCard = memo((el) => {
-      const s = styleOf(el);
-      const { w, h } = boxOf(el);
-      if (w < 80 || h < 40 || !/block|flex|grid|list-item|flow-root/.test(s.display) || el.matches(CONTROL) || el.matches("html, body, pre, code, hr, fieldset")) return false;
-      const edged = borderOf(el).filter((side) => side.width).length >= 3 || shadowsOf(s.boxShadow).some((l) => !l.inset);
-      return edged && (cornerOf(el) >= 1 || fills(s));
-    });
     const cardDepth = memo((el) => {
       let outer = up(el);
       while (outer && !isCard(outer)) outer = up(outer);
