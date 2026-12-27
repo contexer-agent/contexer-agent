@@ -85,7 +85,9 @@ A `contexer run "GOAL" --pr`, end to end:
 4. **Run** (`execute_graph` → `GraphController.run`): snapshot, implement, prove,
    repair up to the limit, keep the best attempt, write the evidence.
 5. **Hand off** (`hand_off`): branch, commit, push, pull request.
-6. **Report** (`_render`): one aligned summary, exit code from the outcome.
+6. **Report** (`_render`): one aligned summary, exit code from the outcome. The
+   long reason of a run that did not succeed is shown in short
+   (`cli/ending.py`); `run.json` and the report have the whole of it.
 
 ## 3. Repository and package layout
 
