@@ -39,10 +39,21 @@ HOME = """<!doctype html><title>Home</title><h1>Home</h1><a href="/next">Reports
 DRAWN = "<h1>Reports</h1><script>setTimeout(() => { document.body.innerHTML += '<label>Month <input></label>' }, 2000)</script>"
 SECRET = "correct-horse-battery"
 NEXT = """<!doctype html><title>Reports</title><h1>Reports</h1><label><input type="checkbox" checked>All</label>
-<label>Month <input onkeydown="if (event.key == 'Enter') document.querySelector('h1').textContent = 'Saved'"></label>"""
+<label>Month <input onkeydown="if (event.key == 'Enter') document.querySelector('h1').textContent = 'Saved'"></label>
+<label><input type="checkbox">Paid</label>"""
 ROWS = """<!doctype html><title>List</title><h1>Opened TIMES times</h1><ul><li>Bike <a href="/next/list">Open</a>
 <label><input type="checkbox" TICKED onchange="location.href = '/next/list'">Done</label>
 <label><input type="checkbox" onchange="location.href = '/next/list'">Lost</label></li></ul>"""
+
+# A list whose buttons do not say their row (#435), and a page that opens a moment after a press.
+LOANS = """<!doctype html><title>Loans</title><h1>Loans</h1><button onclick="setTimeout(() => { location.href = '/next/WHERE' }, 300)">Later</button>
+<ul><li><b>Car loan</b> <a href="/next/list">Open</a> <button onclick="document.title = 'Wrong page'">Edit</button></li>
+<li><b>Home loan</b> <a href="/next">Open</a> <button>Edit</button></li></ul>"""
+SAVES = "onclick=\"document.querySelector('h1').textContent = 'Saved'\""
+EDITS = {"named": f"<title>Loans</title><h1>Reports</h1><button {SAVES}>Edit Car loan</button>",
+         "in_rows": f"<title>Loans</title><h1>Reports</h1><ul><li><b>Car loan</b> <button {SAVES}>Edit</button></li><li><b>Home loan</b> <button>Edit</button></li></ul>"}
+EDITS["named_late"] = EDITS["in_rows"].replace("'Saved'", "'Too early'") + "<script>setTimeout(() => { document.body.append(document.createElement('button')); " \
+    "const late = document.body.lastChild; late.textContent = 'Edit Car loan'; late.onclick = () => { document.querySelector('h1').textContent = 'Saved' } }, 1000)</script>"
 
 
 @pytest.fixture
@@ -65,6 +76,11 @@ def slow() -> Iterator[Callable[..., str]]:
                 body = (DRAWN if self.path == "/drawn" else NEXT if asked else "<script>location.href = '/again'</script>" if self.path == "/again" else home).encode()
                 if self.path.endswith(("/list", "/times")):
                     body = ROWS.replace("TIMES", str(len(opened))).replace("TICKED", "checked" if opened else "").encode()
+                where = self.path.rpartition("/")[2]
+                if self.path.startswith("/loans/"):
+                    body = LOANS.replace("WHERE", where).encode()
+                elif where in EDITS:
+                    body = EDITS[where].encode()
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html")
@@ -140,6 +156,39 @@ async def test_a_click_is_made_once_though_the_next_page_has_the_same_link(slow:
     url = slow(4.0)
     result = await _run(url, THE_LIST, step, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
     assert result.passed and _opened(url) == "Opened 1 times", result.summary()
+
+
+GONE = {"kind": "hidden", "target": {"role": "heading", "name": "Opened 0 times"}}
+
+
+@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("check", "Done")], ids=["a link", "a box"])
+async def test_a_click_is_made_once_when_the_check_is_about_something_that_goes(slow: Callable[..., str], step: dict[str, Any]) -> None:
+    """For such a check the step looks at the page first, and what is left of its time is said as the whole of it (#435)."""
+    url = slow(4.0)
+    result = await _run(url, THE_LIST, step, expect=GONE)
+    assert result.passed and _opened(url) == "Opened 1 times", result.summary()
+
+
+async def test_a_box_of_the_page_on_its_way_is_ticked_when_the_check_is_about_something_that_goes(slow: Callable[..., str]) -> None:
+    result = await _run(slow(4.0), LATER, {"action": "check", "target": {"role": "checkbox", "name": "Paid"}}, expect={**HERE, "kind": "hidden"})
+    assert result.passed, result.summary()
+
+
+async def test_the_button_of_a_row_is_pressed_once_when_it_opens_a_slow_page(slow: Callable[..., str]) -> None:
+    """Nothing is called "Open Car loan": the "Open" in that row is meant (#435)."""
+    url, press = slow(4.0), {"action": "click", "target": {"role": "link", "name": "Open Car loan"}}
+    result = await _run(url, {"action": "goto", "value": "/loans/named"}, press, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
+    assert result.passed and _opened(url) == "Opened 1 times", result.summary()
+    assert 'the link "Open" in the row "Car loan" was used' in str(result.model_dump()), result
+
+
+@pytest.mark.parametrize(("where", "seconds"), [("named", 4.0), ("in_rows", 4.0), ("named_late", 4.0)])
+async def test_a_button_of_the_page_on_its_way_has_the_time_of_a_step_to_come(slow: Callable[..., str], where: str, seconds: float) -> None:
+    """Only then is the "Edit" in the row taken for the "Edit Car loan" that is meant."""
+    press = {"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}
+    result = await _run(slow(seconds), {"action": "goto", "value": f"/loans/{where}"}, LATER, press, expect={"kind": "visible", "target": {"role": "heading", "name": "Saved"}})
+    assert result.passed, result.summary()
+    assert ("nothing is called" in str(result.model_dump())) is (where == "in_rows"), result
 
 
 @pytest.mark.parametrize("seconds", [4.0, 0.0], ids=["a slow page", "a fast page"])

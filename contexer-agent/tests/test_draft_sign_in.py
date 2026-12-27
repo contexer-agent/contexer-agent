@@ -677,7 +677,7 @@ async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypa
     async def acts(*_a: Any, **options: Any) -> None:
         told.append(options)
 
-    async def target(*_a: Any) -> Any:
+    async def target(*_a: Any, **_options: Any) -> Any:
         return SimpleNamespace(click=acts, press=acts), [], True
 
     monkeypatch.setattr(runner_module, "_step_target", target)

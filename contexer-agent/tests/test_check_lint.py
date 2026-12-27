@@ -852,5 +852,6 @@ def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() 
     from contexer.workflow.criteria import CHECK_DSL_GUIDE
 
     # And 550 for the heading an item is under and the name of a control in a plain row (#350). 180 for what must still be there (#381).
-    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550 + 180
-    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550 + 180
+    # And 220 for a list item that the page does not have (#501).
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550 + 180 + 220
+    assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550 + 180 + 220

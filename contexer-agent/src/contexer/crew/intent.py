@@ -68,13 +68,14 @@ from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.intent.store import IntentSpec, SavedCheck
 from contexer.oneline import ONE_LINE, one_line
-from contexer.verification.checks import DRAFTED, Check, knows_secrets, masked_first
+from contexer.verification.checks import DRAFTED, Check, knows_secrets, lost_its_not, masked_first
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 
 MAX_QUESTIONS = 3
 # How much an Intent agent may write into the stored intent in one run.
 MAX_BEHAVIOURS = 25
 MAX_BEHAVIOUR_CHARS = 300
+MAX_CHECK_LINE = 300  # of a step or an expectation, as a correction reads it
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "intent.md"
 DEFAULT_MAX_STEPS = 4
 _TIMEOUT = 300.0
@@ -327,6 +328,10 @@ async def run_intent(
         wanted = {check_id for check_id, _raw, _why in invalid}
         fixed = [c for c in again.output.checks if c.id in wanted] if isinstance(again.output, _FixedChecks) else []
         fixed_valid, still_invalid = _validated(fixed, data_names)
+        wrote = {check_id: raw for check_id, raw, _why in invalid}
+        turned = [c for c in fixed_valid if lost_its_not(wrote.get(c.id), c.check)]
+        fixed_valid = [c for c in fixed_valid if c not in turned]
+        still_invalid += [(c.id, wrote.get(c.id, {}), 'it came back without its "not", and then it says the opposite') for c in turned]
         valid += fixed_valid
         answered = {c.id for c in fixed}
         told = {*guessed, *hollow}  # neither is reported as invalid: a guess is kept, a hollow check is listed as not checked
@@ -389,7 +394,7 @@ async def run_intent(
     # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
     confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
     drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
-    asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None) if note.check_id not in confirmed]
+    asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None, corrected=updating) if note.check_id not in confirmed]
     if asked:
         flagging = AgentSpec(
             name="intent",
@@ -409,7 +414,7 @@ async def run_intent(
             was = {c.id: c for c in result.checks}
             settled = [
                 was[check_id].model_copy(update={"check": check}) if check_id in was else SavedCheck(id=check_id, description=description, check=check)
-                for check_id, description, check in settle(result.spec.goal, drafts, usable, ui_snapshot or None)
+                for check_id, description, check in settle(result.spec.goal, drafts, usable, ui_snapshot or None, corrected=updating)
             ]
             hollow_now = _hollow(settled)
             result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check
@@ -688,13 +693,19 @@ def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updati
     if existing:
         parts += ["", "## Checks this feature already has"]
         parts += [f"- {c.id} ({c.source}): {c.description}" for c in existing]
+        if updating:  # what the person read and corrected is what the checks do and expect, not their descriptions (#375)
+            does = [f"{c.id}\n" + "\n".join(f"    {one_line(line, MAX_CHECK_LINE)}" for line in c.check.describe_lines()) for c in existing]
+            parts += ["What each of them does and expects, with text of the page in it:", untrusted("checks", "\n".join(does))]
     parts += shown.app_parts()
     parts += before.lines()
     parts.append("")
     if updating and spec.corrections:
         parts.append(
             f'The person just gave this correction: "{spec.corrections[-1].text}". Update the behaviours to match it, '
-            "return only the checks it changes or adds, and list in remove_checks the draft checks it makes wrong."
+            "return only the checks it changes or adds, and list in remove_checks the draft checks it makes wrong. The person "
+            "read the steps and expectations above. Go through every check there: one that still does or expects what the "
+            "correction says is wrong comes back whole with the same id, or is removed. A new check beside it corrects nothing. "
+            "A check marked (confirmed) stays as it is: a new check with an id of its own says what the correction adds to it."
         )
     else:
         parts.append("Write the behaviours and draft checks for this goal.")
@@ -907,7 +918,8 @@ def _why_invalid(raw: Any) -> str:
         parts = []
         for error in exc.errors()[:3]:
             where = ".".join(str(p) for p in error["loc"])
-            parts.append(f"{where}: {error['msg'].removeprefix('Value error, ')}" if where else error["msg"])
+            said = error["msg"].removeprefix("Value error, ")
+            parts.append(f"{where}: {said}" if where else said)
         return "; ".join(parts)
     return "not a check"
 
