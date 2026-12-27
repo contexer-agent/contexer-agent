@@ -510,8 +510,8 @@ async def test_a_box_that_comes_late_has_the_time_of_the_step(runner: CheckRunne
 async def test_a_box_that_goes_away_with_its_click_was_clicked_and_not_read(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
     await page.evaluate("draw('<label><input type=checkbox onclick=\"did.push(1); draw(1)\"> Paid</label>')")
     done = step("check", {"label": "Paid", **where})
-    exc, took = await failed(runner, page, done)
-    assert short_error(exc) == "Locator.check: Timeout 1500ms exceeded." and took < SLOW and await did(page) == [1]
+    exc, took = await failed(runner, page, done, seconds=3.0)
+    assert short_error(exc) == "Locator.check: Timeout 3000ms exceeded." and took < SLOW + 1.5 and await did(page) == [1]
     assert await describe_failed_action(page.locator("main"), done, exc) == "clicked it, and after that it could not be read"
 
 
@@ -580,6 +580,17 @@ async def test_a_box_that_is_drawn_anew_before_its_click_is_looked_up_again(runn
     await page.evaluate("draw('<label><input type=checkbox disabled> Paid</label>')")
     await later(page, 700, "draw('<label><input type=checkbox onclick=\"did.push(1)\"> Paid</label>')")
     await runner.perform(page, step("check", {"label": "Paid", **where}), "http://127.0.0.1")
+    assert await did(page) == [1]
+
+
+@WHERE
+async def test_what_a_box_said_stands_when_the_page_is_too_busy_to_say_it_again(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
+    """It was read, and not ticked. The last question gets no answer in time, which does not make it a box nobody could read."""
+    await page.evaluate("draw('<label><input type=checkbox onclick=\"did.push(1); event.preventDefault()\"> Paid</label>')")
+    await later(page, 2500, "const ends = Date.now() + 3500; while (Date.now() < ends);")
+    done = step("check", {"label": "Paid", **where})
+    exc, _took = await failed(runner, page, done, seconds=4.0)
+    assert await describe_failed_action(page.locator("span input"), done, exc) == "clicked it, but it stayed unchecked"
     assert await did(page) == [1]
 
 

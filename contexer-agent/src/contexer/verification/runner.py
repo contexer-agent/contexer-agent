@@ -2624,8 +2624,9 @@ async def _click_box(
         except Exception as exc:
             if _CLICKED not in _log_lines(exc):
                 raise
+    on: bool | None = None
     while True:
-        on = await _ticked(box)
+        on = await _ticked(box, on)
         if on is None:
             on = await drawn_anew()
         if on == (action == "check"):
@@ -2635,8 +2636,8 @@ async def _click_box(
         await asyncio.sleep(0.1)
 
 
-async def _ticked(box: PWLocator | ElementHandle) -> bool | None:
-    """Whether the box is ticked now; None when there is none to read, or no answer in half a second.
+async def _ticked(box: PWLocator | ElementHandle, said: bool | None = None) -> bool | None:
+    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second.
 
     The driver gives the question about one element no time limit, and answers none while another page is on its way. It is
     left to itself then: one that is cancelled is waited for once more.
@@ -2644,7 +2645,9 @@ async def _ticked(box: PWLocator | ElementHandle) -> bool | None:
     asked = asyncio.ensure_future(box.is_checked())
     asked.add_done_callback(lambda task: task.cancelled() or task.exception())
     await asyncio.wait({asked}, timeout=0.5)
-    return asked.result() if asked.done() and not asked.exception() else None
+    if not asked.done():
+        return said
+    return asked.result() if not asked.exception() else None
 
 
 async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tuple[Page | PWLocator | None, str, bool]:
