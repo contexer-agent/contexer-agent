@@ -20,7 +20,7 @@ def explain(text: str, error: str) -> str:
     if place is None:
         return error
     line, column = int(place[1]), int(place[2])
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = text.split("\n")
     if twice := _TWICE.match(error):
         table = _name(twice[1].replace(",", "."))
         first = next((n for n, there in enumerate(lines[: line - 1], 1) if (h := _HEADER.fullmatch(there)) and _name(h[1]) == table), None)

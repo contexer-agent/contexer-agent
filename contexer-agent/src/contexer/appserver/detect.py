@@ -27,10 +27,13 @@ _PORT_IN_SCRIPT = re.compile(r"(?:--port[ =]|-p[ =]|PORT=)(\d{2,5})")
 
 
 class StartPlanError(Exception):
-    """No way to start the project could be determined. ``why`` in a line, and ``advice``: what to write into contexer.toml."""
+    """No way to start the project could be determined. ``why`` in a line, and ``advice``: what to write into contexer.toml.
+
+    The advice is no part of the message: that goes into results and to a coding agent, to which contexer.toml is closed.
+    """
 
     def __init__(self, why: str, advice: str = "") -> None:
-        super().__init__(f"{why}\n{advice}" if advice else why)
+        super().__init__(why)
         self.why = why
         self.advice = advice
 

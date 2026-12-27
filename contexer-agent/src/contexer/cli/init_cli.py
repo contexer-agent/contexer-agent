@@ -423,7 +423,7 @@ def _write_config_template(project: Path, console: Console) -> None:
     path.write_text(
         "[app]\n"
         '# How to start the app; {port} is replaced with a free port.\n'
-        + "".join(f"# {line}\n" for line in example_start(project).lines)
+        + "".join(f"# {line.removeprefix('# ')}\n" for line in example_start(project).lines)
         + 'ready_path = "/"\n'
         "ready_timeout = 120\n",
         encoding="utf-8",

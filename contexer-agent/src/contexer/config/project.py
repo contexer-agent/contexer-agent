@@ -923,31 +923,37 @@ def advice_in(text: str) -> str:
 
 
 _APP_TABLE = re.compile(r"""^[ \t]*\[[ \t]*(["']?)app\1[ \t]*\]""", re.MULTILINE)
-_UNDER_APP = f"Under [app] in {CONFIG_FILE}, set"
-_ADD_APP = f"Add to {CONFIG_FILE}"
-_THE_COMMAND = " the command that starts your app, for example"
-_START_ADVICE = re.compile(rf"\n(?:{re.escape(_UNDER_APP)}|{re.escape(_ADD_APP)})[^\n]*:(?:\n    [^\n]+)+")
+_APP_KEY = re.compile(r"""^[ \t]*(["']?)app\1[ \t]*([.=])""", re.MULTILINE)  # `app.port = 3000`, or `app = { port = 3000 }`
 
 
 def say_the_start(project: Path, lines: Sequence[str], *, known: bool) -> str:
     """``lines`` of ``[app]`` as advice that can be followed to the letter in the contexer.toml this project has (#540).
 
     With an ``[app]`` table there, a second one is an error of TOML: only the lines go under it. ``[app.data]`` is a
-    table of its own. ``known``: whether the lines fit this project, or show what such a line looks like.
+    table of its own. ``app.port = 3000`` and ``app = { ... }`` before the first table are ``[app]`` written otherwise, and
+    beside them it is an error too. ``known``: whether the lines fit this project, or show what such a line looks like.
     """
     try:
         text = (project / CONFIG_FILE).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):  # none yet; one that cannot be read has been said before this
         text = ""
-    there = _APP_TABLE.search(text) is not None
-    head = (_UNDER_APP if there else _ADD_APP) + ("" if known else _THE_COMMAND)
-    return "\n    ".join([f"{head}:", *([] if there else ["[app]"]), *lines])
+    written = _APP_KEY.search(re.split(r"(?m)^[ \t]*\[", text, maxsplit=1)[0])
+    settings, notes = [line for line in lines if not line.startswith("#")], [line for line in lines if line.startswith("#")]
+    if _APP_TABLE.search(text) is not None:
+        head = f"Under [app] in {CONFIG_FILE}, set"
+    elif written is not None and written[2] == ".":
+        head, settings = f"Beside the other app. lines at the top of {CONFIG_FILE}, set", [f"app.{line}" for line in settings]
+    elif written is not None:
+        head, settings, notes = f"In the braces of app = {{ ... }} in {CONFIG_FILE}, add", [", ".join(settings)], []
+    else:
+        head, settings = f"Add to {CONFIG_FILE}", ["[app]", *settings]
+    return "\n    ".join([f"{head}{'' if known else ' the command that starts your app, for example'}:", *settings, *notes])
 
 
 def for_an_agent(text: str) -> str:
-    """``text`` without :func:`pass_env_hint`'s sentence and :func:`say_the_start`'s lines: contexer.toml is closed to a
-    coding agent, and one that followed the advice would end its run as tampered."""
-    return _START_ADVICE.sub("", _ADVICE.sub("", text))
+    """``text`` without :func:`pass_env_hint`'s sentence: contexer.toml is closed to a coding agent, and one that
+    followed the advice would end its run as tampered."""
+    return _ADVICE.sub("", text)
 
 
 def overruled(settings: AppSettings, project: Path) -> str:

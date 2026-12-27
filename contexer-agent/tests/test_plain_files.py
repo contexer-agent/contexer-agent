@@ -137,10 +137,10 @@ def test_what_is_not_served_is_asked_for_with_an_example(tmp_path: Path) -> None
     project = _site(tmp_path, {"dependencies": {"jquery": "3"}})
     with pytest.raises(AppStartError) as unknown, open_app(project):
         pass
-    said = str(unknown.value)
-    assert "package.json has no dev/start/serve/preview script" in said
+    assert "package.json has no dev/start/serve/preview script" in str(unknown.value) and "`jquery`" in str(unknown.value)
+    said = unknown.value.advice
     assert "[app]" in said and "http.server {port}" in said  # a page and no build: this is the likely one
     (tmp_path / "package.json").write_text('{"scripts": {"build": "tsc"}}', encoding="utf-8")
     with pytest.raises(AppStartError) as unknown, open_app(project):
         pass
-    assert "http.server" not in str(unknown.value) and "{port}" in str(unknown.value)
+    assert "http.server" not in unknown.value.advice and 'start = "node server.js"' in unknown.value.advice

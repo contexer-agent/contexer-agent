@@ -6,6 +6,7 @@ Done as it is said, the table stood there twice, or the command had no quotes, a
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 import urllib.request
@@ -14,11 +15,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from contexer.appserver import open_app
+from contexer.appserver import AppStartError, open_app
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.startline import example_start
 from contexer.cli import app as cli
-from contexer.config.project import ProjectConfigError, for_an_agent, load_project_config
+from contexer.config.project import ProjectConfigError, load_project_config, say_the_start
 from contexer.gate.decision import GateDecision
 from contexer.github.status import status_description
 
@@ -105,17 +106,26 @@ def test_both_messages_of_an_unknown_start_show_the_same_example(tmp_path: Path,
         (tmp_path / "package.json").write_text(package, encoding="utf-8")
     with pytest.raises(StartPlanError) as unknown:
         plan_start(tmp_path)
-    first, *rest = str(unknown.value).splitlines()
+    first, rest = str(unknown.value), unknown.value.advice.splitlines()
     assert first.startswith("Don't know how to start" if package is None else "package.json has no dev/start")
     assert rest[0].startswith("Add to contexer.toml") and "for example" in rest[0]  # nothing here says which command it is
-    assert [line.strip() for line in rest[1:]][0] == "[app]" and "{port}" in rest[2]
-    assert tomllib.loads("\n".join(rest[1:]))["app"]["start"].endswith("server.py {port}")
+    assert [line.strip() for line in rest[1:]][0] == "[app]"
+    assert tomllib.loads("\n".join(rest[1:]))["app"]["start"].endswith("server.py {port}" if package is None else "node server.js")
 
 
 def test_verify_says_it_too(tmp_path: Path) -> None:
     (tmp_path / "server.py").write_text(ARGV, encoding="utf-8")
     said = _run("verify", "--all", "--dir", str(tmp_path))
     assert "Don't know how to start" in said and 'server.py {port}"' in said
+
+
+def test_the_json_of_verify_has_the_reason_in_a_line_and_the_terminal_the_advice(tmp_path: Path) -> None:
+    (tmp_path / "server.py").write_text(ARGV, encoding="utf-8")
+    result = CliRunner().invoke(cli, ["verify", "--all", "--json", "--dir", str(tmp_path)], env={"COLUMNS": "160"})
+    said = json.loads(result.stdout)
+    for reason in (said["error"], *said["decision"]["reasons"]):
+        assert "Don't know how to start" in reason and "\n" not in reason and "start =" not in reason
+    assert 'server.py {port}"' in _plain(result.stderr)
 
 
 def test_a_commit_status_has_the_reason_alone(tmp_path: Path) -> None:
@@ -131,9 +141,10 @@ def test_a_coding_agent_is_not_told_to_write_into_a_file_that_is_closed_to_it(tm
         (tmp_path / "contexer.toml").write_text(text, encoding="utf-8")
         with pytest.raises(StartPlanError) as unknown:
             plan_start(tmp_path)
-        said = str(unknown.value)
-        assert "server.py {port}" in said
-        assert for_an_agent(f"{said}\nand the log") == f"{said.splitlines()[0]}\nand the log"
+        assert "server.py {port}" in unknown.value.advice and "start =" not in str(unknown.value)
+        with pytest.raises(AppStartError) as no_app, open_app(tmp_path):
+            pass
+        assert str(no_app.value) == str(unknown.value) and no_app.value.advice == unknown.value.advice
 
 
 @pytest.mark.parametrize(
@@ -147,14 +158,81 @@ def test_a_coding_agent_is_not_told_to_write_into_a_file_that_is_closed_to_it(tm
         ({"server.js": "http.createServer(f).listen(Number(process.argv[2]))"}, ["node server.js {port}"]),
         ({"index.js": "const app = express()\napp.listen(process.env.PORT || 3000)"}, ["node index.js"]),
         ({"server.mjs": "createServer(f).listen(3987)"}, ["node server.mjs", 3987]),
+        ({"server.py": "db = connect(host='localhost', port=5432)\nHTTPServer(('', 8000), H).serve_forever()"}, ["server.py", 8000]),
+        ({"server.py": "db = connect(\n    host='localhost',\n    port=5432,\n)\nserve(app, port=8000)"}, ["server.py", 8000]),
+        ({"server.py": "PORT = 4000\nHTTPServer(('', PORT), H).serve_forever()"}, ["server.py", 4000]),
+        ({"app.py": "def create_app(): ...\ncreate_app().run(host='0.0.0.0', port=5001)"}, ["app.py", 5001]),
+        ({"server.js": "const db = mysql({host: 'db', port: 3306});\nexpress().listen(3000)"}, ["node server.js", 3000]),
+        ({"server.js": "const port = 4000; // ours\nconst db = { host: 'db', port: 3306 }\nexpress().listen(port)"}, ["node server.js", 4000]),
+        ({"index.js": "serve({ fetch: app.fetch, port: 8787 })"}, ["node index.js", 8787]),
+        ({"index.js": "app.listen({ db: connect({ port: 5432 }), port: 8787 })"}, ["node index.js", 8787]),
+        ({"server.js": "const {PORT=4000} = process.env\ncreateServer(f).listen(PORT)"}, ["node server.js"]),
+        ({"package.json": '{"main": "src/web.js"}', "src/web.js": "express().listen(3000)"}, ["node src/web.js", 3000]),
     ],
 )
 def test_the_example_fits_the_project(tmp_path: Path, files: dict[str, str], expected: list) -> None:
     for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(text, encoding="utf-8")
     example = example_start(tmp_path)
     app = tomllib.loads("\n".join(example.lines))
     assert example.known and app.pop("start").endswith(expected[0]) and list(app.values()) == expected[1:]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "HTTPServer(('', 8000), H)\nHTTPServer(('', 9000), H).serve_forever()",
+        "PORT = 4000\nHTTPServer(('', 8000), H).serve_forever()",
+    ],
+)
+def test_nothing_is_said_of_the_port_where_two_could_be_it(tmp_path: Path, text: str) -> None:
+    (tmp_path / "server.py").write_text(text, encoding="utf-8")
+    example = example_start(tmp_path)
+    app = tomllib.loads("\n".join(example.lines))
+    assert not example.known and list(app) == ["start"] and app["start"].endswith("server.py")
+
+
+@pytest.mark.parametrize("other", ["db = dict(host='localhost', port=5432)", "db = connect(port=3306)", "db = connect(\n    port=3306\n)", "admin_port = 9000"])
+def test_the_port_of_something_else_is_not_the_apps(tmp_path: Path, other: str) -> None:
+    (tmp_path / "server.py").write_text(f"{other}\nHTTPServer(address(), H).serve_forever()", encoding="utf-8")
+    assert "port =" not in "\n".join(example_start(tmp_path).lines)
+
+
+@pytest.mark.parametrize(
+    "files, command",
+    [
+        (["go.mod", "main.go"], "go run ."),
+        (["index.php"], "php -S 127.0.0.1:{port}"),
+        (["composer.json"], "php -S 127.0.0.1:{port}"),
+        (["Gemfile", "config.ru"], "ruby app.rb"),
+        (["package.json"], "node server.js"),
+        (["index.html", "package.json", "main.go"], "go run ."),  # and never a file server where there is a server's code
+        (["index.html", "package.json", "contact.php"], "php -S 127.0.0.1:{port}"),
+    ],
+)
+def test_the_example_is_in_the_language_of_the_project(tmp_path: Path, files: list[str], command: str) -> None:
+    for name in files:
+        (tmp_path / name).write_text("{}" if name.endswith(".json") else "x", encoding="utf-8")
+    example = example_start(tmp_path)
+    assert example.lines == [f'start = "{command}"'] and not example.known
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"index.html": "<h1>{{ title }}</h1>"},
+        {"index.html": "<div id=root></div><script type=module src=/main.tsx></script>", "main.tsx": "x"},
+        {"index.html": "<h1>x</h1>", "api/hello.js": "export default () => {}"},
+        {"index.html": "<h1>x</h1>", "package.json": '{"devDependencies": {"vite": "5"}}'},
+    ],
+    ids=["a template", "a build", "server code", "a build tool"],
+)
+def test_a_file_server_is_not_advised_where_the_page_needs_more(tmp_path: Path, more: dict[str, str]) -> None:
+    for name, text in {"package.json": "{}", **more}.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert "http.server" not in "\n".join(example_start(tmp_path).lines)
 
 
 @pytest.mark.parametrize("files", [{}, {"index.js": "module.exports = 1"}, {"app.py": "print('a script')"}, {"notes.py": "FastAPI()"}])
@@ -169,11 +247,34 @@ def test_the_python_of_the_example_is_one_that_runs(monkeypatch: pytest.MonkeyPa
     (tmp_path / "server.py").write_text(ARGV, encoding="utf-8")
     there = {"python": r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\python.exe", "py": r"C:\Windows\py.exe"}
     monkeypatch.setattr("contexer.appserver.startline.shutil.which", there.get)
-    assert example_start(tmp_path).lines == ['start = "py server.py {port}"']
+    start, note = example_start(tmp_path).lines
+    assert start == 'start = "py server.py {port}"' and note.startswith("# ") and "python3" in note and "CI" in note
+    _run("init", "--dir", str(tmp_path))
+    assert f"# {start}\n{note}\n" in (tmp_path / "contexer.toml").read_text(encoding="utf-8")
     monkeypatch.setattr("contexer.appserver.startline.shutil.which", {"python3": "/usr/bin/python3"}.get)
     assert example_start(tmp_path).lines == ['start = "python3 server.py {port}"']
     monkeypatch.setattr("contexer.appserver.startline.shutil.which", lambda name: None)
     assert example_start(tmp_path).lines == ['start = "python server.py {port}"']
+
+
+@pytest.mark.parametrize(
+    "text, said, after",
+    [
+        ('app.ready_path = "/"\n[gate]\nflaky = "pass"\n', 'app.start = "x"\n    app.port = 1', '{advice}\n{text}'),
+        ('"app" . ready_path = "/"\n', 'app.start = "x"\n    app.port = 1', '{advice}\n{text}'),
+        ('app = { ready_path = "/" }\n', 'start = "x", port = 1', 'app = {{ ready_path = "/", {advice} }}\n'),
+        ('[gate]\nflaky = "pass"\n[look]\n# app.port = 1\n', '[app]\n    start = "x"\n    port = 1', '{text}{advice}\n'),
+        ('\ufeff[app]\nready_path = "/"\n', 'start = "x"\n    port = 1', '{text}{advice}\n'),
+    ],
+    ids=["dotted", "quoted", "inline", "none", "after a byte order mark"],
+)
+def test_app_written_otherwise_gets_no_second_table(tmp_path: Path, text: str, said: str, after: str) -> None:
+    config = tmp_path / "contexer.toml"
+    config.write_text(text, encoding="utf-8")
+    head, _, advice = say_the_start(tmp_path, ['start = "x"', "port = 1"], known=True).partition(":\n    ")
+    assert advice == said and "contexer.toml" in head
+    config.write_text(after.format(text=text, advice=advice), encoding="utf-8")
+    assert (load_project_config(tmp_path).app.start, load_project_config(tmp_path).app.port) == ("x", 1)
 
 
 # -- what TOML says of the two mistakes ------------------------------------------------------------------------
@@ -210,6 +311,14 @@ def test_a_text_without_quotes_is_named_with_its_line(tmp_path: Path, line: str,
     said = _refused(tmp_path, f"[app]\n{line}\n")
     assert "line 2" in said and f'{key} = "..."' in said and "quotes" in said
     assert line.split(" = ")[1] not in said
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_the_lines_are_counted_the_same_with_the_line_ends_of_windows(tmp_path: Path, end: str) -> None:
+    for text, said in (("[app]\nport = 1\n[app]\n", "in line 1 and in line 3"), ("[app]\nstart = npm run dev\n", "line 2: the value of start")):
+        (tmp_path / "contexer.toml").write_bytes(text.replace("\n", end).encode())
+        with pytest.raises(ProjectConfigError, match=said):
+            load_project_config(tmp_path)
 
 
 def test_a_value_that_may_be_a_password_is_not_repeated(tmp_path: Path) -> None:

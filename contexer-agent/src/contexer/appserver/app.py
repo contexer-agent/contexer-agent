@@ -488,7 +488,7 @@ def open_app(
             exc.installed = not app.needs_install
             raise
         if no_plan is not None:
-            raise AppStartError(str(no_plan)) from no_plan
+            raise AppStartError(no_plan.why, advice=no_plan.advice) from no_plan
         if strict and app.install_problem:
             raise AppStartError(app.install_problem, app.log_tail())
         yield app

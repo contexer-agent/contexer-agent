@@ -5770,7 +5770,8 @@ other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
 `records_read` (the coding agent's tool calls that named Contexer's own records),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
-it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
+it cannot stop to ask. The `app` event of a project Contexer cannot start has
+`advice`: the lines that belong into `contexer.toml`. `run-start` has `lean`: what a lean run turned off in
 the coding agent (`tools`, `mcp_servers`, `every_mcp_server`,
 `kept_mcp_servers`, `note`), or `null` when the run is not lean.
 

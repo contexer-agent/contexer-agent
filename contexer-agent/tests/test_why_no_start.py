@@ -164,6 +164,16 @@ def test_the_events_of_run_are_what_they_were(raises: Path) -> None:
     assert not any("log" in event for event in lines)
 
 
+def test_without_a_way_to_start_an_event_has_the_reason_in_a_line_and_the_advice_beside_it(raises: Path) -> None:
+    (raises / "contexer.toml").unlink()
+    lines = [json.loads(line) for line in _invoke("run", raises, "--json", "--yes").stdout.splitlines()]
+    told = [event for event in lines if event["event"] == "app" and "did not start" in event["message"]]
+    assert told and all("\n" not in event["message"] and "start =" in event["advice"] for event in told)
+    prompts = list((raises / ".contexer").rglob("prompt.md"))  # contexer.toml is closed to the coding agent
+    assert prompts and not any("start =" in prompt.read_text(encoding="utf-8") for prompt in prompts)
+    assert _plain(_invoke("run", raises).output).count('server.py {port}"') == 1  # once, however often the start is tried
+
+
 # -- which lines are shown (what they hide, and which of them name the cause: test_last_words.py) --------------
 
 
