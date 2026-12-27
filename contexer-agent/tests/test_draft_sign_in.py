@@ -939,15 +939,16 @@ def _dev_app(folder: Path, form: str, compile_seconds: float) -> Path:
     return folder
 
 
-def _impatient(session: VerificationSession) -> None:
-    session.verifier.runner = CheckRunner(navigation_timeout=1.0, action_timeout=1.0, expect_timeout=1.0)
+def _impatient(session: VerificationSession, a_step: float = 1.0) -> None:
+    """``a_step``: seconds, fewer than the app needs for what the step acts on. A busy computer needs more than one for a click."""
+    session.verifier.runner = CheckRunner(navigation_timeout=1.0, action_timeout=a_step, expect_timeout=1.0)
 
 
 @pytest.mark.anyio
 async def test_a_first_page_slower_than_a_step_still_signs_in(tmp_path: Path) -> None:
-    project = _dev_app(tmp_path / "cold", FORM, 2.5)
+    project = _dev_app(tmp_path / "cold", FORM, 5.0)
     session = VerificationSession(project, RunDir.create(project))
-    _impatient(session)
+    _impatient(session, a_step=3.0)
     with open_app(project, None) as app:
         assert app.kind == "dev"
         state = await session.signed_in_state(app)
@@ -961,14 +962,14 @@ async def test_a_form_that_a_step_opens_and_the_server_compiles_then_is_waited_f
         "document.getElementById('root').innerHTML = '<button id=open>Open</button><p>Splash</p>';"
         "document.getElementById('open').onclick = () => import('/form.js')"
     )
-    project = _dev_app(tmp_path / "late", FORM, 2.5)
+    project = _dev_app(tmp_path / "late", FORM, 5.0)
     server = project / "server.py"
     server.write_text(server.read_text(encoding="utf-8").replace("import('/form.js')", opens), encoding="utf-8")
     config = project / "contexer.toml"
     first = 'steps = [\n  { action = "click", target = { role = "button", name = "Open" } },\n'
     config.write_text(config.read_text(encoding="utf-8").replace("steps = [\n", first), encoding="utf-8")
     session = VerificationSession(project, RunDir.create(project))
-    _impatient(session)
+    _impatient(session, a_step=3.0)
     with open_app(project, None) as app:
         state = await session.signed_in_state(app)
     assert state is not None, session.sign_in_error
