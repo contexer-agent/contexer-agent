@@ -130,6 +130,11 @@
   answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
   report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
   and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
+- **A draft for a page behind a sign-in stops in seconds when there is no `[auth]` (#407).** Without a sign-in set up, the
+  checks were drafted from the sign-in page. That took minutes, and none of them could work. `contract draft`,
+  `verify "GOAL"` and `run "GOAL"` now stop before a model is called and print the `[auth]` section to add, with the
+  address and the fields of the app's own sign-in page. `--signed-out` drafts all the same. A page that is still loading
+  on a dev server is waited for up to 60 seconds before it is read, as its first answer is.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
