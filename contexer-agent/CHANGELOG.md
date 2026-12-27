@@ -109,6 +109,17 @@
   the service printed now stands under the reason, at most 12 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
   and `doctor --start`. Secrets are masked as they are in `server.log`, and control characters are shown and not obeyed. The
   lines are in the log of a CI job too. `--json` is what it was.
+- **The first steps Contexer prints can be followed as they stand (#541).**
+  - The help names `contexer demo` first, which needs no key, and then `contexer setup`. `run`, `verify` and `test` have
+    examples in their help, and `--allow-write-token` is no longer cut in a terminal of 80 columns.
+  - The demo ends with its folder first, then `contexer setup` when no model is configured, `contexer test`, and only then
+    `contexer demo --fix`, which removes the bug that `test` is to find.
+  - `contexer init` names a coding agent or a model that is missing on this computer before it names `contexer run`.
+  - A failed check says "seen to fail" in the terminal, as in the report. It said "proven".
+  - `look` and `deslop` name `contexer doctor --start`: `contexer doctor` alone starts nothing.
+  - An `index.html` beside a `package.json` that only names tools such as Prettier, ESLint or a test runner is served as it
+    is. With anything else in it, or a file of a server or a build, Contexer asks for the start command as before, now with
+    an example.
 - **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
   said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
   now says where the line goes in the file you have, with a command that fits your project where its files show one

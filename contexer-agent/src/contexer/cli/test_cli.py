@@ -216,7 +216,13 @@ def test(
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
 ) -> None:
-    """Test the running app like a user; exit 0 no confirmed bugs, 1 confirmed bugs, 2 could not test, 3 error."""
+    """Test the running app like a user; exit 0 no confirmed bugs, 1 confirmed bugs, 2 could not test, 3 error.
+
+    \b
+    Examples:
+      contexer test "Users can add, complete and delete tasks"
+      contexer test --again
+    """
     from contexer.config.project import load_project_env
 
     console = Console(stderr=json_output)

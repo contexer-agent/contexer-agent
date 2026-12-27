@@ -163,10 +163,10 @@ def run(
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code (default), codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
     attempts: int | None = typer.Option(
-        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+        None, "--attempts", min=1, metavar="N", help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
     ),
     rounds: int | None = typer.Option(
-        None, "--rounds", min=0, help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
+        None, "--rounds", min=0, metavar="N", help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
     ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Approve the checklist without asking; the approval is recorded as not reviewed by a person."),
@@ -182,7 +182,7 @@ def run(
         False, "--pr", help="Commit the result to a new branch and open a pull request with the evidence."
     ),
     issue: int | None = typer.Option(
-        None, "--issue", min=1, help="Take the goal from this GitHub issue; the pull request closes it."
+        None, "--issue", min=1, metavar="N", help="Take the goal from this GitHub issue; the pull request closes it."
     ),
     screenshots: bool = typer.Option(
         False,
@@ -204,6 +204,7 @@ def run(
         None,
         "--max-usd",
         min=0.01,
+        metavar="USD",
         help="One budget in USD for the coding agent and Contexer's agents together.",
     ),
     no_review: bool = typer.Option(
@@ -229,7 +230,13 @@ def run(
     allow_remote: bool = live_site.AllowRemoteOption,
     signed_out: bool = SignedOutOption,
 ) -> None:
-    """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
+    """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes.
+
+    \b
+    Examples:
+      contexer run "Tasks can be searched by name"
+      contexer run --contract todo-basics --agent opencode
+    """
     # With --json nothing is printed but events; an error then goes to stderr (term.error).
     console = Console(quiet=True) if json_output else term.plain_console() if plain else Console()
 

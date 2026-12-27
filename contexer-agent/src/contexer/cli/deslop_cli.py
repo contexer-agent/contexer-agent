@@ -111,14 +111,14 @@ def deslop(
         None, "--style", help="What comes instead: own (the app's own style, without what goes) or fresh (one of three new looks). Default: you are asked."
     ),
     like: str | None = typer.Option(None, "--like", help='A fresh look in your own words, such as "a printed timetable". A model has to read them.'),
-    pick: int | None = typer.Option(None, "--pick", min=1, max=LOOKS, help="Take this one of the three new looks without asking."),
+    pick: int | None = typer.Option(None, "--pick", min=1, max=LOOKS, metavar="N", help="Take this one of the three new looks without asking."),
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code (default), codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
     attempts: int | None = typer.Option(
-        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+        None, "--attempts", min=1, metavar="N", help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
     ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
-    max_usd: float | None = typer.Option(None, "--max-usd", min=0.01, help="One budget in USD for the coding agent and Contexer's agents together."),
+    max_usd: float | None = typer.Option(None, "--max-usd", min=0.01, metavar="USD", help="One budget in USD for the coding agent and Contexer's agents together."),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Take the whole list and approve without asking; the approval is recorded as not reviewed by a person."
     ),
@@ -204,7 +204,7 @@ def deslop(
     if not found.checks:
         refuse(
             "no check of what these pages show passes on the app as it is, so nothing could prove that a change kept it",
-            "`contexer doctor` opens the app and says what is wrong with it.",
+            "`contexer doctor --start` starts the app and says what is wrong with it.",
         )
 
     asks = not yes and is_interactive()
@@ -325,7 +325,7 @@ def _read_the_app(
                 "name a page it has, or name none: the start page is opened then.",
                 code=3,
             )
-        _fail(console, "Not measured", problem or "no page could be opened", "`contexer doctor` starts the app and says what is missing.", code=3)
+        _fail(console, "Not measured", problem or "no page could be opened", "`contexer doctor --start` starts the app and says what is missing.", code=3)
     found = read[0] if read else _Found(run)
     found.looks, found.linked, found.address = looks, by_link, address
     return found

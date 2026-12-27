@@ -15,6 +15,7 @@ from pathlib import Path
 _PYTHON_FILES = ("server.py", "serve.py", "app.py", "main.py", "run.py")
 _NODE_FILES = ("server.js", "server.mjs", "server.cjs", "app.js", "app.mjs", "main.js", "index.js", "index.mjs")
 _MOST_READ = 200_000
+_BUILDS = re.compile(r'"(?:build[\w:-]*|vite|webpack|parcel|rollup|esbuild|typescript|next|nuxt|astro|react-scripts|@angular/core)"')
 
 _FASTAPI = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?(?:FastAPI|Starlette)\(", re.MULTILINE)
 _FLASK = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?Flask\(", re.MULTILINE)
@@ -51,7 +52,16 @@ def example_start(project: Path) -> Example:
         text = _text(project / name)
         if _SERVES.search(text):
             return _with_port(f"node {name}", text)
+    if _only_a_page(project):
+        return Example([_line(f"{_python()} -m http.server {{port}} --bind 127.0.0.1")], known=False)
     return Example([_line(f"{_python()} server.py {{port}}")], known=False)
+
+
+def _only_a_page(project: Path) -> bool:
+    """A page, and nothing seen here that builds it. Not enough to serve it unasked (`workflow/static_site.py`), but the likely answer."""
+    if not (project / "index.html").is_file() or any((project / name).exists() for name in ("pyproject.toml", "requirements.txt")):
+        return False
+    return _BUILDS.search(_text(project / "package.json")) is None
 
 
 def _with_port(command: str, text: str) -> Example:

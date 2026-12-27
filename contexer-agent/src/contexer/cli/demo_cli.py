@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import webbrowser
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from rich.console import Console
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import term
-from contexer.cli.gate_cli import run_verification
+from contexer.cli.gate_cli import compiler_llm, run_verification
 from contexer.cli.run_cli import _render
 from contexer.cli.setup_cli import ensure_browser
 from contexer.cli.term import escape
@@ -51,15 +52,8 @@ def demo(
 
     if not fix:
         console.print()
-        term.fields(
-            console,
-            [
-                ("Next", "contexer demo --fix [dim]to watch the repair loop[/]"),
-                ("", "contexer test \"<what the app should do>\" [dim]to have it used like a person would (needs `contexer setup`)[/]"),
-                ("", "contexer run \"<what must be true>\" [dim]in your own app's folder[/]"),
-            ],
-            indent=0,
-        )
+        steps = _next_steps(project)
+        term.fields(console, [("" if n else "Next", f"{escape(step)} [dim]· {why}[/]") for n, (step, why) in enumerate(steps)], indent=0)
         _maybe_open(report, open_report)
         raise typer.Exit(code=result.decision.exit_code)
 
@@ -79,6 +73,21 @@ def demo(
     _render(console, outcome)
     _maybe_open(Path(outcome.run_dir, "report.html"), open_report)
     raise typer.Exit(code=outcome.exit_code)
+
+
+def _next_steps(project: Path) -> list[tuple[str, str]]:
+    """What to type next and why, in an order that works: `--fix` comes after `test`, as it removes the bug `test` is to find."""
+    steps = [
+        ('contexer test "Users can add, complete and delete tasks"', "have it used as a person would, and the bug found"),
+        ("contexer demo --fix --dir .", "watch the repair loop, with a simulated agent"),
+        ('contexer run "<what must be true>"', "in your own app's folder"),
+    ]
+    if compiler_llm(project) is None:
+        steps.insert(0, ("contexer setup", "choose a model: the next step needs one"))
+    if project != Path.cwd().resolve():
+        folder = term.path(project)
+        steps.insert(0, (f'cd "{folder}"' if re.search(r"[^\w./\\:-]", folder) else f"cd {folder}", "the demo's folder"))
+    return steps
 
 
 def _browser_for_a_first_run(console: Console) -> None:

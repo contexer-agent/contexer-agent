@@ -97,7 +97,7 @@ def look(
     if not any(seen_as.pages and not seen_as.missing for seen_as in after.looks):
         gone = "the app answers that it has no such page" if any(seen_as.missing for seen_as in after.looks) else "no page could be opened"
         why = after.why or next((seen_as.problem for seen_as in after.looks if seen_as.problem), "") or gone
-        term.error(console, "Not measured", why, "`contexer doctor` starts the app and says what is missing.", 3)
+        term.error(console, "Not measured", why, "`contexer doctor --start` starts the app and says what is missing.", 3)
         raise typer.Exit(code=3)
 
     found = findings(before, after, allow=settings.allow)

@@ -9,6 +9,7 @@ Turns a goal into acceptance criteria with checks, and describes the project the
 | --- | --- |
 | `criteria.py` | `GoalAnalyzer`: a goal in, criteria with executable checks out, validated against the check language; `correct_targets` or `answer_flags`, the one turn `gate/redraft.py` asks for |
 | `inspector.py` | `RepositoryInspector`, `RepositoryContext`: files, framework and scripts of the target project |
+| `static_site.py` | `is_plain_files`: whether a project with a package.json is plain files all the same; in doubt it is not |
 | `repomap.py` | `repository_map`: the project's files ranked for a task, with top-level names, in about 1,000 tokens |
 | `app_server.py` | `StaticAppServer`: serves a static project over HTTP, not `file://` |
 

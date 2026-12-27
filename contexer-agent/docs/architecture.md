@@ -1326,7 +1326,12 @@ use), and `result`.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
-   `package.json`, `pyproject.toml`, `requirements.txt` or `manage.py`.
+   `pyproject.toml`, `requirements.txt` or `manage.py`. A `package.json` beside
+   it may only name tools that look at files, in its scripts and in its
+   dependencies (a linter, a formatter, a test runner), and no file may belong
+   to a server or a build (`workflow/static_site.py`). Anything not known to
+   be harmless is a no, and the person is asked for `[app] start`: a wrong
+   guess would serve the wrong app, and every check would judge that.
 3. Otherwise → `dev`: a start plan and a `DevServer`.
 
 Every start failure becomes `AppStartError` with the log tail; the server is

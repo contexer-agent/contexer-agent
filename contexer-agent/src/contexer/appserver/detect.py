@@ -20,9 +20,9 @@ from pathlib import Path
 from contexer.appserver.startline import example_start
 from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
 from contexer.config.project import AppSettings, given_to_the_app, say_the_start
+from contexer.workflow.static_site import SCRIPTS_THAT_START
 
 HOST = "127.0.0.1"
-SCRIPTS_THAT_START = ("dev", "start", "serve", "preview")
 _PORT_IN_SCRIPT = re.compile(r"(?:--port[ =]|-p[ =]|PORT=)(\d{2,5})")
 
 

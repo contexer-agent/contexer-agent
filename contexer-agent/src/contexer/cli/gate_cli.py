@@ -64,6 +64,8 @@ contract_app = typer.Typer(help="Create, review and approve acceptance contracts
 
 _VERDICT_MARK = {"verified": "pass", "refuted": "fail", "unverified": "open"}
 _METHODS = {"assertion": "[dim]proven[/]", "judgment": "[yellow]LLM-judged[/]", "heuristic": "[yellow]heuristic[/]"}
+# A check that ran and did not pass is not "proven": what happened to it, in the report's words (`evidence/report.py`).
+_NOT_PROVEN = {"refuted": "[red]seen to fail[/]", "unverified": "[yellow]not decided[/]"}
 
 DirOption = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False)
 UrlOption = typer.Option(None, "--url", "-u", help="Use an app you already run instead of starting one.")
@@ -128,8 +130,8 @@ def register(app: typer.Typer, only: str | None = None) -> None:
 
     # `contexer --help` lists commands by what a person is doing, in the order they meet them.
     start, build, ci, more = "Get started", "Build and prove", "CI and GitHub", "More"
-    app.command("setup", rich_help_panel=start)(setup)
     app.command("demo", rich_help_panel=start)(demo)
+    app.command("setup", rich_help_panel=start)(setup)
     app.command("doctor", rich_help_panel=start)(doctor)
     app.command("init", rich_help_panel=start)(init)
     app.command("test", rich_help_panel=build)(test)
@@ -184,7 +186,13 @@ def verify(
     allow_remote: bool = AllowRemoteOption,
     signed_out: bool = SignedOutOption,
 ) -> None:
-    """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
+    """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error.
+
+    \b
+    Examples:
+      contexer verify --all
+      contexer verify --contract todo-basics --url http://localhost:3000
+    """
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
     named = ContractStore(project_dir).id_of(goal) if goal else None
@@ -883,10 +891,8 @@ def render_result(console: Console, result: RunResult, not_started: AppStartErro
                 console.print(f"  {term.mark('warn')} {escape(r.description)} [dim]· {escape(r.criterion_id)} ·[/] [yellow]flaky[/]")
                 console.print(f"      [yellow]{escape(check.flaky_line())}[/]")
                 continue
-            console.print(
-                f"  {term.mark(_VERDICT_MARK[r.verdict])} {escape(r.description)} "
-                f"[dim]· {escape(r.criterion_id)} ·[/] {_METHODS.get(r.method, r.method)}"
-            )
+            method = _NOT_PROVEN[r.verdict] if r.method == "assertion" and r.verdict in _NOT_PROVEN else _METHODS.get(r.method, r.method)
+            console.print(f"  {term.mark(_VERDICT_MARK[r.verdict])} {escape(r.description)} [dim]· {escape(r.criterion_id)} ·[/] {method}")
             if check is not None and not r.passed:
                 for line in check.failure_report().splitlines()[1:10]:
                     style = "red" if line.strip().startswith(("actual", "uncaught", "console error")) else "dim"

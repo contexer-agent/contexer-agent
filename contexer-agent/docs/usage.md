@@ -396,7 +396,7 @@ See it catch a real bug in about ten seconds, with no API key and no agent:
 
 ```bash
 contexer demo          # a todo app with a bug an AI left in, proven against its contract
-contexer demo --fix    # then the repair loop, driven by a clearly labelled simulated agent
+contexer demo --fix    # then the repair loop, driven by a clearly labelled simulated agent; it removes the bug
 ```
 
 In your app's directory:

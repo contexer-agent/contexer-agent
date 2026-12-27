@@ -6,11 +6,13 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.secretfiles import is_secret_file
+from contexer.workflow.static_site import is_plain_files
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +48,8 @@ class RepositoryContext(BaseModel):
     dependencies: list[str] = Field(default_factory=list)
     scripts: dict[str, str] = Field(default_factory=dict)
     summary: str = ""
-    # True when the project has no server-side runtime (no package.json or
-    # Python project files) and can be served as plain files.
+    # True when the project has no server-side runtime (no Python project files, and no package.json but
+    # one whose tools only look at the files) and can be served as plain files.
     is_static_site: bool = False
     # Bounded excerpt of front-end entry points, so acceptance checks can
     # locate elements an existing app creates dynamically.
@@ -92,6 +94,7 @@ class RepositoryInspector:
 
         # 1. Check Node.js / JavaScript projects
         pkg_json = path / "package.json"
+        data: Any = None
         if pkg_json.exists():
             try:
                 data = json.loads(pkg_json.read_text(encoding="utf-8"))
@@ -121,8 +124,10 @@ class RepositoryInspector:
         reqs = path / "requirements.txt"
         # Served as plain files only when there is a page to serve: a folder with just a
         # main.py or a Go module is an app Contexer must be told how to start.
-        is_static_site = (path / "index.html").is_file() and not (
-            pkg_json.exists() or pyproject.exists() or reqs.exists() or (path / "manage.py").exists()
+        is_static_site = (
+            (path / "index.html").is_file()
+            and not (pyproject.exists() or reqs.exists() or (path / "manage.py").exists())
+            and (not pkg_json.exists() or is_plain_files(path, data, IGNORED_FOLDERS))
         )
         if pyproject.exists() or reqs.exists():
             text = ""

@@ -12,10 +12,12 @@ from contexer import __version__
 from contexer.appserver.detect import StartPlanError, node_install, plan_start, start_advice, start_port_hint
 from contexer.appserver.startline import example_start
 from contexer.cli import term
+from contexer.cli.gate_cli import compiler_llm
 from contexer.cli.live_server import settle_live_servers
+from contexer.cli.run_resources import agent_not_installed, choose_agent
 from contexer.cli.term import escape
 from contexer.config.ci_secrets import ci_secret_names
-from contexer.config.project import CONFIG_FILE, AppSettings, ProjectConfigError, load_project_config
+from contexer.config.project import CONFIG_FILE, AgentSettings, AppSettings, ProjectConfigError, load_project_config
 from contexer.contract.history import git_root
 from contexer.contract.store import ensure_contexer_dir
 from contexer.workflow.inspector import RepositoryInspector
@@ -330,11 +332,23 @@ def init(
 
     console.print()
     rows = [] if startable else [("First", escape(start_advice(project)))]
+    rows += [("" if n else "Needs", escape(needed)) for n, needed in enumerate(_missing_for_a_run(project, config.agent))]
     rows += [
         ("Then", 'contexer run "<what must be true>" [dim]· draft checks, approve them, have your agent build it[/]'),
         ("Later", "contexer verify --all [dim]· replay every approved check, with no model[/]"),
     ]
     term.fields(console, rows, indent=0)
+
+
+def _missing_for_a_run(project: Path, agent: AgentSettings) -> list[str]:
+    """What `contexer run` would refuse to start without on this computer: a coding agent, and a model that drafts the checks."""
+    missing = []
+    if gone := agent_not_installed(choose_agent(agent, None, None)[0], agent, None):
+        why, get = gone
+        missing.append(f"{why}. {get[0].upper()}{get[1:]}")
+    if compiler_llm(project) is None:
+        missing.append("No model is configured to draft the checks. Run `contexer setup`; checks you write yourself need none.")
+    return missing
 
 
 def _say_what_the_gate_needs(console: Console, project: Path, secrets: list[str], refused: list[str], *, wrote: bool) -> None:
