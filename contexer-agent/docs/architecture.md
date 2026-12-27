@@ -2292,6 +2292,13 @@ exact names the checks reference; do not start a dev server; do not install
 Playwright or browsers or write end-to-end tests; do not touch `.contexer/`
 and do not read `.contexer/runs` or `.contexer/shadow.git`; do not commit,
 push or rewrite history; no uncaught exceptions; reply with a short summary.
+Where the goal calls a button or a link by a word in quotes ('an "Edit"
+button') and the checks find it by a longer name that begins with it ("Edit
+Car loan"), a line says so: show the word, put the name in `aria-label`
+(`_words_shown`, #512). Seen live: the agent wrote the whole name on the
+button, as wide as its card on a phone. Nothing is said of a name the goal has
+too, or that a check looks for as a text. It is read from the goal and the
+checks alone, and it decides nothing.
 
 **Contexer's own records** (`agents/records.py`, #301). A coding agent once
 spent five minutes of a turn reading the run's trace and an earlier run's
@@ -2771,7 +2778,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   checks, in the result (`run.json`, `result.json`, the last `--json` event,
   the report) and in the pull request: `The form "Quick add loan" on the page
   also has a date field without a name. No check changes it.` It changes no
-  verdict and adds no check: the goal may not mean that field.
+  verdict and adds no check: the goal may not mean that field. The coding agent
+  is told the same line with the checks (`controller/prompts.py: _UNUSED`, quoted
+  as text of the page), and that the goal decides whether its form has them.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
   of drafted checks missed, read from the names the checks press and
@@ -3336,6 +3345,67 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     the contract. Known limits: a form that only adds things is not
     tried, as it is empty after a reload, and neither is one that a
     check opens in more steps than a page and an edit.
+
+  - **a number that is cleared** (`otherfields.py: to_clear`,
+    `clearing`, #510). Seen live: `Number(rate || 0)` made 0% of a
+    cleared rate of 6%, and the app said "Loan updated". When the fields
+    above were tried and none was lost, the same save is made once more
+    with one of them emptied: the first number field that had a number
+    other than 0, that no check empties, and whose name or hint does not
+    say that it may be empty or what an empty one means ("0 if
+    deferred"). Only with an `[app] reset`, which is run again right
+    after it: an app may drop an item with an empty quantity. When that
+    reset fails, a note for a person says so (`not_put_back_note`). A
+    run that is stopped in that moment leaves the data as the save left
+    it, as it does in any check, and the next run puts it back before
+    its first. A number that was neither there nor typed is a note for a
+    person (`cleared_note`: medium, with what was there and what came
+    back) and starts no repair, as the goal says nothing of it. A
+    refusal, the old number and an empty field are fine, and so is an
+    app that says what it makes of an empty one. That is decided without
+    a word list, as an app may speak any language: a hint of the form,
+    the field's own label or placeholder, or the goal's sentence on that
+    field has the number that came back; or the page says something else
+    than after the save before it, numbers aside (`says_more`, on the
+    page texts `graph/other_fields.py: replays` reads through the
+    runner's `before_step`). An app that shows a changing text after
+    each save (a tip, "2 seconds ago") therefore gets no note.
+
+  - **the values the form has no field for** (`contract/leftout.py`,
+    #509). Seen live: "Edit" was to open the values of a loan in a form,
+    a loan has five, the form that was built had two, and the run ended
+    "Succeeded" with the line of #409 about the form that adds a loan.
+    When the contract has `unused_fields`, one replay opens the form,
+    before the Reviewer reads and without a save
+    (`_what_the_form_lacks`), and all that is in it is read
+    (`formfields.py: form_as_built`): fields, buttons, texts, until
+    nothing of it has changed for 3.5 s. What was not there is said: `A
+    program opened "Edit Car loan" and saw no field for "Loan name",
+    "Monthly payment" and a date. The form "Quick Add Loan" has them.
+    Look there yourself: they may be missing, or come later or after a
+    click.` It says what was seen and not that the form lacks them: no
+    look at a page can tell that of a field that comes on a press or
+    when something is typed. When the form opened on a page of its own,
+    the other one was read before the change only, and the sentence says
+    "had them before this change". That takes the place of the old line
+    wherever the run's end is shown (`no_field`, `unused_now` in the
+    run's state, for the attempt in `compared_on`: an undone repair
+    leaves what was said of the attempt that stands); a field the new
+    form does have is in neither. No turn is spent on it: "its values"
+    is also in "Cancel changes none of its values", so the Reviewer is
+    asked whether the goal means those fields, and a person decides. The
+    old line stays whenever code cannot tell: the forms are not about
+    one thing, a field of the new form is none of the old one's (it may
+    be the missing one, renamed), another form of the page has all its
+    fields too (a calculator, a filter), it has a choice, a tab, a next
+    step, a folded part or a button nobody knows (also a `div` with a
+    pointer), the value is shown as text or in a field that is
+    read-only, the goal says that it stays, or the page's own form is
+    not there any more. On a page of its own every other button and link
+    counts as one that may lead to more, a menu too, so of such a form
+    it is seldom said. Known limits: a part that opens on a press and
+    has no pointer, a value that is shown without its name, and word
+    lists that are English.
 
   - **a message nobody sees** (`verification/sight.py`,
     `graph/out_of_sight.py`, #508). Seen live: "Save" with an

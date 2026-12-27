@@ -1488,6 +1488,7 @@ async def review(
     assumed: Sequence[str] = (),
     known: Sequence[ReviewNote] = (),
     uncovered: Sequence[str] = (),
+    no_field: str = "",
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1509,6 +1510,8 @@ async def review(
     shown it with the rest, and it comes back among the notes.
     ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
     the Reviewer reads the code for each (#327).
+    ``no_field`` says which fields of the page's own form the new form has not (``contract/leftout.py``): the Reviewer is asked
+    whether the goal means them (#509).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1552,7 +1555,7 @@ async def review(
         spec,
         model,
         tools,
-        _task(diff, intent, checks, result, sources, assumed=assumed, uncovered=uncovered),
+        _task(diff, intent, checks, result, sources, assumed=assumed, uncovered=uncovered, no_field=no_field),
         run_dir=run_dir,
         secrets=list(secrets),
         budget=budget,
@@ -1859,6 +1862,7 @@ def _task(
     *,
     assumed: Sequence[str] = (),
     uncovered: Sequence[str] = (),
+    no_field: str = "",
 ) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
@@ -1877,6 +1881,15 @@ def _task(
     if uncovered:
         # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
         parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
+    if no_field:
+        parts += [
+            "## What a program did not see in the new form",
+            "It opened the form in the browser and compared it with another form of the page. A field that comes late or after a "
+            "click it did not see: look in the code whether the form has it. If it has not, and the words of the goal mean it, "
+            "hand that part of the goal in under `not_done`. Else say nothing of it.",
+            untrusted("page", no_field),
+            "",
+        ]
     if found.notes:
         parts += ["## Already found by a program (do not repeat these)"]
         parts += [f"- {_where(n) or 'the project'}: {n.explanation}" for n in found.notes]

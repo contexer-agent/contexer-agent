@@ -95,6 +95,22 @@
   now told of such fields once. What no check changes then is said beside the checks at the approval, in the result, the
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
+- **A run says which fields it did not see in the form that was built (#509).** Seen live: "Edit" was to open the values of a loan in a
+  form, the form that was built had two of the five, every check passed, and the run said "Succeeded". The coding agent is
+  now told of the fields no check fills before it starts. After a pass Contexer opens the form and compares it with the page's
+  own, and the last screen, the report, `--json`, the pull request and the comment on an issue say `A program opened "Edit
+  Car loan" and saw no field for "Loan name", "Monthly payment" and a date.` in place of the old line, and that you should
+  look there yourself, as a field can also come late or after a click. The Reviewer is asked to look in the code and whether
+  the goal means them, and you decide: it changes no result and starts no repair. The old line stays when the form may
+  have more behind a choice, a tab or a button Contexer does not know. A field nobody can type into, such as a total the page
+  works out, is not listed any more. The pull request now also names the fields a program tried without a check.
+- **A run says when a number that is cleared is saved as 0 (#510).** Seen live: a person clears an interest rate of 6% and
+  presses "Save", and the app stores 0% and says "Loan updated". After a pass, when the fields no check changes were tried and
+  kept, Contexer clears one number field, saves, opens the page again and reads it. A number nobody typed is a note to read
+  before merging, with what was there and what came back. It starts no repair. Nothing is said when the app refuses the empty
+  field, keeps the number, leaves the field empty, says in a hint that it may be empty or has that number there, or says anything after this save that it does not
+  say after the same save with a number. It is done only when `[app] reset` is set, which puts the data back, and takes one
+  more replay.
 
 - **A run finds a field that loses what is typed into it, when no check changes that field (#446).** Seen live: a form to edit
   a loan had five fields, the server dropped two of them without a word, all ten checks passed, and the run said "Succeeded".
@@ -125,6 +141,9 @@
   often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
   screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
   texts that pass under it.
+- **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
+  "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
+  on the button. The coding task now says which word to show and which name goes in `aria-label`.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
