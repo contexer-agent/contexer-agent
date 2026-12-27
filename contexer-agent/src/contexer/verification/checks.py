@@ -1018,6 +1018,8 @@ class CheckResult(BaseModel):
     uploads: list[str] = Field(default_factory=list)
     # Every step whose target matched more than one element the person can see, and which one was used.
     ambiguous: list[str] = Field(default_factory=list)
+    # What a step pressed for something nothing on the page is called: the "Edit" in the row "Car loan" for "Edit Car loan" (#435).
+    used_instead: list[str] = Field(default_factory=list)
     # Every route of `[checks.routes]` that answered a request of this check from a fixture file, as
     # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
     # app against the fixture, not against the live service, and every reader of the result is told (#265).
@@ -1327,6 +1329,8 @@ class CheckResult(BaseModel):
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
             if self.uploads:
                 proven += f"; uploaded {', '.join(self.uploads)}"
+            if self.used_instead:
+                proven += f" ({'; '.join(self.used_instead)})"
             if self.left_unanswered:
                 proven += f" ({', '.join(self.left_unanswered)} when the check went on: what the app made of it is not known)"
             if self.not_done:
@@ -1371,6 +1375,7 @@ class CheckResult(BaseModel):
                 "absent": [mask(name) for name in self.absent] if self.absent is not None else None,
                 "several": mask(self.several),
                 "ambiguous": [mask(said) for said in self.ambiguous],
+                "used_instead": [mask(said) for said in self.used_instead],
                 "first_failure": mask(self.first_failure),
                 "page_errors": [mask(e) for e in self.page_errors],
                 "console_errors": [mask(e) for e in self.console_errors],
@@ -1431,6 +1436,7 @@ class CheckResult(BaseModel):
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
             lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
+        lines.extend(f"  {said}" for said in self.used_instead)
         for said in self.which_was_used():
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")
