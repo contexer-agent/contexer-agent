@@ -15,6 +15,7 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 | `tester.py`, `challenger.py` | Tester (explores the app, records findings); Challenger (app's fault or the tester's) |
 | `reviewer.py`, `proofs.py`, `review_check.py` | Reviewer (prescan, scripts, diff agent); a model's test or browser check, run by code |
 | `quotes.py`, `to_read.py` | `found_at`: the line a note quotes; `to_read`, `taken_out`: what a person reads before merging |
+| `designer.py` | Designer: three looks, each checked by code; its words never reach the coding agent |
 | `diagnoser.py`, `triage.py` | Diagnoser (fix prompt naming the cause); Triage (next move from `legal_moves`) |
 | `checkfacts.py` | `check_facts`: what a check's steps and its siblings' say |
 | `session_cost.py` | `session_choice`: continue or start fresh, by cost |
@@ -47,8 +48,8 @@ Prompts: `prompts/`, one per agent.
 
 ## Tests
 
-`tests/test_crew_base.py`, `tests/test_agent_check.py`, `tests/test_agent_steps_left.py`, `tests/test_answer_caps.py`,
+`tests/test_crew_base.py`, `tests/test_agent_*.py`, `tests/test_answer_caps.py`,
 `tests/test_budget.py`, `tests/test_tester.py`, `tests/test_challenger.py`, `tests/test_reviewer.py`,
-`tests/test_review_notes.py`, `tests/test_read_first.py`, `tests/test_quotes.py`, `tests/test_review_proofs.py`, `tests/test_review_check.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,
-`tests/test_read_tools.py`, `tests/test_reader_marks.py`, `tests/test_reader_prompts.py`, `tests/test_triage.py`, `tests/test_session_cost.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
+`tests/test_review_*.py`, `tests/test_read_first.py`, `tests/test_quotes.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,
+`tests/test_designer.py`, `tests/test_read_tools.py`, `tests/test_reader_*.py`, `tests/test_triage.py`, `tests/test_session_cost.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
 `tests/test_transcripts.py`, `tests/test_guardrails.py`. Reference: `docs/agentic/architecture.md`.

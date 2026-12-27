@@ -1262,6 +1262,31 @@ async def test_a_page_whose_data_was_answered_429_is_no_look_and_the_pages_are_o
     assert [path for path, _at in opened] == ["/", "/orders"] and opened[1][1] - opened[0][1] >= 2.5
 
 
+# What a page can know of how it is looked at: how wide its window was when it opened, and whether that ever changed.
+WATCHES = """<h1>Today</h1><p id=first>Orders</p><button>Add</button><script>
+  document.getElementById("first").style.color = { 1440: "#115533", 390: "#553311" }[innerWidth] || "#333355";
+  addEventListener("resize", () => { document.querySelector("h1").style.color = "#aa1122"; });
+</script>"""
+
+
+async def test_a_page_that_is_opened_at_a_width_of_its_own_is_never_resized(tmp_path: Path) -> None:
+    """A change could keep a gradient for whoever opens the page and hide it once the window is given another size."""
+    (tmp_path / "index.html").write_text(document(WATCHES, "@media (prefers-color-scheme: dark) { body { background: #111; color: #eee } }"), encoding="utf-8")
+    meters = {width: LookMeter(widths=[width]) for width in (1440, 390)}
+    usual = LookMeter(widths=[390, 1440])
+    with StaticAppServer(tmp_path) as server:
+        for width, meter in meters.items():
+            await measure_pages(server.url, ["/"], meter, width=width)
+        await measure_pages(server.url, ["/"], usual)
+    for width, opened_at in ((1440, "#115533"), (390, "#553311")):
+        [look] = meters[width].looks
+        assert look.problem == "" and [(page.width, page.scheme) for page in look.pages] == [(width, "light"), (width, "dark")]
+        for page in look.pages:  # the one in the dark is read last, after the pointer and the keyboard
+            assert opened_at in used(page, "colour") and "#aa1122" not in used(page, "colour")
+    # The page does notice it where it happens: the usual look opens it as a check does, and then changes the window.
+    assert all("#333355" in used(page, "colour") and "#aa1122" in used(page, "colour") for page in usual.looks[0].pages)
+
+
 async def test_an_app_that_is_not_there_is_a_problem_of_each_page_and_no_error() -> None:
     meter = LookMeter(widths=[375])
     await measure_pages("http://127.0.0.1:9/", ["/", "/a"], meter, navigation_timeout=2)

@@ -89,6 +89,8 @@ def test_every_rule_of_the_model_is_known_here() -> None:
 
 def test_the_needed_number_is_in_the_sentence() -> None:
     assert "4.5:1" in explain(_finding("low-contrast", said="text has a contrast of 2.9:1"))
+    # In three live runs a white button text was dark on the screen, and the coding agent read the style sheet and called it done.
+    assert "a stronger rule wins" in explain(_finding("low-contrast"))
     assert "24 x 24 px" in explain(_finding("small-target", said="a click target is 16 x 16 px"))
 
 

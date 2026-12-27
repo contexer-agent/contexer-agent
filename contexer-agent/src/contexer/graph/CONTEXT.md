@@ -11,8 +11,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `build.py` | `build_graph()`: nodes, edges, checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
-| `found_code.py` | Asks the code as found why an earlier check fails |
-| `look.py`, `look_record.py` | How pages look: notes, no verdict; is a kept look still right? |
+| `found_code.py` | Asks the code as found: a check that fails, a page |
+| `look.py`, `look_record.py` | How pages look: no verdict |
+| `restyle.py` | Is what was approved to go gone? (0008) |
 | `untouched_rows.py` | The page before turn one |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Questions about the state and results |
@@ -22,9 +23,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `turn_events.py` | A turn as events |
 | `cut_off.py` | A cut-off turn: `turn.json`, continuing it |
 | `kept_secrets.py` | Copies of secret files |
-| `baseline_reuse.py` | What earlier runs say: a baseline's passes, a check not judged |
+| `baseline_reuse.py` | What earlier runs say: passes, a check not judged |
 | `resume_point.py` | Where a resume continues; a run killed on found code |
-| `doubt.py` | A check a rule doubts gets no repair; the coding agent's doubt is shown |
+| `doubt.py` | A check a rule doubts gets no repair; the agent's doubt is shown |
 | `other_fields.py` | After a pass: form fields no check changes |
 | `out_of_sight.py` | Messages outside the window |
 

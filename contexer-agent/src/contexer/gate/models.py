@@ -329,6 +329,27 @@ class LookRow(BaseModel):
     dark_after: str = ""
 
 
+class RestyledItem(BaseModel):
+    """One thing a person approved to go from a page, and whether it is there after the change, as the browser measured it."""
+
+    said: str  # Contexer's own words and numbers
+    path: str = ""  # the page. Page text, masked; escaped where it is shown
+    seen: str = ""  # the elements as the page names them: the same
+    # "unclear": gone at the usual widths, and at another one there is something that may be it.
+    state: Literal["gone", "still there", "not measured", "unclear"]
+    widths: list[int] = Field(default_factory=list)  # for one that is not gone: where
+
+
+class RestyleSummary(BaseModel):
+    """What came of a list a person approved to go (`contexer deslop`, graph/restyle.py)."""
+
+    style: Literal["own", "fresh"] = "own"
+    look: str = ""  # the name of the look that was chosen: it may be a model's word. '' for the app's own
+    items: list[RestyledItem] = Field(default_factory=list)
+    by_person: bool = True  # False when only `--yes` approved the list: nobody read it
+    cut_short: bool = False  # the run ended (Ctrl+C, a fault) before its pages were measured to the end, or before anything was built
+
+
 class LookSummary(BaseModel):
     """How the pages looked before and after a run's change. Advice beside the verdict: it passes and fails nothing."""
 
@@ -352,6 +373,7 @@ class LookSummary(BaseModel):
     why_not_opened: str = ""  # why no more of them, or of `rest`, were, in Contexer's words; '' when as many were as the settings allow
     dark: bool = False  # a page has a look of its own for who prefers dark, and it was measured too
     frames_left_out: int = 0  # frames of another site on these pages: not the app's, and not looked at
+    restyle: RestyleSummary | None = None  # only of a run whose contract has a list of what goes
 
 
 class AgentRow(BaseModel):

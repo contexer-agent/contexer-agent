@@ -302,7 +302,14 @@ def _not_utf_8(raw: bytes) -> str:
 
 
 # The lists of a contract file, as a person counts what is in them.
-_LISTED = {"criteria": "criterion", "steps": "step", "expect": "expectation", "unchecked": "unchecked sentence", "unobservable": "unobservable part"}
+_LISTED = {
+    "criteria": "criterion",
+    "steps": "step",
+    "expect": "expectation",
+    "unchecked": "unchecked sentence",
+    "unobservable": "unobservable part",
+    "remove": "thing to remove",
+}
 
 
 def _problems(exc: ValidationError, data: Any) -> str:

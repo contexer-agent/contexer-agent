@@ -145,6 +145,7 @@ class AgentScript(BaseChatModel):
         "You are the Prover": "prover",
         "You are the Referee": "referee",
         "You are the Checker": "checker",
+        "You are the Designer": "designer",
     }
 
     def __init__(self, **queues: Any) -> None:

@@ -38,6 +38,9 @@ def _added(*lines: str, path: str = "src/App.jsx", removed: tuple[str, ...] = ()
         (_el("x", id="export-panel"), ['<div data-testid="export-panel">']),
         (_el("", tag="div", classes="card export-box"), ['<div className="card export-box">']),
         (_el("", tag="div", classes="export-box"), [".export-box { color: #bbb }"]),
+        # None of them says which element it is, with a variant in front or without, and all of them together do.
+        (_el("", tag="div", classes="flex gap-4 p-4 mt-2"), ['<div className="flex gap-4 p-4 mt-2">']),
+        (_el("", tag="div", classes="flex gap-4 p-4 md:flex-row"), ['<div className="flex gap-4 p-4 md:flex-row">']),
         (_el("", tag="div", classes="form-hint"), [".form-hint { color: #bbb }"]),  # defined here, so no framework's
         (_el("x", id="export"), [".wide, #export { color: #bbb }"]),
         (_el("x", id="export"), ["<div id=export>"]),
