@@ -68,9 +68,10 @@ _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
 # How long a port may stay taken once the process that had it was stopped.
 _FREED_WITHIN = 5.0
-# How servers say that they cannot have their port: node and most others, Vite and Spring, Next, Python on Linux, macOS and Windows.
+# How servers say that they cannot have their port: node and most others, Vite, Next, Spring and Django, Docker, Create React
+# App, Python on Linux, macOS and Windows.
 _IN_USE = re.compile(
-    r"EADDRINUSE|address (?:is )?already in use|\bport \d+ (?:is|was) (?:already )?in use|\[Errno (?:98|48)\]|WinError 10048|only one usage of each socket address",
+    r"EADDRINUSE|address (?:is )?already in use|\bport(?: \d+)? (?:is|was) (?:already )?(?:in use|allocated)|already running on port|\[Errno (?:98|48)\]|WinError 10048|only one usage of each socket address",
     re.IGNORECASE,
 )
 # The port such a line names: "127.0.0.1:4000", "port 4000", "('127.0.0.1', 4000)". Four digits at least: a time of day has fewer.
@@ -412,9 +413,14 @@ class DevServer:
     def _says_its_port_is_taken(self) -> bool:
         """Whether the log of this start says that the port it was given is in use. Not when it names another port: the app
         opened that one by itself, and it would be in use again."""
-        said = self.log_tail(_LOG_LINES).rpartition(f"$ {self.plan.display}")[2]
-        ports = [_NAMED_PORT.findall(line) for line in said.splitlines() if _IN_USE.search(line)]
-        return any(not named or str(self.plan.port) in named for named in ports)
+        lines = [line for line in self._said_since_it_started() if _IN_USE.search(line)]
+        # All lines together: node says `code: 'EADDRINUSE'` on a line of its own, after the one that names the port.
+        named = {port for line in lines for port in _NAMED_PORT.findall(line)}
+        return bool(lines) and (not named or str(self.plan.port) in named)
+
+    def _said_since_it_started(self) -> list[str]:
+        """The log of this start, without what an install or an earlier start printed."""
+        return self.log_tail(_LOG_LINES).rpartition(self._masker.text(f"$ {self.plan.display}"))[2].splitlines()
 
     def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, str]:
         """The address on ``port`` that answers as ready, if one does, and else what the port says.
@@ -495,7 +501,7 @@ class DevServer:
         """
         ports: list[int] = []
         set_aside: list[int] = []
-        for line in self.log_tail(200).splitlines():
+        for line in self._said_since_it_started()[-200:]:
             label_from = 0
             for match in _ANNOUNCED_URL.finditer(line):
                 label, label_from = line[label_from : match.start()], match.end()

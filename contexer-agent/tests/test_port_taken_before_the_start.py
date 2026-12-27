@@ -15,7 +15,7 @@ import pytest
 
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver import app as app_module
-from contexer.appserver.detect import StartPlan, plan_start
+from contexer.appserver.detect import StartPlan, StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer
 from contexer.config.project import AppSettings
 
@@ -56,6 +56,8 @@ def holds():
 
     def hold(port: int, answers: bool = True) -> None:
         other = socket.socket()
+        if sys.platform != "win32":  # there a port stays taken for a while by the connections that were closed on it
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         other.bind(("127.0.0.1", port))
         if answers:
             other.listen()
@@ -148,8 +150,16 @@ def test_an_app_whose_own_second_port_is_taken_is_started_twice_at_most(tmp_path
     assert "EADDRINUSE" in info.value.log_tail and "tried twice" in str(info.value) and _starts(project) == [1, 1]
 
 
-def test_a_log_that_names_another_port_as_taken_starts_nothing_again(tmp_path: Path) -> None:
-    project = _project(tmp_path / "app", 'open("starts.txt", "a").write("1\\n")\nraise SystemExit("listen EADDRINUSE: address already in use 127.0.0.1:4000")\n')
+@pytest.mark.parametrize(
+    "said",
+    [
+        "listen EADDRINUSE: address already in use 127.0.0.1:4000",
+        # What node prints of an error nobody caught: only its first line names the port.
+        "Error: listen EADDRINUSE: address already in use :::4000\\n  code: 'EADDRINUSE',\\n  errno: -98,\\n  port: 4000",
+    ],
+)
+def test_a_log_that_names_another_port_as_taken_starts_nothing_again(tmp_path: Path, said: str) -> None:
+    project = _project(tmp_path / "app", f'open("starts.txt", "a").write("1\\n")\nraise SystemExit("{said}")\n')
 
     with pytest.raises(AppStartError, match="exited with code 1"), open_app(project, settings=AppSettings(start=_command())):
         pass
@@ -168,6 +178,10 @@ def test_a_log_that_names_another_port_as_taken_starts_nothing_again(tmp_path: P
         "ERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', {port}): address already in use",
         "OSError: [WinError 10048] Only one usage of each socket address (protocol/network address/port) is normally permitted",
         "listen tcp 127.0.0.1:{port}: bind: address already in use",
+        "Error: That port is already in use.",
+        "Something is already running on port {port}.",
+        "Bind for 127.0.0.1:{port} failed: port is already allocated",
+        "[0] Error: listen EADDRINUSE: address already in use :::{port}\n[0]   code: 'EADDRINUSE',",
     ],
 )
 def test_how_servers_say_that_their_port_is_taken(tmp_path: Path, line: str) -> None:
@@ -176,8 +190,39 @@ def test_how_servers_say_that_their_port_is_taken(tmp_path: Path, line: str) -> 
         server._record(text)
     assert not server._says_its_port_is_taken()  # what the install printed is not the app's
 
-    server._record(line.format(port=51234))
+    for text in line.format(port=51234).splitlines():
+        server._record(text)
     assert server._says_its_port_is_taken()
+
+
+def test_the_log_of_this_start_is_found_also_when_the_command_holds_a_secret(tmp_path: Path) -> None:
+    server = DevServer(StartPlan(argv=[], display="start --token zebra-quartz-81", port=51234, cwd=tmp_path), secrets=["zebra-quartz-81"])
+    for text in ("$ install", "port 51234 is in use", "$ start --token zebra-quartz-81", "DATABASE_URL is not set"):
+        server._record(text)
+    assert "zebra" not in server.log_tail() and not server._says_its_port_is_taken()
+
+
+def test_an_address_an_earlier_start_printed_is_not_the_apps(tmp_path: Path) -> None:
+    """After the second try the first one's port has another program, and where the system cannot say whose a port is, it was followed."""
+    server = DevServer(StartPlan(argv=[], display="start", port=51234, cwd=tmp_path))
+    for text in ("$ start", "ready on http://127.0.0.1:50001", "$ start", "ready on http://127.0.0.1:50002"):
+        server._record(text)
+    assert server._announced_ports() == [50002]
+
+
+def test_a_second_plan_that_cannot_be_made_leaves_the_error_of_the_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holds) -> None:
+    project = _project(tmp_path / "app")
+    planned = _taken_after_the_plan(monkeypatch, holds)
+    first = app_module.plan_start
+
+    def plan(project: Path, settings: AppSettings) -> StartPlan:
+        if planned:
+            raise StartPlanError("Unreadable package.json")
+        return first(project, settings)
+
+    monkeypatch.setattr(app_module, "plan_start", plan)
+    with pytest.raises(AppStartError, match="port .* is already in use"), open_app(project, settings=AppSettings(start=_command())):
+        pass
 
 
 def test_a_second_port_that_is_taken_too_ends_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holds) -> None:

@@ -1342,7 +1342,8 @@ always stopped on exit.
   line names both (`RunningApp._start_on_a_free_port`, #504). A log that names
   another port as in use changes nothing: the app opened that one by itself.
   A port the project chose keeps the error, and a restart keeps the address:
-  the checks and the coding agent were told that one.
+  the checks and the coding agent were told that one. Known limit: a watcher
+  that stays up when the app behind it ends (nodemon) is waited for as before.
 - Framework (from the script, then dependencies): Next.js (`-p N -H
   127.0.0.1`), Astro and Nuxt (`--port N --host 127.0.0.1`), Vite (`--port N
   --strictPort --host 127.0.0.1`), CRA and others (environment only). npm puts

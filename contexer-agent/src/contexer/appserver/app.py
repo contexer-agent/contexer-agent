@@ -262,7 +262,10 @@ class RunningApp:
         except DevServerError as exc:
             if self.plan_again is None or not exc.taken:
                 raise
-            was, plan = server.plan.port, self.plan_again()
+            try:
+                was, plan = server.plan.port, self.plan_again()
+            except StartPlanError:  # an install can change `package.json`
+                raise exc from None
         server.on_status(f"The app cannot start on port {was}, which Contexer had picked for it: an address is in use. It is started once more, on port {plan.port}")
         server.plan, self.command = plan, plan.display
         try:
