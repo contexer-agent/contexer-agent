@@ -135,12 +135,6 @@
 
 ### Fixed
 
-- **A text on a background that stays on the screen is no longer called unreadable further down the page (#530).** Many
-  pages lay one dark or drawn layer behind everything (`position: fixed; inset: 0`). `contexer look` took it to lie behind the
-  first screen only, and called white words below that white on white. It lies behind the whole page now. Such a layer
-  often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
-  screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
-  texts that pass under it.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
@@ -582,6 +576,12 @@
   14 lines. The whole reason is in the report, which is named there, and in `run.json`, `--json`, the commit message and
   the pull request, as before. A short reason, every success, a run that was stopped and one that replayed no check are
   printed as they were.
+- **A text on a background that stays on the screen is no longer called unreadable further down the page (#530).** Many
+  pages lay one dark or drawn layer behind everything (`position: fixed; inset: 0`). `contexer look` took it to lie behind the
+  first screen only, and called white words below that white on white. It lies behind the whole page now. Such a layer
+  often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
+  screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
+  texts that pass under it.
 
 ## 0.11.1 — 2026-12-25
 
