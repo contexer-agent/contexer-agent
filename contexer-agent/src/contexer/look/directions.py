@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from contexer.contract.restyle import Direction, Palette, Restyle, Today
 from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.models import Element, Look, Looks, PageFacts, Used
-from contexer.look.parts import values_of_today
+from contexer.look.parts import page_ground, values_of_today
 from contexer.look.rules import COLOURED, PURPLE_HUES, is_purple
 from contexer.look.strays import Colours, StyleValues
 from contexer.look.values import ANOTHER_FONT, font_key, font_name, px, shadow_layers
@@ -882,7 +882,7 @@ def own_style(values: StyleValues, looks: Looks | None = None, today: Today | No
     said: list[str] = []
     measured = any(look.parts is not None for look in looks.looks) if looks else today is not None
     today = today or (values_of_today(looks) if looks else Today())
-    ground = today.page or _ground(looks, "light")
+    ground = today.page if measured else page_ground(looks, "light")
     panels = [*today.panels, *today.sections] if measured else values.light.surface
     under = _grounds([ground, *today.panels])
     # An app can be dark from the start, with no dark mode beside it: its page says so, or else the colour of its words.
@@ -892,7 +892,7 @@ def own_style(values: StyleValues, looks: Looks | None = None, today: Today | No
         # A page on a gradient, a picture or a colour in the middle. This is for the samples: the colours are told as they are.
         words = _colours_in(values.light.text)[:1]
         light = _own_palette(values.light, "", [], panels=(), dark=bool(words) and contrast(words[0], "#121212") > contrast(words[0], "#ffffff"))
-    night = _ground(looks, "dark")
+    night = today.night if measured else page_ground(looks, "dark")
     # Where its ground was not measured nothing is said of its dark mode: the most used colour there can be a label's.
     dark = None
     if values.dark and (not measured or any(_is_ground(one, dark=True) for one in _colours_in([night]))):
@@ -989,19 +989,6 @@ def _until_read(colour: str, grounds: Sequence[str], end: int) -> str:
 
 def _mixed(one: str, other: str, part: float) -> str:
     return to_hex([a + (b - a) * part for a, b in zip(_rgb(one), _rgb(other))])
-
-
-def _ground(looks: Looks | None, scheme: str) -> str:
-    """The background of the page itself, on most pages; '' where it was not measured."""
-    found = Counter(
-        used.value
-        for look in (looks.looks if looks else ())
-        for page in look.pages
-        if page.scheme == scheme and not look.missing
-        for used in page.used
-        if used.prop == "colour" and used.role == "surface" and used.element.tag in ("body", "html")
-    )
-    return found.most_common(1)[0][0] if found else ""
 
 
 def _heading_font(looks: Looks | None, fonts: Sequence[str]) -> str:
@@ -1204,8 +1191,8 @@ def _own_for_the_coder(direction: Direction, today: Today | None, *, dark: bool)
     lines = [
         OWN_LOOK,
         "",
-        "Where something has to come instead of what goes, take it from what stands beside it, or from these values of the app. They were measured in the browser. "
-        "They are there to choose from: that a thing has another value is no reason to change it.",
+        "Where something has to come instead of what goes, take it from what stands beside it, or from these values of the app. They were measured in the browser, "
+        "or made from what was, so that a text can be read. They are there to choose from: that a thing has another value is no reason to change it.",
         *(f"- The font of the {use}: {stack or 'the font the project has for it already'}." for use, stack in fonts.items()),
         *([f"- Headings are {_listed(sizes)}."] if sizes else []),
         *([f"- What things stand on: {', '.join(grounds)}."] if grounds else []),

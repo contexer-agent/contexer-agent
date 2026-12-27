@@ -429,7 +429,22 @@ def values_of_today(looks: Looks, remove: Sequence[Item] = (), texts: Sequence[s
         sections=[colour for colour, area in grounds["section"].most_common(3) if area >= MIN_GROUND],
         texts=[to_hex(colour) for one in texts if (colour := parse_hex(one))][:3],
         accents=[to_hex(colour) for one in accents if (colour := parse_hex(one))][:2],
+        dark=any(page.scheme == "dark" for look in looks.looks for page in look.pages if not look.missing),
+        night=night if (night := page_ground(looks, "dark")) and not _colour_may_go(night, remove) else "",
     )
+
+
+def page_ground(looks: Looks | None, scheme: str) -> str:
+    """The background of the page itself, on most pages; '' where it was not measured."""
+    found = Counter(
+        used.value
+        for look in (looks.looks if looks else ())
+        for page in look.pages
+        if page.scheme == scheme and not look.missing
+        for used in page.used
+        if used.prop == "colour" and used.role == "surface" and used.element.tag in ("body", "html")
+    )
+    return found.most_common(1)[0][0] if found else ""
 
 
 def _first(found: Counter[str]) -> str:

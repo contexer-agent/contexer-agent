@@ -345,13 +345,18 @@ def _listed(texts: Sequence[str]) -> str:
 
 
 def _style(direction: Direction, today: Today | None = None) -> str:
-    """A look in one line of values code checked: no name and no idea. Of the app's own no ground is told that it does not have."""
+    """A look in one line of values code checked: no name and no idea. Of the app's own the ground is told as it was measured."""
     light = direction.light
     fonts = dict.fromkeys(name if name in look.FONTS else font_name(name) for name in (direction.heading_font, direction.body_font))
     device = f", device: {direction.device}" if direction.device in look.DEVICES else ""
     on = f"page {light.paper}, surface {light.surface}, text {light.ink}, accent {light.accent}"
-    if today is not None and not look.read_on(light, today):
-        on = f"page {today.page or 'of no flat colour'}, text {' and '.join(today.texts) or 'not measured'}, accent {' and '.join(today.accents) or 'none'}"
+    if today is not None:
+        measured = today.text_font or today.heading_sizes or today.panels
+        page = today.page or ("of no flat colour that stays" if measured else "not measured")
+        panels = f", panels {' and '.join(today.panels)}" if today.panels else ""
+        known = bool(look.read_on(light, today))
+        text = light.ink if known else " and ".join(today.texts) or "not measured"
+        on = f"page {page}{panels}, text {text}, accent {light.accent if known else ' and '.join(today.accents) or 'none'}"
     return (
         f"{on}; fonts: {', '.join(fonts)}; "
         f"corners {direction.radius}px{device}"

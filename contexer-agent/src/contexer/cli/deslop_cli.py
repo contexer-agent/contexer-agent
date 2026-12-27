@@ -728,8 +728,8 @@ def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResu
         term.fields(console, rest, indent=6)
     for line in made.said:
         console.print(f"  [dim]{escape(line)}[/]", highlight=False)
-    if not today.page and any(look.source == "own" for look in choice):
-        console.print("  [dim]Your pages stand on no flat colour, so the sample of your own look is drawn on a plain one.[/]", highlight=False)
+    if any(look.source == "own" and look.light.paper != today.page for look in choice):
+        console.print("  [dim]The sample of your own look is drawn on a plain ground.[/]", highlight=False)
     if made.cost_usd:
         console.print(f"  [dim]Asking for them cost ${made.cost_usd:.4f}.[/]", highlight=False)
     term.fields(console, [("Samples", f"{escape(term.path(page))} [dim]open it in a browser[/]")])
