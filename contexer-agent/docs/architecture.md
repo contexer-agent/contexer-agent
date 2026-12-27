@@ -336,10 +336,10 @@ one that was gone until its time was over, and a correct page failed.
   everything it reads first, and looks again only when the driver says that
   this element had left the page before anything was done to it. A time that
   ran out says no such thing: the click may have gone through and its page be
-  slow to open. A box is clicked once, and is then read in the row as it is
-  drawn now until it is as wanted or the time is over; the driver's own
-  `check` clicks a second time when the first click drew the row anew with
-  the box not ticked yet. A box that is as wanted already is not clicked, so
+  slow to open. A box is clicked once, and is then read until it is as
+  wanted or the time is over, one that is drawn anew in the row as it is drawn
+  now; the driver's own `check` clicks a second time when the first click drew
+  the row anew with the box not ticked yet. A box that is as wanted already is not clicked, so
   it may be locked. A box in no row is ticked the same way (`_click_box`, #387),
   and only one that had its click is said to have been clicked (`_Unticked`).
   The element that was clicked is the one that is read, as long as it is on the
