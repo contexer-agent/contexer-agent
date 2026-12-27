@@ -31,7 +31,7 @@ async (options) => {
   const computed = (el, which) => getComputedStyle(behind.get(el) || el, which);
   const root = document.documentElement;
   const body = document.body;
-  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [], texts: [] };
+  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [], texts: [], unread: [] };
   if (!root || !body) return facts;
   const FRAME = 24; // px: a smaller one, or one nobody sees, holds nothing for a person
   if (options.framed) {
@@ -530,8 +530,10 @@ async (options) => {
   // (`ground.js`). "fine": it can be read on every colour that lies there, whichever is on top, so nobody has to ask. "": not
   // even a picture tells, because a photo may lie behind it, which can still be on its way or not come at all, or because the
   // letters are not painted in the colour the style names.
+  const LOADED = /url\(/;
   const photo = (s) => s.backgroundImage !== "none" && !listed(s.backgroundImage).every((layer) => layer === "none" || /^[a-z-]*gradient\(/.test(layer));
-  const MOVES = "image, foreignObject, animate, animateTransform, animateMotion, set"; // in a drawing: a photo in it, or what no style tells of
+  // In a drawing: a photo or a drawing of another file in it, or what no style tells of.
+  const MOVES = 'image, foreignObject, animate, animateTransform, animateMotion, set, use:not([*|href^="#"])';
   const unclear = (e) => {
     const ink = paint(e.s.webkitTextFillColor || e.s.color);
     if (e.murky || ink[3] <= UNSEEN || e.s.textShadow !== "none" || px(e.s.webkitTextStrokeWidth) > 0) return "";
@@ -553,7 +555,7 @@ async (options) => {
       const everywhere = n === root || (n === body && !fills(rootStyle));
       if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text" || (s.maskImage || s.webkitMaskImage || "none") !== "none") return "";
       for (const l of layersBehind(n)) {
-        if (/url\(/.test(l.content)) return "";
+        if (LOADED.test(l.content) || LOADED.test(l.maskImage)) return "";
         if (!laidOver(l) || !fills(l) || !wide(l, e)) continue;
         if (photo(l)) return "";
         add(l);
@@ -576,7 +578,7 @@ async (options) => {
     for (const p of painters) {
       if (p.el === e.el || !below(p.box) || within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
       const s = styleOf(p.el), drawing = PICTURES.has(p.tag);
-      if (photo(s) || (drawing && (p.tag !== "svg" || p.el.querySelector(MOVES))) || (fades && within(fades, p.el))) return "";
+      if (photo(s) || LOADED.test(s.maskImage) || (drawing && (p.tag !== "svg" || p.el.querySelector(MOVES))) || (fades && within(fades, p.el))) return "";
       add(s);
       known &&= !drawing && !p.murky && (s.backdropFilter || "none") === "none";
     }
@@ -786,19 +788,23 @@ async (options) => {
   // -- low-contrast -----------------------------------------------------------------------------------------------
 
   const legible = new Set(); // the elements whose text can be read as the page stands
-  const unread = []; // the texts that are looked for in a picture of the page (`ground.js`)
+  // Every text the styles do not tell enough of has a name in `facts.unread`. One that a picture of the page may tell of
+  // (`ground.js`) is asked about later, under the same number, so one without a name never is.
+  const asked = [];
   for (const e of seen) {
     const read = contrastOf(e);
     if (read === "unknown") {
       const what = unclear(e);
       if (what === "fine") continue;
       facts.unknown_contrast++;
-      if (what === "ask") unread.push({ el: behind.get(e.el) || e.el, nodes: textNodesOf(e.el), needed: neededFor(e.s), called: () => describe(e.el) });
+      if (facts.unread.length === options.texts) continue;
+      facts.unread.push(describe(e.el));
+      asked.push(what === "ask" ? { el: behind.get(e.el) || e.el, nodes: textNodesOf(e.el), needed: neededFor(e.s) } : null);
     } else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
     else if (read) legible.add(e.el);
   }
-  globalThis.contexer.unread = { texts: unread, paint };
-  facts.for_the_picture = unread.length;
+  globalThis.contexer.unread.set(`${facts.width} ${options.scheme}`, { texts: asked, paint, through: seen.filter((e) => e.s.pointerEvents === "none").map((e) => e.el) });
+  facts.cut_short = asked.some(Boolean); // until somebody has looked
 
   // -- small-target -----------------------------------------------------------------------------------------------
   {

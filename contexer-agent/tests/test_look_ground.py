@@ -207,7 +207,12 @@ UNKNOWN = {
         HERO + ".c{position:relative;opacity:.5;background:#fff}",
         f"<div class=h><div class=b></div><div class=c><p>{WORDS}</p></div></div>",
     ),
-    # A little under what is needed is a matter of how the colours are rounded.
+    # A picture that may not have come takes its colour away with it.
+    "a band cut out by a picture": (HERO + ".b{mask-image:url(/wave.svg)}", BAND),
+    "a drawing out of another file": (
+        HERO + ".b{background:none;width:100%;height:100%}",
+        f"<div class=h><svg class=b viewBox='0 0 10 10'><rect width=10 height=10 fill='#0f6f74'/><use href='/wave.svg#top'/></svg><p>{WORDS}</p></div>",
+    ),
 }
 
 
@@ -215,9 +220,12 @@ UNKNOWN = {
 async def test_a_text_nobody_can_judge_is_counted_and_never_a_problem(name: str, shared: Any) -> None:
     css, html = UNKNOWN[name]
     seen = await facts(shared, html, css)
-    assert (pale(seen), seen.unknown_contrast, seen.unread) == ([], 1, [])
+    assert (pale(seen), seen.unknown_contrast, len(seen.unread)) == ([], 1, 1)
 
 
+# The large words of the cover can be read on it, and small ones in the same colour could not.
+NOTICE = HERO + LAID + ".h p{color:#fff;font-size:12px}.v{pointer-events:none;background:#7f8c8d;color:#fff;font:400 24px/1 sans-serif;padding:0 12px}"
+NOTICED = "<div class=h><div class=b></div><p>Slow days in the summer</p><div class=v>We are away this week and the next one too, and then we are back again in the shop</div></div>"
 COVERED = {
     "something that covers them": (HERO + LAID, f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
     "a cover that takes no clicks": (HERO + LAID + ".v{pointer-events:none}", f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
@@ -226,6 +234,11 @@ COVERED = {
         HERO + LAID + ".v{background:#2c4a4f;pointer-events:none}",
         f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>",
     ),
+    # Its own large words are in the colour of the text below: that is all a picture shows.
+    "a cover with words of its own that takes no clicks": (NOTICE, NOTICED),
+    "such a cover that says so more strongly": ("@layer a{.v{pointer-events:none!important}}" + NOTICE, NOTICED),
+    "a cover that is shut off": (NOTICE + ".v{pointer-events:auto}", NOTICED.replace("class=v", "class=v inert")),
+    "a cover that its parent draws": (HERO + ".h::after{content:'';position:absolute;inset:0;background:#0f6f74;pointer-events:none}.h p{color:#107075}", BAND),
     "a veil": (HERO + LAID + ".v{background:rgb(255 255 255/.8);pointer-events:none}", f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
 }
 
@@ -234,7 +247,7 @@ COVERED = {
 async def test_a_text_that_something_covers_is_not_read(name: str, shared: Any) -> None:
     css, html = COVERED[name]
     seen = await facts(shared, html, css)
-    assert (pale(seen), seen.unknown_contrast) == ([], 1)
+    assert (pale(seen), seen.unknown_contrast, len(seen.unread)) == ([], 1, 1)
 
 
 async def test_of_two_slides_on_each_other_only_the_one_on_top_is_read(shared: Any) -> None:
@@ -285,6 +298,79 @@ async def test_a_text_behind_a_bar_at_the_foot_of_the_screen_is_read_once_it_is_
     html = f"<div style='height:690px'></div>{BAND}{FAR}<div class=bar>We use cookies</div>"
     seen = await facts(shared, html, HERO + ".bar{position:fixed;bottom:0;left:0;right:0;height:160px;background:#222;color:#fff}")
     assert (pale(seen), seen.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 0)
+
+
+AT_THE_FOOT = "<div style='height:700px'></div>"
+ON_THE_WAY = {
+    # At the foot of the screen the band is still in the colour of the words.
+    "a band that takes its colour while it is scrolled to": (
+        "@keyframes in{from{background:#2c4a4f}to{background:#fff}}.b{animation:in linear both;animation-timeline:view();animation-range:cover 0% cover 40%}",
+        f"{AT_THE_FOOT}{BAND}{FAR}",
+        "",
+    ),
+    # One layer lies behind the whole page, and a script gives it the colour of the section in the middle of the screen.
+    "a layer that takes the colour of each section": (
+        ".b{display:none}.l{position:fixed;inset:0;z-index:-1;background:#2c4a4f}",
+        f"<div class=l></div>{AT_THE_FOOT}{BAND}{FAR}",
+        "const l=document.querySelector('.l'),h=document.querySelector('.h');addEventListener('scroll',()=>{l.style.background=h.getBoundingClientRect().top<innerHeight*0.6?'#fff':'#2c4a4f'})",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ON_THE_WAY)
+async def test_a_text_is_pale_only_where_it_is_read(name: str, page: Any) -> None:
+    """At the foot of the screen a text may stand still on a ground that nobody reads it on."""
+    css, html, script = ON_THE_WAY[name]
+    seen = await facts(page, f"{html}<script>{script}</script>", HERO + css)
+    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+
+
+async def test_a_pale_text_at_the_foot_of_the_screen_is_still_one_in_the_middle_of_it(page: Any) -> None:
+    seen = await facts(page, f"{AT_THE_FOOT}{BAND}{FAR}", HERO)
+    assert (pale(seen), seen.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 0)
+    last = await facts(page, f"<div style='height:1500px'></div>{BAND}", HERO)  # the page ends there, so that is where it is read
+    assert (pale(last), last.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 0)
+
+
+async def test_words_nobody_sees_further_down_are_found(shared: Any) -> None:
+    seen = await facts(shared, f"{FAR}{BAND}{FAR}", HERO + ".h p{color:#0f6f74}")
+    assert (pale(seen), seen.unknown_contrast) == ([("1.00:1", ["#0f6f74", "#0f6f74"])], 0)
+
+
+async def test_words_that_are_written_from_right_to_left_are_read_like_any_other(shared: Any) -> None:
+    html = BAND.replace(WORDS, "ملاحظات وقوائم وخطط لكل من يحب أن يحتفظ بها في مكان واحد").replace("<div class=h>", "<div class=h dir=rtl>")
+    assert pale(await facts(shared, html, HERO)) == [("1.61:1", ["#2c4a4f", "#0f6f74"])]
+    seen = await facts(shared, html, HERO + ".h p{color:#fff}")
+    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+
+
+FAR_DOWN = "<div style='height:6000px'></div>"
+SET_OFF = {
+    "a picture that is not there": "<img loading=lazy src='/gone.png' alt=Desk width=90 height=90>",
+    "a picture that is too wide": "<img loading=lazy src='/wide.svg' alt=Desk>",
+    "a list that grows": "<div id=l></div><i id=s style='display:block;height:9px'></i><script>new IntersectionObserver(([e])=>{if(e.isIntersecting)"
+    "l.insertAdjacentHTML('beforeend','<p style=\"color:#ddd;width:3000px\">One more</p>')}).observe(s)</script>",
+}
+
+
+@pytest.mark.parametrize("name", SET_OFF)
+async def test_what_the_scrolling_sets_off_is_not_said_of_the_page(name: str, page: Any) -> None:
+    """Before the change there may have been no such text, so nobody scrolled: at the next width it would look new."""
+
+    async def answer(route: Any) -> None:
+        if route.request.url.endswith(".svg"):
+            wide = "<svg xmlns='http://www.w3.org/2000/svg' width='1900' height='90'><rect width='1900' height='90' fill='#0a0'/></svg>"
+            await route.fulfill(content_type="image/svg+xml", body=wide)
+        elif route.request.url.endswith(".png"):
+            await route.fulfill(status=404, body="")
+        else:
+            await route.fulfill(content_type="text/html", body=document(f"<h1>Notes</h1>{FAR_DOWN}{BAND}{SET_OFF[name]}{FAR_DOWN}", HERO))
+
+    await page.route("**/*", answer)
+    await page.goto("http://app.test/")
+    look = await LookMeter(widths=[375, 768, 1280], limit=60).measure(page)
+    assert [(seen.width, pale(seen), seen.unknown_contrast) for seen in look.pages] == [(width, [("1.61:1", ["#2c4a4f", "#0f6f74"])], 0) for width in (375, 768, 1280)]
+    assert page.viewport_size["width"] == 1280  # it is left as it was
 
 
 async def test_the_page_is_told_of_nothing_but_the_scrolling(page: Any) -> None:
@@ -367,7 +453,17 @@ async def test_a_page_of_five_hundred_such_texts_is_not_much_slower(shared: Any,
     print("500 texts:", taken, "pictures,", round(took, 2), "s,", len(seen.problems), "pale,", seen.unknown_contrast, "not judged")
     assert 0 < taken <= 2 * ground.MOST_SCREENS and took < 6
     assert len(seen.problems) + seen.unknown_contrast == 500 and len(seen.problems) >= 10
-    assert 0 < len(seen.unread) <= 100  # it says which it did not get to
+    assert (len(seen.unread), seen.cut_short) == (min(seen.unknown_contrast, 400 - len(seen.problems)), True)  # it says which it did not get to
+
+
+async def test_as_much_is_read_as_the_time_allows(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the time a look has in earnest. How far it gets is a matter of the machine: what it has read by then counts."""
+    monkeypatch.undo()
+    assert measure.GROUND_SECONDS == 1.5
+    rows = "".join(f"<div class=h><div class=b></div><p>Row {n} of them all</p></div>" for n in range(60))
+    seen = await facts(shared, rows, HERO)
+    assert len(seen.problems) + seen.unknown_contrast == 60 and seen.unknown_contrast == len(seen.unread)
+    assert seen.cut_short == (seen.unknown_contrast > 0)
 
 
 @pytest.mark.parametrize("way", ["no picture", "one that is no picture", "a slow one"])
@@ -397,34 +493,37 @@ async def test_the_grounds_leave_the_other_widths_their_time(shared: Any, monkey
     await shared.set_content(document(BAND, HERO))
     look = await LookMeter(widths=[375, 768, 1280], limit=8).measure(shared)
     assert ([seen.width for seen in look.pages], look.problem) == ([375, 768, 1280], "")
+    assert [(seen.unknown_contrast, len(seen.unread), seen.cut_short) for seen in look.pages] == [(1, 1, True)] * 3
 
 
-async def test_a_pale_text_that_cannot_be_named_stays_not_judged(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_page_that_goes_away_leaves_its_texts_not_judged(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     async def fails(*_: Any) -> None:
         raise RuntimeError("Execution context was destroyed")
 
-    monkeypatch.setattr(measure, "name_texts", fails)
+    monkeypatch.setattr(measure, "read_grounds", fails)
     seen = await facts(shared, BAND, HERO)
-    assert (pale(seen), seen.unknown_contrast) == ([], 1)
+    assert (pale(seen), seen.unknown_contrast, len(seen.unread), seen.cut_short) == ([], 1, 1, True)
 
 
 async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> None:
     """Part of it was under a bar, and scrolled free of it all of it stands on something else."""
 
     class World:
-        answers = [_read((TEAL, 0.7), covered=0.3), _read((WHITE, 1.0))]
+        answers = [_read((TEAL, 0.7), covered=0.3, on_top=True, middle=True), _read((WHITE, 1.0), on_top=True, middle=True)]
 
         async def call(self, name: str, argument: Any = None) -> Any:
             if name == "nextTexts":
                 return {"x": 0, "y": 0, "width": 9, "height": 9} if self.answers else None
+            if name == "textsLeft":
+                return len(self.answers)
             return {"found": [self.answers.pop(0).model_dump()], "calm": "1", "ms": 500.0} if name == "readTexts" else "1"
 
         async def send(self, *_: Any, **__: Any) -> dict[str, str]:
             return {"data": ""}
 
     found = ground.Grounds()
-    await ground.read_grounds(World(), found, 5.0)  # type: ignore[arg-type]
-    assert (found.low, found.fine, found.unclear) == ({}, {0}, set())
+    await ground.read_grounds(World(), "375 light", found, 5.0)  # type: ignore[arg-type]
+    assert (found.low, found.fine, found.cut_short) == ({}, {0}, False)
 
 
 # -- what the numbers mean -----------------------------------------------------------------------------------------

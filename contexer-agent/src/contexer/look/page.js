@@ -565,9 +565,10 @@
   };
 
   globalThis.contexer = {
+    unread: new Map(), // by width and scheme: the texts `facts.js` could not judge (`ground.js`)
     settle, moved, found, still, links, keepPlaces, putBack,
     asLight, answersDark, calm: calmly, beforeFocus, lookTheSame, waysTo, onScreen, samePixels,
-    ...ground({ dom, up, frames, stirred, calmFor }),
+    ...ground({ dom, up, roots, frames, stirred, calmFor }),
     stirred,
     facts,
     look: async ({ whole, ...options }) => ({ slow: await settle(whole), seen: await facts(options), unfinished }),

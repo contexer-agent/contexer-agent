@@ -8,25 +8,27 @@ A wrong "hard to read" costs more than a missed one, so a text is judged only wh
 - Letters in the ink that the style names are there to be seen, and nothing else is. So a text that is covered, or is seen
   through a veil, is not judged. One in the very colour of its ground has no letters to find: there the browser has to say that
   this text is what lies on top.
-- It is so for a while: nothing on the page stirred, or a second picture shows the same.
+- It is so in the middle of the screen, where a person reads it: near the edge a text may be on its way in, and a layer that
+  changes with each section may still have the colour of the one before.
+- It is so for a while: nothing on the page stirred, or a second picture shows the same words in the same ink on the same ground.
 - The contrast is not just under what is needed: colours are rounded on their way to the screen.
 
-Any other text stays "not judged" and is counted. ``unread`` names those that the picture did not show, or that have nearly
-enough contrast, so that ``compare.py`` does not call one new that may have been as pale before.
+Any other text stays "not judged": it is counted and named (``PageFacts.unread``), so that nobody calls one new that may have
+been as pale before, or gone that may still be so.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
 from contexer.look.colour import contrast, to_hex
-from contexer.look.models import MOST_PER_RULE
+from contexer.look.models import Element, Problem
 from contexer.look.world import World
 
 MOST_SCREENS = 6  # at one width: each is scrolled to, and takes less than a tenth of a second
@@ -54,11 +56,13 @@ class Read(BaseModel):
     grounds: list[Ground] = Field(default_factory=list)
     covered: Part = 0.0
     moved: bool = False
+    on_top: bool = False  # nothing lies over it, not even something that cannot be seen
+    middle: bool = False  # it stood in the middle of the screen, or as near to it as the page lets it
 
 
 @dataclass(frozen=True)
 class Told:
-    """``low``: it is hard to read; ``fine``: it is not; ``nearly``: a hair decides. None of them when nobody can tell."""
+    """``low``: it is hard to read; ``fine``: it is not. Neither when nobody can tell."""
 
     ink: tuple[float, ...] = ()
     ground: Colour = (0, 0, 0)
@@ -66,7 +70,6 @@ class Told:
     needed: float = 0.0
     low: bool = False
     fine: bool = False
-    nearly: bool = False
     hidden: bool = False  # there are no letters to be seen in it, or in a part of it
 
 
@@ -74,11 +77,9 @@ class Told:
 class Grounds:
     """What was found so far: it counts, also when time runs out."""
 
-    low: dict[int, Told] = field(default_factory=dict)
+    low: dict[int, Told] = field(default_factory=dict)  # by the number of the text
     fine: set[int] = field(default_factory=set)
-    unclear: set[int] = field(default_factory=set)  # seen, and nobody can tell
-    problems: list[dict[str, Any]] = field(default_factory=list)  # `low`, in the words of facts.js
-    unread: list[dict[str, Any]] = field(default_factory=list)  # the elements of all the others
+    cut_short: bool = False  # it would have taken too long to look at every one
 
 
 def told(read: Read) -> Told:
@@ -103,7 +104,6 @@ def told(read: Read) -> Told:
         read.needed,
         low=low and part >= HALF and sum(one.part for one in pale) >= MOST,
         fine=found >= read.needed and part >= ALL,
-        nearly=not low and found < read.needed and part >= MOST,
         hidden=any(_apart(ink_on(one.colour), one.colour) < NO_LETTERS for one in pale),
     )
 
@@ -112,81 +112,96 @@ def _apart(one: Sequence[float], other: Sequence[float]) -> float:
     return max((abs(a - b) for a, b in zip(one, other)), default=0.0)
 
 
-async def read_grounds(world: World, into: Grounds, seconds: float) -> None:
-    """Look at the texts ``facts.js`` left for the picture, screen by screen from the top, and once more at those that are pale.
+@dataclass(frozen=True)
+class _Pale:
+    """A text that is pale where a person reads it, until it is known to stay so."""
 
-    ``seconds``: how long the caller waits. Half of it is for the first look, so that something is left for the second one.
-    """
-    began = time.monotonic()
-    pale: dict[int, Told] = {}
-    while_calm: dict[int, str] = {}  # what the page said of itself when each of them was read
-    wait = began  # until then nobody knows whether it stays so
-    some: str | list[int] | None = "all"
-    for _ in range(MOST_SCREENS):
-        if time.monotonic() - began > seconds / 2 or not (part := await world.call("nextTexts", some)):
-            break
-        some = None
-        reads, calm, ms = await _read(world, part)
+    read: Read
+    told: Told
+    calm: str  # what the page said of itself then: the same as long as nothing on it stirs
+    since: float  # and since when it had been so
+
+
+class _Reader:
+    def __init__(self, world: World, into: Grounds) -> None:
+        self.world, self.into = world, into
+        self.pale: dict[int, _Pale] = {}
+        self.again: list[int] = []  # pale near the edge of the screen: that says nothing yet
+
+    async def screen(self, ask: dict[str, Any] | None) -> list[Read] | None:
+        """Read the texts on the next screen; None when there is none. ``ask``: the texts to wait for from now on."""
+        if not (part := await self.world.call("nextTexts", ask)):
+            return None
+        answer = await self.world.call("readTexts", await picture(self.world, part))
+        reads, now = [Read.model_validate(one) for one in answer["found"]], time.monotonic()
+        self.stays(answer["calm"])
         for read in reads:
             verdict = told(read)
-            pale.pop(read.n, None)  # one that was partly under a bar is read again once it is free of it, and that counts
-            if await _is_pale(world, read, verdict):
-                pale[read.n], while_calm[read.n] = verdict, calm
-                wait = max(wait, time.monotonic() + AGAIN_SECONDS - ms / 1000)
-            elif verdict.fine:
-                into.fine.add(read.n)
-            elif not read.moved and not verdict.nearly and read.covered <= 1 - MOST:
-                into.unclear.add(read.n)
-    if not pale:
-        return
-    await asyncio.sleep(max(0.0, wait - time.monotonic()))
-    now = await world.call("stirred")
-    into.low = {n: verdict for n, verdict in pale.items() if while_calm[n] == now}
-    some = [n for n in pale if n not in into.low]
-    while some != [] and (part := await world.call("nextTexts", some)):
-        some = None
-        for read in (await _read(world, part))[0]:
-            verdict = told(read)
-            if await _is_pale(world, read, verdict) and _apart(verdict.ground, pale[read.n].ground) <= ONE_SHADE:
-                into.low[read.n] = verdict
+            # One that was partly under a bar is read again once it is free of it, and what is read last counts.
+            self.pale.pop(read.n, None)
+            self.into.low.pop(read.n, None)
+            self.into.fine.discard(read.n)
+            if verdict.fine:
+                self.into.fine.add(read.n)
+            elif verdict.low and not read.middle:
+                self.again.append(read.n)
+            elif verdict.low and (read.on_top or not verdict.hidden):
+                self.pale[read.n] = _Pale(read, verdict, answer["calm"], now - answer["ms"] / 1000)
+        self.stays(answer["calm"])
+        return reads
+
+    def stays(self, calm: str) -> None:
+        """Keep what is pale for long enough while nothing stirred. At once: the time may be over before the next screen comes."""
+        for n, pale in list(self.pale.items()):
+            if calm and pale.calm == calm and time.monotonic() - pale.since >= AGAIN_SECONDS:
+                self.into.low[n] = self.pale.pop(n).told
+
+    async def twice(self) -> None:
+        """Look once more at those beside which something stirred. A page that never stands still can have a text that does."""
+        for _ in range(MOST_SCREENS):
+            if not self.pale:
+                return
+            await asyncio.sleep(max(0.0, max(pale.since for pale in self.pale.values()) + AGAIN_SECONDS - time.monotonic()))
+            self.stays(await self.world.call("stirred"))
+            first, self.pale = self.pale, {}
+            if not first or (reads := await self.screen({"some": list(first), "middle": True})) is None:
+                return
+            for read in reads:
+                was, now = first.pop(read.n, None), self.pale.pop(read.n, None)
+                if was is not None and now is not None and was.read.ink == read.ink and _apart(was.told.ground, now.told.ground) <= ONE_SHADE:
+                    self.into.low[read.n] = now.told
+            self.pale = first
 
 
-async def name_texts(world: World, into: Grounds) -> None:
-    """Put the page back as it was, and say which texts are pale and of which nothing was said."""
-    await world.call("putTextsBack")
-    pale = list(into.low)[:MOST_PER_RULE]
-    called = await world.call("calledTexts", {"some": pale, "not": [*into.low, *into.fine, *into.unclear], "most": MOST_PER_RULE})
-    into.unread = called["others"]
-    into.problems = [_problem(element, into.low[n]) for n, element in zip(pale, called["some"])]
+async def read_grounds(world: World, page: str, into: Grounds, seconds: float) -> None:
+    """Look at the texts ``facts.js`` left for the picture, screen by screen from the top, and once more at those that are pale.
+
+    ``page``: its width and scheme, as ``facts.js`` keeps them. ``seconds``: how long the caller waits. Half of it is for the first look, so that something is left for the second one. What is
+    in ``into`` by then counts.
+    """
+    began, reader = time.monotonic(), _Reader(world, into)
+    ask: dict[str, Any] | None = {"page": page, "some": "all", "middle": False}
+    screens, more = 0, True
+    while more and screens < MOST_SCREENS and time.monotonic() - began <= seconds / 2:
+        more, ask, screens = await reader.screen(ask) is not None, None, screens + 1
+    into.cut_short = more and await world.call("textsLeft") > 0
+    for _ in range(MOST_SCREENS):
+        if not reader.again:
+            break
+        asked = dict.fromkeys(reader.again)
+        reads = await reader.screen({"some": list(asked), "middle": True})
+        reader.again = [n for n in asked if n not in {read.n for read in reads}] if reads is not None else []
+    into.cut_short |= bool(reader.again)
+    await reader.twice()
 
 
-def _problem(element: dict[str, Any], verdict: Told) -> dict[str, Any]:
+def low_contrast(element: Element, verdict: Told) -> Problem:
+    """A pale text as a problem, in the words of ``facts.js``."""
     cut = int(verdict.contrast * 100 + 1e-9) / 100  # 4.499 is not 4.5
     colours = [to_hex(verdict.ink), to_hex(verdict.ground)]
-    return {"rule": "low-contrast", "element": element, "found": f"{cut:.2f}:1", "needed": f"{verdict.needed:g}:1", "colours": colours}
-
-
-async def _read(world: World, part: dict[str, float]) -> tuple[list[Read], str, float]:
-    answer = await world.call("readTexts", await picture(world, part))
-    return [Read.model_validate(one) for one in answer["found"]], answer["calm"], answer["ms"]
+    return Problem(rule="low-contrast", element=element, found=f"{cut:.2f}:1", needed=f"{verdict.needed:g}:1", colours=colours)
 
 
 async def picture(world: World, part: dict[str, float]) -> str:
     """A part of the screen as it is, to the last pixel. The page is not told, as long as nothing outside the screen is asked for."""
     return (await world.send("Page.captureScreenshot", format="png", optimizeForSpeed=True, clip={**part, "scale": 1}))["data"]
-
-
-async def _is_pale(world: World, read: Read, verdict: Told) -> bool:
-    return verdict.low and (not verdict.hidden or await _is_on_top(world, read.n))
-
-
-async def _is_on_top(world: World, n: int) -> bool:
-    """Whether nothing lies over this text, what takes no clicks included. That is asked of the browser at five of its points."""
-    points: Iterable[Sequence[int]] = await world.call("pointsOf", n)
-    text = await _node(world, f"contexer.textAt({int(n)})")
-    asked = [world.send("DOM.getNodeForLocation", x=x, y=y, includeUserAgentShadowDOM=False, ignorePointerEventsNone=True) for x, y in points]
-    return bool(asked) and all(hit["backendNodeId"] == text for hit in await asyncio.gather(*asked))
-
-
-async def _node(world: World, expression: str) -> int:
-    return (await world.send("DOM.describeNode", objectId=await world.node(expression)))["node"]["backendNodeId"]

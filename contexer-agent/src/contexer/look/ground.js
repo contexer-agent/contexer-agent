@@ -1,18 +1,20 @@
 // What lies behind the texts whose ground `facts.js` cannot tell from the style sheets (`contexer.unread`), read from a
 // picture of the screen: the browser has painted the page, so it knows what is on top. `ground.py` takes the picture and
-// says what the numbers mean. Nothing of the page is changed here: it is scrolled to what is further down, and put back.
+// says what the numbers mean. The page is scrolled to what is further down, and put back. Nothing else of it is changed that
+// one of its scripts could see.
 (page) => {
   "use strict";
-  const { dom, up, frames, stirred, calmFor } = page;
+  const { dom, up, roots, frames, stirred, calmFor } = page;
   // A text is looked at piece by piece, each three to five letters, so that one that lies half on a card and half beside it
   // is told from one that lies on the card.
   const MOST_PIECES = 24, MOST_PIXELS = 2000; // of a text, and of a piece
   const ONE_SHADE = 8; // of 255, in each channel: a ground that differs by no more is one colour, as a faint gradient is
-  const NO_LETTERS = 4; // ink that differs from its ground by less leaves no letters to find: `ground.py` asks who is on top
+  const NO_LETTERS = 4; // ink that differs from its ground by less leaves no letters to find: then it has to be `on_top`
   const PICTURES = /^(?:svg|canvas|video|img|iframe|object|embed)$/;
   const UNSEEN = 0.05; // as in facts.js
 
-  const paint = (css) => globalThis.contexer.unread.paint(css);
+  let asked = { texts: [], through: [] }; // the page they are asked of now, as `facts.js` left it
+  const paint = (css) => asked.paint(css);
   const within = (outer, el) => {
     for (let n = el; n; n = up(n)) if (n === outer) return true;
     return false;
@@ -37,36 +39,46 @@
     return { lines, ink: [r, g, b, a * opacity], as: JSON.stringify([lines, r, g, b, a, opacity, s.visibility]) };
   };
   const onScreen = (r) => r.l >= -1 && r.t >= -1 && r.r <= innerWidth + 1 && r.b <= innerHeight + 1;
+  // Whether a text stands where a person reads it: not at the edge of the screen, but for the top of a page nobody scrolled.
+  const inMiddle = (lines) => {
+    const at = (Math.min(...lines.map((r) => r.t)) + Math.max(...lines.map((r) => r.b))) / 2 / innerHeight;
+    return at <= 0.75 && (at >= 0.25 || !scrolled);
+  };
 
   let waiting = new Set(); // the numbers of the texts nobody has looked at
+  let middle = false; // only where a person reads them
   let here = []; // those on the screen now, as they stood when they were asked for
   let part = null; // of the screen: what they take up of it
   let calm = ""; // what `stirred` said then
-  let scrolled = 0; // when, in ms
+  let scrolled = 0; // when it was last, in ms; 0 as long as it stands at its top
   let places = new Map();
   let turn = 0;
 
   // Bring texts that wait to be read onto the screen: the part of the page to take a picture of, null when none is left.
-  // `some`: wait for these from now on, "all" of them or their numbers. Those that are on the screen as it is are read
-  // without scrolling.
-  const nextTexts = async (some) => {
-    const { texts } = globalThis.contexer.unread;
-    if (some) waiting = new Set(some === "all" ? texts.keys() : some);
-    if (some === "all") scrolled = 0;
+  // `ask`: wait for these from now on (`some`: "all" of them, or their numbers), and take only those in the `middle` of the
+  // screen. `page`: of which width and scheme. What is on the screen as it is is read without scrolling.
+  const nextTexts = async (ask) => {
+    if (ask && ask.page) asked = globalThis.contexer.unread.get(ask.page);
+    const { texts } = asked;
+    if (ask) {
+      waiting = new Set(ask.some === "all" ? [...texts.keys()].filter((n) => texts[n]) : ask.some);
+      middle = ask.middle;
+      if (ask.some === "all") scrolled = 0;
+    }
     const now = ++turn;
     const marked = getSelection();
     if (marked && marked.type === "Range") return null; // what somebody marked has a ground of its own
-    const inSight = () => [...waiting].map((n) => ({ n, ...standing(texts[n]) })).filter(({ lines }) => lines.length && lines.every(onScreen));
-    here = some ? inSight() : [];
+    const inSight = () => [...waiting].map((n) => ({ n, ...standing(texts[n]) })).filter(({ lines }) => lines.length && lines.every(onScreen) && (!middle || inMiddle(lines)));
+    here = ask ? inSight() : [];
     while (!here.length) {
       const [n] = waiting;
       if (n === undefined) return null;
       waiting.delete(n); // it is looked at now or never
       const { el } = texts[n];
       for (let one = up(el); one; one = up(one)) if (!places.has(one)) places.set(one, [dom.left(one), dom.top(one)]);
-      // A little down the screen: under a bar that stays at the top, and with room for what comes after it.
+      // To the upper middle of the screen: where it is read, and with room for what comes after it.
       dom.show(el, { block: "start", inline: "nearest", behavior: "instant" });
-      scrollBy({ top: dom.box(el).top - innerHeight / 6, behavior: "instant" });
+      scrollBy({ top: dom.box(el).top - innerHeight / 3, behavior: "instant" });
       scrolled = performance.now();
       await frames();
       stirred();
@@ -109,16 +121,35 @@
     }
     return [...dom.nodes(el)].some((n) => dom.kind(n) === 3 && linesOf(n).some((line) => line.l <= x && x <= line.r && line.t <= y && y <= line.b));
   };
-  const isCovered = (el, x, y) => {
+  // The browser leaves out what takes no clicks when it says what lies at a point, and that covers a text as anything else does.
+  // So for as long as it is asked, everything takes clicks. No script of the page can run before the sheet is gone again.
+  const clickable = new CSSStyleSheet();
+  clickable.replaceSync(["", "::before", "::after"].map((part) => `:not(#a#b#c)${part}{pointer-events:auto!important}`).join(""));
+  const withAll = (ask) => {
+    const had = roots(document).map((root) => [root, [...root.adoptedStyleSheets]]);
+    for (const [root, sheets] of had) root.adoptedStyleSheets = [...sheets, clickable];
+    try {
+      // What says so more strongly, or is `inert`, is not found by any means. It covers whatever lies in its box.
+      const { through } = asked;
+      return ask([...through.filter((el) => getComputedStyle(el).pointerEvents === "none"), ...document.querySelectorAll("[inert], [inert] *")].map((el) => ({ el, box: dom.box(el) })));
+    } finally {
+      for (const [root, sheets] of had) root.adoptedStyleSheets = sheets;
+    }
+  };
+  // What lies over `el` at this point: "covered" by something that shows or cut off there, "under" something that does not
+  // show, "" when it is on top itself.
+  const over = (el, x, y, untouchable) => {
+    const lost = untouchable.some(({ el: one, box }) => box.left <= x && x <= box.right && box.top <= y && y <= box.bottom && !within(one, el) && !within(el, one) && shows(one, x, y));
+    if (lost) return "covered";
+    let said = "";
     for (let inner = el, root = dom.root(el); ; inner = root.host, root = dom.root(inner)) { // out of each shadow root it stands in
       const from = root instanceof ShadowRoot ? ShadowRoot : Document;
-      let found = false;
-      for (const hit of from.prototype.elementsFromPoint.call(root, x, y)) {
-        if ((found = within(inner, hit) || within(hit, inner))) break;
-        if (shows(hit, x, y)) return true;
-      }
-      if (!found) return true; // it is cut off there
-      if (from === Document) return false;
+      const hits = from.prototype.elementsFromPoint.call(root, x, y);
+      // Something it stands in can lie over it too, with what is drawn before or after its content.
+      const own = hits.findIndex((hit) => within(inner, hit)), at = own < 0 ? hits.findIndex((hit) => within(hit, inner)) : own;
+      if (at < 0 || hits.slice(0, at).some((hit) => shows(hit, x, y))) return "covered";
+      if (at > 0 || own < 0) said = "under";
+      if (from === Document) return said;
     }
   };
 
@@ -167,49 +198,33 @@
   };
 
   // What is behind each text on the screen: `grounds`, the colours with the part of the text that stands on each. `covered`:
-  // the part that something lies over. `moved`: it is not where it was when the picture was taken, or not as it was. `calm`:
-  // what `stirred` said before and after the picture, "" when that was not the same, and for how many ms it was so.
+  // the part that something lies over; `on_top`: nothing does, nor anything that does not show. `middle`: it was read where a
+  // person reads it, or as near to that as the page lets it. `moved`: it is not where it was when the picture was taken, or not
+  // as it was. `calm`: what `stirred` said before and after the picture, "" when that was not the same, and for how many ms.
   const readTexts = async (picture) => {
-    const { texts } = globalThis.contexer.unread;
+    const { texts } = asked;
     const before = calm, after = stirred(), ms = Math.min(calmFor(), performance.now() - scrolled);
     const shown = await opened(picture);
-    const found = [];
-    for (const { n, sought, lines, ink, as } of here) {
+    const found = withAll((untouchable) => here.map(({ n, sought, lines, ink, as }) => {
       waiting.delete(n);
-      const { el, needed } = texts[n];
-      if (standing(texts[n]).as !== as) {
-        found.push({ n, needed, ink, grounds: [], moved: true });
-        continue;
-      }
+      const { el, needed } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines) };
+      if (standing(texts[n]).as !== as) return { ...where, grounds: [], moved: true };
       const pieces = piecesOf(lines), wide = pieces.reduce((sum, { w }) => sum + w, 0);
       const parts = new Map();
-      let covered = 0;
+      let covered = 0, onTop = true;
       for (const piece of pieces) {
-        if (isCovered(el, (piece.l + piece.r) / 2, (piece.t + piece.b) / 2)) {
-          covered += piece.w / wide;
-          continue;
-        }
-        const ground = groundOf(piece, ink, shown);
+        const above = over(el, (piece.l + piece.r) / 2, (piece.t + piece.b) / 2, untouchable);
+        onTop &&= !above;
+        const ground = above === "covered" ? null : groundOf(piece, ink, shown);
+        if (above === "covered") covered += piece.w / wide;
         if (ground) parts.set(ground.join(), (parts.get(ground.join()) || 0) + piece.w / wide);
       }
-      found.push({ n, needed, ink, grounds: [...parts].map(([colour, part]) => ({ colour: colour.split(",").map(Number), part })), covered });
       if (covered > 0.1 && !sought) waiting.add(n); // one under a bar at the edge of the screen may be free of it when it is scrolled to
-    }
+      return { ...where, grounds: [...parts].map(([colour, part]) => ({ colour: colour.split(",").map(Number), part })), covered, on_top: onTop };
+    }));
     return { found, calm: before === after ? after : "", ms };
   };
-
-  // Five points in the letters of a text, as places in the page: who is on top there is asked of the browser.
-  const pointsOf = (n) => {
-    const one = here.find((it) => it.n === n);
-    const pieces = one ? piecesOf(one.lines) : [];
-    const some = pieces.length <= 5 ? pieces : [0, 1, 2, 3, 4].map((i) => pieces[Math.floor(((i + 0.5) * pieces.length) / 5)]);
-    return some.map(({ l, r, t, b }) => [Math.round((l + r) / 2 + scrollX), Math.round((t + b) / 2 + scrollY)]);
-  };
-  const textAt = (n) => globalThis.contexer.unread.texts[n].el;
-  // How texts are called. `not`: all but these, `most` of them at the most.
-  const calledTexts = ({ some, not, most }) => {
-    const { texts } = globalThis.contexer.unread, left = new Set(not);
-    return { some: some.map((n) => texts[n].called()), others: [...texts.keys()].filter((n) => !left.has(n)).slice(0, most).map((n) => texts[n].called()) };
-  };
-  return { nextTexts, readTexts, putTextsBack, pointsOf, textAt, calledTexts };
+  // How many still wait, of those that have a line to be read.
+  const textsLeft = () => [...waiting].filter((n) => asked.texts[n].nodes.some((node) => linesOf(node).length)).length;
+  return { nextTexts, readTexts, textsLeft, putTextsBack };
 }

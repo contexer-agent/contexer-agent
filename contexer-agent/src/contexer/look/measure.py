@@ -12,6 +12,8 @@ What keeps it honest and cheap:
 - The script runs in an isolated world through CDP (``world.py``): it sees the page's elements and not the page's
   JavaScript, so a page that replaces ``getComputedStyle`` cannot fool it, and a content policy does not stop it.
 - What a page shows only when it is scrolled to is scrolled to first (``page.js``: ``reveal``).
+- The page is scrolled for the texts that only a picture tells of (``ground.py``) when all else is measured: that loads pictures and
+  sets off scripts, and nothing it did is said of the page.
 - A page that is still moving is no finding. A page in which nothing happened since it was resized is measured once, and
   is asked afterwards whether it is still the same. Any other gets time to settle, and a problem of it counts only when a
   second look, a moment later, sees it too. A page in the same state as one measured before is not measured again.
@@ -37,7 +39,7 @@ from urllib.parse import urljoin
 from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
-from contexer.look.ground import Grounds, name_texts, read_grounds
+from contexer.look.ground import Grounds, low_contrast, read_grounds
 from contexer.look.models import DEFAULT_WIDTHS, MOST_PER_RULE, MOST_TEXTS, Decor, Look, Looks, PageFacts, Problem
 from contexer.look.pages import LEFT_THE_APP, SENDS
 from contexer.look.paths import followed, page_of
@@ -60,9 +62,9 @@ FOLDER = "look"
 MAX_ELEMENTS = 6000  # over twice what the largest page tried had (Wikipedia, 2,500), and read in half a second
 MOST_FRAMES = 6  # of the app's own in one page, those in frames too: each is measured like a page
 PAGE_SECONDS = 12.0  # for one page, all of it together: a usual one takes 0.4 s and the slowest tried took 7 s
-# Of those, at each width, for the texts whose ground is read from a picture (ground.py), and no more than this part of what
-# is left: a page of many such texts is still measured at every width.
-GROUND_SECONDS, GROUND_PART = 1.5, 0.25
+# Of those, at each width and in the dark, for the texts whose ground is read from a picture (ground.py). It comes when all else is
+# measured, so it takes no time from that. A tenth of it is to put the page back.
+GROUND_SECONDS, READING = 1.5, 0.9
 DARK_SECONDS = 5.0  # of those, for the page in the dark: one width of a page with very many elements
 VIEWPORT = (1280, 800)  # what a check runs at (verification/runner.py), so a page is opened as a check opens it
 _HEIGHTS = {375: 812, 768: 1024}  # of a usual phone and tablet; for any other width that of VIEWPORT
@@ -115,6 +117,7 @@ class _Seen:
     unfinished: bool = False  # some parts show only when they are scrolled to, and were not (page.js: reveal)
     dark: PageFacts | None = None
     dark_shot: str = ""
+    late: bool = False  # a script of it waits for a new size
 
 
 class LookMeter:
@@ -178,6 +181,8 @@ class LookMeter:
                 if why := await _bounded(work(worlds[0], seen), min(seconds, round(self._left(), 1))):
                     missed.append(f"{what}: {why}")
                     await _bounded(_all_of([release(worlds[0]), page.emulate_media(color_scheme="light")]), 1.0)
+            if why := await _bounded(self._behind_texts(worlds[0], seen), self._left()):
+                logger.debug("Not every ground was read: %s", why)
         if worlds:
             await _bounded(worlds[0].close(), 1.0)
         if after:
@@ -263,12 +268,13 @@ class LookMeter:
             world.send("Runtime.evaluate", expression=_LISTENS_JS, includeCommandLineAPI=True, returnByValue=True), world.call("links")
         )
         seen.links = followed(links, page.url)
+        seen.late = listens["result"].get("value") is not False
         widths = sorted(set(self.widths))
         for width in widths:
             size: ViewportSize = {"width": width, "height": _height(width)}
             if page.viewport_size != size:
                 await page.set_viewport_size(size)
-            facts, shot = await self._settled(world, _options(width, states=width == widths[-1]), str(width), late=listens["result"].get("value") is not False)
+            facts, shot = await self._settled(world, _options(width, states=width == widths[-1]), str(width), late=seen.late)
             seen.unfinished |= facts.pop("unfinished", False)
             seen.plan = facts.pop("states", {})
             seen.pages[width] = PageFacts.model_validate(clean(facts))
@@ -285,29 +291,11 @@ class LookMeter:
             # A page may be on its way when nothing happens in it: it waits for a clock. So what is wrong with it is said
             # only when it is still so a third of a second later.
             if not await world.call("moved", _WRONG_MS if told["seen"]["problems"] else _LATE_MS if late else 0):
-                return await self._whole(world, {**told["seen"], "unfinished": told["unfinished"]}, options), shot
+                return await self._with_frames(world, {**told["seen"], "unfinished": told["unfinished"]}, options), shot
             told = await world.call("look", {**options, "whole": True})
         facts = {**await _twice(lambda: world.call("facts", options), told["seen"]), "unfinished": told["unfinished"]}
         shot = await self._picture(world.page, name)
-        return await self._whole(world, facts, options), shot
-
-    async def _whole(self, world: World, facts: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
-        """``facts`` with what a look at the page as it stands does not give: its frames, and what lies behind a text."""
-        return await self._with_grounds(world, await self._with_frames(world, facts, options))
-
-    async def _with_grounds(self, world: World, facts: dict[str, Any]) -> dict[str, Any]:
-        """``facts`` with the contrast of the texts whose ground only a picture shows. What is not read in time stays not judged."""
-        if not facts.get("for_the_picture"):
-            return facts
-        found, seconds = Grounds(), min(GROUND_SECONDS, self._left() * GROUND_PART)
-        for work in (read_grounds(world, found, seconds), name_texts(world, found)):
-            if why := await _bounded(work, seconds):
-                logger.debug("Not every ground was read: %s", why)
-        room = max(0, MOST_PER_RULE - sum(problem["rule"] == "low-contrast" for problem in facts["problems"]))
-        facts["problems"] += found.problems[:room]
-        facts["unknown_contrast"] -= len(found.fine) + (len(found.low) if found.problems else 0)
-        facts["unread"] = found.unread
-        return facts
+        return await self._with_frames(world, facts, options), shot
 
     async def _with_frames(self, world: World, facts: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
         """``facts`` with those of the app's own frames in the page. One that cannot be read leaves the page's as they are."""
@@ -339,12 +327,48 @@ class LookMeter:
         page, width = world.page, max(seen.pages)
         try:
             if await answers_dark(world):
-                facts, seen.dark_shot = await self._settled(world, _options(width), f"{width}-dark", late=False, whole=True)
+                facts, seen.dark_shot = await self._settled(world, _options(width, scheme="dark"), f"{width}-dark", late=False, whole=True)
                 seen.dark = PageFacts.model_validate({**_cleaner()(facts), "scheme": "dark"})
+                await self._read_grounds(world, seen.dark)
             seen.states.tried.append("dark")
         finally:
             await page.emulate_media(color_scheme="light")
             await world.call("calm", False)
+
+    # -- what lies behind a text
+
+    async def _behind_texts(self, world: World, seen: _Seen) -> None:
+        """Read the grounds that only a picture tells of, at each width. The page is left at the widest one."""
+        page, widest = world.page, max(seen.pages)
+        try:
+            for width in sorted(seen.pages, reverse=True):
+                if not seen.pages[width].cut_short:
+                    continue
+                if width != widest:
+                    await page.set_viewport_size({"width": width, "height": _height(width)})
+                await world.call("settle", seen.late)
+                await self._read_grounds(world, seen.pages[width])
+        finally:
+            if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
+                await page.set_viewport_size(cast(Any, size))
+
+    async def _read_grounds(self, world: World, facts: PageFacts) -> None:
+        """Judge the texts of ``facts`` whose ground only a picture shows. What is not read in time stays not judged.
+
+        Those that are judged come off the list of all that ``facts.js`` could not judge itself. So whatever goes wrong here, the
+        others are on it.
+        """
+        if not facts.cut_short:
+            return
+        found, seconds = Grounds(), min(GROUND_SECONDS, self._left())
+        stopped = await _bounded(read_grounds(world, f"{facts.width} {facts.scheme}", found, seconds * READING), seconds * READING)
+        await _bounded(world.call("putTextsBack"), seconds * (1 - READING))
+        names = facts.unread
+        room = max(0, MOST_PER_RULE - sum(problem.rule == "low-contrast" for problem in facts.problems))
+        facts.problems += [low_contrast(names[n], told) for n, told in found.low.items()][:room]
+        facts.unread = [name for n, name in enumerate(names) if n not in found.low and n not in found.fine]
+        facts.unknown_contrast -= len(names) - len(facts.unread)
+        facts.cut_short = bool(stopped) or found.cut_short
 
     # -- pictures
 
@@ -377,8 +401,8 @@ def _height(width: int) -> int:
     return _HEIGHTS.get(width, VIEWPORT[1])
 
 
-def _options(width: int, *, states: bool = False) -> dict[str, Any]:
-    return {"width": width, "height": _height(width), "elements": MAX_ELEMENTS, "text": _TEXT, "texts": MOST_TEXTS, "states": states}
+def _options(width: int, *, scheme: str = "light", states: bool = False) -> dict[str, Any]:
+    return {"width": width, "height": _height(width), "scheme": scheme, "elements": MAX_ELEMENTS, "text": _TEXT, "texts": MOST_TEXTS, "states": states}
 
 
 async def _twice(look: Callable[[], Awaitable[dict[str, Any]]], first: dict[str, Any]) -> dict[str, Any]:
@@ -404,6 +428,7 @@ def _add(facts: dict[str, Any], inside: dict[str, Any]) -> None:
     facts["problems"] += inside["problems"]
     facts["decor"] += inside["decor"]
     facts["texts"] = list(dict.fromkeys([*facts["texts"], *inside["texts"]]))[:MOST_TEXTS]
+    facts["unread"] = [*facts["unread"], *inside["unread"]][:MOST_TEXTS]  # those of the page keep their numbers
     facts["truncated"] |= inside["truncated"]
     for number in ("elements", "unknown_contrast", "frames_left_out"):
         facts[number] += inside[number]
@@ -675,7 +700,7 @@ def _cleaner() -> Callable[[dict[str, Any]], dict[str, Any]]:
                 item["element"] = element(item["element"])
                 if item.get("prop") == "font":
                     item["value"] = text(item["value"], _LONGEST["name"])
-        facts["unread"] = [element(one) for one in facts.get("unread", ())]
+        facts["unread"] = [element(one) for one in facts.get("unread", ())]  # the pointer and the keyboard have none
         facts["texts"] = list(dict.fromkeys(cut for one in facts["texts"] if (cut := text(one, _LONGEST["name"]))))
         return facts
 

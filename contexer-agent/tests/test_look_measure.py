@@ -491,6 +491,13 @@ TOLD_BY_THE_PICTURE = {
 }
 
 
+@pytest.fixture
+def pictures_have_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a slow machine too: how long a look gives them in earnest is test_look_ground.py's matter."""
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 20.0)
+
+
+@pytest.mark.usefixtures("pictures_have_time")
 @pytest.mark.parametrize("name", UNKNOWN)
 async def test_contrast_nobody_can_tell_is_counted_and_never_a_problem(name: str, shared: Any) -> None:
     css, html = UNKNOWN[name]
@@ -498,6 +505,7 @@ async def test_contrast_nobody_can_tell_is_counted_and_never_a_problem(name: str
     assert (rules(seen), seen.unknown_contrast) == ([], 1)
 
 
+@pytest.mark.usefixtures("pictures_have_time")
 @pytest.mark.parametrize("name", TOLD_BY_THE_PICTURE)
 async def test_a_text_on_a_box_that_is_not_around_it_is_judged_by_that_box(name: str, shared: Any) -> None:
     css, html = TOLD_BY_THE_PICTURE[name]
@@ -505,6 +513,7 @@ async def test_a_text_on_a_box_that_is_not_around_it_is_judged_by_that_box(name:
     assert (rules(seen), seen.unknown_contrast) == ([], 0)
 
 
+@pytest.mark.usefixtures("pictures_have_time")
 async def test_a_gradient_that_is_only_a_line_is_no_ground(shared: Any) -> None:
     seen = await facts(shared, "<p>Kept</p>", "p{background:linear-gradient(#fff,#fff) 0 100%/100% 2px no-repeat;color:#ccc}")
     assert [(p.rule, p.found, p.colours) for p in seen.problems] == [("low-contrast", "1.60:1", ["#cccccc", "#ffffff"])]

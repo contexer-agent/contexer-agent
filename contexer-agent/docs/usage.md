@@ -1434,13 +1434,17 @@ they are scrolled to.
 
 Whether a text is too pale is read from the styles. Where these do not tell what lies
 behind it, such as a coloured band under the words of a hero, it is read from the
-screen, when most of the text stands on one plain colour or on a faint gradient.
+screen, when most of the text stands on one plain colour or on a faint gradient. The
+page is scrolled for that when all else is measured, for a second and a half at most at
+each width, and as long again in the dark. A page with more such texts than that is
+enough for says so.
 
 What it does not see: menus no check opened, frames of another site, what is loaded
-only on scrolling, and whether a text can be read over a photo or a strong gradient,
-with a shadow or an outline around its letters, or where something lies over it (its
-contrast is counted as not judged, and that is said). It has no opinion on whether a
-layout is good.
+only on scrolling, and whether a text can be read over a photo or a strong gradient or
+where something lies over it. Where the styles do not tell what lies behind a text, one
+with a shadow or an outline around its letters is left out too. All of these are counted
+as not judged, and that is said: such a text is neither called new nor gone. It has no
+opinion on whether a layout is good.
 While a page is measured, the data it asks your server for is held back: measuring a
 page that a check opened uses up no request limit and changes nothing. The pages
 opened before the first turn are requests of their own, at most ten and ten more for
