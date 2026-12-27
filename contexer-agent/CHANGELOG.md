@@ -104,6 +104,9 @@
 
 ### Fixed
 
+- **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
+  page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
+  page that was right and showed the text. The page is now looked at once more.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
