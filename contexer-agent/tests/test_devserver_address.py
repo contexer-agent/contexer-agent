@@ -120,9 +120,31 @@ def someone_else() -> Iterator[int]:
         server.server_close()
 
 
+_held: list[socket.socket] = []
+
+
+@pytest.fixture(autouse=True)
+def _let_go() -> Iterator[None]:
+    yield
+    while _held:
+        _held.pop().close()
+
+
+def _nobody_answers_on(port: int) -> None:
+    """Keep ``port`` until the test ends, and refuse whoever asks: a socket that is bound and does not listen.
+
+    A port that is only let go is given to the next program that wants one, and a test beside this one answered there.
+    """
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    held.bind(("127.0.0.1", port))
+    _held.append(held)
+
+
 def _stand_in(tmp_path: Path, other: int, *flags: str, ready_timeout: float = 60.0) -> tuple[DevServer, list[str]]:
     (tmp_path / "dev.py").write_text(STAND_IN, encoding="utf-8")
     port = next(port for port in iter(free_port, None) if port != other)  # a port that was just let go can come again
+    if "--api" not in flags and ("--move" in flags or "-1" in flags):  # the stand-in never opens it
+        _nobody_answers_on(port)
     said: list[str] = []
     plan = StartPlan(
         argv=[sys.executable, "dev.py", str(port), str(other), *flags],
