@@ -10,7 +10,8 @@ A wrong "hard to read" costs more than a missed one, so a text is judged only wh
   this text is what lies on top.
 - It is so in the middle of the screen, where a person reads it: near the edge a text may be on its way in, and a layer that
   changes with each section may still have the colour of the one before.
-- It is so for a while: nothing on the page stirred, or a second picture shows the same words in the same ink on the same ground.
+- It is so for a while: nothing on the page stirred, or later pictures show the same words in the same ink on the same ground.
+- Nothing is on its way that the page asked its server for since it was scrolled (``Coming``): that can be what lies behind it.
 - The contrast is not just under what is needed: colours are rounded on their way to the screen.
 
 Any other text stays "not judged": it is counted and named (``PageFacts.unread``), so that nobody calls one new that may have
@@ -20,8 +21,10 @@ been as pale before, or gone that may still be so.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
@@ -31,7 +34,9 @@ from contexer.look.colour import contrast, to_hex
 from contexer.look.models import Element, Problem
 from contexer.look.world import World
 
-AGAIN_SECONDS = 0.15  # how long a pale text has to be one, as measure.py: _AGAIN_SECONDS
+AGAIN_SECONDS = 0.5  # how long a pale text has to be one: some scripts wait a moment before they change what was scrolled to
+PAINTED = 0.05  # seconds, three frames: what has come is on the screen by then
+MOST_TRIES = 3  # to read one text while something is always on its way
 HALF, MOST, ALL = 0.5, 0.6, 0.9  # of a text: what has to stand on one colour; and on such it is pale on, or can be read on
 ONE_SHADE, NO_LETTERS = 8, 4  # as in ground.js, of 255
 NEARLY = 0.95  # of the contrast that is needed: with more than this and less than all of it, nobody can tell
@@ -111,6 +116,36 @@ def _apart(one: Sequence[float], other: Sequence[float]) -> float:
     return max((abs(a - b) for a, b in zip(one, other)), default=0.0)
 
 
+class Coming:
+    """What a page asked its server for since it was scrolled, and has not got: a photo, or the colour of a band."""
+
+    def __init__(self) -> None:
+        self._began: dict[Hashable, tuple[float, bool]] = {}  # when each was asked for, and whether it is never answered
+        self._scrolled = math.inf  # what it asked for before that is not because of what came onto the screen
+        self._came = -math.inf  # when the last of them did
+
+    def scrolled(self, at: float) -> None:
+        self._scrolled = min(self._scrolled, at)
+
+    def began(self, one: Hashable, *, held: bool) -> None:
+        self._began[one] = time.monotonic(), held
+
+    def ended(self, one: Hashable) -> None:
+        if self._began.pop(one, (-math.inf, False))[0] >= self._scrolled:
+            self._came = time.monotonic()
+
+    def _open(self) -> list[bool]:
+        return [held for began, held in self._began.values() if began >= self._scrolled]
+
+    def never(self) -> bool:
+        """Whether something of it gets no answer as long as the page is measured. Nobody knows what the page would show then."""
+        return any(self._open())
+
+    def quiet(self) -> float:
+        """For how many seconds nothing was on its way: 0 while something is."""
+        return 0.0 if self._open() else time.monotonic() - self._came
+
+
 @dataclass(frozen=True)
 class _Pale:
     """A text that is pale where a person reads it, until it is known to stay so."""
@@ -122,53 +157,84 @@ class _Pale:
 
 
 class _Reader:
-    def __init__(self, world: World, into: Grounds) -> None:
-        self.world, self.into = world, into
+    def __init__(self, world: World, into: Grounds, coming: Coming) -> None:
+        self.world, self.into, self.coming = world, into, coming
         self.pale: dict[int, _Pale] = {}
-        self.again: list[int] = []  # pale near the edge of the screen: that says nothing yet
+        self.again: list[int] = []  # pale near the edge of the screen, or read while something was on its way: that says nothing yet
+        self.free: set[int] = set()  # of the pale: those that were read, and left again, before anything was asked for
+        self._tries: Counter[int] = Counter()
+
+    def _later(self, n: int) -> None:
+        self._tries[n] += 1
+        if self._tries[n] <= MOST_TRIES:
+            self.again.append(n)
 
     async def screen(self, ask: dict[str, Any] | None) -> list[Read] | None:
         """Read the texts on the next screen; None when there is none. ``ask``: the texts to wait for from now on."""
+        if self.coming.quiet() >= PAINTED:
+            self.free |= set(self.pale)  # what is asked for from now on is because of what comes onto the screen now
         if not (part := await self.world.call("nextTexts", ask)):
             return None
         answer = await self.world.call("readTexts", await picture(self.world, part))
         reads, now = [Read.model_validate(one) for one in answer["found"]], time.monotonic()
+        there = self.coming.quiet() >= PAINTED
         self.stays(answer["calm"])
         for read in reads:
             verdict = told(read)
             # One that was partly under a bar is read again once it is free of it, and what is read last counts.
             self.pale.pop(read.n, None)
+            self.free.discard(read.n)
             self.into.low.pop(read.n, None)
             self.into.fine.discard(read.n)
-            if verdict.fine:
+            if not (verdict.fine or verdict.low):
+                pass
+            elif not there:
+                self._later(read.n)
+            elif verdict.fine:
                 self.into.fine.add(read.n)
             elif read.coming:
                 pass  # they can be read when they are there, or nobody knows yet
-            elif verdict.low and not read.middle:
-                self.again.append(read.n)
-            elif verdict.low and (read.on_top or not verdict.hidden):
+            elif not read.middle:
+                self._later(read.n)
+            elif read.on_top or not verdict.hidden:
                 self.pale[read.n] = _Pale(read, verdict, answer["calm"], now - answer["ms"] / 1000)
         self.stays(answer["calm"])
         return reads
 
     def stays(self, calm: str) -> None:
         """Keep what is pale for long enough while nothing stirred. At once: the time may be over before the next screen comes."""
+        there = self.coming.quiet() >= AGAIN_SECONDS
         for n, pale in list(self.pale.items()):
-            if calm and pale.calm == calm and time.monotonic() - pale.since >= AGAIN_SECONDS:
+            if calm and pale.calm == calm and (there or n in self.free) and time.monotonic() - pale.since >= AGAIN_SECONDS:
                 self.into.low[n] = self.pale.pop(n).told
 
-    async def in_the_middle(self) -> None:
-        """Bring those that were pale near the edge of the screen to where a person reads them."""
+    async def _quiet(self, seconds: float) -> bool:
+        """Wait until what was on its way has come, ``seconds`` ago, and keep what stays pale meanwhile. Not for what never comes."""
+        while (left := seconds - self.coming.quiet()) > 0 and not self.coming.never():
+            await asyncio.sleep(max(0.01, min(left, PAINTED)))
+            self.stays(await self.world.call("stirred"))
+        return not self.coming.never()
+
+    async def in_the_middle(self, last: bool) -> None:
+        """Bring those that were read too early, or near the edge of the screen, to where a person reads them.
+
+        ``last``: there is nothing else to be read, so it is waited for what is on its way.
+        """
+        if (self.coming.quiet() < PAINTED and not last) or not self.again or not await self._quiet(PAINTED):
+            return
         asked, self.again = list(dict.fromkeys(self.again)), []
         ask: dict[str, Any] | None = {"some": asked, "middle": True}
-        while asked and await self.screen(ask) is not None:
+        while await self.screen(ask) is not None:
             ask = None
 
     async def twice(self, last: bool) -> None:
         """Look once more at those beside which something stirred. A page that never stands still can have a text that does.
 
-        ``last``: there is nothing else to be read, so it is waited for those beside which nothing did.
+        ``last``: as before, and so it is waited for those beside which nothing did.
         """
+        last = last or self.coming.never()
+        if self.coming.quiet() < AGAIN_SECONDS and not last:
+            return
         calm = await self.world.call("stirred")
         now = {n: pale for n, pale in self.pale.items() if last or pale.calm != calm}
         if not now:
@@ -176,30 +242,37 @@ class _Reader:
         await asyncio.sleep(max(0.0, max(pale.since for pale in now.values()) + AGAIN_SECONDS - time.monotonic()))
         self.stays(await self.world.call("stirred"))
         first = {n: self.pale.pop(n) for n in now if n in self.pale}
-        ask: dict[str, Any] | None = {"some": list(first), "middle": True}
-        while first and (reads := await self.screen(ask)) is not None:
-            ask = None
-            for read in reads:
-                was, is_now = first.pop(read.n, None), self.pale.pop(read.n, None)
-                if was is not None and is_now is not None and was.read.ink == read.ink and _apart(was.told.ground, is_now.told.ground) <= ONE_SHADE:
-                    self.into.low[read.n] = is_now.told
+        while first and await self._quiet(AGAIN_SECONDS) and (still := await self._alike(first)) is not None:
+            self.into.low.update({n: pale.told for n, pale in still.items()})
+
+    async def _alike(self, first: dict[int, _Pale]) -> dict[int, _Pale] | None:
+        """Look at some of ``first`` again, and take them out of it: those that are as they were then. None when there is none to be seen."""
+        if (reads := await self.screen({"some": list(first), "middle": True})) is None:
+            return None
+        both = [(n, first.pop(n), self.pale.pop(n, None)) for n in {read.n for read in reads} & first.keys()]
+        if not both:
+            return None
+        return {n: now for n, was, now in both if now is not None and was.read.ink == now.read.ink and _apart(was.told.ground, now.told.ground) <= ONE_SHADE}
 
 
-async def read_grounds(world: World, page: str, into: Grounds, seconds: float) -> None:
+async def read_grounds(world: World, page: str, into: Grounds, seconds: float, coming: Coming | None = None) -> None:
     """Look at the texts ``facts.js`` left for the picture, screen by screen from the top, and once more at those that are pale.
 
     ``page``: its width and scheme, as ``facts.js`` keeps them. ``seconds``: how long the caller waits, and nothing else ends this
     before every text was looked at. What is in ``into`` by then counts. So after half of the time that is left the second looks have
-    their turn, and then the first look goes on.
+    their turn, and then the first look goes on. ``coming``: what the page asks for. After the first of it that is never answered
+    nothing more is read.
     """
-    over, reader = time.monotonic() + seconds, _Reader(world, into)
+    coming = coming or Coming()
+    coming.scrolled(time.monotonic())
+    over, reader = time.monotonic() + seconds, _Reader(world, into, coming)
     ask: dict[str, Any] | None = {"page": page, "some": "all", "middle": False}
     more = True
-    while more:
+    while (more or reader.again or reader.pale) and not coming.never():
         until = (time.monotonic() + over) / 2
-        while (more := await reader.screen(ask) is not None) and time.monotonic() < until:
+        while more and (more := await reader.screen(ask) is not None) and time.monotonic() < until and not coming.never():
             ask = None
-        await reader.in_the_middle()
+        await reader.in_the_middle(last=not more)
         await reader.twice(last=not more)
         ask = {"some": "rest", "middle": False}
 

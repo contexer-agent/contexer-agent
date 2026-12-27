@@ -49,7 +49,9 @@ same app before the change (`look/`).
   scrolling loads pictures and sets off scripts, and a change is not to blame for that.
   By then the page can be another one. So a text is not judged either when its words are
   no longer those that were measured, when they are fainter than they were, or when a
-  photo is on its way to where they stand.
+  photo is on its way to where they stand. Nor is it while anything is on its way that the
+  page asked its server for since it was scrolled: that can be the ground. Data gets no
+  answer while a page is measured, so after a request for it no more texts are read.
 - **It never decides.** No finding changes a verdict, an exit code, a pull
   request's draft state or the gate. `[look] mode = "report"`, the default, tells
   a person. `"repair"` also lets it start the one repair turn a review may start.

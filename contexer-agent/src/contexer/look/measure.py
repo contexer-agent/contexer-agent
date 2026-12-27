@@ -39,7 +39,7 @@ from urllib.parse import urljoin
 from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
-from contexer.look.ground import Grounds, low_contrast, read_grounds
+from contexer.look.ground import Coming, Grounds, low_contrast, read_grounds
 from contexer.look.models import DEFAULT_WIDTHS, MOST_PER_RULE, MOST_TEXTS, Decor, Look, Looks, PageFacts, Problem
 from contexer.look.pages import LEFT_THE_APP, SENDS
 from contexer.look.paths import followed, page_of
@@ -49,7 +49,7 @@ from contexer.observer.network import RateLimits, site, watch_rate_limits
 from contexer.verification.checks import Check, mask_here
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page, ViewportSize, WebSocketRoute
+    from playwright.async_api import BrowserContext, Page, Request, ViewportSize, WebSocketRoute
     from playwright.async_api import Route as Asked
 
     from contexer.verification.routes import Route
@@ -118,6 +118,8 @@ class _Seen:
     dark: PageFacts | None = None
     dark_shot: str = ""
     late: bool = False  # a script of it waits for a new size
+    began: float = field(default_factory=time.monotonic)
+    coming: Coming = field(default_factory=Coming)  # what it asks for and has not got
 
 
 class LookMeter:
@@ -166,6 +168,7 @@ class LookMeter:
         seen = _Seen()
         self._until = time.monotonic() + self.limit
         worlds: list[World] = []
+        stop = _listen(page, seen.coming)
 
         async def widths() -> None:
             worlds.append(await World.of(page))
@@ -183,6 +186,7 @@ class LookMeter:
                     await _bounded(_all_of([release(worlds[0]), page.emulate_media(color_scheme="light")]), 1.0)
             if why := await _bounded(self._behind_texts(worlds[0], seen), self._left()):
                 logger.debug("Not every ground was read: %s", why)
+        stop()
         if worlds:
             await _bounded(worlds[0].close(), 1.0)
         if after:
@@ -275,6 +279,8 @@ class LookMeter:
             if page.viewport_size != size:
                 await page.set_viewport_size(size)
             facts, shot = await self._settled(world, _options(width, states=width == widths[-1]), str(width), late=seen.late)
+            if facts.pop("scrolled", False):  # to show what waits for that: from then on it may ask for what stands there
+                seen.coming.scrolled(seen.began)
             seen.unfinished |= facts.pop("unfinished", False)
             seen.plan = facts.pop("states", {})
             seen.pages[width] = PageFacts.model_validate(clean(facts))
@@ -291,9 +297,9 @@ class LookMeter:
             # A page may be on its way when nothing happens in it: it waits for a clock. So what is wrong with it is said
             # only when it is still so a third of a second later.
             if not await world.call("moved", _WRONG_MS if told["seen"]["problems"] else _LATE_MS if late else 0):
-                return await self._with_frames(world, {**told["seen"], "unfinished": told["unfinished"]}, options), shot
+                return await self._with_frames(world, {**told["seen"], **_said(told)}, options), shot
             told = await world.call("look", {**options, "whole": True})
-        facts = {**await _twice(lambda: world.call("facts", options), told["seen"]), "unfinished": told["unfinished"]}
+        facts = {**await _twice(lambda: world.call("facts", options), told["seen"]), **_said(told)}
         shot = await self._picture(world.page, name)
         return await self._with_frames(world, facts, options), shot
 
@@ -330,7 +336,7 @@ class LookMeter:
                 facts, seen.dark_shot = await self._settled(world, _options(width, scheme="dark"), f"{width}-dark", late=False, whole=True)
                 seen.dark = PageFacts.model_validate({**_cleaner()(facts), "scheme": "dark"})
                 # What was measured counts, however long the grounds take.
-                await self._read_grounds(world, seen.dark, DARK_SECONDS * READING - (time.monotonic() - began))
+                await self._read_grounds(world, seen.dark, seen.coming, DARK_SECONDS * READING - (time.monotonic() - began))
             seen.states.tried.append("dark")
         finally:
             await page.emulate_media(color_scheme="light")
@@ -347,7 +353,7 @@ class LookMeter:
                 if (width := left[0]) != widest:
                     await page.set_viewport_size({"width": width, "height": _height(width)})
                 await world.call("settle", seen.late and width != widest)  # that one has been so all along
-                await self._read_grounds(world, seen.pages[width])
+                await self._read_grounds(world, seen.pages[width], seen.coming)
                 left.pop(0)
         except Exception:  # the page went away
             for width in left:
@@ -357,7 +363,7 @@ class LookMeter:
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
                 await page.set_viewport_size(cast(Any, size))
 
-    async def _read_grounds(self, world: World, facts: PageFacts, most: float = PAGE_SECONDS) -> None:
+    async def _read_grounds(self, world: World, facts: PageFacts, coming: Coming | None = None, most: float = PAGE_SECONDS) -> None:
         """Judge the texts of ``facts`` whose ground only a picture shows. What is not read in time stays not judged.
 
         Those that are judged come off the list of all that ``facts.js`` could not judge itself. So whatever goes wrong here, the
@@ -369,7 +375,7 @@ class LookMeter:
 
         async def read() -> None:
             try:
-                await read_grounds(world, f"{facts.width} {facts.scheme}", found, seconds * READING)
+                await read_grounds(world, f"{facts.width} {facts.scheme}", found, seconds * READING, coming)
             except Exception as exc:  # noqa: BLE001 - no matter of time, and a person is not told that it was
                 logger.debug("The grounds of a page were not read: %s", exc if type(exc) is RuntimeError else type(exc).__name__)
                 facts.no_picture = True
@@ -404,6 +410,10 @@ class LookMeter:
             logger.debug("The picture %s was skipped: %s", name, type(exc).__name__)
             return ""
         return name
+
+
+def _said(told: dict[str, Any]) -> dict[str, bool]:
+    return {what: told[what] for what in ("unfinished", "scrolled")}
 
 
 def _pictures_of(look: Look) -> list[str]:
@@ -617,6 +627,35 @@ async def _let_only_reading_out(context: BrowserContext) -> list[str]:
     return held
 
 
+# What can change how a page looks when it comes. A font does not change what lies behind a text, a film is told by its element
+# (ground.js: `picturesHere`), and nobody waits for an answer to a ping.
+_SHOWS = frozenset({"document", "stylesheet", "image", "script", "fetch", "xhr", "eventsource"})
+# How a framework says that it asks for a page before anybody goes there: many do for each link that comes onto the screen.
+_AHEAD = ("next-router-prefetch", "x-middleware-prefetch", "purpose", "sec-purpose")
+
+
+def _listen(page: Page, coming: Coming) -> Callable[[], None]:
+    """Tell ``coming`` of what ``page`` asks for, until the function that comes back is called."""
+
+    def began(asked: Request) -> None:
+        if asked.resource_type in _SHOWS and not any(asked.headers.get(name, "0") != "0" for name in _AHEAD):
+            coming.began(asked, held=_is_held(asked))
+
+    heard: list[tuple[Any, Callable[[Request], None]]] = [("request", began), ("requestfinished", coming.ended), ("requestfailed", coming.ended)]
+    for what, tell in heard:
+        page.on(what, tell)
+
+    def stop() -> None:
+        for what, tell in heard:
+            page.remove_listener(what, tell)
+
+    return stop
+
+
+def _is_held(asked: Request) -> bool:
+    return asked.resource_type in _DATA or asked.method != "GET"
+
+
 async def _hold_requests(page: Page) -> None:
     """From now until it closes, ``page`` gets no answer to what it asks its server for by itself.
 
@@ -635,7 +674,7 @@ async def _hold_requests(page: Page) -> None:
     page.once("close", lambda _: closed.set())
 
     async def hold(asked: Asked) -> None:
-        if asked.request.resource_type in _DATA or asked.request.method != "GET":
+        if _is_held(asked.request):
             # Playwright keeps a task for each request until it hears of it. After the page has closed `fallback` sends
             # nothing: it only ends that task.
             await closed.wait()

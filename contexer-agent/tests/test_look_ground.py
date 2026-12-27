@@ -455,6 +455,97 @@ async def test_the_ground_a_photo_will_cover_is_not_the_one_of_the_text(name: st
     assert [(pale(seen), seen.unknown_contrast, len(seen.unread)) for seen in look.pages] == [([], 1, 1)] * 2
 
 
+DARK_PHOTO = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><rect width='64' height='64' fill='#112233'/></svg>"
+ONCE = "<script>const b=document.querySelector('.b');new IntersectionObserver(([e],o)=>{if(e.isIntersecting){o.disconnect();(async()=>{%s})()}}).observe(b)</script>"
+ASKED_FOR = {  # when the band is scrolled to: what stands behind the words until it has come is not their ground
+    "a photo that is put in once it is there": "const i=new Image();i.onload=()=>{b.style.background='url(/photo.svg)'};i.src='/photo.svg'",
+    "one that is put in once it is decoded": "const i=new Image();i.src='/photo.svg';await i.decode();b.style.background='url(/photo.svg)'",
+    "an image that is put in once it is there": "const i=new Image();i.onload=()=>b.append(i);i.src='/photo.svg';i.style.cssText='width:100%;height:100%'",
+    "the address of a photo": "const a=await(await fetch('/data')).text();b.style.background=`url(${a})`",
+    "a colour": "b.style.background=await(await fetch('/data')).text()",
+    "a colour, asked for as one used to": "const x=new XMLHttpRequest();x.onload=()=>{b.style.background='#112233'};x.open('GET','/data');x.send()",
+    "a colour, asked for by a question that is sent": "b.style.background=await(await fetch('/data',{method:'POST',body:'{}'})).text()",
+    "a part of the app": "const s=document.createElement('script');s.src='/part.js';document.head.append(s)",
+    "nothing, but it waits a moment": "setTimeout(()=>{b.style.background='#112233'},300)",
+}
+
+
+async def _served(page: Any, html: str, css: str, late: float = 0.0) -> None:
+    """``html`` as a page of an app that answers everything else after ``late`` seconds."""
+
+    async def answer(route: Any) -> None:
+        url = route.request.url
+        if url.endswith("/"):
+            return await route.fulfill(content_type="text/html", body=document(html, css))
+        await asyncio.sleep(late)
+        kind = "image/svg+xml" if url.endswith("svg") else "text/javascript" if url.endswith("js") else "text/plain"
+        await route.fulfill(content_type=kind, body={"image/svg+xml": DARK_PHOTO, "text/javascript": "b.style.background='#112233'"}.get(kind, "#112233"))
+
+    await page.route("**/*", answer)
+    await page.goto("http://app.test/")
+
+
+@pytest.mark.parametrize(("name", "late"), [(name, late) for name, script in ASKED_FOR.items() for late in ((0.0, 0.25, 0.7) if "src=" in script else (0.0,))])
+async def test_what_the_page_asks_for_when_it_is_scrolled_to_is_waited_for(name: str, late: float, page: Any) -> None:
+    await _served(page, FAR + BAND + FAR + ONCE % ASKED_FOR[name], WHITE_WORDS + ".b{background:#e5e7eb}", late)
+    began = time.monotonic()
+    look = await LookMeter(widths=[375, 1280], limit=60).measure(page)
+    print(name, late, [(seen.unknown_contrast, seen.cut_short) for seen in look.pages], round(time.monotonic() - began, 2), "s")
+    assert [pale(seen) for seen in look.pages] == [[], []]
+    # What the page asks its server for gets no answer while it is measured, so nobody can say what will stand there.
+    data = "/data" in ASKED_FOR[name]
+    assert [(seen.unknown_contrast, seen.cut_short) for seen in look.pages] == [(1, False)] * 2 or not data
+    assert time.monotonic() - began < 15  # 20 s for each width are not used up
+
+
+async def test_what_is_shown_part_by_part_can_wait_for_its_data(page: Any) -> None:
+    """It was scrolled to before, because nobody saw it until then: what it asked for at that time is still to come."""
+    band = BAND.replace("<div class=h>", "<div class='h w'>")
+    script = ONCE % "b.parentElement.style.opacity=1;b.style.background=await(await fetch('/data')).text()"
+    await _served(page, FAR + band + FAR + script, WHITE_WORDS + ".b{background:#e5e7eb}.w{opacity:0}")
+    look = await LookMeter(widths=[375, 1280], limit=60).measure(page)
+    assert [(pale(seen), seen.unknown_contrast) for seen in look.pages] == [([], 1)] * 2
+
+
+async def test_what_was_read_before_the_page_asked_for_something_is_judged(page: Any) -> None:
+    """The words at its top are pale, and the part below them asks for its data. After that nobody can say what a text stands on."""
+    second = ONCE.replace("querySelector('.b')", "querySelectorAll('.b')[1]")
+    await _served(page, BAND + FAR + BAND + second % ASKED_FOR["a colour"], HERO)
+    look = await LookMeter(widths=[375, 1280], limit=60).measure(page)
+    assert [(pale(seen), seen.unknown_contrast, seen.cut_short) for seen in look.pages] == [([], 2, False), ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 1, False)]
+
+
+async def test_a_picture_that_never_comes_does_not_take_more_than_the_time_there_is(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(measure, "GROUND_SECONDS", 2.0)
+    await _served(page, BAND + FAR + BAND + FAR + ONCE.replace("querySelector('.b')", "querySelectorAll('.b')[1]") % ASKED_FOR["a photo that is put in once it is there"], HERO, 30)
+    began = time.monotonic()
+    look = await LookMeter(widths=[375, 1280], limit=60).measure(page)
+    took = time.monotonic() - began
+    assert [(pale(seen), seen.unknown_contrast, seen.cut_short) for seen in look.pages][1] == ([("1.61:1", ["#2c4a4f", "#0f6f74"])], 1, True)
+    assert took < 9
+
+
+NOT_BEHIND_IT = {
+    "a picture that has come and changed nothing": "new Image().src='/photo.svg'",
+    "the next page, before anybody goes there": "fetch('/next',{headers:{'next-router-prefetch':'1'}})",
+    "a word to who counts the visitors": "navigator.sendBeacon('/seen','x')",
+}
+
+
+@pytest.mark.parametrize("name", NOT_BEHIND_IT)
+async def test_what_does_not_change_the_page_is_no_reason_to_be_silent(name: str, page: Any) -> None:
+    await _served(page, FAR + BAND + FAR + BAND + ONCE % NOT_BEHIND_IT[name], HERO, 0.2)
+    look = await LookMeter(widths=[375, 1280], limit=60).measure(page)
+    assert [(pale(seen), seen.unknown_contrast) for seen in look.pages] == [([("1.61:1", ["#2c4a4f", "#0f6f74"])] * 2, 0)] * 2
+
+
+async def test_what_the_page_asked_for_before_anybody_scrolled_is_no_reason_either(page: Any) -> None:
+    """It loads its numbers again at each new size, and that is not because of what stands on the screen."""
+    await _served(page, BAND + FAR + BAND + "<script>addEventListener('resize',()=>fetch('/data'))</script>", HERO)
+    [seen] = (await LookMeter(widths=[375], limit=60).measure(page)).pages
+    assert (pale(seen), seen.unknown_contrast) == ([("1.61:1", ["#2c4a4f", "#0f6f74"])] * 2, 0)
+
+
 async def test_a_photo_that_does_not_lie_behind_the_text_is_no_reason_to_be_silent(shared: Any) -> None:
     hidden = "<img src=/photo.jpg alt style='position:absolute;inset:0;width:100%;height:100%;opacity:0'>"
     card = f"<div class=h style='background:#fff'>{BAND.removeprefix('<div class=h>')}"  # solid, and above the photo

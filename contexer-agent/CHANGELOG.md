@@ -30,7 +30,8 @@
   top. The colour is now read from the screen, so such a text is named with both colours like any other, also one that
   has the very colour of what it stands on. Over a photo or a strong gradient, or where something covers it, a text is not
   judged, as before; nor is one of these with a shadow or an outline around its letters, with a photo that loads only when
-  the page is scrolled to it, or with words that change or fade while the page is looked at. Each text that is not judged is
+  the page is scrolled to it, with words that change or fade while the page is looked at, or read after the page, once it was
+  scrolled, asked your server for data, which gets no answer while it is measured. Each text that is not judged is
   kept by its name, so none is called new that may have been as pale before, and none gone that may still be so. The
   screen is read when all else is measured. That takes a few tenths of a second for each width that has such texts, or a
   second on a long page, and as long again for the page in the dark. The page is scrolled for it, so it may ask for pictures

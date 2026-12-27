@@ -571,6 +571,6 @@
     ...ground({ dom, up, roots, frames, stirred, calmFor, unseen }),
     stirred,
     facts,
-    look: async ({ whole, ...options }) => ({ slow: await settle(whole), seen: await facts(options), unfinished }),
+    look: async ({ whole, ...options }) => ({ slow: await settle(whole), seen: await facts(options), unfinished, scrolled: revealing > 0 }),
   };
 }

@@ -1467,7 +1467,10 @@ only on scrolling, and whether a text can be read over a photo or a strong gradi
 where something lies over it. Where the styles do not tell what lies behind a text, one
 with a shadow or an outline around its letters is left out too, and so is one behind
 which a photo is still to come, or whose words changed or faded while the page was looked
-at. All of these are counted as not judged, and that is said: such a text is neither
+at. The data a page asks your server for gets no answer while it is measured. When it asks
+for some on being scrolled, nobody can say what the page would show then, and no text is
+read from the screen after that, at any width.
+All of these are counted as not judged, and that is said: such a text is neither
 called new nor gone. It has no opinion on whether a layout is good.
 While a page is measured, the data it asks your server for is held back: measuring a
 page that a check opened uses up no request limit and changes nothing. The pages
