@@ -412,6 +412,7 @@ contexer contract draft "Users can add a task and complete it, and the count upd
 #    (it only reads back what it typed, say), or that one expectation does: an attribute
 #    no page has yet that just says "true" or "sorted". Or that it cannot pass or run: an
 #    order read from one item's text, a step on a placeholder no page the draft read has.
+#    Or that an empty page passes it: it says what is gone, and not what must still be there.
 #    It is still yours to approve or edit.
 contexer contract show <id>
 contexer contract approve <id>
@@ -776,14 +777,23 @@ What real projects ran into:
   a second time, and `contexer run --yes` and `contexer verify "GOAL"` end with
   exit code 2. Finish the step for the test account, for example in the command
   of `[app] reset`, and draft again; if the other page is the one you mean, name
-  it in the goal. An app whose first page is the sign-in needs `[auth]` before
-  `contexer run --yes` goes on with a draft for it, also for a page that is still to
-  be built. Any other redirect is only said, with a warning when a page the
+  it in the goal. Any other redirect is only said, with a warning when a page the
   goal names was not seen, as one that is still to be built. That goes for a step
   with a name Contexer does not know too (`/kyc`, `/activate`), and nothing is
   said of a form shown under the address that was asked for or of a redirect made
   only in the query or the fragment. That a draft was made from such a step is not
   stored with its contract, so `contexer contract approve` does not say it again.
+- **The page is behind a sign-in, and there is no `[auth]`.** When the app
+  answers the page the goal is about with its sign-in page, `contexer contract
+  draft`, `contexer verify "GOAL"` (exit code 3) and `contexer run` (exit code 2)
+  stop before a model is called. They print an `[auth]` section for
+  `contexer.toml`, made from the names of the fields on that page: add it, put
+  the values of a test account in `.env`, and run the command again. An app may
+  send every address it does not know to its sign-in, so a goal for a new public
+  page can be stopped too: `--signed-out` drafts it for somebody who is not
+  signed in. A goal about signing in is not stopped. When the app sends the
+  browser on only after the page was read, the draft is made, and `contract
+  draft` says that every check ended on the sign-in page.
 - **The first sign-in on a dev server is slow.** The first visit compiles each
   page and API route. When Contexer started the server, its first try gives
   the steps up to 60 s between them for their pages to load and show what the

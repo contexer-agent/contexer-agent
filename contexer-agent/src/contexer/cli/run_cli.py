@@ -27,7 +27,9 @@ from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
 from contexer.cli import live_site, term
 from contexer.cli.gate_cli import (
+    SignedOutOption,
     compiler_llm,
+    draft_steps,
     from_origin,
     headed_refusal,
     id_for_a_goal,
@@ -37,6 +39,7 @@ from contexer.cli.gate_cli import (
     print_drafted_from,
     print_readings,
     print_unused,
+    say_auth_example,
     sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
@@ -109,6 +112,7 @@ from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate import GateDecision, RunResult
+from contexer.gate.behind_sign_in import SignInNeeded
 from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import records_read_line
@@ -221,6 +225,7 @@ def run(
         "and code it writes, can then read that token.",
     ),
     allow_remote: bool = live_site.AllowRemoteOption,
+    signed_out: bool = SignedOutOption,
 ) -> None:
     """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
     # With --json nothing is printed but events; an error then goes to stderr (term.error).
@@ -276,7 +281,7 @@ def run(
     ready = prepare(
         console, project_dir, refuse,
         agent_name=agent_name, model=model, attempts=attempts, rounds=rounds, budget=budget, max_usd=max_usd, lean=lean, resume=resume,
-        pr=pr, allow_write_token=allow_write_token, no_replay=no_replay, no_review=no_review, no_plan=no_plan,
+        pr=pr, allow_write_token=allow_write_token, no_replay=no_replay, no_review=no_review, no_plan=no_plan, signed_out=signed_out,
     )  # fmt: skip
     project, store, model_for_crew, handoff_plan = ready.project, ready.store, ready.model, ready.handoff_plan
     drafting: Any = None
@@ -322,8 +327,9 @@ def run(
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
         read: list[Grounding] = []
         try:
-            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, read)
+            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, read, signed_out)
         except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
+            say_auth_example(console, exc)
             refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
         grounding = read[0] if read else Grounding()
         if not contract.nothing_tests_the_goal():
@@ -378,6 +384,7 @@ def prepare(
     no_replay: bool = False,
     no_review: bool = False,
     no_plan: bool = False,
+    signed_out: bool = False,
 ) -> Ready:
     """Settle who builds and what may be spent, and ``refuse`` what cannot work, before anything is drafted, opened or paid for."""
     project = project_dir.resolve()
@@ -451,6 +458,7 @@ def prepare(
         judged_policy=config.gate.judged,
         flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
         replay_others=not no_replay,
+        signed_out=signed_out,
         review=not no_review,
         plan=not no_plan,
         agent_steps={name: cap for name in CREW_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
@@ -1196,6 +1204,7 @@ def _draft(
     contract_id: str | None = None,
     origin: str = "",
     read: list[Grounding] | None = None,
+    signed_out: bool = False,
 ) -> tuple[Contract, RunResult | None, GoalAnalyzer]:
     """Draft the checks the 0.4 way. ``read``, when given, is filled with what of the app the draft was grounded on.
 
@@ -1203,20 +1212,27 @@ def _draft(
     """
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
-    async def compile_contract() -> tuple[Contract, RunResult | None]:
+    async def compile_contract(on_step: Callable[[str], None]) -> tuple[Contract, RunResult | None]:
         run_dir = RunDir.create(project)
         session = VerificationSession(project, run_dir)
         cid = contract_id or store.unique_id(goal)
+        first, pages, asks = draft_steps(analyzer, session)
         try:
-            with open_app(project, url) as app:
+            with open_app(project, url, on_status=on_step) as app:
+                on_step(first)
                 await session.observe_to_draft(app, origin=origin)
+                on_step(pages)
                 grounding = await read_goal_pages(session, app, goal)
+                if grounding.sign_in is not None and not signed_out:
+                    raise SignInNeeded(grounding.sign_in)
                 if read is not None:
                     read.append(grounding)
+                on_step(asks)
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
-                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
+                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin, on_step)
         except AppStartError as exc:
             # nothing runs yet: the checks define the contract
+            on_step(asks)
             drafted = from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin)
             if why_not_tried(drafted):
                 return drafted, None
@@ -1224,8 +1240,8 @@ def _draft(
             not_started = GateDecision(outcome="error", reasons=[f"the app did not start ({why})"])
             return drafted, session.result(None, [], not_started, require_approval=False)
 
-    with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
-        contract, preview = asyncio.run(compile_contract())
+    with term.working(console, "Starting the app" if url is None else "Opening the app") as step:
+        contract, preview = asyncio.run(compile_contract(step))
     if not contract.nothing_tests_the_goal():  # such a draft is not written here: the caller says why, in its own form
         store.save(contract)
     return contract, preview, analyzer
