@@ -12,6 +12,8 @@
   one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
   more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
   requests. The report and `contexer look` name every page that was opened because of a link.
+- **`contexer look --plain`** prints without colour and with its marks as words, for a CI log, a pipe or a screen reader,
+  as `contexer run --plain` does (#514).
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
