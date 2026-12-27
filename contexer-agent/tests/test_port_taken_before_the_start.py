@@ -237,7 +237,9 @@ def test_a_second_port_that_is_taken_too_ends_the_start(tmp_path: Path, monkeypa
 
 def test_a_restart_keeps_the_address(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holds) -> None:
     """The checks of a run are about one address, and the agent was told it: only the first start may choose."""
-    project = _project(tmp_path / "app")
+    # Not on Windows, where two programs can then have one port. Elsewhere the connections that this server closed keep the port
+    # for a minute after it has stopped, unless it allows that.
+    project = _project(tmp_path / "app", SERVER.replace("allow_reuse_address = False", "allow_reuse_address = os.name != 'nt'"))
     monkeypatch.setattr("contexer.appserver.devserver._FREED_WITHIN", 0.3)
 
     with open_app(project, settings=AppSettings(start=_command())) as app:
