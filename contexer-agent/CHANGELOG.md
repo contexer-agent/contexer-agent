@@ -7,8 +7,9 @@
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's
-  own words (`--like "a printed timetable"` says in words what you want, and comes before Contexer's own taste, #527).
-  After your approval the coding agent does the work. Checks made from the untouched pages prove that headings and controls are still there, and the pages are
+  own words (`--like "a printed timetable"` says in words what you want, and comes before Contexer's own taste, #527;
+  so does "the third one, but with a green button"). After your approval the coding agent does the work. Checks made
+  from the untouched pages prove that headings and controls are still there, and the pages are
   measured again, also at four widths from 320 to 2560 px that are drawn by chance once the work is done. A run ends
   Needs human when something on the approved list is left, a page could not be measured again, or the look you chose is
   on no page. What is there at one of the four widths is compared with your app as it was found, which is started once

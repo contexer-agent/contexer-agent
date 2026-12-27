@@ -29,7 +29,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller.prompts import restyle_brief
 from contexer.crew.designer import DesignResult
 from contexer.evidence.rundir import RunDir
-from contexer.look.directions import CURATED, AppWords, OwnStyle, own_style, problems_of
+from contexer.look.directions import CURATED, AppWords, Direction, OwnStyle, own_style, problems_of
 from contexer.look.keep import kept
 from contexer.look.models import Element, Finding, Look, Looks, PageFacts, Used
 from contexer.look.said import SaidMeter
@@ -448,6 +448,7 @@ class _Asked:
     def __init__(self) -> None:
         self.rounds: list[DesignResult] = []
         self.wishes: list[str] = []
+        self.given: list[dict[str, Any]] = []
         self.driven: list[dict[str, Any]] = []
 
     def answers(self, *rounds: DesignResult) -> _Asked:
@@ -456,6 +457,7 @@ class _Asked:
 
     async def design(self, _model: Any, **given: Any) -> DesignResult:
         self.wishes.append(given["wish"])
+        self.given.append(given)
         return self.rounds.pop(0) if self.rounds else DesignResult([], "ok")
 
 
@@ -567,7 +569,7 @@ def test_the_designer_can_be_asked_again_and_the_run_can_still_ask_its_model(pro
 
 @pytest.mark.parametrize(("typed", "wish"), [("brutalist", "brutalist"), ("like a bus ticket", "like a bus ticket")])
 def test_any_other_word_is_what_it_should_look_like(project: Path, tmp_path: Path, asked: _Asked, typed: str, wish: str) -> None:
-    asked.answers(DesignResult(list(CURATED[:3]), "ok"), DesignResult(list(CURATED[3:6]), "ok"))
+    asked.answers(DesignResult(list(CURATED[:3]), "ok"), DesignResult(_by_a_model(*CURATED[3:6]), "ok"))
     result = _built(project, tmp_path, "--style", "fresh", input=f"\n9\nhttps://ann:hunter2@shop.example\n{typed}\n1\nn\n")
     assert result.exit_code == 2 and asked.wishes == ["", wish], result.output
     assert "'9' is not one of these" in _plain(result.output) and "takes words" in _plain(result.output)
@@ -593,6 +595,51 @@ def test_enter_is_the_first_of_the_looks_that_were_asked_for(
     assert f"Which one? [{1 if look == 'own' else 2}]:" in _plain(result.output).split("4 looks to choose from")[-1], result.output
     [made] = _contracts(project)
     assert made.restyle is not None and (made.restyle.direction.name if made.restyle.style == "fresh" and made.restyle.direction else "own") == look
+
+
+def _by_a_model(*looks: Direction) -> list[Direction]:
+    return [look.model_copy(update={"source": "model"}) for look in looks]
+
+
+def test_enter_stays_with_the_new_looks_when_words_or_more_bring_nothing(project: Path, tmp_path: Path, asked: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:
+    own = CURATED[8].model_copy(update={"source": "own"})
+    monkeypatch.setattr(deslop_cli, "own_style", lambda *_a: OwnStyle(own))
+    unread = DesignResult(list(CURATED[3:6]), "no_model", by_wish=False)
+    asked.answers(DesignResult(list(CURATED[:3]), "ok"), unread, DesignResult(list(CURATED[5:8]), "no_model", by_wish=False), DesignResult([], "no_model"))
+    result = _built(project, tmp_path, input="\nbrown bags\nmore\nstill browner\n\nn\n")
+    # At first the app as it is, and after words nobody read. Others that were asked for are the new ones, and stay it.
+    assert re.findall(r"Which one\? \[(\d)\]", _plain(result.output)) == ["1", "1", "2", "2"], result.output
+    assert [(one["wish"], one["anew"]) for one in asked.given] == [("", False), ("brown bags", True), ("brown bags", False), ("still browner", True)]
+    assert [[look.name for look in one["sheet"]] for one in asked.given[:2]] == [[], [own.name, *(look.name for look in CURATED[:3])]]
+
+
+@pytest.mark.parametrize("json_too", [(), ("--json",)])
+def test_a_look_with_a_number_there_is_not_is_not_another_one(project: Path, tmp_path: Path, asked: _Asked, crew: Any, json_too: tuple[str, ...]) -> None:
+    """Of two looks `--pick 3 --yes` took the first and said nothing of it."""
+    crew(object())
+    asked.answers(DesignResult(_by_a_model(*CURATED[:2]), "ok"))
+    result = _built(project, tmp_path, "--like", "brown bags", "--pick", "3", "--yes", *json_too)
+    assert result.exit_code == 2 and asked.driven == [] and _contracts(project) == [], result.output
+    assert "there are 2 new looks and no number 3" in _plain(result.output)
+
+
+def test_at_a_terminal_such_a_number_is_asked_about(project: Path, tmp_path: Path, asked: _Asked) -> None:
+    asked.answers(DesignResult(_by_a_model(CURATED[4]), "ok"))
+    result = _built(project, tmp_path, "--like", "brown bags", "--pick", "3", input="\n1\nn\n")
+    out = _plain(result.output)
+    assert "There is 1 new look and no number 3" in out and "1 look to choose from" in out and "1 · more" in " ".join(out.split()), result.output
+    [made] = _contracts(project)
+    assert made.restyle is not None and made.restyle.direction is not None and made.restyle.direction.name == CURATED[4].name
+
+
+@pytest.mark.parametrize(("source", "wish"), [("curated", ""), ("model", "brown bags")])
+def test_the_words_go_only_with_a_look_that_was_made_from_them(project: Path, tmp_path: Path, asked: _Asked, source: str, wish: str) -> None:
+    """ "In your words: brown bags" stood over a look of the fixed list, and the coding agent was told both."""
+    looks = _by_a_model(*CURATED[:3]) if source == "model" else list(CURATED[:3])
+    asked.answers(DesignResult(looks, "ok", by_wish=source == "model"))
+    result = _built(project, tmp_path, "--like", "brown bags", input="\n1\nn\n")
+    [made] = _contracts(project)
+    assert made.restyle is not None and made.restyle.wish == wish, result.output
 
 
 @pytest.mark.parametrize("typed", ["q", "quit", "no"])
@@ -750,7 +797,8 @@ def test_the_persons_own_words_are_the_wish_and_ask_for_a_fresh_look(project: Pa
     result = _built(project, tmp_path, "--like", "a printed timetable", "--pick", "3", input="\nn\n")
     assert result.exit_code == 2, result.output
     [made] = _contracts(project)
-    assert made.restyle is not None and (made.restyle.style, made.restyle.wish) == ("fresh", "a printed timetable")
+    # No model here: the look is from the fixed list, and nobody's words chose it.
+    assert made.restyle is not None and (made.restyle.style, made.restyle.wish) == ("fresh", "") and "did not choose them" in _plain(result.output)
 
 
 def test_an_app_with_no_style_of_its_own_is_offered_a_fresh_one(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -417,7 +417,7 @@ def test_a_look_that_lost_its_sizes_in_a_file_crashes_nothing(emptied: dict[str,
 def test_a_look_of_today_can_be_approved_when_the_person_asked_for_something(look_of_today: Direction) -> None:
     """The contract is read again from its file, and its look is held to what it was offered by (#527)."""
     assert [one for one in problems_of(look_of_today) if "one of today's defaults" in one] == problems_of(look_of_today) != []
-    assert problems_of(look_of_today, asked=True) == []
+    assert problems_of(look_of_today, wish="paper labels") == []
     assert wrong_with(Restyle(style="fresh", direction=look_of_today, wish="paper labels and brown bags")) == []
     assert wrong_with(Restyle(style="fresh", direction=look_of_today)) != [] and wrong_with(Restyle(style="fresh", direction=look_of_today, wish=" ")) != []
 

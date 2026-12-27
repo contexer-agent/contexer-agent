@@ -121,6 +121,8 @@ async def design(
     allow_fonts: Sequence[str] = (),
     dark: bool = False,
     taken: Sequence[Direction] = (),
+    sheet: Sequence[Direction] = (),
+    anew: bool = False,
     run_dir: Path | None = None,
     max_steps: int = DEFAULT_MAX_STEPS,
     secrets: Sequence[str] = (),
@@ -130,8 +132,10 @@ async def design(
     With a ``wish`` the list answers only when nothing of the model's can be used.
 
     ``kind`` is what ``app_kind`` said, ``now`` the app's own style (``own_direction``), ``today`` its colours as they were measured, ``allow_fonts`` the fonts it loads,
-    ``dark`` whether it has a dark mode, and ``taken`` the looks the person has seen already. Without a model the list alone
-    answers. Nothing here raises for a model: a person still gets a choice, and ``said`` says where it is from.
+    ``dark`` whether it has a dark mode, and ``taken`` the looks the person has seen already: ``sheet`` are those they have
+    before them, by the numbers on that page. ``anew``: they looked at them and then said something. That may be one of them
+    with something changed, and not only others. Without a model the list alone answers. Nothing here raises for a model: a
+    person still gets a choice, and ``said`` says where it is from.
     """
     seen = list(taken)
     asked = bool(wish.strip())
@@ -140,16 +144,24 @@ async def design(
         listed = [] if asked and stand else look.suited(kind, [*seen, *stand], seed=app_name)
         filled = [*stand, *listed][:LOOKS]
         shown = [direction if dark else direction.model_copy(update={"dark": None}) for direction in filled]
-        return DesignResult(shown, status, _whence(len(stand), len(filled), status, asked=asked), by_wish=bool(stand) or not asked)
+        return DesignResult(shown, status, _whence(len(stand), len(filled), status, asked=asked, refused=refused), by_wish=bool(stand) or not asked)
 
+    def standing(answer: BaseModel | None) -> tuple[list[Direction], list[str]]:
+        return _standing(answer, allow_fonts, seen, dark=dark, wish=wish, anew=anew)
+
+    refused = False  # whether a look of the model's did not pass the rules. It may also have handed in fewer
     if model is None:
         return finished((), "no_model")
     first: list[Direction] | None = None  # what stood in the answer that was sent back
 
     def check(answer: BaseModel) -> str:
         """What code would refuse, said once: a second answer is taken as it is, and the list fills up."""
-        nonlocal first
-        stand, wrong = _standing(answer, allow_fonts, seen, dark=dark, asked=asked)
+        nonlocal first, refused
+        stand, wrong = standing(answer)
+        refused = refused or bool(wrong)
+        given = len(answer.directions) if isinstance(answer, Drafts) else 0
+        if given < LOOKS:
+            wrong.append(f"there are {given} looks, and {LOOKS} are asked for")
         if first is not None or not wrong:
             return ""
         first = stand
@@ -164,12 +176,14 @@ async def design(
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         check=check,
     )
-    task = _task(app_name, kind, words, now, today, remove, wish, allow_fonts, seen, dark=dark)
+    task = _task(app_name, kind, words, now, today, remove, wish, allow_fonts, seen, sheet, dark=dark)
     ran = await run_agent(spec, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
-    last = _standing(ran.output, allow_fonts, seen, dark=dark, asked=asked)[0]
+    last = standing(ran.output)[0]
     # Asked to mend one, a model may spoil the others or give no answer at all. What stood in either answer stands.
     more, fewer = sorted((last, first or []), key=len, reverse=True)
-    result = finished([*more, *(one for one in fewer if all(look.unlike(one, other) for other in more))][:LOOKS], ran.status)
+    # By its name one is a version of the other: it was mended, and both would stand on the page.
+    also = [one for one in fewer if all(one.name != other.name and look.unlike(one, other, asked=asked) for other in more)]
+    result = finished([*more, *also][:LOOKS], ran.status)
     result.steps, result.tokens_in, result.tokens_out, result.tokens_cached = ran.steps, ran.tokens_in, ran.tokens_out, ran.tokens_cached
     result.cost_usd, result.model, result.error = ran.cost_usd, ran.model, ran.error
     return result
@@ -186,12 +200,14 @@ _ENDED: dict[str, str] = {
 _COUNTED = ("None", "One", "Two")
 
 
-def _whence(stand: int, shown: int, status: str, *, asked: bool = False) -> list[str]:
-    """Where the looks are from, when they are not what was asked for. ``asked``: the person said what it should look like."""
+def _whence(stand: int, shown: int, status: str, *, asked: bool, refused: bool) -> list[str]:
+    """Where the looks are from, when they are not what was asked for. ``asked``: the person said what it should look like.
+    ``refused``: one that the model handed in did not pass the rules."""
     if not shown:
         return []
     if asked and 0 < stand < LOOKS:
-        return [f"There {'is one' if stand == 1 else 'are two'} and not three: what else the designer agent made of your words did not pass the rules."]
+        why = "what else the designer agent made of your words did not pass the rules" if refused else "the designer agent gave no more"
+        return [f"There {'is one new look' if stand == 1 else 'are two new looks'} and not three: {why}."]
     unread = asked and not stand
     words = [f"So your words did not choose {'it' if shown == 1 else 'them'}: Contexer's list is a fixed one."] if unread else []
     if status == "no_model":
@@ -205,7 +221,7 @@ def _whence(stand: int, shown: int, status: str, *, asked: bool = False) -> list
     listed = shown - stand
     return [
         f"{_COUNTED[listed]} of the {'three' if shown == LOOKS else shown} {'is' if listed == 1 else 'are'} from Contexer's own list: "
-        "what the designer agent gave there did not pass the rules."
+        f"{'what the designer agent gave there did not pass the rules' if refused else 'the designer agent gave no more'}."
     ]
 
 
@@ -213,21 +229,24 @@ def _whence(stand: int, shown: int, status: str, *, asked: bool = False) -> list
 
 
 def _standing(
-    answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool, asked: bool
+    answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool, wish: str, anew: bool
 ) -> tuple[list[Direction], list[str]]:
     """The looks that may be shown, and for each other one every reason, in our own words."""
     drafts = answer.directions[:LOOKS] if isinstance(answer, Drafts) else []
+    asked = bool(wish.strip())
     stand: list[tuple[int, Direction]] = []
     wrong: list[str] = []
     for number, draft in enumerate(drafts, 1):
         direction, found = _read(draft, dark=dark)
         if direction is not None:
-            found += look.problems_of(direction, allow_fonts, asked=asked)
+            found += look.problems_of(direction, allow_fonts, wish=wish)
             # Two that differ in colour only are one look, and so is one the person has seen.
-            twin = next((earlier for earlier, other in stand if not look.unlike(direction, other)), 0)
+            twin = next((earlier for earlier, other in stand if not look.unlike(direction, other, asked=asked)), 0)
+            known = look.the_same if anew else look.nearly_the_same
             if twin:
-                found.append(f"it is too much like look {twin}: take another device, other letters and another page")
-            elif asked and any(look.nearly_the_same(direction, other) for other in seen):
+                open_ = ", as far as the person's words leave them open" if asked else ""
+                found.append(f"it is too much like look {twin}: take another device, other letters and another page{open_}")
+            elif any(known(direction, other) for other in seen):
                 found.append("the person has seen this one already")
             elif not asked and any(direction.device == other.device for other in seen):
                 found.append("the person has seen one with this device already")
@@ -235,8 +254,6 @@ def _standing(
             stand.append((number, direction))
         elif found:
             wrong.append(f"look {number}: {', '.join(found)}")
-    if len(drafts) < LOOKS:
-        wrong.append(f"there are {len(drafts)} looks, and {LOOKS} are asked for")
     return [direction for _, direction in stand], wrong
 
 
@@ -297,10 +314,12 @@ def _task(
     wish: str,
     allow_fonts: Sequence[str],
     seen: Sequence[Direction],
+    sheet: Sequence[Direction],
     *,
     dark: bool,
 ) -> str:
-    loaded = [name for name in dict.fromkeys(map(font_name, allow_fonts)) if name != ANOTHER_FONT and name not in look.FONTS]
+    known = [name for name in dict.fromkeys(map(font_name, allow_fonts)) if name != ANOTHER_FONT and name not in look.FONTS]
+    loaded = [name for name in known if not look.worn_out(name, wish)]
     said = [f"Name: {_short(app_name)}", *(f"{title}: {listed}" for title, given in _parts(words) if (listed := _listed(given)))]
     parts = [
         "## What the app says",
@@ -318,9 +337,20 @@ def _task(
         parts += ["## What will be removed", *[f"- {line}" for line in list(gone)[:_MAX_GONE]], ""]
     if wish.strip():
         parts += ["## What the person asked for", masked_first(wish.strip())[:_MAX_WISH_CHARS], ""]
-    if seen:
-        # By the values, not the names: a name may be a model's.
-        parts += ["## What the person was shown already, and did not take", *[f"- {_style(direction)}" for direction in seen[-9:]], ""]
+    if sheet:
+        # By the numbers a person says: "the third one, but green". A name may be a model's, so it stands apart, as data.
+        styles = ["the app's own style, as above" if one.source == "own" else _style(one) for one in sheet]
+        parts += [
+            "## What the person has before them, and did not take as it is",
+            *[f"{number}. {style}" for number, style in enumerate(styles, 1)],
+            "",
+            "By these names:",
+            untrusted("page", "\n".join(f"{number}. {one_line(one.name, look.MAX_NAME)}" for number, one in enumerate(sheet, 1))),
+            "",
+        ]
+    if before := [direction for direction in seen if direction not in sheet]:
+        said_before = "before that, " if sheet else "already, "
+        parts += [f"## What the person was shown {said_before}and did not take", *[f"- {_style(direction)}" for direction in before[-9:]], ""]
     parts += [
         "## Fonts",
         *[f"- {name}: {stack}" for name, stack in look.FONTS.items()],

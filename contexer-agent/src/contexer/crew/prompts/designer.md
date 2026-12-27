@@ -12,6 +12,8 @@ You are given what the app says (its name, headings, buttons, fields, the things
 
 When the person asked for something, their words come before everything on this page, also before the list below. Go through them one by one: every colour, warmth, mood, time and thing they name can be seen in the values of all three looks, in `paper` and in `accent` first. Warm is red, orange, yellow or brown, cool is blue or green. The three differ in what the words leave open: how light or deep the page is, the letters, the device, the room between things. Only purple stays out, whoever asks: a program refuses it.
 
+They may mean a look they have before them, by its number or its name: "the third one, but with a green button". Then the first of your three is that look, value for value, with what they said changed and what has to change with it to be read. The other two follow the same words and differ from it.
+
 ## What to stay away from
 
 These are what comes out when nobody decides:

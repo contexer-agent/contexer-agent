@@ -513,14 +513,26 @@ def _drawn_by(seed: str, name: str) -> float:
     return int.from_bytes(hashlib.sha256(f"{seed}\0{name}".encode()).digest()[:4], "big") / 2**32
 
 
-def unlike(one: Direction, other: Direction) -> bool:
-    """Whether a person has a choice between the two: another device, and more that differs than the colours."""
-    return one.device != other.device and _apart(one, other) >= 3.0
+def unlike(one: Direction, other: Direction, *, asked: bool = False) -> bool:
+    """Whether a person has a choice between the two: another device, and more that differs than the colours.
+
+    ``asked``: their own words may have settled the colours and the letters of both. Then one thing beside the device is enough.
+    """
+    return one.device != other.device and _apart(one, other) >= (2.5 if asked else 3.0)
 
 
 def nearly_the_same(one: Direction, other: Direction) -> bool:
-    """Whether a person who has seen the one has seen the other: its device, and little else that differs."""
-    return one.device == other.device and _apart(one, other) < 2.0
+    """Whether a person who asks for others has seen this one: little differs beside the device, or nothing but it."""
+    return _apart(one, other) < (2.0 if one.device == other.device else 2.5)
+
+
+def the_same(one: Direction, other: Direction) -> bool:
+    """Whether an eye finds nothing that differs. Who says "this one, with a green button" asks for a look they have seen."""
+    values = ("device", "heading_font", "body_font", "sizes", "weights", "radius", "border", "shadow", "density")
+    if any(getattr(one, value) != getattr(other, value) for value in values):
+        return False
+    then, now = one.light.model_dump(), other.light.model_dump()
+    return all(delta_e(_rgb(then[name]), _rgb(now[name])) < _ONE_COLOUR for name in then)
 
 
 def _apart(one: Direction, other: Direction) -> float:
@@ -634,6 +646,7 @@ MIN_LINE_DISTANCE = 6.0
 MIN_ACCENT_ON_PAPER = 1.5
 # What can be used, a text and the two colours of a state: nearer than this, a person who does not compare them sees one.
 TOLD_APART = 20.0
+_ONE_COLOUR = 5.0  # two looks with colours this near are one to somebody who sees them one after the other
 MAX_DARK_LIGHTNESS = 0.45  # OKLCH, of the page in the dark palette: a mid-tone is no dark mode
 SIZES = (3, 6)  # how many: under three there is no scale, and seven are a drawer of sizes
 SMALLEST, LARGEST = 12, 96
@@ -698,22 +711,22 @@ def marks(palette: Palette) -> dict[str, str]:
     return {name: found[name] for name in _MARKS}
 
 
-def problems_of(direction: Direction, allow_fonts: Sequence[str] = (), *, asked: bool = False) -> list[str]:
+def problems_of(direction: Direction, allow_fonts: Sequence[str] = (), *, wish: str = "") -> list[str]:
     """Every reason not to use a look, in our own words and numbers; none for one that may be used.
 
     ``allow_fonts`` are the fonts the app loads already, as they were measured. What an app has itself (``source`` "own")
-    is not held against today's taste: a person may keep a purple button on purpose. ``asked``: a person said what it
-    should look like, so one of today's defaults is no habit of a model. "Paper labels and brown bags" is a cream page (#527).
+    is not held against today's taste: a person may keep a purple button on purpose. ``wish``: what a person said it should
+    look like. Then one of today's defaults is no habit of a model: "paper labels and brown bags" is a cream page (#527).
     """
     own = direction.source == "own"
     return [
         *_name_problems(direction),
         *_palette_problems(direction.light, "light", own),
         *(_palette_problems(direction.dark, "dark", own) if direction.dark else ()),
-        *_font_problems(direction, allow_fonts, own),
+        *_font_problems(direction, allow_fonts, own, wish),
         *_size_problems(direction, own),
         *_shape_problems(direction, own),
-        *([] if own or asked else _defaults(direction)),
+        *([] if own or wish.strip() else _defaults(direction)),
     ]
 
 
@@ -723,7 +736,7 @@ def wrong_with(restyle: Restyle) -> list[str]:
     Which fonts the app loads is not in the contract, so a font that code knows by name is taken for one of them.
     """
     look = restyle.direction
-    return [] if look is None else problems_of(look, (look.heading_font, look.body_font), asked=bool(restyle.wish.strip()))
+    return [] if look is None else problems_of(look, (look.heading_font, look.body_font), wish=restyle.wish)
 
 
 def _name_problems(direction: Direction) -> Iterator[str]:
@@ -768,7 +781,12 @@ def _purple(colour: str, is_ground: bool) -> bool:
     return tint or is_purple(_rgb(colour))
 
 
-def _font_problems(direction: Direction, allow_fonts: Sequence[str], own: bool) -> Iterator[str]:
+def worn_out(font: str, wish: str) -> bool:
+    """Whether a font is the one of generated pages, and the person did not name it."""
+    return font in _WORN_OUT_FONTS and re.search(r"\binter\b", wish, re.IGNORECASE) is None
+
+
+def _font_problems(direction: Direction, allow_fonts: Sequence[str], own: bool, wish: str) -> Iterator[str]:
     loaded = {known for name in allow_fonts if (known := font_name(name)) != ANOTHER_FONT}
     for which in ("heading_font", "body_font"):
         name: str = getattr(direction, which)
@@ -776,7 +794,7 @@ def _font_problems(direction: Direction, allow_fonts: Sequence[str], own: bool) 
             continue
         if name not in loaded:
             yield f"{which} is neither on the list of fonts nor one the app loads"
-        elif not own and name in _WORN_OUT_FONTS:
+        elif not own and worn_out(name, wish):
             yield f"{which} is Inter, the font of generated pages"
 
 
