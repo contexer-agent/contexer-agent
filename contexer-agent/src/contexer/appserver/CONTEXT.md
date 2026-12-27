@@ -9,7 +9,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | --- | --- |
 | `app.py` | `open_app`, `RunningApp`: an explicit URL, a static site, or a dev server Contexer starts |
 | `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `node_install`, `free_port` |
-| `workspaces.py` | `lists_folder`: whether a workspace above a folder lists it |
+| `startline.py` | `example_start`: the `start` line to show where there is no plan |
+| `workspaces.py` | `lists_folder`: if a workspace above lists a folder |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`, `listens_here`: whose a port is, and if it is taken |
 | `installs.py` | `made`, `unfinished`: an install that did not finish is made again |
@@ -28,16 +29,16 @@ Gets the target app running for a verification, and puts its data back. Group: P
 ## Outputs
 
 - `gate/session.py`, `graph/`, `cli/` and `integrations/` call `open_app` and `run_reset`.
-- `RunningApp` gives the base URL and the last log lines.
+- `RunningApp`: the base URL and last log lines.
 
 ## Rules
 
-- Ports are pinned and Vite gets `--strictPort`: a server that moves makes every check fail for the wrong reason.
+- Ports are pinned (Vite: `--strictPort`): a server that moves fails every check for the wrong reason.
 - Ready means a 2xx, 3xx or 400-403 answer on `127.0.0.1` or `localhost`. An address in the log stands in for the port
   only if it can be the app's, and the system says who listens there.
-- What the app prints is masked as it is recorded (`devserver.py`). The whole tree is stopped, not the first process.
-- A service is started before the app and stopped after it on every way out. One that is not ready is an error that
-  names it (`ServiceStartError`), never an app without it. Its folder is inside the project.
+- What the app prints is masked as it is recorded (`devserver.py`). The whole tree is stopped.
+- A service starts before the app and stops after it on every way out. One that is not ready is an error that
+  names it (`ServiceStartError`). Its folder is inside the project.
 - `RunningApp.start`, the first: services, install when due (its script may need one), app. A service that fails while an
   install is due is started again after it; the others stay up (#360).
 - `RunningApp.restart`: stop the app, install when due beside the services, services and app again: all ran old code

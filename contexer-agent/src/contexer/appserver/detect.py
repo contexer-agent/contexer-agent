@@ -17,8 +17,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from contexer.appserver.startline import example_start
 from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
-from contexer.config.project import AppSettings, given_to_the_app
+from contexer.config.project import AppSettings, given_to_the_app, say_the_start
 
 HOST = "127.0.0.1"
 SCRIPTS_THAT_START = ("dev", "start", "serve", "preview")
@@ -26,7 +27,12 @@ _PORT_IN_SCRIPT = re.compile(r"(?:--port[ =]|-p[ =]|PORT=)(\d{2,5})")
 
 
 class StartPlanError(Exception):
-    """No way to start the project could be determined."""
+    """No way to start the project could be determined. ``why`` in a line, and ``advice``: what to write into contexer.toml."""
+
+    def __init__(self, why: str, advice: str = "") -> None:
+        super().__init__(f"{why}\n{advice}" if advice else why)
+        self.why = why
+        self.advice = advice
 
 
 @dataclass
@@ -65,6 +71,12 @@ def start_port_hint(settings: AppSettings) -> str:
     )
 
 
+def start_advice(project: Path) -> str:
+    """What to write into this project's contexer.toml so that Contexer can start its app."""
+    example = example_start(project)
+    return say_the_start(project, example.lines, known=example.known)
+
+
 def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> StartPlan:
     project = Path(project_dir).resolve()
     settings = settings or AppSettings()
@@ -92,13 +104,13 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
 
     if pkg is None:
         raise StartPlanError(
-            f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml."
+            f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml.", start_advice(project)
         )
     scripts: dict[str, str] = {k: str(v) for k, v in (pkg.get("scripts") or {}).items()}
     script = next((s for s in SCRIPTS_THAT_START if s in scripts), None)
     if script is None:
         raise StartPlanError(
-            f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script; set [app].start in contexer.toml."
+            f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script, and contexer.toml has no [app].start.", start_advice(project)
         )
 
     body = scripts[script]

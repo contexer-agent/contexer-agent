@@ -50,13 +50,14 @@ import hashlib
 import os
 import re
 import tomllib
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from contexer.addresses import without_credentials, without_credentials_in
+from contexer.config.toml_help import explain
 from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
@@ -921,10 +922,32 @@ def advice_in(text: str) -> str:
     return found[0].strip() if found else ""
 
 
+_APP_TABLE = re.compile(r"""^[ \t]*\[[ \t]*(["']?)app\1[ \t]*\]""", re.MULTILINE)
+_UNDER_APP = f"Under [app] in {CONFIG_FILE}, set"
+_ADD_APP = f"Add to {CONFIG_FILE}"
+_THE_COMMAND = " the command that starts your app, for example"
+_START_ADVICE = re.compile(rf"\n(?:{re.escape(_UNDER_APP)}|{re.escape(_ADD_APP)})[^\n]*:(?:\n    [^\n]+)+")
+
+
+def say_the_start(project: Path, lines: Sequence[str], *, known: bool) -> str:
+    """``lines`` of ``[app]`` as advice that can be followed to the letter in the contexer.toml this project has (#540).
+
+    With an ``[app]`` table there, a second one is an error of TOML: only the lines go under it. ``[app.data]`` is a
+    table of its own. ``known``: whether the lines fit this project, or show what such a line looks like.
+    """
+    try:
+        text = (project / CONFIG_FILE).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):  # none yet; one that cannot be read has been said before this
+        text = ""
+    there = _APP_TABLE.search(text) is not None
+    head = (_UNDER_APP if there else _ADD_APP) + ("" if known else _THE_COMMAND)
+    return "\n    ".join([f"{head}:", *([] if there else ["[app]"]), *lines])
+
+
 def for_an_agent(text: str) -> str:
-    """``text`` without :func:`pass_env_hint`'s sentence: contexer.toml is closed to a coding agent, and one that
-    followed the advice would end its run as tampered."""
-    return _ADVICE.sub("", text)
+    """``text`` without :func:`pass_env_hint`'s sentence and :func:`say_the_start`'s lines: contexer.toml is closed to a
+    coding agent, and one that followed the advice would end its run as tampered."""
+    return _START_ADVICE.sub("", _ADVICE.sub("", text))
 
 
 def overruled(settings: AppSettings, project: Path) -> str:
@@ -1274,8 +1297,8 @@ def parse_project_config(content: bytes | None, path: Path) -> ProjectConfig:
         return ProjectConfig.model_validate(data)
     except ValidationError as exc:
         raise ProjectConfigError(f"Invalid {path}: {_problems(exc)}") from exc
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ProjectConfigError(f"Invalid {path}: {explain(_text(content, path), str(exc))}") from exc
 
 
 def _text(content: bytes, path: Path) -> str:

@@ -109,6 +109,12 @@
   the service printed now stands under the reason, at most 12 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
   and `doctor --start`. Secrets are masked as they are in `server.log`, and control characters are shown and not obeyed. The
   lines are in the log of a CI job too. `--json` is what it was.
+- **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
+  said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
+  now says where the line goes in the file you have, with a command that fits your project where its files show one
+  (`start = "python server.py {port}"`, uvicorn, Flask, Django, Node). `init`, `verify` and `run` say the same. A table that
+  is there twice, and a text without quotes, are named in words with their lines: it was "Cannot declare ('app',) twice" and
+  "Invalid value". The text itself is not repeated, as it can be a password.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

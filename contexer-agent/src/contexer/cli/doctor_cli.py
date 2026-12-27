@@ -215,9 +215,7 @@ def project_findings(project: Path) -> list[Finding]:
             if plan.port_hint and re.search(r"(?<![\w.-])\d{4,5}(?![\w.])", settings.app.start or ""):
                 findings.append(Finding("App port", "warn", plan.port_hint[0].upper() + plan.port_hint[1:] + "."))
         except StartPlanError as exc:
-            findings.append(
-                Finding("App", "fail", str(exc), 'Add [app] start = "<command with {port}>" to contexer.toml')
-            )
+            findings.append(Finding("App", "fail", exc.why, exc.advice or "Correct package.json, then run `contexer doctor` again"))
     if settings.app.services:
         findings.append(_services_finding(project, settings.app.services))
     if settings.auth is not None:

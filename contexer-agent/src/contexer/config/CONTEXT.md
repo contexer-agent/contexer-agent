@@ -8,6 +8,7 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 | File | What it holds |
 | --- | --- |
 | `project.py` | `ProjectConfig` and its sections (`[app]`, `[[app.services]]`, `[auth]`, `[checks]`, `[checks.routes]`, `[agent]`...), `load_project_config`, `parse_project_config`, `load_env_file` |
+| `toml_help.py` | `explain`: two usual mistakes in TOML, in words |
 | `ci_secrets.py` | `ci_secret_names`: which `${NAME}` names of `[auth]` a CI job may get from repository secrets. Names only |
 | `settings.py` | `ContexerConfig`, `load_config`: model provider settings from the environment and `.env` |
 | `user.py` | Per-user settings and keys in `~/.contexer/`: `load_user_settings`, `save_credential`, `apply_user_settings` |
@@ -24,11 +25,11 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 
 - Nearly every group reads it: `cli/`, `graph/`, `controller/`, `gate/`, `appserver/`, `browser/`, `agents/`,
   `llm/`, `integrations/` and `procutil.py`.
-- Unknown keys and misspellings in `contexer.toml` are errors with a suggestion, not silently ignored.
+- Unknown keys in `contexer.toml` are errors with a suggestion.
 
 ## Rules
 
-- Everything in `contexer.toml` is optional; detection fills the gaps.
+- All of `contexer.toml` is optional; detection fills the gaps.
 - Keys live in `~/.contexer/credentials.toml`, never in a project. The file is created owner-only on POSIX.
   A key is masked in output and never echoed.
 - A `${NAME}` in a `.env` is filled in from the same file and from `child_env(files=True)` (`file_values`). A name that

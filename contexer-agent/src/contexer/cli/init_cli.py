@@ -9,7 +9,8 @@ import typer
 from rich.console import Console
 
 from contexer import __version__
-from contexer.appserver.detect import StartPlanError, node_install, plan_start, start_port_hint
+from contexer.appserver.detect import StartPlanError, node_install, plan_start, start_advice, start_port_hint
+from contexer.appserver.startline import example_start
 from contexer.cli import term
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.term import escape
@@ -284,7 +285,7 @@ def init(
             console.print(f"{term.mark('pass')} Detected {escape(plan.framework)}: Contexer will run [bold]{escape(plan.display)}[/]")
         except StartPlanError as exc:
             startable = False
-            term.note(console, "warn", escape(str(exc)))
+            term.note(console, "warn", escape(exc.why))
             _write_config_template(project, console)
 
     settle_live_servers(console, project, None, ask=False)
@@ -328,7 +329,7 @@ def init(
         _set_up_agent(console, project, agent)
 
     console.print()
-    rows = [] if startable else [("First", f"set {escape('[app]')} start in contexer.toml to the command that starts your app")]
+    rows = [] if startable else [("First", escape(start_advice(project)))]
     rows += [
         ("Then", 'contexer run "<what must be true>" [dim]· draft checks, approve them, have your agent build it[/]'),
         ("Later", "contexer verify --all [dim]· replay every approved check, with no model[/]"),
@@ -408,9 +409,9 @@ def _write_config_template(project: Path, console: Console) -> None:
     path.write_text(
         "[app]\n"
         '# How to start the app; {port} is replaced with a free port.\n'
-        '# start = "python -m uvicorn app:app --port {port}"\n'
-        'ready_path = "/"\n'
+        + "".join(f"# {line}\n" for line in example_start(project).lines)
+        + 'ready_path = "/"\n'
         "ready_timeout = 120\n",
         encoding="utf-8",
     )
-    console.print(f"{term.mark('pass')} Wrote {escape(term.path(path))}: set {escape('[app]')} start there")
+    console.print(f"{term.mark('pass')} Wrote {escape(term.path(path))}")
