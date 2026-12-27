@@ -451,6 +451,26 @@ async def test_closing_one_model_leaves_the_connection_another_one_uses(provider
     assert client_of(apart).is_closed() and not client_of(going_on).is_closed()
 
 
+async def test_closing_raises_nothing_that_would_hide_why_the_model_did_not_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude's client is made when it is first asked for. Behind a proxy it cannot use that fails: the Designer says so, and
+    closing asked for the client once more, so that a person read a traceback in place of the looks of Contexer's own list."""
+    model, of_the_run = (chat_model("anthropic", "some-model", config=_config(monkeypatch)) for _ in range(2))
+
+    def cannot(_model: Any) -> Any:
+        raise ImportError("Using SOCKS proxy, but the 'socksio' package is not installed.")
+
+    monkeypatch.setattr(type(model), "_async_client", property(cannot))
+    await close_connections(model, unless_used_by=of_the_run)
+
+    class Broken:
+        async def close(self) -> None:
+            raise RuntimeError("Event loop is closed")
+
+    broken = ScriptedChatModel(says("hello"))
+    broken.__dict__["root_async_client"] = Broken()
+    await close_connections(broken)
+
+
 async def test_closing_leaves_alone_what_has_no_connection() -> None:
     await close_connections(None)
     await close_connections(ScriptedChatModel(says("hello")))
