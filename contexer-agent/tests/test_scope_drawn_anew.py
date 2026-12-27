@@ -23,7 +23,7 @@ import pytest
 from contexer.browser.launch import chromium
 from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check, Expectation, Step
-from contexer.verification.runner import CheckRunner, ScopeNotOne, short_error
+from contexer.verification.runner import CheckRunner, ScopeNotOne, describe_failed_action, short_error
 from contexer.workflow.app_server import StaticAppServer
 
 pytestmark = pytest.mark.anyio
@@ -431,16 +431,22 @@ BOX = """(ticks) => {
 }"""
 
 
-async def test_a_box_that_is_drawn_anew_before_it_is_ticked_is_clicked_once(runner: CheckRunner, page: Any) -> None:
+# The same for a box in a row and for one on the page (#387).
+WHERE = pytest.mark.parametrize("where", [{"within": CAR}, {}], ids=["in a row", "on the page"])
+
+
+@WHERE
+async def test_a_box_that_is_drawn_anew_before_it_is_ticked_is_clicked_once(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
     await page.evaluate(BOX, True)
-    await runner.perform(page, step("check", {"label": "Paid", "within": CAR}), "http://127.0.0.1")
+    await runner.perform(page, step("check", {"label": "Paid", **where}), "http://127.0.0.1")
     assert await did(page) == ["click"]
     assert await page.locator("span input").is_checked()
 
 
-async def test_a_box_the_app_never_ticks_is_clicked_once_and_fails(runner: CheckRunner, page: Any) -> None:
+@WHERE
+async def test_a_box_the_app_never_ticks_is_clicked_once_and_fails(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
     await page.evaluate(BOX, False)
-    exc, took = await failed(runner, page, step("check", {"label": "Paid", "within": CAR}))
+    exc, took = await failed(runner, page, step("check", {"label": "Paid", **where}))
     assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state" and took < SLOW
     assert await did(page) == ["click"]
 
@@ -456,23 +462,27 @@ async def test_a_box_the_app_never_ticks_is_clicked_once_and_fails(runner: Check
     ],
     ids=["ticked", "ticked and locked", "ticked and drawn by its label", "chosen and locked", "unticked and locked"],
 )
-async def test_a_box_that_is_as_wanted_is_left_alone_whether_or_not_it_can_be_clicked(runner: CheckRunner, page: Any, action: str, box: str) -> None:
+@WHERE
+async def test_a_box_that_is_as_wanted_is_left_alone_whether_or_not_it_can_be_clicked(
+    runner: CheckRunner, page: Any, action: str, box: str, where: dict[str, Any]
+) -> None:
     await page.evaluate("(box) => { draw('<label>' + box + ' Paid</label>'); document.querySelector('label').onclick = () => did.push('click'); }", box)
     started = time.monotonic()
-    await runner.perform(page, step(action, {"label": "Paid", "within": CAR}), "http://127.0.0.1")
+    await runner.perform(page, step(action, {"label": "Paid", **where}), "http://127.0.0.1")
     assert time.monotonic() - started < 5.0
     assert await did(page) == []
 
 
+@WHERE
 @pytest.mark.parametrize("ticked", [True, False])
-async def test_a_box_that_waits_for_the_answer_is_read_until_the_time_is_over(runner: CheckRunner, page: Any, ticked: bool) -> None:
+async def test_a_box_that_waits_for_the_answer_is_read_until_the_time_is_over(runner: CheckRunner, page: Any, ticked: bool, where: dict[str, Any]) -> None:
     """The page holds the box as it was and ticks the same box when the app has answered, or never does."""
     await page.evaluate(
         "(ticked) => { draw('<label><input type=checkbox> Paid</label>'); const box = document.querySelector('input');"
         " box.onclick = (e) => { did.push('click'); e.preventDefault(); setTimeout(() => { box.checked = ticked; }, 400); }; }",
         ticked,
     )
-    done = step("check", {"label": "Paid", "within": CAR})
+    done = step("check", {"label": "Paid", **where})
     if ticked:
         await runner.perform(page, done, "http://127.0.0.1")
     else:
@@ -481,12 +491,40 @@ async def test_a_box_that_waits_for_the_answer_is_read_until_the_time_is_over(ru
     assert await did(page) == ["click"]
 
 
+@WHERE
 @pytest.mark.parametrize("target", [{"label": "Paid"}, {"text": "Paid"}])
-async def test_a_chosen_radio_is_not_clicked_to_unchoose_it(runner: CheckRunner, page: Any, target: dict[str, Any]) -> None:
+async def test_a_chosen_radio_is_not_clicked_to_unchoose_it(runner: CheckRunner, page: Any, target: dict[str, Any], where: dict[str, Any]) -> None:
     await page.evaluate("draw('<label><input type=radio checked onclick=\"did.push(1)\"> Paid</label>')")
-    exc, took = await failed(runner, page, step("uncheck", {**target, "within": CAR}), seconds=10.0)
+    exc, took = await failed(runner, page, step("uncheck", {**target, **where}), seconds=10.0)
     assert await did(page) == []
-    assert "Cannot uncheck radio button" in short_error(exc) and took < 5.0
+    assert short_error(exc).startswith("Locator.uncheck: ") and "Cannot uncheck radio button" in short_error(exc) and took < 5.0
+
+
+async def test_a_box_that_comes_late_has_the_time_of_the_step(runner: CheckRunner, page: Any) -> None:
+    await later(page, 1500, "draw('<label><input type=checkbox onclick=\"did.push(1)\"> Paid</label>')")
+    await runner.perform(page, step("check", {"label": "Paid"}), "http://127.0.0.1")
+    assert await did(page) == [1]
+
+
+@WHERE
+async def test_a_box_that_goes_away_with_its_click_was_clicked_and_not_read(runner: CheckRunner, page: Any, where: dict[str, Any]) -> None:
+    await page.evaluate("draw('<label><input type=checkbox onclick=\"did.push(1); draw(1)\"> Paid</label>')")
+    done = step("check", {"label": "Paid", **where})
+    exc, took = await failed(runner, page, done)
+    assert short_error(exc) == "Locator.check: Timeout 1500ms exceeded." and took < SLOW and await did(page) == [1]
+    assert await describe_failed_action(page.locator("main"), done, exc) == "clicked it, and after that it could not be read"
+
+
+async def test_what_is_no_box_is_said_of_the_step_that_was_asked_for(runner: CheckRunner, page: Any) -> None:
+    await page.evaluate("draw('<button aria-label=Paid>Edit</button>')")
+    exc, _took = await failed(runner, page, step("check", {"label": "Paid"}))
+    assert short_error(exc).startswith("Locator.check: ") and "Not a checkbox" in short_error(exc)
+
+
+async def test_a_box_that_cannot_be_clicked_fails_with_the_whole_time_of_the_step(runner: CheckRunner, page: Any) -> None:
+    await page.evaluate("draw('<label><input type=checkbox disabled> Paid</label>')")
+    exc, took = await failed(runner, page, step("check", {"label": "Paid"}))
+    assert short_error(exc) == "Locator.check: Timeout 1500ms exceeded." and 1.4 < took < SLOW
 
 
 # -- and nothing is done in another row -------------------------------------------------------------

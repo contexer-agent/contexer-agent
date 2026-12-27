@@ -135,24 +135,20 @@ def _opened(url: str) -> str:
         return re.findall("<h1>(.+?)</h1>", answer.read().decode())[0]
 
 
-@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done")], ids=["a link", "a link in a row", "a box"])
+@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done"), _in_the_list("check", "Done", in_a_row=True)], ids=["a link", "a link in a row", "a box", "a box in a row"])
 async def test_a_click_is_made_once_though_the_next_page_has_the_same_link(slow: Callable[..., str], step: dict[str, Any]) -> None:
     url = slow(4.0)
     result = await _run(url, THE_LIST, step, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
     assert result.passed and _opened(url) == "Opened 1 times", result.summary()
 
 
-async def test_a_box_that_the_next_page_shows_without_its_tick_fails(slow: Callable[..., str]) -> None:
-    """As it does when that page is fast."""
-    result = await _run(slow(4.0), THE_LIST, _in_the_list("check", "Lost"), expect={"kind": "visible", "target": {"role": "listitem"}})
-    assert not result.passed and "step 3" in result.summary(), result.summary()
-
-
-async def test_a_box_in_a_row_gets_one_click_at_most(slow: Callable[..., str]) -> None:
-    """Whether it was ticked cannot be told before the page comes: the step fails, as it did, and clicks no second time."""
-    url = slow(4.0)
-    result = await _run(url, THE_LIST, _in_the_list("check", "Lost", in_a_row=True), expect={"kind": "visible", "target": {"role": "listitem"}})
-    assert not result.passed and _opened(url) == "Opened 1 times", result.summary()
+@pytest.mark.parametrize("seconds", [4.0, 0.0], ids=["a slow page", "a fast page"])
+@pytest.mark.parametrize("in_a_row", [False, True], ids=["on the page", "in a row"])
+async def test_a_box_that_the_next_page_shows_without_its_tick_gets_no_second_click(slow: Callable[..., str], seconds: float, in_a_row: bool) -> None:
+    url = slow(seconds)
+    result = await _run(url, THE_LIST, _in_the_list("check", "Lost", in_a_row=in_a_row), expect={"kind": "visible", "target": {"role": "listitem"}})
+    assert not result.passed and "step 3" in result.summary() and "clicked it, but it stayed unchecked" in result.summary(), result.summary()
+    assert _opened(url) == "Opened 1 times"
 
 
 async def test_a_key_for_a_field_of_the_page_on_its_way_is_pressed_there(slow: Callable[..., str]) -> None:

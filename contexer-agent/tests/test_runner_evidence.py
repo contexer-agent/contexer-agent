@@ -19,6 +19,12 @@ APP = """<!doctype html>
   <label><input type="checkbox" id="stuck" aria-label="Stuck box"> Stuck</label>
   <label><input type="checkbox" id="ok" aria-label="Working box"> Working</label>
   <button disabled>Disabled action</button>
+  <input type="checkbox" disabled aria-label="Locked box">
+  <input type="radio" checked aria-label="Monthly">
+  <div style="position: relative; width: 300px; height: 60px">
+    <input type="checkbox" aria-label="Covered box"> <button>Covered button</button>
+    <div style="position: absolute; inset: 0; background: #eee"></div>
+  </div>
   <script>
     // A checkbox whose handler immediately undoes the click: the bug class
     // where the UI ignores the user.
@@ -58,6 +64,26 @@ async def test_checkbox_that_ignores_the_click_is_refuted_not_blocked(runner: Ch
     assert "stayed unchecked" in result.outcomes[0].actual
     verdict = CriterionResult(criterion_id="stuck", description="", passed=False, method="assertion", check_result=result)
     assert verdict.verdict == "refuted"
+
+
+@pytest.mark.parametrize(("action", "name", "why"), [
+    ("check", "Locked box", "the element is disabled"),
+    ("check", "Covered box", "another element of the page covers it"),
+    ("uncheck", "Monthly", "Cannot uncheck radio button"),
+])
+async def test_a_box_that_nothing_clicked_says_why_and_not_that_it_was_clicked(runner: CheckRunner, app_url: str, action: str, name: str, why: str) -> None:
+    """The coding agent reads this. Told that a click did nothing, it looks for a handler that works (#386)."""
+    role = "radio" if name == "Monthly" else "checkbox"
+    raw = {"steps": [{"action": action, "target": {"role": role, "name": name}}], "expect": [{"kind": "no_errors"}]}
+    [result] = await runner.run(app_url, [("box", check(raw))])
+    assert not result.passed and not result.blocked
+    assert why in result.outcomes[0].actual and "clicked it" not in result.outcomes[0].actual
+
+
+async def test_a_covered_button_says_so_too(runner: CheckRunner, app_url: str) -> None:
+    raw = {"steps": [{"action": "click", "target": {"role": "button", "name": "Covered button"}}], "expect": [{"kind": "no_errors"}]}
+    [result] = await runner.run(app_url, [("covered", check(raw))])
+    assert result.outcomes[0].actual == "another element of the page covers it"
 
 
 async def test_disabled_target_is_refuted_with_reason(runner: CheckRunner, app_url: str) -> None:
