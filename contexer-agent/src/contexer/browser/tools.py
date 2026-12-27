@@ -57,7 +57,14 @@ from contexer.verification.checks import (
     masking,
 )
 from contexer.verification.routes import Route, install_routes
-from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate_in_scope, short_error
+from contexer.verification.runner import (
+    CheckRunner,
+    InsteadNotDone,
+    any_visible,
+    describe_failed_action,
+    locate_in_scope,
+    short_error,
+)
 
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
@@ -302,7 +309,7 @@ class BrowserSession:
                 "Only the app's own paths can be opened. Nothing was done."
             )
         try:
-            await self._runner.perform(page, step, self.url)
+            instead = await self._runner.perform(page, step, self.url)
         except Exception as exc:
             left = await self._brought_back(page)
             with masking(self.secrets):
@@ -313,7 +320,7 @@ class BrowserSession:
         if action == "fill" and step.target is not None and value and await self._is_password(page, step.target):
             self.secrets.append(value)
         self.recorder.add_step(step)
-        return self._mask(f"ok: {step.describe()}")
+        return self._mask(f"ok: {step.describe()}{f' ({instead})' if instead else ''}")
 
     async def expect(self, **fields: Any) -> str:
         """Evaluate one expectation now, and record what was observed."""
@@ -467,7 +474,7 @@ class BrowserSession:
         if step.target is None:
             return self._mask(f"Error: could not {step.describe()}: {short_error(exc)}")
         try:
-            target = await locate_in_scope(page, step.target)
+            target = exc.control if isinstance(exc, InsteadNotDone) else await locate_in_scope(page, step.target)
             if not await any_visible(target, await target.count()):
                 ui = await capture_ui_snapshot(page)
                 return self._mask(

@@ -261,6 +261,21 @@ or a list for the layout only (`role=presentation`) holds no items, an item
 without a box is not taken out of its group, and a button in a card that is
 itself pressed is no item of a group.
 
+A step that clicks `button "Edit Car loan"` may mean the "Edit" in the row
+"Car loan" (`instead.py`, #435): pages label the buttons of a list that way,
+and a draft writes one that is still to be built the same. A name that comes
+late is the one meant, so this is asked only when the step's whole time is
+over and nothing has the name, not even hidden. The name is then read as a
+control and a row at each of its spaces, and exactly one reading has to fit
+one row and one control in sight. The control has to be the row's own
+(`rows.py: owns`): the block it stands in says nothing but buttons that the
+other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
+is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
+so neither is pressed. What `changed` compares with is read again right before
+the press, because the page went on while the step waited. The evidence says
+what was pressed. An expectation is never read this way: "Edit Car loan" is
+not visible on a page that says "Edit".
+
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
 `button "Save" is hidden` fails after the form with "Save" was closed (#346).
@@ -656,12 +671,14 @@ before and after at 120 characters each.
 "The row named Car loan, under Saved loans" is how a person says which of
 several buttons is meant. One script finds it (#350, #351, decision
 [0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
-language and `CheckRunner` do not ask it yet.
+language does not ask it yet; `CheckRunner` does, for a step whose target no
+element on the page is called (`instead.py`).
 
 | Python (`rows.py`) | Answer |
 | --- | --- |
 | `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
 | `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `owns(row, control)` | Whether a control surely is the row's own, and not that of a payment or a file in it. A row alone has no other to compare with: its buttons are taken for its own, a link beside the control is not |
 | `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
 | `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
 | `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |

@@ -46,6 +46,13 @@
 
 ### Fixed
 
+- **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
+  has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
+  performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even
+  hidden, the one row of that name is looked for, and its own button or link is pressed. The result says so, and so does
+  the answer to an agent that presses it. Two such rows, two such buttons, a longer name, or a button that may belong to
+  something in the row (a payment of the loan): the step cannot be performed, as before. An expectation still goes by the
+  whole name. A step that runs out of time now names the same time in each replay.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person

@@ -14,6 +14,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The fields of the open form |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
+| `instead.py` | "Edit Car loan" as the "Edit" in that row, for a step |
 | `says.py` | What an element says to a person |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
