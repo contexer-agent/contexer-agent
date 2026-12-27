@@ -126,6 +126,10 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **An app in an endless loop no longer holds a run up for ever (#471).** A page whose script never gives the browser back
+  answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
+  report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
+  and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app

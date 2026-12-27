@@ -388,6 +388,10 @@ class _Page:
 class _Context:
     def __init__(self, page: _Page) -> None:
         self.page = page
+        self.pages: list[_Page] = []
+
+    def on(self, *_a: Any) -> None:
+        """Nothing happens here that is listened for."""
 
     async def new_page(self) -> _Page:
         return self.page

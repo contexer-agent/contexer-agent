@@ -797,6 +797,17 @@ into.
   (not the settle time).
 - `before_each` (the `[app] reset`) runs before every check; a failure blocks
   that check as unverified, never refuted.
+- A page that stops answering fails its check (`browser/stuck.py: answering`,
+  #471). A script in an endless loop never gives the browser back, and
+  Playwright waits for such a page without a limit, also in a screenshot that
+  has one. So beside a replay, its evidence, a sign-in and the first look at
+  the app, the page is asked for a sign of life every 5 s. After 15 s without
+  one its context is closed, which ends every call that waits in it. While
+  another page is on its way the browser answers nothing either, and that is no
+  silence: it gets 90 s, and the reason is then the page that did not come. The
+  evidence names the step that waited and the last step before it that did
+  something. The result is an ordinary failure: it is replayed once more, and
+  goes to a repair.
 - Execution (`_exercise`): `goto` with `wait_until="load"`, run the steps,
   settle, then evaluate expectations. A missing or hidden target makes the
   check `blocked` with an ARIA snapshot of what the page offered; a target

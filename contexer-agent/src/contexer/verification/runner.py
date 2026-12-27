@@ -20,6 +20,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from contexer.addresses import credential_values, has_credentials, without_credentials
 from contexer.browser.launch import BrowserStartError, chromium, close_browser
+from contexer.browser.stuck import PageStuck, answering
 from contexer.observer.browser import did_not_start
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
@@ -323,6 +324,30 @@ class SignInError(Exception):
 # What puts the app's data back before a check. Called with nothing for the default (``[app] reset``) and
 # with the name for a check that says ``"data": "<name>"``; it answers why it failed, or ``None``.
 BeforeEach = Callable[..., Awaitable[str | None]]
+
+
+# What a result says of the page as it was when the replay ended.
+_OF_THE_PAGE_AT_THE_END = {
+    "outcomes", "blocked", "ui_at_failure", "looked_for", "several", "redirect", "redirect_advice", "missing_target", "near",
+    "not_told", "refused_item", "signed_out", "page_says", "screenshot",
+}  # fmt: skip
+
+
+def _stopped_answering(result: CheckResult, check: Check, how: str) -> CheckResult:
+    """The failure of a replay whose page stopped answering during it.
+
+    What the replay itself said is left out: its calls ended because the page was closed. The step that started the loop
+    is mostly the last one that did something before the step that waited, so both are named.
+    """
+    at, steps = result.got_to, check.steps
+    if 1 <= at <= len(steps):
+        doing = f"step {at} '{steps[at - 1].describe()}'"
+    else:
+        doing = "the opening of the page" if at < 1 else "what the page should show after the steps"
+    did = [f"step {n} '{step.describe()}'" for n, step in enumerate(steps[: max(0, at - 1)], 1) if step.action != "wait"]
+    before = f"; before that came {did[-1]}" if did else ""
+    nothing = CheckResult(criterion_id=result.criterion_id, passed=False).model_dump(include=_OF_THE_PAGE_AT_THE_END)
+    return result.model_copy(update={**nothing, "passed": False, "failed_step": f"{doing} ({how}{before})"})
 
 
 async def _put_data_back(before_each: BeforeEach | None, check: Check) -> str | None:
@@ -831,7 +856,7 @@ class CheckRunner:
                 patient.expect_timeout *= timeout_scale
                 patient.first_text_timeout *= timeout_scale
                 patient.cold = first_load > 0
-                result, page = await patient._exercise(
+                result, page = await patient._exercise_until_stuck(
                     context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
                 )
                 if not result.passed:
@@ -888,9 +913,9 @@ class CheckRunner:
         try:
             if tracing:
                 await context.tracing.start(screenshots=True, snapshots=True)
-            result, page = await self._exercise(context, url, criterion_id, check, signed_in=signed_in)
-            if artifacts_dir is not None:
-                await self._capture_evidence(context, page, result, artifacts_dir, tracing)
+            result, page = await self._exercise_until_stuck(
+                context, url, criterion_id, check, signed_in=signed_in, artifacts_dir=artifacts_dir, tracing=tracing
+            )
             if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
                 await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
             return result
@@ -951,6 +976,31 @@ class CheckRunner:
                     result.trace = str(trace_path)
             except Exception as exc:
                 logger.debug("Trace for %s skipped: %s", result.criterion_id, exc)
+
+    async def _exercise_until_stuck(
+        self,
+        context: BrowserContext,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        artifacts_dir: Path | None = None,
+        tracing: bool = False,
+        **how: Any,
+    ) -> tuple[CheckResult, Page | None]:
+        """One replay and its evidence; a page that stops answering in it fails the check and is closed (#471).
+
+        The evidence too: a page can start its loop when everything was seen, and nobody can use it then.
+        """
+        result, page = CheckResult(criterion_id=criterion_id, passed=False), None
+        try:
+            async with answering(context):
+                result, page = await self._exercise(context, url, criterion_id, check, **how)
+                if artifacts_dir is not None:
+                    await self._capture_evidence(context, page, result, artifacts_dir, tracing)
+            return result, page
+        except PageStuck as stuck:
+            with masking(self.secrets), masking(credential_values(url)):
+                return _stopped_answering(result, check, str(stuck)).masked(mask_here()), None
 
     async def _exercise(
         self,
