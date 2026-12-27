@@ -81,6 +81,7 @@ _NOTES = {
 _NOT = {"negate", "negated", "negative", "not", "invert", "inverted", "inverse"}
 # And what says it with ``false``: "expected": false.
 _NOT_SO = {"expected", "exists", "exist", "visible", "present", "shown", "displayed", "should", "should_exist", "should_be_visible", "result"}
+_SAYS_NOT = {"hidden", "unchecked"}
 _OPPOSITE = {"visible": "hidden", "hidden": "visible", "checked": "unchecked", "unchecked": "checked"}
 MAX_WAIT_MS = 10_000
 
@@ -126,6 +127,7 @@ def lost_its_not(raw: Any, check: Check) -> bool:
     """Whether ``check``, which came back for ``raw``, still expects what a "negate" of ``raw`` had turned around (#498).
 
     A model that is told of such a key may leave out the word and nothing else. The check is valid then, and says the opposite.
+    Not one of a kind that says "not" by itself: ``"visible": false`` beside ``hidden`` is that said twice.
     """
     said = raw.get("expect") if isinstance(raw, dict) else None
     if not isinstance(said, list):
@@ -135,7 +137,7 @@ def lost_its_not(raw: Any, check: Check) -> bool:
         turned = [Expectation.model_validate(one) for one in said if whole or _says_not(one)]  # read as a saved one is: without the key
     except ValidationError:
         return False
-    return any(expectation in check.expect for expectation in turned)
+    return any(expectation in check.expect and expectation.kind not in _SAYS_NOT and expectation.max != 0 for expectation in turned)
 
 
 class Locator(BaseModel):
@@ -269,6 +271,8 @@ class Step(BaseModel):
     action: StepAction
     target: Locator | None = None
     value: str | None = None
+    # `click` of a role and a name: only the one called exactly that. "Save loan" of another form is not taken for "Save".
+    exactly: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -298,6 +302,9 @@ class Step(BaseModel):
             raise ValueError(f"'{self.action}' needs a target")
         if self.target is not None:
             self.target.refuse_under()
+        self.exactly = self.exactly or None  # false says nothing, and is in no hash
+        if self.exactly and not (self.action == "click" and self.target is not None and self.target.role and self.target.name and self.target.within is None):
+            raise ValueError("'exactly' belongs to a 'click' on a role and a name on the whole page")
         if self.action in _VALUE_REQUIRED and self.value is None:
             raise ValueError(f"'{self.action}' needs a value")
         if self.action == "wait":
@@ -330,7 +337,7 @@ class Step(BaseModel):
             return f"upload {self.value} to {target}"
         if self.action in DIALOG_ACTIONS:
             return f"{DIALOG_ACTIONS[self.action]} the dialog the next step opens"
-        return f"{self.action} {target}"
+        return f"{self.action} {target}{' (the one called exactly that)' if self.exactly else ''}"
 
 
 ExpectKind = Literal[

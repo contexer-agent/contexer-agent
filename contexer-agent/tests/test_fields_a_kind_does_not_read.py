@@ -224,12 +224,27 @@ TURNED: list[tuple[dict[str, Any], dict[str, Any], bool]] = [
     # Said of the whole check, it is about everything the check expects.
     ({"expect": [{"kind": "visible", "target": ERROR}], "negate": True}, {"expect": [{"kind": "visible", "target": ERROR}]}, True),
     ({"expect": "not a list", "negate": True}, {"expect": [{"kind": "visible", "target": ERROR}]}, False),
+    # A kind that says "not" by itself has not lost it. Seen in the third review: a right check was thrown away.
+    ({"expect": [{"kind": "hidden", "target": ERROR, "visible": False}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    ({"expect": [{"kind": "unchecked", "target": ITEM, "expected": False}]}, {"expect": [{"kind": "unchecked", "target": ITEM}]}, False),
+    ({"expect": [{"kind": "count", "target": ERROR, "max": 0, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "max": 0}]}, False),
+    ({"expect": [{"kind": "count", "target": ERROR, "min": 1, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "min": 1}]}, True),
 ]
 
 
 @pytest.mark.parametrize(("raw", "answer", "still"), TURNED)
 def test_an_answer_that_only_drops_the_word_not_says_the_opposite(raw: dict[str, Any], answer: dict[str, Any], still: bool) -> None:
     assert lost_its_not(_whole(raw), Check.model_validate(_whole(answer))) is still
+
+
+def test_a_step_may_say_that_it_means_the_one_called_exactly_that() -> None:
+    save = {"action": "click", "target": {"role": "button", "name": "Save"}}
+    said = Check.model_validate(_whole({"steps": [{**save, "exactly": True}]}), context=DRAFTED)
+    assert said.steps[0].describe() == 'click button "Save" (the one called exactly that)'
+    assert "exactly" not in Check.model_validate(_whole({"steps": [{**save, "exactly": False}]})).model_dump_json(exclude_none=True)  # and keeps its hash
+    for step in ({"action": "fill", "target": {"label": "Amount"}, "value": "1"}, {"action": "click", "target": {"text": "Save"}}, {**save, "target": {**save["target"], "within": {"role": "form"}}}):
+        with pytest.raises(ValidationError, match="'exactly' belongs to a 'click'"):
+            Check.model_validate(_whole({"steps": [{**step, "exactly": True}]}))
 
 
 @pytest.mark.parametrize(("part", "key", "told"), NO_KEY)

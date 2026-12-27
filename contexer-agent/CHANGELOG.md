@@ -84,7 +84,8 @@
 - **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,
   drafted checks typed into `"Loan amount" in listitem "Car loan"` and no app could pass them. The model that drafts is told
   what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
-  and what you corrected yourself is not touched.
+  and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
+  "Save loan" of another form then.
 - **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
   as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
   missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked

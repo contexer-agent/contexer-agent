@@ -290,6 +290,11 @@ exactly that any more, and what still holds the name. It belongs to `hidden`
 with a role and a name on the whole page, and to nothing else. It is part of
 what a person approves; a contract without it keeps its hash.
 
+A `click` on a role and a name on the whole page can say the same: `{"action":
+"click", "target": {"role": "button", "name": "Save"}, "exactly": true}`. The step
+waits for a button called exactly that then, and does not take the "Save loan" of
+another form for it (#501).
+
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
 another target, one level deep (a `within` in a `within` fails validation),
@@ -527,7 +532,8 @@ message names the keys there are, and for a "not" the kind that says it (`hidden
 are a note (`_why`, `comment`, `reason`) and a key with `null`, but not a "not" written
 as a note (`$not`). `contexer contract draft` asks its model once more for such a check
 too, and leaves it out when it does not come back right. An answer that only leaves the
-"not" away is not right: that is the check that said the opposite (`lost_its_not`). In 136 different checks of the live runs that were kept, `negate` was the
+"not" away is not right: that is the check that said the opposite (`lost_its_not`),
+unless its kind says "not" by itself. In 136 different checks of the live runs that were kept, `negate` was the
 only such key, so this costs next to no round. What was saved before loads as it did.
 
 An option of a select is never `visible`: while the list is closed the
@@ -2836,12 +2842,15 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   once, with each step as the page has it, and only that correction is taken: a field or
   a button of the form that was opened for that row by itself, which the replay finds in
   the form that came last (#445), and the button that opens it with the row's name in its
-  own (`Edit Car loan`). Asked three times, the live model made all 14 corrections each
-  time, and also when the goal said that the rows become a real list. So code reads that
-  in the goal, and the button is not renamed then; a field named alone is found in a real
-  list too. A button that the page has elsewhere too is not named alone: with
+  own (`Edit Car loan`). The live model makes every correction it is asked for, also when
+  the goal says that the rows become a real list, and then a right app failed. So nothing
+  is corrected when the goal speaks of lists, tables, rows, cards or the like: code cannot
+  tell what is said of plain blocks, and the person has the flag. A button that the page
+  has elsewhere too is not named alone, and beside a longer name ("Save loan") the step
+  says that it means the one called exactly that: with
   an "Edit" that opens nothing, the "Save" of another form would be pressed. Nor is any
-  other control of a row ("Archive"), or a text that is looked for inside it. Those, and
+  other control of a row ("Archive"), a key pressed in a field, or a text that is looked
+  for inside it. The flag does not count against a check the model adds. Those, and
   what the model left as it was, a person reads at the approval. Nothing is asked after a
   person's correction, which may be about just that. An empty list tells nothing, and
   there the role is still a guess (#437).

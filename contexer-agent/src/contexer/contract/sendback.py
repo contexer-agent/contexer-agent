@@ -83,7 +83,7 @@ from contexer.contract.lint import (
 )
 from contexer.contract.openform import field_flags, form_flags, read_from_fields, values_of_the_open_form
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
-from contexer.contract.plainrow import SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
+from contexer.contract.plainrow import NOT_AN_ITEM, SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, asked_line, find_unused, is_the_field, tries
 from contexer.pagefacts import rows_in
@@ -188,7 +188,8 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         found += rewrites
         # Alone, or not at all: "change nothing else", "other steps" and "one more" are orders that cannot all be followed.
-        if check_id in {note.check_id for note in found} | {gap.check_id for gap in gaps}:
+        # Where the check looks is no such order: it is the same check in another place.
+        if check_id in {note.check_id for note in found if not note.placed} | {gap.check_id for gap in gaps}:
             continue
         if flag := nothing_stays(check, seen, goal):
             found.append(Note(check_id, flag, SAY_WHAT_STAYS, one_more=True))
@@ -228,6 +229,12 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     return len(pairs) + sum(alone)
 
 
+def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
+    """The flags of ``check`` that count against an answer. That the page has no such item does not: the goal may ask for one, and
+    a new check that says what the row reads then was thrown away for it. The person has that flag."""
+    return [flag for flag in check_flags(check, description, seen=seen, goal=goal, others=others) if not flag.endswith(NOT_AN_ITEM)]
+
+
 def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, fields: Sequence[UnusedField]) -> bool:
     """Whether a new check has no flag. One for ``fields``, which no check used, may call such a field what the goal's own form will.
 
@@ -238,7 +245,7 @@ def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | N
     for _name, said, check in (draft for draft in drafts if draft[0] == check_id):
         its = [f'"{step.describe()}": ' for step in check.steps if any(is_the_field(step, field) for field in fields)]
         of_a_row = {flag for _e, flag in _names_of_rows(check, said, seen, goal, others)}
-        for flag in check_flags(check, said, seen=seen, goal=goal, others=others):
+        for flag in _faults(check, said, seen, goal, others):
             if flag in of_a_row or flag == ONLY_SAYS_GONE:
                 continue
             if STEP_MAY_NOT_BE_THERE not in flag or not any(flag.startswith(step) for step in its):
@@ -259,7 +266,7 @@ def _read(check: Check) -> int:
 def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, *, but: str = "") -> int:
     """How many flags the check has, ``but`` that one left out."""
     others = _others(drafts)
-    found = [check_flags(check, description, seen=seen, goal=goal, others=others) for name, description, check in drafts if name == check_id]
+    found = [_faults(check, description, seen, goal, others) for name, description, check in drafts if name == check_id]
     return sum(flag != but for flags in found for flag in flags)
 
 
@@ -270,7 +277,7 @@ def _reads_the_form(goal: str, old: Check, new: Check, description: str, seen: s
     """
 
     def flags(check: Check) -> Counter[str]:
-        return Counter(check_flags(check, description, seen=seen, goal=goal, others=others)) - Counter(form_flags(goal, check, seen))
+        return Counter(_faults(check, description, seen, goal, others)) - Counter(form_flags(goal, check, seen))
 
     return len(values_of_the_open_form(goal, new, seen)) < len(values_of_the_open_form(goal, old, seen)) and not flags(new) - flags(old)
 
@@ -402,7 +409,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
         parts.append("")
     elsewhere = [note for note in asked if note.placed]
     if elsewhere:
-        parts += ["Checks that look inside a list item the page does not have. Return each of these checks whole, with the same id, and with only this changed, also where another line says to keep the steps:", ""]
+        parts += ["Checks that look inside a list item the page does not have. Return each of these checks whole, with the same id, and change only this and what another line asks for. This change is right also where another line says to keep the steps:", ""]
         for note in elsewhere:
             parts += [f"- {note.check_id}:", as_data(note.flag), f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
