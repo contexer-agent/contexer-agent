@@ -31,12 +31,18 @@
     for (let n = el; n; n = up(n)) opacity *= getComputedStyle(n).opacity;
     return opacity;
   };
-  // How a text stands at this moment: where its lines are and what colour it is written in. `as` is all of it in one word.
-  const standing = ({ el, nodes }) => {
-    const s = getComputedStyle(el), opacity = opacityOf(el);
-    const [r, g, b, a] = paint(s.webkitTextFillColor || s.color);
-    const lines = nodes.flatMap(linesOf);
-    return { lines, ink: [r, g, b, a * opacity], as: JSON.stringify([lines, r, g, b, a, opacity, s.visibility]) };
+  // How a text stands at this moment: where its lines are and what colour it is written in. `as` is all of it in one word. null
+  // when it cannot be read: that costs this text, and no other.
+  const standing = (n) => {
+    try {
+      const { el, nodes } = asked.texts[n];
+      const s = getComputedStyle(el), opacity = opacityOf(el);
+      const [r, g, b, a] = paint(s.webkitTextFillColor || s.color);
+      const lines = nodes.flatMap(linesOf);
+      return { n, lines, ink: [r, g, b, a * opacity], as: JSON.stringify([lines, r, g, b, a, opacity, s.visibility]) };
+    } catch {
+      return null;
+    }
   };
   const onScreen = (r) => r.l >= -1 && r.t >= -1 && r.r <= innerWidth + 1 && r.b <= innerHeight + 1;
   // Whether a text stands where a person reads it: not at the edge of the screen, but for the top of a page nobody scrolled.
@@ -68,12 +74,13 @@
     const now = ++turn;
     const marked = getSelection();
     if (marked && marked.type === "Range") return null; // what somebody marked has a ground of its own
-    const inSight = () => [...waiting].map((n) => ({ n, ...standing(texts[n]) })).filter(({ lines }) => lines.length && lines.every(onScreen) && (!middle || inMiddle(lines)));
+    const inSight = () => [...waiting].map(standing).filter((one) => one && one.lines.length && one.lines.every(onScreen) && (!middle || inMiddle(one.lines)));
     here = ask ? inSight() : [];
     while (!here.length) {
       const [n] = waiting;
       if (n === undefined) return null;
       waiting.delete(n); // it is looked at now or never
+      if (!standing(n)) continue;
       const { el } = texts[n];
       for (let one = up(el); one; one = up(one)) if (!places.has(one)) places.set(one, [dom.left(one), dom.top(one)]);
       // To where the middle of the screen begins (`inMiddle`): there it is read, and with room for what comes after it.
@@ -83,9 +90,9 @@
       await frames();
       stirred();
       if (now !== turn) return null;
-      const own = standing(texts[n]);
-      own.lines = own.lines.filter(onScreen); // one that is longer than the screen
-      here = [...(own.lines.length ? [{ n, sought: true, ...own }] : []), ...inSight()];
+      const own = standing(n);
+      if (own) own.lines = own.lines.filter(onScreen); // one that is longer than the screen
+      here = [...(own && own.lines.length ? [{ sought: true, ...own }] : []), ...inSight()];
     }
     calm = stirred();
     const lines = here.flatMap((one) => one.lines);
@@ -130,8 +137,14 @@
     for (const [root, sheets] of had) root.adoptedStyleSheets = [...sheets, clickable];
     try {
       // What says so more strongly, or is `inert`, is not found by any means. It covers whatever lies in its box.
-      const { through } = asked;
-      return ask([...through.filter((el) => getComputedStyle(el).pointerEvents === "none"), ...document.querySelectorAll("[inert], [inert] *")].map((el) => ({ el, box: dom.box(el) })));
+      const missed = (el) => {
+        try {
+          return getComputedStyle(el).pointerEvents === "none";
+        } catch {
+          return false; // it cannot be read, and the others can
+        }
+      };
+      return ask([...asked.through.filter(missed), ...document.querySelectorAll("[inert], [inert] *")].map((el) => ({ el, box: dom.box(el) })));
     } finally {
       for (const [root, sheets] of had) root.adoptedStyleSheets = sheets;
     }
@@ -208,7 +221,8 @@
     const found = withAll((untouchable) => here.map(({ n, sought, lines, ink, as }) => {
       waiting.delete(n);
       const { el, needed } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines) };
-      if (standing(texts[n]).as !== as) return { ...where, grounds: [], moved: true };
+      const now = standing(n);
+      if (!now || now.as !== as) return { ...where, grounds: [], moved: true };
       const pieces = piecesOf(lines), wide = pieces.reduce((sum, { w }) => sum + w, 0);
       const parts = new Map();
       let covered = 0, onTop = true;
@@ -225,6 +239,6 @@
     return { found, calm: before === after ? after : "", ms };
   };
   // How many still wait, of those that have a line to be read.
-  const textsLeft = () => [...waiting].filter((n) => asked.texts[n].nodes.some((node) => linesOf(node).length)).length;
+  const textsLeft = () => [...waiting].map(standing).filter((one) => one && one.lines.length).length;
   return { nextTexts, readTexts, textsLeft, putTextsBack };
 }

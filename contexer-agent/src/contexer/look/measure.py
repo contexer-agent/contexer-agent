@@ -340,14 +340,18 @@ class LookMeter:
     async def _behind_texts(self, world: World, seen: _Seen) -> None:
         """Read the grounds that only a picture tells of, at each width. The page is left at the widest one."""
         page, widest = world.page, max(seen.pages)
+        left = [width for width in sorted(seen.pages, reverse=True) if seen.pages[width].cut_short]
         try:
-            for width in sorted(seen.pages, reverse=True):
-                if not seen.pages[width].cut_short:
-                    continue
-                if width != widest:
+            while left:
+                if (width := left[0]) != widest:
                     await page.set_viewport_size({"width": width, "height": _height(width)})
                 await world.call("settle", seen.late and width != widest)  # that one has been so all along
                 await self._read_grounds(world, seen.pages[width])
+                left.pop(0)
+        except Exception:  # the page went away
+            for width in left:
+                seen.pages[width].cut_short, seen.pages[width].no_picture = False, True
+            raise
         finally:
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
                 await page.set_viewport_size(cast(Any, size))
@@ -361,14 +365,22 @@ class LookMeter:
         if not facts.cut_short:
             return
         found, seconds = Grounds(), min(GROUND_SECONDS, self._left())
-        stopped = await _bounded(read_grounds(world, f"{facts.width} {facts.scheme}", found, seconds * READING), seconds * READING)
+
+        async def read() -> None:
+            try:
+                await read_grounds(world, f"{facts.width} {facts.scheme}", found, seconds * READING)
+            except Exception as exc:  # noqa: BLE001 - no matter of time, and a person is not told that it was
+                logger.debug("The grounds of a page were not read: %s", exc if type(exc) is RuntimeError else type(exc).__name__)
+                facts.no_picture = True
+
+        slow = await _bounded(read(), seconds * READING)
         await _bounded(world.call("putTextsBack"), seconds * (1 - READING))
         names = facts.unread
         room = max(0, MOST_PER_RULE - sum(problem.rule == "low-contrast" for problem in facts.problems))
         facts.problems += [low_contrast(names[n], told) for n, told in found.low.items()][:room]
         facts.unread = [name for n, name in enumerate(names) if n not in found.low and n not in found.fine]
         facts.unknown_contrast -= len(names) - len(facts.unread)
-        facts.cut_short = bool(stopped) or found.cut_short
+        facts.cut_short = bool(slow) or found.cut_short
 
     # -- pictures
 

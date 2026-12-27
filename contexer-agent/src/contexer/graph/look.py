@@ -887,8 +887,10 @@ def _left_out(looks: Looks, but: Iterable[str] = ()) -> str:
     ``but``: pages that were opened though no check needs them. One that does not open is no gap in what the run looked at.
     """
     counted = [look for look in looks.looks if look.after or look.path not in set(but)]
-    late = "it would have taken too long to look at every text that lies over something" if any(page.cut_short for look in counted for page in look.pages) else ""
-    return "; ".join(dict.fromkeys(why.rstrip(".") for why in (looks.why, *(look.problem for look in counted), late) if why))[:400]
+    pages = [page for look in counted for page in look.pages]
+    late = "it would have taken too long to look at every text that lies over something" if any(page.cut_short for page in pages) else ""
+    failed = "a picture of the page could not be read, so a text that lies over something was not judged" if any(page.no_picture for page in pages) else ""
+    return "; ".join(dict.fromkeys(why.rstrip(".") for why in (looks.why, *(look.problem for look in counted), late, failed) if why))[:400]
 
 
 def _at_most(after: Looks, count: Callable[[PageFacts], int]) -> int:

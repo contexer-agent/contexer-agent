@@ -410,3 +410,13 @@ async def test_a_person_can_read_that_the_time_was_over() -> None:
     [late], [line] = _left_out(looks(slow)), _left_out(looks(done))
     assert "contrast not judged" in line and line in late and "too long" in late and "too long" not in line
     assert "too long" in graph_look._left_out(looks(slow)) and not graph_look._left_out(looks(done))
+
+
+async def test_a_person_can_read_that_it_was_a_fault_and_not_the_time() -> None:
+    from contexer.cli.look_cli import _left_out
+
+    broken = await _measured(Screens((0, [read((TEAL, 1.0))], "1"), fails="readTexts"), INTRO, NOTE)
+    assert (broken.problems, len(broken.unread), broken.cut_short, broken.no_picture) == ([], 2, False, True)
+    [line], said = _left_out(looks(broken)), graph_look._left_out(looks(broken))
+    for one in (line, said):
+        assert "too long" not in one and "picture of the page could not be read" in one, one

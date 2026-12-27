@@ -178,6 +178,7 @@ class PageFacts(BaseModel):
     # any text of the page. Whoever compares two looks asks `compare.py: Contrast`.
     unread: list[Element] = Field(default_factory=list)
     cut_short: bool = False  # it would have taken too long to look at each of them in a picture of the screen (ground.py)
+    no_picture: bool = False  # such a picture could not be taken or read: a fault, and no matter of time
     frames_left_out: int = 0  # frames of another site: not the app's, so not looked at
     problems: list[Problem] = Field(default_factory=list)
     used: list[Used] = Field(default_factory=list)

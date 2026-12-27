@@ -1455,9 +1455,9 @@ they are scrolled to.
 Whether a text is too pale is read from the styles. Where these do not tell what lies
 behind it, such as a coloured band under the words of a hero, it is read from the
 screen, when most of the text stands on one plain colour or on a faint gradient. The
-page is scrolled for that when all else is measured. That ends after a second and a half
-at each width, and once more in the dark; when it was not enough for every such text, it
-is said.
+page is scrolled for that when all else is measured. That ends
+after a second and a half at each width, and once more in the dark; when it was not enough for
+every such text, or no picture of the page could be read, it is said.
 
 What it does not see: menus no check opened, frames of another site, what is loaded
 only on scrolling, and whether a text can be read over a photo or a strong gradient or

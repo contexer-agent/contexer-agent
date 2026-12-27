@@ -290,10 +290,10 @@ def _left_out(after: Looks, command: str = "look") -> list[str]:
     for look in after.looks:
         pale[look.path] = max(pale.get(look.path, 0), *(page.unknown_contrast for page in look.pages), 0)
     if unjudged := sum(pale.values()):
-        late = any(page.cut_short for look in after.looks for page in look.pages)
+        late, failed = (any(getattr(page, why) for look in after.looks for page in look.pages) for why in ("cut_short", "no_picture"))
         lines.append(
             f"{unjudged} text{' lies' if unjudged == 1 else 's lie'} over an image, a gradient or another layer: contrast not judged."
-            f"{' It would have taken too long to look at every one.' if late else ''}"
+            f"{' It would have taken too long to look at every one.' if late else ''}{' A picture of the page could not be read.' if failed else ''}"
         )
     frames = sum(max((page.frames_left_out for page in look.pages), default=0) for look in after.looks)
     if frames:

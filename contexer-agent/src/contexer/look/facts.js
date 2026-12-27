@@ -28,7 +28,8 @@ async (options) => {
     }
     return standIns.get(it);
   };
-  const computed = (el, which) => getComputedStyle(behind.get(el) || el, which);
+  const real = (el) => behind.get(el) || el;
+  const computed = (el, which) => getComputedStyle(real(el), which);
   const root = document.documentElement;
   const body = document.body;
   const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [], texts: [], unread: [] };
@@ -841,11 +842,11 @@ async (options) => {
       facts.unknown_contrast++;
       if (facts.unread.length === options.texts) continue;
       facts.unread.push(describe(e.el));
-      asked.push(what === "ask" ? { el: behind.get(e.el) || e.el, nodes: textNodesOf(e.el), needed: neededFor(e.s) } : null);
+      asked.push(what === "ask" ? { el: real(e.el), nodes: textNodesOf(e.el), needed: neededFor(e.s) } : null);
     } else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
     else if (read) legible.add(e.el);
   }
-  globalThis.contexer.unread.set(`${facts.width} ${options.scheme}`, { texts: asked, paint, through: seen.filter((e) => e.s.pointerEvents === "none").map((e) => e.el) });
+  globalThis.contexer.unread.set(`${facts.width} ${options.scheme}`, { texts: asked, paint, through: seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el)) });
   facts.cut_short = asked.some(Boolean); // until somebody has looked
 
   // -- small-target -----------------------------------------------------------------------------------------------

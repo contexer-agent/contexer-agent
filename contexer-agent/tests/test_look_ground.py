@@ -19,6 +19,7 @@ from contexer.look.compare import absolute, findings, items_of, not_measured_aga
 from contexer.look.ground import Ground, Read, told
 from contexer.look.measure import LookMeter
 from contexer.look.models import Element, Look, Looks, PageFacts, Problem
+from contexer.look.world import World
 
 pytestmark = pytest.mark.anyio
 
@@ -29,6 +30,7 @@ WORDS = "Notes, lists and plans for anyone who likes to keep them in one place."
 HERO = ".h{position:relative;padding:40px 20px}.b{position:absolute;inset:0;background:#0f6f74}.h p,.h h1{position:relative;color:#2c4a4f}"
 BAND = f"<div class=h><div class=b></div><p>{WORDS}</p></div>"
 FAR = "<div style='height:2400px'></div>"
+SEND = "<form><label>Name <input name=style></label><input name=parentElement aria-label=Town><button>Send it</button></form>"
 
 
 @pytest.fixture(scope="module")
@@ -111,6 +113,14 @@ HARD: dict[str, tuple[str, str, str, list[str]]] = {  # name: (css, html, contra
         f"<div class=h><div class=b></div><div class=c><p>{WORDS}</p></div></div>",
         "1.66:1",
         ["#bbbbbb", "#e7f1f1"],
+    ),
+    # A form is asked for its fields by their names, so it is read through a stand-in (`facts.js: plain`).
+    "beside a form that takes no clicks": (HERO + "form{pointer-events:none;opacity:.5}", BAND + SEND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
+    "beside a form in a box that is shut off while it is sent": (
+        HERO + ".busy{pointer-events:none;opacity:.5}",
+        f"{BAND}<div class=busy>{SEND}</div>",
+        "1.61:1",
+        ["#2c4a4f", "#0f6f74"],
     ),
     "words that are see-through on a band": (HERO + ".h p{color:#000;opacity:.4}", BAND, "1.87:1", ["#094346", "#0f6f74"]),
     "a band under most of the words": (HERO + ".b{left:25%}", BAND, "1.61:1", ["#2c4a4f", "#0f6f74"]),
@@ -237,6 +247,10 @@ COVERED = {
     # Its own large words are in the colour of the text below: that is all a picture shows.
     "a cover with words of its own that takes no clicks": (NOTICE, NOTICED),
     "such a cover that says so more strongly": ("@layer a{.v{pointer-events:none!important}}" + NOTICE, NOTICED),
+    "such a cover that is a form": (
+        "@layer a{.v{pointer-events:none!important}}" + NOTICE,
+        NOTICED.replace("<div class=v>", "<form class=v>").replace("shop</div>", "shop<input type=hidden name=style></form>"),
+    ),
     "a cover that is shut off": (NOTICE + ".v{pointer-events:auto}", NOTICED.replace("class=v", "class=v inert")),
     "a cover that its parent draws": (HERO + ".h::after{content:'';position:absolute;inset:0;background:#0f6f74;pointer-events:none}.h p{color:#107075}", BAND),
     "a veil": (HERO + LAID + ".v{background:rgb(255 255 255/.8);pointer-events:none}", f"<div class=h><div class=b></div><p>{WORDS}</p><div class=v></div></div>"),
@@ -502,7 +516,33 @@ async def test_a_page_that_goes_away_leaves_its_texts_not_judged(shared: Any, mo
 
     monkeypatch.setattr(measure, "read_grounds", fails)
     seen = await facts(shared, BAND, HERO)
-    assert (pale(seen), seen.unknown_contrast, len(seen.unread), seen.cut_short) == ([], 1, 1, True)
+    assert (pale(seen), seen.unknown_contrast, len(seen.unread)) == ([], 1, 1)
+    assert (seen.cut_short, seen.no_picture) == (False, True)  # that was no matter of time
+
+
+async def test_a_page_that_is_closed_leaves_no_width_that_ran_out_of_time(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def closes(*_: Any) -> None:
+        await page.close()
+        raise RuntimeError("Target closed")
+
+    monkeypatch.setattr(measure, "read_grounds", closes)
+    seen = await looked(page, BAND, HERO, (375, 768, 1280))
+    assert [(one.unknown_contrast, len(one.unread), one.cut_short, one.no_picture) for one in seen] == [(1, 1, False, True)] * 3
+
+
+async def test_an_element_that_cannot_be_read_costs_itself_and_no_other(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = measure.read_grounds
+
+    async def with_a_broken_one(world: World, *given: Any) -> None:
+        await world.node(
+            "(() => { const { texts, through } = contexer.unread.get('375 light'); through.push({}, null); texts[0].el = {}; texts[1].nodes = null; return contexer; })()"
+        )
+        await real(world, *given)
+
+    monkeypatch.setattr(measure, "read_grounds", with_a_broken_one)
+    seen = await facts(shared, "".join(BAND.replace(WORDS, words) for words in ("Slow days", "Long days", "Dark days", "Late days")) + FAR + BAND, HERO)
+    assert [one.name for one in seen.unread] == ["Slow days", "Long days"]
+    assert ([one.element.name for one in seen.problems], seen.cut_short, seen.no_picture) == (["Dark days", "Late days", WORDS], False, False)
 
 
 async def test_a_text_that_is_read_twice_is_what_it_was_the_second_time() -> None:
