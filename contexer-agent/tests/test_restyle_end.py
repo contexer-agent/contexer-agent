@@ -16,6 +16,7 @@ import contexer.graph.restyle as restyling
 from contexer.contract import Contract
 from contexer.contract.restyle import Item, Restyle
 from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.controller.prompts import restyle_brief
 from contexer.crew.reviewer import blocking_notes, holds_pull_request
 from contexer.look.compare import absolute, items_of
 from contexer.look.directions import CURATED, font_stack
@@ -705,3 +706,18 @@ async def test_the_width_it_was_kept_for_is_in_the_report() -> None:
     after = _looks(_look(parts=_parts()), between=_kept_for([512, 1440]))
     found = restyling.what_became_of_it(_ctx(BEFORE, after), 1)
     assert found is not None and [(item.state, item.widths) for item in found.items] == [("still there", [512, 1440])]
+
+
+def test_the_coding_agent_is_told_what_stays_of_a_thing_that_holds_words() -> None:
+    """Three live runs of three: "a small pill of text" was to go, the agent deleted the sentence in it, and a second turn brought it back."""
+    going = [
+        Item(rule="eyebrow-pill", path="/", said="a small pill of text over the main heading", seen='span "Your journey starts here"'),
+        Item(rule="feature-cards", path="/", said="3 cards alike in a row, each an icon, a heading and a sentence", seen="div.card and 2 more"),
+        Item(rule="glow", path="/", said="a coloured glow, #7c3aed", seen="main.card"),
+    ]
+    said = restyle_brief(Restyle(pages=["/"], remove=going)).split("Where that is")[0].splitlines()
+    assert said[1:4] == [
+        "1. a small pill of text over the main heading. Only its shape goes: the words in it stay in their place, as plain text",
+        "2. 3 cards alike in a row, each an icon, a heading and a sentence. Only the shape goes: every heading and sentence stays",
+        "3. a coloured glow, #7c3aed",
+    ]
