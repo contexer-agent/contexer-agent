@@ -296,6 +296,7 @@ def _criterion_row(
             details.append(f"<p class='warn'>{_e(check.flaky_line())}</p>")
         if check.stubbed:
             details.append(f"<p class='warn'>{_e(check.stubbed_line())}</p>")
+        details += [f"<p class='warn'>{_e(fact.line())}</p>" for fact in check.out_of_sight]
         if check.failed_step:
             details.append(f"<p class='warn'>Could not perform {_e(check.failed_step)}</p>")
         if check.near:  # the target was not on the page: the closest things it has (#257)

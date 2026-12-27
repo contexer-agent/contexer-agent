@@ -358,11 +358,15 @@ one that was gone until its time was over, and a correct page failed.
   everything it reads first, and looks again only when the driver says that
   this element had left the page before anything was done to it. A time that
   ran out says no such thing: the click may have gone through and its page be
-  slow to open. A box is clicked once, and is then read in the row as it is
-  drawn now until it is as wanted or the time is over; the driver's own
-  `check` clicks a second time when the first click drew the row anew with
-  the box not ticked yet. A box that is as wanted already is not clicked, so
-  it may be locked.
+  slow to open. A box is clicked once, and is then read until it is as
+  wanted or the time is over, one that is drawn anew in the row as it is drawn
+  now; the driver's own `check` clicks a second time when the first click drew
+  the row anew with the box not ticked yet. A box that is as wanted already is not clicked, so
+  it may be locked. A box in no row is ticked the same way (`_click_box`, #387),
+  and only one that had its click is said to have been clicked (`_Unticked`).
+  The element that was clicked is the one that is read, as long as it is on the
+  page: its name may say what the next click does ("Unselect row"), and another
+  box may have the old name now.
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two
@@ -936,10 +940,9 @@ into.
   made when the driver's log says it was (`_was_made`), and is never made twice.
   A step that only looked for its target while a page was on its way is tried
   once more on that page, after the same look whether it still is a page of the
-  app. When it cannot be told, the step has failed, as before. A box is looked at
-  again on the page that came, as the driver does when that page is fast; one in
-  a row (`within`) gets one click at most, so there the step fails when the page
-  needs longer than the step has. An expectation has its time
+  app. When it cannot be told, the step has failed, as before. A box that was
+  clicked is read again on the page that came, and gets no second click. An
+  expectation has its time
   again on a page that comes while it is looked at, at most 15 s in all, and a
   look that began before that page was here does not count (`came_since`). A page
   whose answer has ended is on its way until the browser opens it, for 5 s at
@@ -3334,8 +3337,73 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     tried, as it is empty after a reload, and neither is one that a
     check opens in more steps than a page and an edit.
 
+  - **a message nobody sees** (`verification/sight.py`,
+    `graph/out_of_sight.py`, #508). Seen live: "Save" with an
+    amount of zero showed the message the goal asks for 1,388 px
+    above the window, and every check passed. `visible` asks
+    whether an element is drawn, and that is right: a person can
+    scroll to a row of a list. So nothing is changed in what
+    passes. The replay itself measures, with no replay more: when
+    a check ends with a click or Enter, it looks just before that
+    step which `visible` and `text` expectations find nothing to
+    read yet, and once the check has passed it takes the box of
+    what they found, without scrolling, against the window and
+    every part of the page that scrolls. The page has a second to
+    scroll there or to set the focus on it. More than 100 px
+    outside is a fact on the result (`CheckResult.out_of_sight`).
+
+    Neither look may cost a check its pass. The one before the
+    press is left out on a page of more than 5,000 elements
+    (`MOST_ELEMENTS`) and dropped after 0.3 s (`LOOK_SECONDS`): a
+    button may be there for a moment only. The measuring begins
+    when the verdict is made and its evidence kept, and has 3 s
+    (`MEASURE_SECONDS`), so a page that starts an endless loop
+    meanwhile is no failure. Where either is late, nothing is
+    said.
+
+    Nothing is said when the person sees something of the answer:
+    one of the texts that came with the press is in the window,
+    or an element there says the same words since then (an alert at
+    the top, and the same beside the field; a label or a hint that
+    said them before is no answer), or what came around the text
+    begins in the window (a report that opens below the button).
+    Nor of a row, which is an element in a list or a table, a text
+    the check typed, or one block of several of a kind of which
+    others were there before (the same tag and parts, and all the
+    classes of one of the two in the other: with one in common a
+    message was taken for a row of the block beside it, as both have
+    the classes that set their size; the block that was there
+    around a field is none);
+    of a value that changed where it stood ("Draft" to
+    "Published", "Loans: 3" to "Loans: 4"); of what is in a link,
+    a button or a label, a text with no word, or one for screen
+    readers alone; when the press led to another address or
+    document, or an answer came in that the page waited for
+    before the press; and when the page cannot be measured.
+
+    The review makes a `backed`, medium note of it for a person,
+    with what was pressed, the text and the distance. No turn of
+    the coding agent is paid for it, whatever the goal says: an
+    app may show a text far off on purpose ("Saved" in its
+    header), and no program can tell that from a goal. The
+    coding agent is told before it starts where such a message
+    stands, unless the goal says where. The note holds no pull
+    request and never stands in the place of "Succeeded". With the
+    review off only the check's own row in the report says it.
+
+    Known limits. A note too many: the first card of a list that
+    was empty, as no other card shows what it is; a value whose
+    words changed in a page that is drawn anew ("1 loan" to "2
+    loans"); a toast that waits longer than a second before it
+    comes into the window. A note that is missing: an error summary
+    written as a list; a message that goes away before all else
+    was judged; one behind another element, which counts as in
+    sight. **The size is the 1280 x 800 of the checks. A phone's is
+    not measured**, and a message can stand much farther off there.
+
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field. A note from the
+  lost field, and one about a message out of sight, which is always
+  for a person and asks for no turn. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn
