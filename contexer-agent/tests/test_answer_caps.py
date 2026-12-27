@@ -47,6 +47,7 @@ NOT_ABOUT_THE_ANSWER = {
     (planner, "DEFAULT_MAX_STEPS"),
     (intent, "DEFAULT_MAX_STEPS"),
     (intent, "_MAX_OUTPUT_TOKENS"),
+    (intent, "MAX_CHECK_LINE"),  # a step of a saved check, as a correction is shown it (#501)
     (triage, "DEFAULT_MAX_STEPS"),
     (triage, "MAX_ASKS"),  # how often a run may ask its user: a rule of `legal_moves`, not a cut
     (triage, "_MAX_FINDINGS_CHARS"),  # the failures Triage is shown
