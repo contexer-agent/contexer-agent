@@ -100,6 +100,12 @@
   an item, as with "Delete" in the card of a note and "Delete note" in the dialog.
 - **A check that "Cancel" keeps an item is no longer flagged as saying nothing (#481).** After "Delete Buy milk" and "Cancel",
   that `text "Buy milk" is visible` was said to hold before the steps ran. That it still does is what such a check asks.
+- **A text that is cut off is found also in a card with a round light in its corner (#494).** Any gradient over a box
+  counted as a preview that fades out on purpose. So the text said nothing, and a change that took only the light away
+  was told that the cut-off text came with it. A fade is now what hides the text at the edge where it is cut: a bar of
+  colour, a sheen or stripes are none.
+- **A folded text whose fade lies over it from beside its box is no longer reported as cut off (#506).** Nor is one with
+  the fade in a wrapper inside the box.
 - **A row is no longer what its closed dropdown offers (#413, #455).** When each row of a list had a dropdown with "Rent" in it,
   the check "a list item Rent is visible" passed on the row "Lunch", so an app that did not add the row passed. The text of a
   row held every option too: "change the category to Rent" passed when nothing changed. A row now says what a person
