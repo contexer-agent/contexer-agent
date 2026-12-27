@@ -100,13 +100,14 @@ class SaidMeter(LookMeter):
     :class:`Said` for each look.
 
     ``twice``: a page that is opened to be measured is loaded a second time and read again, and only what it said both times
-    counts. A clock, a quote of the day or a list in a random order is nothing that a change can have taken away. With
-    ``also_looks`` turned off nothing is measured, for a page that is only opened to be read.
+    counts. A clock, a quote of the day or a list in a random order is nothing that a change can have taken away.
+    ``again``: a reading that failed is tried once more, because nobody opens this page a second time for it. So it is with
+    ``twice``. With ``also_looks`` turned off nothing is measured, for a page that is only opened to be read.
     """
 
-    def __init__(self, *args: Any, twice: bool = False, also_looks: bool = True, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, twice: bool = False, again: bool = False, also_looks: bool = True, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.twice, self.also_looks = twice, also_looks
+        self.twice, self.again, self.also_looks = twice, again or twice, also_looks
         self._read: dict[int, Said] = {}
 
     async def measure(self, page: Page, *, after: str = "", as_opened: bool = True, missing: bool = False) -> Look:
@@ -124,9 +125,9 @@ class SaidMeter(LookMeter):
         said = Said(path="", problem="the app answers that it has no such page" if missing else "")
         if not missing:
             said.problem = await _bounded(self._reads(page, said), READ_SECONDS)
-            if said.problem and self.twice:
+            if said.problem and self.again:
                 # A computer that was busy for a moment. This is the page before the change: with nothing to compare with, no
-                # run that replaces its look could end well.
+                # run that replaces its look could end well, and what the app looks like today would be a guess.
                 said.problem = await _bounded(self._reads(page, said), READ_SECONDS)
         # Before the looks: measuring resizes the page, and it gets no answers from its server any more.
         look = await super()._look(page, after=after, as_opened=as_opened, missing=missing) if self.also_looks else Look(path="", missing=missing)

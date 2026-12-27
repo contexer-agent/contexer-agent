@@ -24,11 +24,13 @@ from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
 from contexer.contract.restyle import Item, Restyle
 from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.controller.prompts import restyle_brief
 from contexer.crew.designer import DesignResult
 from contexer.evidence.rundir import RunDir
 from contexer.look.directions import CURATED, AppWords, own_style, problems_of
 from contexer.look.keep import kept
 from contexer.look.models import Element, Finding, Look, Looks, PageFacts, Used
+from contexer.look.said import SaidMeter
 from contexer.look.strays import Colours, StyleValues
 from contexer.verification.checks import Expectation, Locator
 from tests.loop_helpers import copy_todo
@@ -340,6 +342,31 @@ def test_a_person_is_shown_the_list_the_look_and_what_stays_and_the_run_does_the
     assert check is not None and {"Todo", "Take the tour"} <= {one.target.name for one in check.expect if one.target is not None}
     assert "What stays" in out and "Take the tour" in out
     assert out.index("What stands out") < out.index("What stays") < out.index("Approved") < out.index("1 of 1 thing approved to go is gone.")
+
+
+@pytest.mark.parametrize("times", [1, 2, None])
+def test_the_coding_agent_is_told_no_value_of_the_app_that_was_only_guessed(times: int | None, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen live, on a busy computer: the page "stood on" the colour of a label, and the buttons got a colour that came from it."""
+    reads, tries = SaidMeter._reads, []
+
+    async def busy(self: SaidMeter, page: Any, said: Any) -> None:
+        tries.append(1)
+        if times and len(tries) <= times:
+            raise TimeoutError
+        await reads(self, page, said)
+        if times is None:  # everything but what the page is made of
+            said.parts = None
+
+    monkeypatch.setattr(SaidMeter, "_reads", busy)
+    monkeypatch.setattr("contexer.cli.deslop_cli.drive", lambda *_a, **_k: None)
+    result = _built(project, tmp_path, "--style", "own", "--yes")
+    assert result.exit_code == 0, result.output
+    [made] = _contracts(project)
+    assert made.restyle is not None and made.restyle.style == "own"
+    brief = restyle_brief(made.restyle)
+    assert (made.restyle.direction is None, made.restyle.today is None, "What things stand on" not in brief) == ((times is None,) * 3)
+    assert "The look to keep: the app's own, as it is." in brief
+    assert ("could not be read" in _plain(result.output)) == (times is None), result.output
 
 
 def test_what_a_person_takes_off_the_list_is_not_in_the_contract(project: Path, tmp_path: Path) -> None:

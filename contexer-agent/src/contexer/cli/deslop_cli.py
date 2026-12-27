@@ -17,6 +17,7 @@ import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -298,6 +299,10 @@ def _read_the_app(
                 state = await session.signed_in_state(app)
                 again = await read_pages(app.url, without, storage_state=state, routes=session.routes)
                 outlines |= {one.path: one.outline for one in again if len(one.outline) > len(outlines.get(one.path, ""))}
+                for one in again:  # what the page is made of was not read either
+                    for look in looks.looks:
+                        if look.parts is None and one.parts is not None and found.opens.get(look.path) == one.path:
+                            look.parts, look.texts = one.parts, look.texts or one.texts
                 made = _checks_of(order, outlines)
             found.checks, found.dropped, found.errors = await _that_hold(session, app, made)
         found.words = _words(looks, list(outlines.values()))
@@ -306,7 +311,7 @@ def _read_the_app(
     known = list(asked) or _known_pages(project)
     wanted, counts = links_wanted(linked, asked, settings)
     run, looks, by_link, address = asyncio.run(
-        _measure(project, url, known, wanted, counts, (), config.checks.pause, settings.widths, console, meter_for=SaidMeter, then=keep)
+        _measure(project, url, known, wanted, counts, (), config.checks.pause, settings.widths, console, meter_for=partial(SaidMeter, again=True), then=keep)
     )
     if not any(look.pages and not look.missing for look in looks.looks):
         problem = looks.why or next((look.problem for look in looks.looks if look.problem), "")
@@ -581,6 +586,10 @@ def _the_look(
     if chosen != "own":
         direction, wish = _from_a_sheet(console, ready, found, going, values, own, wish, pick, beside_own=chosen is None, asks=asks)
     stays = direction is not None and direction.source == "own"
+    if stays and not any(look.parts is not None for look in found.looks.looks):
+        # What was used most is no answer to what the page stands on: a guess sent the coding agent to a colour of a label.
+        term.note(console, "warn", "What the pages stand on could not be read, so the coding agent is told no colour or font of your app. It takes them from what stands beside a thing.")
+        direction, today = None, None
     return Restyle(
         style="own" if stays else "fresh",
         pages=[pages[path] for path in dict.fromkeys(finding.path for finding in going) if path in pages] or list(pages.values()),

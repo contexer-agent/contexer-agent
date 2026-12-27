@@ -6,7 +6,6 @@ is chosen: names that hold still, few of them, and nothing of the page in a sent
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -15,7 +14,6 @@ from typing import Any
 import pytest
 
 from contexer.contract import Contract, ContractStore
-from contexer.look import said as said_module
 from contexer.look.keep import MAX_CONTROLS, MAX_KEPT_PAGES, apart, kept, named_in, no_longer_said, openable, together
 from contexer.look.measure import measure_pages
 from contexer.look.said import Said, SaidMeter, read_pages
@@ -338,15 +336,19 @@ async def test_the_page_before_the_change_is_read_again_when_the_computer_was_bu
     async def slow(self: SaidMeter, page: Any, said: Said) -> None:
         tries.append(1)
         if len(tries) in busy:
-            await asyncio.sleep(30)
+            raise TimeoutError
         await reads(self, page, said)
 
     monkeypatch.setattr(SaidMeter, "_reads", slow)
-    monkeypatch.setattr(said_module, "READ_SECONDS", 2.0)
     _write(tmp_path)
     before = SaidMeter(twice=True, also_looks=False)
     await measure_pages(app.url, ["/"], before)
     assert before.looks[0].texts and before.looks[0].parts is not None
+    # So are the pages of the list. What the app looks like today is what the coding agent takes a replacement from.
+    tries.clear()
+    listed = SaidMeter(again=True, also_looks=False)
+    await measure_pages(app.url, ["/"], listed)
+    assert (listed.looks[0].parts is not None) == (busy != {1, 2})
     # A page after the change is read once: it is opened again anyway where a text is missing.
     tries.clear()
     busy = {1}
