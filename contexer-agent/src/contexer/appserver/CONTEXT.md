@@ -9,13 +9,15 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | --- | --- |
 | `app.py` | `open_app`, `RunningApp`: an explicit URL, a static site, or a dev server Contexer starts |
 | `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `node_install`, `free_port` |
-| `workspaces.py` | `lists_folder`: whether a pnpm, npm, yarn or bun workspace above a folder lists it |
+| `workspaces.py` | `lists_folder`: whether a workspace above a folder lists it |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`, `listens_here`: whose a port is, and if it is taken |
-| `installs.py` | `made`, `unfinished`: an install that did not finish is made again, noted outside the project |
-| `services.py` | `[[app.services]]`: `services_of`, `Services`: starts, masks and stops the other processes an app needs |
-| `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put server data back before a check |
-| `winjob.py` | `KillOnCloseJob`: a Windows job object that ends the whole dev server tree |
+| `installs.py` | `made`, `unfinished`: an install that did not finish is made again |
+| `services.py` | `[[app.services]]`: `services_of`, `Services`: the other processes an app needs |
+| `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put data back before a check |
+| `liveserver.py` | `live_servers`: the servers elsewhere the app would use |
+| `fallbacks.py` | `in_the_code`: such addresses in its code |
+| `winjob.py` | `KillOnCloseJob`: ends the whole tree on Windows |
 
 ## Inputs
 
@@ -33,17 +35,16 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - Ports are pinned and Vite gets `--strictPort`: a server that moves makes every check fail for the wrong reason.
 - Ready means a 2xx, 3xx or 400-403 answer on `127.0.0.1` or `localhost`. An address in the log stands in for the port
   only if it can be the app's, and the system says who listens there.
-- What the app prints is masked line by line as it is recorded (`devserver.py`, masker from `crew/`).
-- The whole tree is stopped, not the first process.
+- What the app prints is masked as it is recorded (`devserver.py`). The whole tree is stopped, not the first process.
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error that
   names it (`ServiceStartError`), never an app without it. Its folder is inside the project.
 - `RunningApp.start`, the first: services, install when due (its script may need one), app. A service that fails while an
   install is due is started again after it; the others stay up (#360).
 - `RunningApp.restart`: stop the app, install when due beside the services, services and app again: all ran old code
   (#341). A failed install is made once more the other way round, then the app is started without it.
-- A service that outlives its command (a container) is kept at a restart and said to be; the app is not. Nothing is
-  ended by its port, and a port held at the first start is refused.
-- An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
+- A service that outlives its command (a container) is kept at a restart, and that is said. Nothing is ended by its
+  port, and a port held at the first start is refused.
+- An error that is `quick` (a process ended) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it.
 - A reset must leave the `[auth]` account in place.
 
@@ -51,4 +52,4 @@ Gets the target app running for a verification, and puts its data back. Group: P
 
 `tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
 `tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`,
-`tests/test_outlived_service.py`, `tests/test_first_install.py`. Reference: `docs/architecture.md`.
+`tests/test_outlived_service.py`, `tests/test_first_install.py`, `tests/test_live_server*.py`. Reference: `docs/architecture.md`.

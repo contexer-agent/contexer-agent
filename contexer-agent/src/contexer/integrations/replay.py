@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
-from contexer.config.project import for_an_agent
+from contexer.appserver.liveserver import ON_A_LIVE_SERVER, live_servers, said_in_a_report
+from contexer.config.project import ProjectConfigError, for_an_agent, load_project_config
 from contexer.contract import Contract
 from contexer.contract.store import unread_readings
 from contexer.contract.unproven import note_passed
@@ -131,11 +132,20 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
     unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
     if unrecorded:
         result.decision.caveats.append(unrecorded)
+    result.decision.caveats += _live_servers(project)
     unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""  # true of the result without deciding it (#371)
     if unread:
         result.decision.caveats.insert(0, unread)
     write_evidence(result, run)
     return result
+
+
+def _live_servers(project: Path) -> list[str]:
+    """Nobody is asked here before the app works on a server elsewhere (``cli/live_server.py``), so the report says it."""
+    try:
+        return said_in_a_report(live_servers(project, load_project_config(project).app))
+    except ProjectConfigError:
+        return []  # said by who starts the app
 
 
 async def probe(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
@@ -218,6 +228,7 @@ def verdict(result: RunResult, *, then: str) -> str:
             lines.append(f"{unread} You cannot approve it.")
     else:
         lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
+    lines.extend(caveat for caveat in decision.caveats if caveat.startswith(ON_A_LIVE_SERVER))  # on a pass too (#406)
     if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's
         lines.append(result.install_problem)
     if decision.outcome != "pass":

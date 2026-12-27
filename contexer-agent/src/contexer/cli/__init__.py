@@ -120,7 +120,7 @@ def _left_out_of_env() -> Callable[[str, str], None]:
 
         from contexer.cli import term
 
-        term.note(Console(stderr=True), "warn", term.escape(f"{name} in .env {what}"))
+        term.note(Console(stderr=True), "warn", term.escape(f"{name} {what}"))
 
     return say
 

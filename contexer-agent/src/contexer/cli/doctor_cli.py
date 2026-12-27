@@ -188,6 +188,15 @@ def project_findings(project: Path) -> list[Finding]:
     except ProjectConfigError as exc:
         return [Finding("contexer.toml", "fail", str(exc), "Fix the file or delete it to use detection")]
 
+    from contexer.appserver.liveserver import live_servers
+    from contexer.cli.live_server import remedy
+
+    load_project_env(project)  # a server, or a model key, kept in the project's .env, as a run reads it
+    live = live_servers(project, settings.app)
+    for server in live:
+        what_to_do = remedy([server])
+        findings.append(Finding("Live server", "warn", server.line(), what_to_do[0].upper() + what_to_do[1:]))
+
     context = RepositoryInspector().inspect(project)
     if context.is_static_site and not settings.app.start:
         findings.append(Finding("App", "ok", f"{project.name}: static site, served by Contexer"))
@@ -209,7 +218,6 @@ def project_findings(project: Path) -> list[Finding]:
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
-    load_project_env(project)  # a model key kept in the project's .env, as a run reads it
     chosen_agent = _chosen_agent_finding(settings)
     if chosen_agent is not None:
         findings.append(chosen_agent)
@@ -355,11 +363,11 @@ def _opencode_finding(settings: ProjectConfig) -> Finding | None:
 
 
 def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
-    from contexer.config.project import load_project_env, with_app_values
+    from contexer.config.project import for_a_sign_in, load_project_env, where_values_differ
 
     secrets = auth.as_check().secrets()
     load_project_env(project)  # read as a run reads it, so what the sign-in will not find is missing here too
-    known = with_app_values()
+    known = for_a_sign_in()
     missing = [name for name in secrets if name not in known]
     if missing:
         return Finding(
@@ -375,6 +383,8 @@ def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
             f"[auth] signs in at {without_credentials(auth.url)} with credentials written in contexer.toml",
             'Use a test account and reference it as value = "${CONTEXER_TEST_PASSWORD}"',
         )
+    if differ := where_values_differ(secrets):
+        return Finding("Sign-in", "warn", f"[auth] signs in at {without_credentials(auth.url)}", differ)
     using = f" with {', '.join(secrets)}" if secrets else ""
     return Finding("Sign-in", "ok", f"[auth] signs in at {without_credentials(auth.url)}{using}")
 
