@@ -19,6 +19,7 @@ from typing import Any, cast
 
 import pytest
 
+from contexer.observer.network import Unanswered
 from contexer.verification.checks import Check, CheckResult
 from contexer.verification.runner import CheckRunner, _was_made
 
@@ -29,6 +30,7 @@ HOME = """<!doctype html><title>Home</title><h1>Home</h1><a href="/next">Reports
 <label><input type="checkbox" onchange="location.href = '/next'">All</label>
 <button onclick="setTimeout(() => { location.href = '/next' }, 300)">Later</button>
 <button onclick="setTimeout(() => { location.href = '/drawn' }, 300)">Drawn</button>
+<button onclick="setTimeout(() => { location.href = '/parts' }, 300)">Parts later</button>
 <button onclick="document.title = 'Clicked'">Nothing</button> <a href="/file">Export</a> <a href="/again">Again</a> <a href="/endless">Feed</a> <a href="/parts">Parts</a>
 <a href="/next/SECRET">Private</a>
 <button onclick="const frame = document.createElement('iframe'); frame.src = '/next'; document.body.append(frame)">Frame</button>
@@ -91,10 +93,10 @@ def slow() -> Iterator[Callable[..., str]]:
         server.server_close()
 
 
-LINK, SEND, LATER, COVERED, NOTHING, FRAME, EXPORT, AGAIN, PRIVATE, FEED, DRAWS, PARTS = (
+LINK, SEND, LATER, COVERED, NOTHING, FRAME, EXPORT, AGAIN, PRIVATE, FEED, DRAWS, PARTS, PARTS_LATER = (
     {"action": "click", "target": {"role": role, "name": name}}
     for role, name in (("link", "Reports page"), ("button", "Send"), ("button", "Later"), ("button", "Covered"), ("button", "Nothing"),
-                       ("button", "Frame"), ("link", "Export"), ("link", "Again"), ("link", "Private"), ("link", "Feed"), ("button", "Drawn"), ("link", "Parts"))
+                       ("button", "Frame"), ("link", "Export"), ("link", "Again"), ("link", "Private"), ("link", "Feed"), ("button", "Drawn"), ("link", "Parts"), ("button", "Parts later"))
 )
 ENTER = {"action": "press", "target": {"label": "Search"}, "value": "Enter"}
 TICK = {"action": "check", "target": {"role": "checkbox", "name": "All"}}
@@ -225,7 +227,7 @@ async def test_a_page_that_came_while_a_step_looked_has_the_time_of_a_step(slow:
     assert result.passed, result.summary()
 
 
-@pytest.mark.parametrize("step", [PARTS, {"action": "goto", "value": "/parts"}], ids=["a click", "a goto"])
+@pytest.mark.parametrize("step", [PARTS, PARTS_LATER, {"action": "goto", "value": "/parts"}], ids=["a click", "a moment after the click", "a goto"])
 @pytest.mark.parametrize("then", [(), (MONTH,)], ids=["looked at", "used"])
 async def test_a_page_that_comes_in_parts_is_waited_for(slow: Callable[..., str], step: dict[str, Any], then: tuple[Any, ...]) -> None:
     """Its first bytes are there at once, and what the check is about 4 s later: longer than a step or an expectation waits."""
@@ -233,10 +235,57 @@ async def test_a_page_that_comes_in_parts_is_waited_for(slow: Callable[..., str]
     assert result.passed, result.summary()
 
 
+@pytest.mark.parametrize("shows", [True, False], ids=["with the heading", "without it"])
+async def test_a_look_that_began_on_the_page_before_says_nothing_of_the_one_that_came(slow: Callable[..., str], monkeypatch: pytest.MonkeyPatch, shows: bool) -> None:
+    """On a busy computer one look took 10 s: it began before the page came, and ended when the time to look again was over."""
+    probe, looks = CheckRunner._probe, list[bool]()
+
+    async def busy(self: CheckRunner, page: Any, *args: Any) -> tuple[bool, str]:
+        seen = await probe(self, page, *args)
+        if not looks:
+            await page.evaluate("setTimeout(() => { location.href = '/next' }, 0)")
+            while not page.url.endswith("/next"):
+                await page.wait_for_timeout(50)
+            await asyncio.sleep(self.expect_timeout + 0.5)  # it is here for longer than an expectation waits
+        looks.append(seen[0])
+        return seen
+
+    monkeypatch.setattr(CheckRunner, "_probe", busy)
+    wanted = REPORTS if shows else {"kind": "visible", "target": {"role": "heading", "name": "Invoices"}}
+    result = await _run(slow(1.0), expect=wanted)
+    assert result.passed is shows and looks == [False, shows], result.summary()  # one more look, and no third
+
+
+def test_from_when_a_look_is_about_the_page_that_is_open() -> None:
+    now, told = [0.0], dict[str, Callable[[Any], None]]()
+    page = SimpleNamespace(on=told.__setitem__, main_frame="main")
+    sent = Unanswered(page, lambda: now[0])  # type: ignore[arg-type]
+
+    def at(moment: float, event: str, what: Any) -> None:
+        now[0] = moment
+        told[event](what)
+
+    at(1.0, "framenavigated", "main")  # an address that a script writes: nothing more comes
+    assert sent.came_since(1.0) and not sent.came_since(1.1)
+    at(2.0, "request", SimpleNamespace(resource_type="document", frame="main", method="GET", url="http://app/next"))
+    assert sent.came_since(9.0)  # on its way
+    at(3.0, "framenavigated", "main")
+    assert sent.came_since(9.0)  # its first bytes
+    at(4.0, "domcontentloaded", page)
+    assert sent.came_since(4.0) and not sent.came_since(4.1)
+    at(5.0, "domcontentloaded", page)
+    assert not sent.came_since(4.1)  # the end of a page that was here before
+
+
+async def test_what_the_page_that_comes_draws_later_has_the_time_of_an_expectation(slow: Callable[..., str]) -> None:
+    result = await _run(slow(0.0), DRAWS, expect={"kind": "visible", "target": {"label": "Month"}})
+    assert result.passed, result.summary()
+
+
 async def test_a_page_that_always_opens_another_is_not_followed_for_ever() -> None:
     """Whenever it is looked at, the next one has just been asked for."""
     runner, page = CheckRunner(navigation_timeout=0.5), SimpleNamespace(is_closed=lambda: False)
-    sent = SimpleNamespace(coming=lambda _mask: ("GET /again", time.monotonic()), came_at=float("-inf"))
+    sent = SimpleNamespace(coming=lambda _mask: ("GET /again", time.monotonic()), in_parts=False)
     waits = asyncio.ensure_future(runner._page_is_here(cast(Any, page), cast(Any, sent)))
     done, _ = await asyncio.wait({waits}, timeout=20)
     waits.cancel()

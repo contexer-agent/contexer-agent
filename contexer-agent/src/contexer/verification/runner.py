@@ -1330,10 +1330,11 @@ class CheckRunner:
 
             ends = time.monotonic() + self.navigation_timeout
 
-            def coming() -> bool:
-                # A page that a step opens a moment later: what is expected has its time once that page is here (#482).
-                just_came = time.monotonic() - open_requests.came_at < self.expect_timeout
-                if time.monotonic() < ends and (just_came or open_requests.coming() is not None):
+            def coming(looked_at: float) -> bool:
+                # A page that a step opens a moment later: what is expected has its time once that page is here (#482). A look
+                # that began before it was here says nothing of it, and on a busy computer one look can take all of that time.
+                now = time.monotonic()
+                if now < ends and open_requests.came_since(min(looked_at, now - self.expect_timeout)):
                     return True
                 # Seen on a Next.js app: its sign-in route and the page after it are compiled once the form is sent.
                 return under_way is not None and time.monotonic() - started < first_load and under_way.compiling(_STEADY)
@@ -1390,10 +1391,8 @@ class CheckRunner:
             if time.monotonic() - at >= self.navigation_timeout:
                 return f"the page it opens did not come within {self.navigation_timeout:g} s: {asked} had no answer"
             await asyncio.sleep(0.05)
-        left = sent.came_at + self.navigation_timeout - time.monotonic()
-        if left > 0 and not page.is_closed():
-            with contextlib.suppress(Exception):
-                await page.wait_for_load_state("domcontentloaded", timeout=left * 1000)
+        while sent.in_parts and time.monotonic() - sent.came_at < self.navigation_timeout and not page.is_closed():
+            await asyncio.sleep(0.05)
         return ""
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
@@ -1681,13 +1680,15 @@ class CheckRunner:
         exp: Expectation,
         before: _First,
         typed: Sequence[str] = (),
-        coming: Callable[[], bool] = lambda: False,
+        coming: Callable[[float], bool] = lambda _looked_at: False,
     ) -> ExpectationOutcome:
-        """``coming`` says whether what the expectation is about is still on its way when its own time is over (#337)."""
+        """``coming``, given when the last look began, says whether what the expectation is about is still on its way when
+        its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
         gone = 0
         while True:
+            looked_at = time.monotonic()
             passed, actual = await self._probe(page, exp, before)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
@@ -1695,7 +1696,7 @@ class CheckRunner:
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
                 continue
-            if passed or (time.monotonic() >= deadline and not coming()):
+            if passed or (time.monotonic() >= deadline and not coming(looked_at)):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual

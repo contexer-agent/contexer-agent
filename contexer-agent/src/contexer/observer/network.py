@@ -450,8 +450,10 @@ class Unanswered:
         self._open: dict[Any, float] = {}
         self._page, self._opened = page, 0.0
         self._coming: tuple[Any, float] | None = None  # the page asked for in place of this one, until it is here
-        self.came_at = float("-inf")  # when the last one was here
+        self.came_at = float("-inf")  # when the last one was here, with all of its HTML
+        self.in_parts = False  # it is here, and not all of its HTML yet
         page.on("request", self._begins)
+        page.on("domcontentloaded", lambda _page: self._built())
         page.on("framenavigated", lambda frame: self._here() if frame == page.main_frame else None)
         page.on("response", lambda response: self._answered(response.request))
         page.on("requestfinished", self._ends_for_good)
@@ -473,7 +475,16 @@ class Unanswered:
             self._coming = None  # one that is saved as a file opens nothing
 
     def _here(self) -> None:
+        self.in_parts = self._coming is not None  # an address that a script only writes asks for no page, and none is built
         self._coming, self.came_at = None, self._clock()
+
+    def _built(self) -> None:
+        if self.in_parts:
+            self.in_parts, self.came_at = False, self._clock()
+
+    def came_since(self, moment: float) -> bool:
+        """Whether a page came in place of the one that was open at ``moment``, or still comes: what was seen then is not of it."""
+        return self._coming is not None or self.in_parts or self.came_at >= moment
 
     def coming(self, mask: Callable[[str], str] = str) -> tuple[str, float] | None:
         """The page that is on its way in place of this one, as ``GET /reports``, and when it was asked for (#482)."""
