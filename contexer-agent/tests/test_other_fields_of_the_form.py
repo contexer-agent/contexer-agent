@@ -297,7 +297,8 @@ async def test_the_fields_an_app_drops_are_found_and_the_others_are_not_named(tm
 @pytest.mark.anyio
 async def test_an_app_that_keeps_them_all_has_lost_nothing(tmp_path: Path) -> None:
     result, browser = await tried(tmp_path, app(ALL))
-    assert not result.lost and len(result.kept) == 5 and len(browser.replayed) == 2
+    assert not result.lost and len(result.kept) == 5
+    assert len(browser.replayed) == 3 and result.cleared is None  # the third clears a number (#510), and it stays empty
 
 
 @pytest.mark.anyio

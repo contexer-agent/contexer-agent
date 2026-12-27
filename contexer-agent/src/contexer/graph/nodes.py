@@ -52,7 +52,7 @@ from contexer.contract.coverage import observes_nothing
 from contexer.contract.leftout import BuiltForm, compare
 from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
-from contexer.contract.otherfields import FormField, Way
+from contexer.contract.otherfields import FormField, Way, speaks_of_empty
 from contexer.contract.reading import Narrowed, smaller_choices
 from contexer.contract.store import open_readings, settled_readings
 from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
@@ -199,6 +199,7 @@ from contexer.graph.look import (
     with_style,
 )
 from contexer.graph.other_fields import (
+    cleared_note,
     lost_line,
     lost_note,
     names_of,
@@ -2301,10 +2302,15 @@ async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, f
             return None
         read: list[list[FormField]] = []
 
+        texts: list[str] = []  # the page before the form, before the save, right after it, and before it is opened again
+        saves_at = next((at for at, step in enumerate(check.steps, 1) if at > len(way.opens) and step == way.saves), 0)
+
         async def before(step: int, page: Any) -> None:
             nonlocal opened_from
             if step == len(way.opens):
                 opened_from = page.url
+            if way.clears and (step == len(way.opens) or saves_at <= step < saves_at + 3):
+                texts.append(await page.locator("body").inner_text(timeout=2000))
 
         async def look(_id: str, _check: Check, page: Any, _folder: Path | None) -> None:
             nonlocal built, way_there
@@ -2315,7 +2321,9 @@ async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, f
 
         say = "" if told else "Trying the fields of the form that no check changes"
         told = True
-        await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, "The fields of the form that no check changes", say, look, before)
+        ran = await _replay_alone(ctx, contract, check, OTHER_FIELDS_FOLDER, "The fields of the form that no check changes", say, look, before)
+        if way.clears and (ran is None or ran.dialogs or len(texts) != 4 or speaks_of_empty(texts[:2], texts[2:])):
+            return None  # the app says what it makes of the empty field, or it is not known whether it does
         return read[-1] if read else None
 
     tried = await try_other_fields(contract.goal, [(c.id, c.check) for c in contract.criteria if c.check is not None], replay)
@@ -2325,6 +2333,7 @@ async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, f
     for line in filter(None, [no_field, *lines]):
         ctx.event("strategy", line)
     said = [lost_note(tried, contract.goal, mask), unsettled_note(state.get("lost_fields", []), tried, contract.goal, mask)]
+    said.append(cleared_note(tried, mask))
     if state.get("review_repairs", 0) < MAX_REVIEW_REPAIRS:
         said.append(no_field_note(compared, mask))
     found.notes = [*(note for note in said if note is not None), *found.notes]

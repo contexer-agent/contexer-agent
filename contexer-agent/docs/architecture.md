@@ -3224,11 +3224,26 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     the field out of the form settles nothing), the run ends
     `needs_human`. The fields that kept their value, and
     those code could not try, are said beside the result
-    (`tried_fields`). It takes two replays, or four with a loss, their pictures
+    (`tried_fields`). It takes two replays, or four with a loss (three with the next point), their pictures
     are in `other-fields/` of the run folder, and it adds nothing to
     the contract. Known limits: a form that only adds things is not
     tried, as it is empty after a reload, and neither is one that a
     check opens in more steps than a page and an edit.
+
+  - **a number that is cleared** (`otherfields.py: to_clear`, `clearing`,
+    #510). Seen live: `Number(rate || 0)` made 0% of a cleared rate of
+    6%, and the app said "Loan updated". When the fields above were
+    tried and none was lost, one replay more clears one of them beside
+    the witness, saves and reads it after the page was opened again:
+    the first number field that had a number other than 0, that no
+    check empties, and whose name and the goal do not say what an
+    empty one means ("0 if deferred"). A number that was neither there
+    nor typed is a note for a person (`cleared_note`: medium, with what
+    was there and what came back) and starts no repair, as the goal
+    says nothing of it. A refusal, the old number and an empty field
+    are fine, and so is an app that says what it makes of an empty
+    field: the texts before the save are compared with those after it
+    (`speaks_of_empty`), read through the runner's `before_step`.
 
   - **the values the form has no field for** (`contract/leftout.py`,
     #509). Seen live: "Edit" was to open the values of a loan in a

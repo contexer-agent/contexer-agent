@@ -64,6 +64,11 @@
   for "Loan name", "Monthly payment" and a date.` in place of the old line. The Reviewer is asked whether the goal means
   them. When the goal speaks of all the values ("its values", "every field"), the coding agent is asked for them once. It
   changes no result. The pull request now also names the fields a program tried without a check.
+- **A run says when a number that is cleared is saved as 0 (#510).** Seen live: a person clears an interest rate of 6% and
+  presses "Save", and the app stores 0% and says "Loan updated". After a pass, when the fields no check changes were tried and
+  kept, Contexer clears one number field, saves, opens the page again and reads it. A number nobody typed is a note to read
+  before merging, with what was there and what came back. It starts no repair. Nothing is said when the app refuses the empty
+  field, keeps the number, leaves the field empty, or says what it makes of it. It takes one more replay at most.
 
 - **A run finds a field that loses what is typed into it, when no check changes that field (#446).** Seen live: a form to edit
   a loan had five fields, the server dropped two of them without a word, all ten checks passed, and the run said "Succeeded".

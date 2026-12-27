@@ -3,7 +3,8 @@
 A passed check shows how the form is opened and saved (``contract/otherfields.py``). Code replays that way twice when the app
 takes it and keeps everything: once to read the fields, and once with all the others changed. What was lost is replayed twice
 more: typed without a save, as a value that was never in the field was not lost, and once again whole, as a loss that does not
-happen twice is not said. When the app refuses the save, the fields are tried alone, a few of them.
+happen twice is not said. When the app refuses the save, the fields are tried alone, a few of them. When nothing was lost, one
+number is cleared and saved, in one replay more (#510).
 
 What was lost is a fact a browser showed, and no model had a part in it. So it is asked for in the one repair a review has,
 when the goal says that changes are kept, and a run does not end as succeeded with it. With a goal that says nothing of that,
@@ -14,21 +15,25 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from contexer.contract.gaps import says_kept
 from contexer.contract.leftout import Compared
 from contexer.contract.otherfields import (
+    Cleared,
     FormField,
     Judged,
     Lost,
     Way,
     attempt,
+    changed_itself,
+    clearing,
     held,
     judged,
     look,
     new_value,
     not_changed,
+    to_clear,
     typed_only,
     way_in,
 )
@@ -48,6 +53,7 @@ class Tried:
     lost: list[Lost] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
     not_told: list[str] = field(default_factory=list)
+    cleared: Cleared | None = None  # a number that was emptied and came back as another one (#510)
 
 
 async def try_other_fields(goal: str, checks: Sequence[tuple[str, Check]], replay: Replay, today: dt.date | None = None) -> Tried:
@@ -76,8 +82,12 @@ async def try_other_fields(goal: str, checks: Sequence[tuple[str, Check]], repla
         doubted = [one for one in doubted if one.name in names]
         again = {one.name for one in (await once(doubted)).lost} if doubted else set[str]()
         found.lost = [one for one in found.lost if one.name in again]
+    # The app keeps what is typed. What it makes of nothing is tried on one number, once.
+    empty = to_clear(way, before, found.kept, checks, goal) if not found.lost else None
+    cleared = changed_itself(way, before, empty, await replay(clearing(way, empty), replace(way, clears=True)) or [], day) if empty is not None else None
     told = {*found.kept, *(one.name for one in found.lost)}
-    return Tried(found.lost, found.kept, [one.name or f"a {one.kind} field without a name" for one in others if one.name not in told])
+    not_told = [one.name or f"a {one.kind} field without a name" for one in others if one.name not in told]
+    return Tried(found.lost, found.kept, not_told, cleared)
 
 
 def lost_note(tried: Tried, goal: str, mask: Callable[[str], str] = str) -> ReviewNote | None:
@@ -98,6 +108,23 @@ def lost_note(tried: Tried, goal: str, mask: Callable[[str], str] = str) -> Revi
             f'"{_short(lost.name, mask)}": typed "{_short(lost.typed, mask)}"; after the page was opened again it had "{_short(lost.back, mask)}"'
             for lost in tried.lost
         ),
+    )
+
+
+def cleared_note(tried: Tried, mask: Callable[[str], str] = str) -> ReviewNote | None:
+    """A number the app made up for an empty field, for a person: the goal says nothing of it, so no repair is asked for (#510)."""
+    one = tried.cleared
+    if one is None:
+        return None
+    return ReviewNote(
+        severity="medium",
+        category="logic",
+        source="form",
+        backed=True,
+        for_person=True,
+        explanation=f'An empty {_named([one.name], mask)} is saved as "{_short(one.after, mask)}": it had "{_short(one.before, mask)}", a program '
+        "cleared it and saved, and that was there after the page was opened again. The app took the save and said nothing of the empty field.",
+        evidence=f'"{_short(one.name, mask)}": had "{_short(one.before, mask)}", was cleared and saved; after the page was opened again it had "{_short(one.after, mask)}"',
     )
 
 
