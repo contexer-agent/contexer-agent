@@ -345,6 +345,22 @@ def test_a_person_is_shown_the_list_the_look_and_what_stays_and_the_run_does_the
     assert out.index("What stands out") < out.index("What stays") < out.index("Approved") < out.index("1 of 1 thing approved to go is gone.")
 
 
+def test_neither_the_person_nor_the_coding_agent_is_told_a_ground_nobody_measured(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    css = SLOP_CSS + "body { background: linear-gradient(135deg, #ffecd2, #fcb69f); }\nheader b { background: #fde68a; }\n"
+    (project / "style.css").write_text(css, encoding="utf-8")
+    page = WITH_BANNER.replace("<h1>Todo</h1>", "<header><b>Beta</b> <b>New</b></header><h1>Todo</h1>")
+    assert page != WITH_BANNER
+    (project / "index.html").write_text(page, encoding="utf-8")
+    monkeypatch.setattr("contexer.cli.deslop_cli.drive", lambda *_a, **_k: None)
+    result = _built(project, tmp_path, "--style", "own", "--yes")
+    assert result.exit_code == 0, result.output
+    [made] = _contracts(project)
+    assert made.restyle is not None and made.restyle.today is not None and made.restyle.today.page == ""
+    assert "#fde68a" not in restyle_brief(made.restyle)
+    shown = _plain(result.output).split("What comes instead")[1]
+    assert "accent #0f766e" in shown and "#fde68a" not in shown and "page #" not in shown, result.output
+
+
 @pytest.mark.parametrize("times", [1, 2, None])
 def test_the_coding_agent_is_told_no_value_of_the_app_that_was_only_guessed(times: int | None, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Seen live, on a busy computer: the page "stood on" the colour of a label, and the buttons got a colour that came from it."""
@@ -469,7 +485,7 @@ def test_when_there_are_no_more_looks_the_designer_is_not_asked_again(project: P
 
 
 class _OneLoop:
-    """A model whose connection belongs to the event loop that used it first, as one of langchain-openai has it since 1.8.11."""
+    """A model whose connection belongs to the event loop that used it first, as one of langchain-openai has it since 1.8.2."""
 
     def __init__(self) -> None:
         self.loop: asyncio.AbstractEventLoop | None = None

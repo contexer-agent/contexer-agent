@@ -624,6 +624,31 @@ def test_without_the_parts_of_the_pages_the_own_style_is_still_told() -> None:
     assert "keeps its colour" in said and own.light.accent in said and "recognised by" not in said
 
 
+def _own_and_told(parts: Parts, **light: list[str]) -> tuple[Any, str]:
+    looks = Looks(looks=[Look(path="/", pages=[PageFacts(width=1280, height=800)], parts=parts)])
+    colours = {"text": ["#1f2937"], "surface": ["#fde68a"], "accent": ["#0f766e"]} | light
+    style, today = own_style(StyleValues(light=Colours(**colours), fonts=["Lora"]), looks, values_of_today(looks)), values_of_today(looks)
+    assert style.direction is not None and problems_of(style.direction) == []
+    return style, for_the_coder(style.direction, dark=False, today=today)
+
+
+def test_the_colour_of_a_label_is_not_told_as_what_the_page_stands_on() -> None:
+    """The page stands on a gradient, so no colour was measured for it. The most used one was a label's, and the button got darker for it."""
+    style, said = _own_and_told(Parts(text_font="Lora", page="", grounds=[]))
+    assert "#fde68a" not in said and "no flat colour" in said and "the page #" not in said and "panels" not in said
+    assert style.direction.light.accent == "#0f766e" and "#fde68a" not in style.direction.light.model_dump().values() and style.said == []
+
+
+def test_a_page_with_light_words_on_a_gradient_is_a_dark_one() -> None:
+    style, said = _own_and_told(Parts(text_font="Lora", page="", grounds=[]), text=["#eaf0f6"], accent=["#5ee0b0"])
+    assert (style.direction.light.ink, style.direction.light.accent, style.said) == ("#eaf0f6", "#5ee0b0", []) and "#eaf0f6" in said
+
+
+def test_panels_are_only_told_where_there_are_some() -> None:
+    _, said = _own_and_told(Parts(text_font="Lora", page="#fbfaf6", grounds=[]))
+    assert "the page #fbfaf6" in said and "panels" not in said and "#fde68a" not in said
+
+
 def test_what_faded_out_does_not_become_a_full_colour_and_texts_on_it_can_still_be_read() -> None:
     """Seen live: a band of 10 percent teal became solid teal, and the text of the hero that stands on it was hard to read."""
     own = own_direction(BAKERY)

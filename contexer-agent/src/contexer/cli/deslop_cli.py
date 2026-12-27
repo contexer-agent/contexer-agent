@@ -46,7 +46,7 @@ from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
 from contexer.config.project import ProjectConfig, ProjectConfigError, load_project_config
 from contexer.contract import Contract
-from contexer.contract.restyle import Direction, Restyle, Style
+from contexer.contract.restyle import Direction, Restyle, Style, Today
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.crew.designer import DesignResult, design
 from contexer.evidence.rundir import RunDir, write_whole
@@ -580,13 +580,14 @@ def _the_look(
     if chosen is None and not asks:
         chosen = "own" if own.direction is not None else "fresh"
     direction = own.direction
-    if chosen != "fresh":
-        for line in own.said:  # what was repaired in the app's own style, or why it has none left
+    unread = not any(look.parts is not None for look in found.looks.looks)
+    if chosen != "fresh" and (direction is None or not unread):
+        for line in own.said:  # why the app has no style left, or what was repaired in it where that is told at all
             console.print(f"  [dim]{escape(line)}[/]", highlight=False)
     if chosen != "own":
-        direction, wish = _from_a_sheet(console, ready, found, going, values, own, wish, pick, beside_own=chosen is None, asks=asks)
+        direction, wish = _from_a_sheet(console, ready, found, going, values, own, wish, pick, today, beside_own=chosen is None, asks=asks)
     stays = direction is not None and direction.source == "own"
-    if stays and not any(look.parts is not None for look in found.looks.looks):
+    if stays and unread:
         # What was used most is no answer to what the page stands on: a guess sent the coding agent to a colour of a label.
         term.note(console, "warn", "What the pages stand on could not be read, so the coding agent is told no colour or font of your app. It takes them from what stands beside a thing.")
         direction, today = None, None
@@ -610,6 +611,7 @@ def _from_a_sheet(
     own: OwnStyle,
     wish: str,
     pick: int | None,
+    today: Today,
     *,
     beside_own: bool,
     asks: bool,
@@ -653,7 +655,7 @@ def _from_a_sheet(
             page = found.run.path / ("looks.html" if sheets == 1 else f"looks-{sheets}.html")
             choice = [*kept_as_it_is, *made.directions]
             write_whole(page, sheet(choice, app_name=ready.project.name, words=found.words, now=before))
-            _print_looks(console, choice, made, page)
+            _print_looks(console, choice, made, page, today)
         elif choice:
             console.print(f"  {_NO_MORE}", highlight=False)
         else:  # cannot be: the list made by hand has more than three
@@ -708,10 +710,10 @@ def _count(found: _Found, made: DesignResult, cost: float | None) -> None:
     found.spent[0].add(made, cost)
 
 
-def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path) -> None:
+def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path, today: Today) -> None:
     term.section(console, "What comes instead", f"{len(choice)} looks to choose from")
     for number, look in enumerate(choice, 1):
-        [(_, name), *rest] = look_rows(console, look)
+        [(_, name), *rest] = look_rows(console, look, today if look.source == "own" else None)
         console.print(f"  [dim]{number:>2}[/]  {name}", highlight=False)
         term.fields(console, rest, indent=6)
     for line in made.said:
