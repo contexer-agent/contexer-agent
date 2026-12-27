@@ -229,7 +229,7 @@
     if (x1 - x0 < 3 || y1 - y0 < 3) return null;
     const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0) * (y1 - y0)) / MOST_PIXELS)));
     const each = (look) => {
-      for (let y = y0; y < y1; y += step) for (let x = x0, at = (y * width + x0) * 4; x < x1; x += step, at += step * 4) look(data[at], data[at + 1], data[at + 2]);
+      for (let y = y0; y < y1; y += step) for (let x = x0, at = (y * width + x0) * 4; x < x1; x += step, at += step * 4) look(data[at], data[at + 1], data[at + 2], y);
     };
     for (const one of counts) one.fill(0);
     let all = 0;
@@ -260,7 +260,25 @@
     const flat = flatGround(each, all, inkOn);
     if (!flat) return null;
     const { letters, inked, other } = seenOn(flat);
-    return letters && other <= 0.05 && inked >= 0.01 ? flat : null;
+    return letters && other <= 0.05 && inked >= 0.01 && behindAll(each, flat, inkOn(flat)) ? flat : null;
+  };
+  // Whether `ground` lies behind the whole piece and not behind a part of it. How much there is of it does not tell where a band
+  // fades out, or ends in the colour of the words. Its rows do: one of them, above the letters or below them, is nearly all
+  // ground, few at the top or at the bottom have none of it, and few between those are all ink, as a line under the words is.
+  const FEW = 0.1; // or one row
+  const behindAll = (each, ground, front) => {
+    const rows = new Map();
+    each((r, g, b, y) => {
+      if (!rows.has(y)) rows.set(y, { all: 0, ground: 0, ink: 0 });
+      const row = rows.get(y), is = (colour) => Math.abs(r - colour[0]) <= ONE_SHADE && Math.abs(g - colour[1]) <= ONE_SHADE && Math.abs(b - colour[2]) <= ONE_SHADE;
+      row.all++;
+      if (is(ground)) row.ground++;
+      else if (is(front)) row.ink++;
+    });
+    const all = [...rows.values()], few = Math.max(1, all.length * FEW), has = (row) => row.ground > 0;
+    const first = all.findIndex(has), end = all.findLastIndex(has) + 1;
+    if (first > few || all.length - end > few) return false;
+    return all.some((row) => row.ground >= row.all * (1 - FEW)) && all.slice(first, end).filter((row) => row.ink === row.all).length <= few;
   };
   const flatGround = (each, all, inkOn) => {
     const many = new Map();

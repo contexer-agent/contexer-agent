@@ -215,6 +215,8 @@ async def test_a_text_that_can_be_read_on_what_lies_behind_it_is_judged_and_no_p
 LAID = ".v{position:absolute;inset:0;background:#0f6f74}"
 SLOW = "<div class=h><div class=b></div><p>Slow days</p></div>"
 ONE_LINE = HERO + ".h p{white-space:nowrap}"
+SHORT = BAND.replace(WORDS, "Notes, lists and plans for anyone")
+UNDER_THEM = ONE_LINE + ".h{padding:0;width:max-content}.h p{color:#fff}"  # the band is as high as the one line of words
 UNKNOWN = {
     # The words are pale on each of these. A picture may come later or not at all, and a strong gradient is another ground at each letter.
     "a picture behind them": (HERO + ".b{width:100%;height:100%}", f"<div class=h><img class=b src='{PIXEL}' alt=''><p>{WORDS}</p></div>"),
@@ -227,6 +229,15 @@ UNKNOWN = {
     "a band under half of the words": (HERO + ".b{left:50%}", BAND),
     "fine lines of a colour the words are pale on": (HERO + ".b{background:repeating-linear-gradient(90deg,#0f6f74 0 2px,#7fb5b8 2px 3px)}.h p{color:#fff}", BAND),
     "fine lines in the colour of the words": (HERO + ".b{background:repeating-linear-gradient(90deg,#0f6f74 0 3px,#fff 3px 5px)}.h p{color:#fff}", BAND),
+    # What the words are lost on is as pale as they are, so how much there is of each colour says nothing: where it lies does.
+    "a band that ends under the words": (UNDER_THEM + ".b{background:linear-gradient(#0f6f74 65%,#f8f8f8 65%)}", SHORT),
+    "a band that fades out under the words": (UNDER_THEM + ".b{background:linear-gradient(#0f6f74 60%,#fff)}", SHORT),
+    "a band that ends in steps under the words": (
+        UNDER_THEM + ".b{background:linear-gradient(#0f6f74 60%,#5a9b9f 60% 68%,#86b7b9 68% 76%,#a9cccd 76% 84%,#c6dddd 84% 92%,#e0eceb 92%)}",
+        SHORT,
+    ),
+    "slanted lines in the colour of the words": (UNDER_THEM + ".b{background:repeating-linear-gradient(45deg,#0f6f74 0 8px,#fff 8px 10px)}", SHORT),
+    "level lines in the colour of the words": (UNDER_THEM + ".b{background:repeating-linear-gradient(#0f6f74 0 5px,#fff 5px 7px)}", SHORT),
     # The letters are not painted in the colour the style names, or not only.
     "a shadow around the letters": (HERO + ".h p{text-shadow:0 0 3px #fff}", BAND),
     "an outline around the letters": (HERO + ".h p{-webkit-text-stroke:1px #fff}", BAND),
