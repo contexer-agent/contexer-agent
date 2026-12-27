@@ -122,9 +122,17 @@
 
 ### Fixed
 
+- **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
+  page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
+  page that was right and showed the text. The page is now looked at once more.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
+- **An app whose port was taken just before its start gets another one (#504).** Contexer picks a free port, then installs
+  and starts the services, and only then the app. When another program took the port in those minutes, `run`, `verify`, the
+  merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
+  start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
+  that ends for a reason of its own is not started again.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
