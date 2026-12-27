@@ -231,7 +231,7 @@ TURNED: list[tuple[dict[str, Any], dict[str, Any], bool]] = [
     ({"expect": [{"kind": "hidden", "target": ERROR}], "expected": False}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
     # Another expectation of the draft could not be read at all: that says nothing about this one.
     (
-        {"expect": [{"kind": "visible", "target": ERROR, "negate": True}, {"kind": "text", "target": ITEM}]},
+        {"expect": [{"kind": "text", "target": ITEM}, {"kind": "visible", "target": ERROR, "negate": True}]},
         {"expect": [{"kind": "visible", "target": ERROR}, {"kind": "text", "target": ITEM, "contains": "Milk"}]},
         True,
     ),
