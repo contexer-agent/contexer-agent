@@ -412,6 +412,7 @@ contexer contract draft "Users can add a task and complete it, and the count upd
 #    (it only reads back what it typed, say), or that one expectation does: an attribute
 #    no page has yet that just says "true" or "sorted". Or that it cannot pass or run: an
 #    order read from one item's text, a step on a placeholder no page the draft read has.
+#    Or that an empty page passes it: it says what is gone, and not what must still be there.
 #    It is still yours to approve or edit.
 contexer contract show <id>
 contexer contract approve <id>
