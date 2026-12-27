@@ -43,6 +43,7 @@ from contexer.contract.filters import (
     _made_by_a_press,
     contradictions,
     is_filter,
+    opposite_flags,
     unread_filters,
 )
 from contexer.pagefacts import rows_in
@@ -438,8 +439,8 @@ def _with_nothing(check: Check, makes: bool) -> bool:
 
 
 def gap_flags(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None = None) -> list[str]:
-    """``coverage_gaps`` as the lines a person reads."""
-    return [gap.flag for gap in coverage_gaps(goal, checks, seen)]
+    """``coverage_gaps`` as the lines a person reads, and before them what no model is asked about."""
+    return [*opposite_flags(checks), *(gap.flag for gap in coverage_gaps(goal, checks, seen))]
 
 
 # The gaps said with the name of a control, or an id, that changes with the checks. The marker is what stays the same.

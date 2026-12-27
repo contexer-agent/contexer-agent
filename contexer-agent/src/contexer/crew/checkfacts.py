@@ -11,7 +11,8 @@ Four facts, each read from the checks and nothing else:
   turned on, and no earlier step did anything to that item;
 * ``sibling_hidden``: another check of the same contract ends where that step begins and expects the item
   hidden (or none of its kind);
-* ``contradicts``: another check has the same steps and expects hidden what this one expects visible;
+* ``contradicts``: another check has the same steps and expects the opposite of one element, as hidden what this one
+  expects visible (``contract/filters.py: opposed``, which the approval asks too);
 * ``own_name``: an expectation counts, inside an item, a text or a control that the item's own name holds, so the
   item's name is counted too (#321; the rule is ``contract/owndata.py``).
 
@@ -45,6 +46,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from contexer.contract.filters import opposed
 from contexer.contract.owndata import NO_APP_PASSES, held_by_own_name
 from contexer.verification.checks import (
     NOTHING_BEFORE,
@@ -262,34 +264,19 @@ def _sibling_hidden(check_id: str, check: Check, others: Mapping[str, Check]) ->
     return facts
 
 
-_OPPOSITE = {"visible": "hidden", "hidden": "visible"}
-
-
 def _contradicts(check_id: str, check: Check, others: Mapping[str, Check]) -> list[CheckFact]:
-    mine = _steps(check, check_id)
-    facts: list[CheckFact] = []
-    for expectation in check.expect:
-        if expectation.kind not in _OPPOSITE or expectation.target is None or not mine:
+    """Each expectation that another check says is not so, after the same steps from the same start (``contract/filters.py: opposed``)."""
+    facts: dict[str, CheckFact] = {}
+    for other_id, other in others.items():
+        if other_id == check_id or not check.steps:
             continue
-        wanted = _said(expectation.target.describe(), check_id)
-        for other_id, other in others.items():
-            if other_id == check_id or _steps(other, other_id) != mine:
-                continue
-            against = [
-                e for e in other.expect
-                if e.kind == _OPPOSITE[expectation.kind] and e.target is not None and _said(e.target.describe(), other_id) == wanted
-            ]  # fmt: skip
-            if against:
-                facts.append(
-                    CheckFact(
-                        "contradicts",
-                        f"check {other_id} expects {against[0].describe()} after the same steps, and this check expects "
-                        f"{expectation.describe()}: {_NO_PAGE}",
-                        expectation=expectation.describe(),
-                    )
-                )
-                break
-    return facts
+        for expectation, against in opposed(check_id, check, other_id, other):
+            line = (
+                f"check {other_id} expects {against.describe()} after the same steps, and this check expects "
+                f"{expectation.describe()}: {_NO_PAGE}"
+            )
+            facts.setdefault(expectation.describe(), CheckFact("contradicts", line, expectation=expectation.describe()))
+    return list(facts.values())
 
 
 def _own_name(check: Check, goal: str) -> list[CheckFact]:
