@@ -29,7 +29,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller.prompts import restyle_brief
 from contexer.crew.designer import DesignResult
 from contexer.evidence.rundir import RunDir
-from contexer.look.directions import CURATED, AppWords, own_style, problems_of
+from contexer.look.directions import CURATED, AppWords, OwnStyle, own_style, problems_of
 from contexer.look.keep import kept
 from contexer.look.models import Element, Finding, Look, Looks, PageFacts, Used
 from contexer.look.said import SaidMeter
@@ -574,6 +574,25 @@ def test_any_other_word_is_what_it_should_look_like(project: Path, tmp_path: Pat
     assert "https" not in result.output.split("takes words", 1)[1]
     [made] = _contracts(project)
     assert made.restyle is not None and made.restyle.wish == wish
+
+
+@pytest.mark.parametrize(
+    ("typed", "by_wish", "look"),
+    [("", True, "own"), ("brown bags, warm\n", True, CURATED[3].name), ("more\n", True, CURATED[3].name), ("brown bags, warm\n", False, "own")],
+    ids=["at once", "after a wish", "after more", "after a wish nobody read"],
+)
+def test_enter_is_the_first_of_the_looks_that_were_asked_for(
+    project: Path, tmp_path: Path, asked: _Asked, monkeypatch: pytest.MonkeyPatch, typed: str, by_wish: bool, look: str
+) -> None:
+    """It was the app as it is, also for who had just said what it should look like instead (#527)."""
+    own = CURATED[8].model_copy(update={"source": "own"})
+    monkeypatch.setattr(deslop_cli, "own_style", lambda *_a: OwnStyle(own))
+    asked.answers(DesignResult(list(CURATED[:3]), "ok"), DesignResult(list(CURATED[3:6]), "ok", by_wish=by_wish))
+    result = _built(project, tmp_path, input=f"\n{typed}\nn\n")
+    assert result.exit_code == 2, result.output
+    assert f"Which one? [{1 if look == 'own' else 2}]:" in _plain(result.output).split("4 looks to choose from")[-1], result.output
+    [made] = _contracts(project)
+    assert made.restyle is not None and (made.restyle.direction.name if made.restyle.style == "fresh" and made.restyle.direction else "own") == look
 
 
 @pytest.mark.parametrize("typed", ["q", "quit", "no"])

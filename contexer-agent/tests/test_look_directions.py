@@ -414,6 +414,21 @@ def test_a_look_that_lost_its_sizes_in_a_file_crashes_nothing(emptied: dict[str,
     assert wrong_with(Restyle(style="own")) == [] and wrong_with(Restyle(style="fresh", direction=CURATED[3])) == []
 
 
+def test_a_look_of_today_can_be_approved_when_the_person_asked_for_something(look_of_today: Direction) -> None:
+    """The contract is read again from its file, and its look is held to what it was offered by (#527)."""
+    assert [one for one in problems_of(look_of_today) if "one of today's defaults" in one] == problems_of(look_of_today) != []
+    assert problems_of(look_of_today, asked=True) == []
+    assert wrong_with(Restyle(style="fresh", direction=look_of_today, wish="paper labels and brown bags")) == []
+    assert wrong_with(Restyle(style="fresh", direction=look_of_today)) != [] and wrong_with(Restyle(style="fresh", direction=look_of_today, wish=" ")) != []
+
+
+@pytest.fixture
+def look_of_today() -> Direction:
+    like = CURATED[0].model_copy(update={"dark": None, "source": "model", "heading_font": "news serif", "body_font": "mono", "sizes": [13, 17, 24, 56]})
+    colours = {"paper": "#f6f0e2", "surface": "#efe6d2", "ink": "#2d2115", "muted": "#6a5640", "line": "#cdb999", "accent": "#8f4a15", "on_accent": "#fdf6e8"}
+    return like.model_copy(update={"light": Palette(**colours)})
+
+
 def test_an_app_without_a_dark_mode_is_not_given_one() -> None:
     said = for_the_coder(PLAIN, dark=False)
 

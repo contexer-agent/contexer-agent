@@ -518,6 +518,11 @@ def unlike(one: Direction, other: Direction) -> bool:
     return one.device != other.device and _apart(one, other) >= 3.0
 
 
+def nearly_the_same(one: Direction, other: Direction) -> bool:
+    """Whether a person who has seen the one has seen the other: its device, and little else that differs."""
+    return one.device == other.device and _apart(one, other) < 2.0
+
+
 def _apart(one: Direction, other: Direction) -> float:
     """How much two looks differ. The weights are ours: a device and a heading font are seen first, a border last."""
     paper = delta_e(_rgb(one.light.paper), _rgb(other.light.paper))
@@ -693,11 +698,12 @@ def marks(palette: Palette) -> dict[str, str]:
     return {name: found[name] for name in _MARKS}
 
 
-def problems_of(direction: Direction, allow_fonts: Sequence[str] = ()) -> list[str]:
+def problems_of(direction: Direction, allow_fonts: Sequence[str] = (), *, asked: bool = False) -> list[str]:
     """Every reason not to use a look, in our own words and numbers; none for one that may be used.
 
     ``allow_fonts`` are the fonts the app loads already, as they were measured. What an app has itself (``source`` "own")
-    is not held against today's taste: a person may keep a purple button on purpose.
+    is not held against today's taste: a person may keep a purple button on purpose. ``asked``: a person said what it
+    should look like, so one of today's defaults is no habit of a model. "Paper labels and brown bags" is a cream page (#527).
     """
     own = direction.source == "own"
     return [
@@ -707,7 +713,7 @@ def problems_of(direction: Direction, allow_fonts: Sequence[str] = ()) -> list[s
         *_font_problems(direction, allow_fonts, own),
         *_size_problems(direction, own),
         *_shape_problems(direction, own),
-        *([] if own else _defaults(direction)),
+        *([] if own or asked else _defaults(direction)),
     ]
 
 
@@ -717,7 +723,7 @@ def wrong_with(restyle: Restyle) -> list[str]:
     Which fonts the app loads is not in the contract, so a font that code knows by name is taken for one of them.
     """
     look = restyle.direction
-    return [] if look is None else problems_of(look, (look.heading_font, look.body_font))
+    return [] if look is None else problems_of(look, (look.heading_font, look.body_font), asked=bool(restyle.wish.strip()))
 
 
 def _name_problems(direction: Direction) -> Iterator[str]:

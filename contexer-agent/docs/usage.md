@@ -1489,9 +1489,13 @@ contexer deslop --like "a printed timetable"
    in `.contexer/runs/<id>/looks.html`; the command prints the path. One of Contexer's
    agents proposes them from what the app is about; code checks that every text can be
    read and that the fonts need no download. `--like`, or a sentence instead of a number,
-   says in your own words what you want. Without a model the looks come from a fixed list
-   of Contexer's own, chosen by the kind of app, and your words do not change them: that
-   is said, and `--yes --like` is refused.
+   says in your own words what you want. Your words come before Contexer's taste: a cream
+   page with a terracotta accent is refused as one of today's defaults, but not when you
+   asked for paper labels and brown bags. Text that cannot be read is still refused, and
+   so is purple. After your words you may get fewer than three looks, never one that has
+   nothing to do with them, and Enter takes the first of them. Without a model the looks
+   come from a fixed list of Contexer's own, chosen by the kind of app, and your words do
+   not change them: that is said, and `--yes --like` is refused.
 3. **Your approval.** Before you approve, you see what goes, what comes and what
    stays. What stays is checks: each page opens without errors and still has its main
    heading and controls. They were replayed on the app as it is; one that did not pass

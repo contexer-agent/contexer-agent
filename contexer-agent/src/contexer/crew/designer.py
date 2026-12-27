@@ -7,7 +7,10 @@ wish, and hands in values. It has no tools and reads no file.
 What it hands in is an opinion about taste, and taste cannot be checked. What can be is (``look/directions.py:
 problems_of``): that every text can be read, that a font is there without a download, that a look is not one of today's
 defaults, that the three differ. The model is told once what was wrong. What still does not pass is replaced from the list
-made by hand (``suited``), so a person always has three to choose from, whatever became of the model.
+made by hand (``suited``), so a person has three to choose from, whatever became of the model.
+
+When a person said what it should look like, their words come before our taste (#527): one of today's defaults may be just
+what they asked for, and no look from the list, which knows nothing of the words, stands beside one that follows them.
 
 Its words end here. A name and an idea are shown to the person; everything else is a colour, a number or a name from a
 list, or it is refused. So a page that steers this model gets no sentence into the coding agent's prompt.
@@ -84,7 +87,8 @@ class Drafts(BaseModel):
 
 @dataclass
 class DesignResult:
-    """The looks to choose from, and how the agent fared. There are three, or as many as are left that were not shown before."""
+    """The looks to choose from, and how the agent fared. There are three, or as many as are left that were not shown before,
+    or as many as follow the person's words."""
 
     directions: list[Direction]
     status: AgentStatus | Literal["no_model"]
@@ -123,18 +127,20 @@ async def design(
     budget: Budget | None = None,
 ) -> DesignResult:
     """Three looks for the app, from ``model`` as far as code lets them through and from the list made by hand for the rest.
+    With a ``wish`` the list answers only when nothing of the model's can be used.
 
     ``kind`` is what ``app_kind`` said, ``now`` the app's own style (``own_direction``), ``today`` its colours as they were measured, ``allow_fonts`` the fonts it loads,
     ``dark`` whether it has a dark mode, and ``taken`` the looks the person has seen already. Without a model the list alone
     answers. Nothing here raises for a model: a person still gets a choice, and ``said`` says where it is from.
     """
     seen = list(taken)
+    asked = bool(wish.strip())
 
     def finished(stand: Sequence[Direction], status: AgentStatus | Literal["no_model"]) -> DesignResult:
-        filled = [*stand, *look.suited(kind, [*seen, *stand], seed=app_name)][:LOOKS]
+        listed = [] if asked and stand else look.suited(kind, [*seen, *stand], seed=app_name)
+        filled = [*stand, *listed][:LOOKS]
         shown = [direction if dark else direction.model_copy(update={"dark": None}) for direction in filled]
-        unread = bool(wish.strip()) and not stand
-        return DesignResult(shown, status, _whence(len(stand), len(filled), status, unread=unread), by_wish=not unread)
+        return DesignResult(shown, status, _whence(len(stand), len(filled), status, asked=asked), by_wish=bool(stand) or not asked)
 
     if model is None:
         return finished((), "no_model")
@@ -143,7 +149,7 @@ async def design(
     def check(answer: BaseModel) -> str:
         """What code would refuse, said once: a second answer is taken as it is, and the list fills up."""
         nonlocal first
-        stand, wrong = _standing(answer, allow_fonts, seen, dark=dark)
+        stand, wrong = _standing(answer, allow_fonts, seen, dark=dark, asked=asked)
         if first is not None or not wrong:
             return ""
         first = stand
@@ -160,9 +166,10 @@ async def design(
     )
     task = _task(app_name, kind, words, now, today, remove, wish, allow_fonts, seen, dark=dark)
     ran = await run_agent(spec, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
-    last = _standing(ran.output, allow_fonts, seen, dark=dark)[0]
-    stand = max(last, first or [], key=len)  # asked to mend one, a model may spoil the others or give no answer at all
-    result = finished(stand, ran.status)
+    last = _standing(ran.output, allow_fonts, seen, dark=dark, asked=asked)[0]
+    # Asked to mend one, a model may spoil the others or give no answer at all. What stood in either answer stands.
+    more, fewer = sorted((last, first or []), key=len, reverse=True)
+    result = finished([*more, *(one for one in fewer if all(look.unlike(one, other) for other in more))][:LOOKS], ran.status)
     result.steps, result.tokens_in, result.tokens_out, result.tokens_cached = ran.steps, ran.tokens_in, ran.tokens_out, ran.tokens_cached
     result.cost_usd, result.model, result.error = ran.cost_usd, ran.model, ran.error
     return result
@@ -179,10 +186,13 @@ _ENDED: dict[str, str] = {
 _COUNTED = ("None", "One", "Two")
 
 
-def _whence(stand: int, shown: int, status: str, *, unread: bool = False) -> list[str]:
-    """Where the looks are from, when they are not what was asked for. ``unread``: the person asked in words, and no look is from them."""
+def _whence(stand: int, shown: int, status: str, *, asked: bool = False) -> list[str]:
+    """Where the looks are from, when they are not what was asked for. ``asked``: the person said what it should look like."""
     if not shown:
         return []
+    if asked and 0 < stand < LOOKS:
+        return [f"There {'is one' if stand == 1 else 'are two'} and not three: what else the designer agent made of your words did not pass the rules."]
+    unread = asked and not stand
     words = [f"So your words did not choose {'it' if shown == 1 else 'them'}: Contexer's list is a fixed one."] if unread else []
     if status == "no_model":
         return ["No model is set up, so these looks are from Contexer's own list.", *words] if unread else []
@@ -202,7 +212,9 @@ def _whence(stand: int, shown: int, status: str, *, unread: bool = False) -> lis
 # -- what it hands in --------------------------------------------------------------------------------------------------
 
 
-def _standing(answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool) -> tuple[list[Direction], list[str]]:
+def _standing(
+    answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequence[Direction], *, dark: bool, asked: bool
+) -> tuple[list[Direction], list[str]]:
     """The looks that may be shown, and for each other one every reason, in our own words."""
     drafts = answer.directions[:LOOKS] if isinstance(answer, Drafts) else []
     stand: list[tuple[int, Direction]] = []
@@ -210,12 +222,14 @@ def _standing(answer: BaseModel | None, allow_fonts: Sequence[str], seen: Sequen
     for number, draft in enumerate(drafts, 1):
         direction, found = _read(draft, dark=dark)
         if direction is not None:
-            found += look.problems_of(direction, allow_fonts)
+            found += look.problems_of(direction, allow_fonts, asked=asked)
             # Two that differ in colour only are one look, and so is one the person has seen.
             twin = next((earlier for earlier, other in stand if not look.unlike(direction, other)), 0)
             if twin:
                 found.append(f"it is too much like look {twin}: take another device, other letters and another page")
-            elif any(not look.unlike(direction, other) and direction.device == other.device for other in seen):
+            elif asked and any(look.nearly_the_same(direction, other) for other in seen):
+                found.append("the person has seen this one already")
+            elif not asked and any(direction.device == other.device for other in seen):
                 found.append("the person has seen one with this device already")
         if direction is not None and not found:
             stand.append((number, direction))

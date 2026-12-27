@@ -666,7 +666,9 @@ def _from_a_sheet(
         if pick is not None or not asks:
             return choice[min(pick or 1, len(choice)) - 1], wish
         shown += made.directions
-        answer = _which_one(console, ready.project, len(choice), more=bool(made.directions))
+        # Who asked for others, or said what it should look like, does not mean the app as it is with the Enter key (#527).
+        first = len(kept_as_it_is) + 1 if sheets > 1 and made.by_wish else 1
+        answer = _which_one(console, ready.project, len(choice), more=bool(made.directions), first=first)
         if answer is None:
             _stopped(console, found, "you chose none of the looks")
         if isinstance(answer, int):
@@ -679,14 +681,15 @@ _STOPS = ("q", "quit", "exit")
 _NO_MORE = "There are no more looks to show. Take one of the last ones, or say in your own words what it should look like."
 
 
-def _which_one(console: Console, project: Path, count: int, *, more: bool) -> int | str | None:
+def _which_one(console: Console, project: Path, count: int, *, more: bool, first: int = 1) -> int | str | None:
     """The number of a look, the person's words for others, '' for others as they come, or None to stop.
 
+    ``first``: the one that Enter stands for.
     ``more``: whether there may be others. When the last ones were shown, asking again would only pay a model for nothing.
     """
     console.print(f"  [dim]1 to {count} · more: others · q: stop · or say what it should look like, in your own words[/]", highlight=False)
     while True:
-        typed = " ".join(typer.prompt("Which one?", default="1").split())
+        typed = " ".join(typer.prompt("Which one?", default=str(first)).split())
         low = typed.lower()
         if typed.isdecimal():
             if len(typed) < 4 and 1 <= int(typed) <= count:

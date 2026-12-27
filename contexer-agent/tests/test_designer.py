@@ -203,6 +203,105 @@ async def test_words_that_nobody_read_did_not_choose_the_looks_and_that_is_said(
     assert read.said == [] and read.by_wish
 
 
+# -- a person said what it should look like (#527) ---------------------------------------------------------------------
+
+GROCER = "like an old grocer's shop, paper labels and brown bags, warm"
+
+
+def _look(name: str, colours: str, fonts: str, sizes: list[float], device: str, density: str, border: float) -> dict[str, Any]:
+    heading, body = fonts.split(", ")
+    return {
+        "name": name, "idea": f"{name}, as an idea.", "heading_font": heading, "body_font": body, "sizes": sizes, "weights": [400, 700],
+        "light": dict(zip(("paper", "surface", "ink", "muted", "line", "accent", "on_accent"), colours.split(), strict=True)),
+        "radius": 0, "border": border, "shadow": "", "density": density, "device": device,
+    }  # fmt: skip
+
+
+# What a real model answered to those words, and what the person had been shown before they said them.
+ASKED_FOR = [
+    _look("Parcel label", "#f4e9d6 #efe0c8 #2b1d10 #6b5238 #cbb08a #8a3b12 #fdf4e6", "typewriter, book serif", [13, 17, 23, 52], "lines to write on", "regular", 2),
+    _look("Seed packet", "#fbf6ea #f3ead6 #241c12 #6e5b3f #d8c8a8 #96540c #fff8ec", "slab, humanist", [12, 16, 21, 64], "stamps", "roomy", 1),
+    _look("Ledger page", "#f6f0e2 #efe6d2 #2d2115 #6a5640 #cdb999 #8f4a15 #fdf6e8", "news serif, mono", [13, 17, 24, 56], "section rules", "compact", 4),
+]
+SHOWN_BEFORE = [
+    _look("Ledger", "#f2f4ec #e6ebdd #1f2e24 #4e6154 #b9c4b0 #1c5c3a #f4f8ef", "typewriter, typewriter", [13, 16, 26, 40], "account columns", "compact", 1),
+    _look("Packet", "#eef1f3 #dfe5e9 #1b2630 #4a5a66 #b4c0c8 #0f5a70 #f2f7f9", "industrial, humanist", [13, 17, 24, 48], "stamps", "regular", 2),
+]
+
+
+async def _shown_before() -> list[Any]:
+    looks = (await ask(ScriptedChatModel(*[submit(directions=SHOWN_BEFORE)] * 2), dark=False)).directions
+    assert [d.name for d in looks[:2]] == ["Ledger", "Packet"]
+    return looks
+
+
+async def test_what_a_person_asked_for_is_not_turned_down_as_a_look_of_today() -> None:
+    """Seen live: of three warm paper looks two were refused, and a cool white one and a steel green one came instead."""
+    seen = await _shown_before()
+
+    result = await ask(ScriptedChatModel(submit(directions=ASKED_FOR)), wish=GROCER, taken=seen, dark=False)
+
+    assert [d.name for d in result.directions] == ["Parcel label", "Seed packet", "Ledger page"] and result.steps == 1
+    assert result.said == [] and result.by_wish
+
+
+async def test_nobody_asked_for_a_look_of_today_so_it_is_refused() -> None:
+    model = ScriptedChatModel(*[submit(directions=ASKED_FOR)] * 2)
+
+    result = await ask(model, dark=False)
+
+    [told] = [str(m.content) for m in model.seen[1] if isinstance(m, ToolMessage)]
+    assert told.count("one of today's defaults") == 2 and "Ledger page" not in [d.name for d in result.directions]
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [({"accent": "#7c3aed"}, "purple or indigo"), ({"muted": "#c8b89a"}, "muted on paper has a contrast of")],
+    ids=["purple", "a pale text"],
+)
+async def test_what_cannot_be_read_or_is_purple_is_refused_whoever_asked(changed: dict[str, str], why: str) -> None:
+    bad = ASKED_FOR[1] | {"light": ASKED_FOR[1]["light"] | changed}
+    model = ScriptedChatModel(*[submit(directions=[ASKED_FOR[0], bad, ASKED_FOR[2]])] * 2)
+
+    result = await ask(model, wish=GROCER, dark=False)
+
+    assert why in str(model.seen[1][-1].content)
+    assert [d.name for d in result.directions] == ["Parcel label", "Ledger page"]
+
+
+async def test_a_look_that_ignores_the_words_does_not_stand_beside_those_that_follow_them() -> None:
+    """Nobody chose the ones on the fixed list by the person's words, so there are fewer, and it is said."""
+    bad = ASKED_FOR[1] | {"device": "none"}
+
+    two = await ask(ScriptedChatModel(*[submit(directions=[ASKED_FOR[0], bad, ASKED_FOR[2]])] * 2), wish=GROCER, dark=False)
+    one = await ask(ScriptedChatModel(*[submit(directions=[ASKED_FOR[0], bad, bad])] * 2), wish=GROCER, dark=False)
+
+    assert [d.source for d in two.directions] == ["model", "model"] and [d.source for d in one.directions] == ["model"]
+    assert len(two.said) == 1 and two.said[0].startswith("There are two and not three:") and "did not pass" in two.said[0]
+    assert len(one.said) == 1 and one.said[0].startswith("There is one and not three:") and one.by_wish and two.by_wish
+
+
+async def test_a_look_the_person_turned_down_is_not_shown_to_them_again() -> None:
+    seen = (await ask(ScriptedChatModel(submit(directions=ASKED_FOR)), wish=GROCER, dark=False)).directions
+    again = ASKED_FOR[0] | {"name": "Brown bag", "light": ASKED_FOR[0]["light"] | {"accent": "#843a14"}}
+    model = ScriptedChatModel(*[submit(directions=[again, ASKED_FOR[1], ASKED_FOR[2]])] * 2)
+
+    result = await ask(model, wish=GROCER, taken=seen, dark=False)
+
+    assert str(model.seen[1][-1].content).count("the person has seen this one already") == 3
+    assert not result.by_wish and all(d.source == "curated" for d in result.directions)
+
+
+async def test_what_stood_in_either_answer_is_offered() -> None:
+    """Asked to mend two looks, a model spoils the third. It stood before."""
+    bad = [look | {"device": "none"} for look in ASKED_FOR]
+    model = ScriptedChatModel(submit(directions=[ASKED_FOR[0], bad[1], bad[2]]), submit(directions=[bad[0], ASKED_FOR[1], ASKED_FOR[2]]))
+
+    result = await ask(model, wish=GROCER, dark=False)
+
+    assert sorted(d.name for d in result.directions) == ["Ledger page", "Parcel label", "Seed packet"] and result.said == []
+
+
 async def test_an_app_without_a_dark_mode_is_not_offered_one() -> None:
     model = ScriptedChatModel(submit(directions=[THREE[0], draft("Price board", like="Playbill", dark={"ink": "#000000"})]), submit(directions=THREE[:2]))
 
