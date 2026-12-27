@@ -487,6 +487,8 @@ class _Site(_Page):
         for kind, begins, ends in self.opens:
             request = _Request(kind, self.frame)
             self.events += [(now + begins, "request", request), (now + ends, "requestfinished", request)]
+            if kind == "document":  # the browser opens what has come, and says so
+                self.events += [(now + ends, "framenavigated", self.frame), (now + ends, "domcontentloaded", self)]
         self.opens = []
         self.events.sort(key=lambda event: event[0])
         self.deliver()
