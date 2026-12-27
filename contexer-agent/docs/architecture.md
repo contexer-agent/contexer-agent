@@ -3009,9 +3009,21 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the top`), does not deny it ("last, not first"), and the goal speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
   by name`, `A–Z`).
-  An order the items already have as they are added is flagged as well
-  (`order_already_flags`): it passes with a control that does nothing. It
-  does not go back, because in a list that puts new items first it is right.
+  An order the items may have before the press is flagged as well
+  (`order_already_flags`): it passes with a control that does nothing.
+  Seen live (#367): two entries, the second pinned, in a guestbook that
+  lists the newest first, and an app with no sorting was verified 6 of 6.
+  With two items the order is always there in one of two kinds of list,
+  one that puts new items last or one that puts them first, and the check
+  does not say which the app has. So the flag names the kind, and it is
+  not said when another check of the contract presses the same control and
+  adds the items the other way round: a list that is not sorted fails one
+  of the two, and a right app passes both. The drafting model is told to
+  write the two. Three items and the middle one do not do it: where the two
+  that are left alone stand is the app's own affair, so an order over all
+  three fails a right app in one kind of list. The flag does not go back
+  and does not count against what comes back (`sendback.py: _faults`),
+  since every such check has it alone.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
   changes it. Neither a model nor code puts another name in its place. A

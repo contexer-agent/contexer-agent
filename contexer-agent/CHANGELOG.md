@@ -110,6 +110,11 @@
   `contexer run` for a check that passes after a turn that changed no file, and a run that succeeds after a repair says when
   its checks began with what earlier attempts had saved. A page that was only slow once is flaky as before, as is every check
   of a static site or of a project with a reset.
+- **An order check that passes when nothing is sorted is flagged, also in a list that shows the newest item first (#367).**
+  Seen live: for "pinned entries are listed before the others" a check added two entries and pinned the second. The guestbook
+  lists the newest first, so the order was there before the pin, and an app with no sorting was proven 6 of 6. The flag knew
+  only lists that add at the end. The model that drafts is told to write two such checks that add the entries in opposite
+  ways: an app that does not sort fails one of them, and a right app passes both. Such a pair gets no flag.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

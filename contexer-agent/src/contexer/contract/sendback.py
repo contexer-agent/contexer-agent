@@ -82,7 +82,7 @@ from contexer.contract.lint import (
     values_nobody_changes,
 )
 from contexer.contract.openform import field_flags, form_flags, read_from_fields, values_of_the_open_form
-from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
+from contexer.contract.owndata import ORDER_ALREADY, ORDER_ASK, keeps_the_order, order_flags
 from contexer.contract.plainrow import NOT_AN_ITEM, SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, asked_line, find_unused, is_the_field, tries
@@ -231,8 +231,10 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
 
 def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
     """The flags of ``check`` that count against an answer. That the page has no such item does not: the goal may ask for one, and
-    a new check that says what the row reads then was thrown away for it. The person has that flag."""
-    return [flag for flag in check_flags(check, description, seen=seen, goal=goal, others=others) if not flag.endswith(NOT_AN_ITEM)]
+    a new check that says what the row reads then was thrown away for it. The person has that flag. Nor does an order the items
+    may have already: with two items every such check has that flag, however they are added (#367)."""
+    found = check_flags(check, description, seen=seen, goal=goal, others=others)
+    return [flag for flag in found if not flag.endswith(NOT_AN_ITEM) and ORDER_ALREADY not in flag]
 
 
 def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, fields: Sequence[UnusedField]) -> bool:

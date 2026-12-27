@@ -15,7 +15,9 @@ Each repair turn spent on such a check changes code that was right. Two rules, r
   It is only flagged: a person changes the name. Another name can be another case to the app (a filter that is typed
   a part of it, initials, a length, a duplicate), so neither code nor a model puts one in its place.
 - ``order_flags``: an order by text that puts an item the check leaves alone before one it acts on, under a goal
-  that says what is acted on comes first; and one the items already have as they are added, which proves nothing.
+  that says what is acted on comes first.
+- ``order_already_flags``: one the items may have as they are added, in a list that puts new items last or in one that puts
+  them first (#367). It proves nothing there. Two checks that add them in opposite ways prove it for both.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ HELD_BY_NAME = "the item's own name holds"
 NO_APP_PASSES = "is counted too and no correct app passes this"
 NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
-ORDER_ALREADY = "the items are added in that order"
+ORDER_ALREADY = "the items may be in that order before the step"
 ORDER_ASK = (
     "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
     "other alone, so that ascending order is what the goal asks for; add them so that they are not in that order before the step. "
@@ -181,9 +183,13 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
     return found
 
 
-def order_already_flags(check: Check, goal: str) -> list[str]:
-    """An order the items have before anything is done to them: a list that puts new items last passes with a control that does nothing."""
-    found: list[str] = []
+def _holds_unmoved(check: Check, goal: str) -> dict[str, tuple[Expectation, str, bool]]:
+    """The control a goal puts items first with -> the order ``check`` expects of them, the item it adds first, and whether that
+    order is there before the press in a list that puts new items first (True) or last (False).
+
+    With two items it always is in one of the two, and which one an app has is not known from the check (#367).
+    """
+    found: dict[str, tuple[Expectation, str, bool]] = {}
     for expectation in check.expect:
         target = expectation.target
         if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
@@ -193,12 +199,30 @@ def order_already_flags(check: Check, goal: str) -> list[str]:
             fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
             heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
             added = [step.value or "" for step in fills if step.target in heads]
-            against = any(flagged is expectation for flagged, _flag in order_flags(check, goal))
-            if len(added) > 1 and not against and not order_problem(added, "text", expectation.direction or "ascending"):
-                found.append(
-                    f'"{expectation.describe()}": {ORDER_ALREADY} ("{added[0]}" first), so where new items go last this passes '
-                    f'even if "{control}" moves nothing; add them the other way round'
-                )
+            if len(added) < 2 or any(flagged is expectation for flagged, _flag in order_flags(check, goal)):
+                continue
+            direction = expectation.direction or "ascending"
+            for new_first, shown in ((False, added), (True, added[::-1])):
+                if not order_problem(shown, "text", direction):
+                    found.setdefault(control, (expectation, added[0], new_first))
+    return found
+
+
+def order_already_flags(check: Check, goal: str, beside: Sequence[Check] = ()) -> list[str]:
+    """An order the items may have before anything is done to them: such a check passes with a control that does nothing (#322, #367).
+
+    Not said when one of ``beside``, the other checks of the contract, presses the same control and adds the items the other
+    way round: a list that is not sorted then fails one of the two, whichever end it puts new items at.
+    """
+    found: list[str] = []
+    for control, (expectation, first, new_first) in _holds_unmoved(check, goal).items():
+        others = [_holds_unmoved(other, goal).get(control) for other in beside if other is not check]
+        if any(other is not None and other[2] is not new_first for other in others):
+            continue
+        found.append(
+            f'"{expectation.describe()}": {ORDER_ALREADY}. "{first}" is added first, so where new items go {"first" if new_first else "last"} '
+            f'this passes even if "{control}" moves nothing; a second check that adds them the other way round settles it'
+        )
     return found
 
 
