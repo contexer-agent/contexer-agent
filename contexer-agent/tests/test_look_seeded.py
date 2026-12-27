@@ -62,6 +62,17 @@ BAD: dict[str, tuple[str, str, str]] = {
         "<div class='cut'>This explanation is much longer than the box somebody gave it, so its second line is cut.</div>",
         "clipped-text",
     ),
+    "a delete button that a row pushes out of its card": (
+        ".items{display:grid;grid-template-columns:191px;gap:12px}.item{border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}"
+        ".acts{display:flex;gap:9px}.acts button{flex:none;width:89px;min-height:44px}",
+        "<div class='items'><div class='item'><p>Kayak</p><div class='acts'><button type='button'>Edit</button><button type='button'>Delete</button></div></div></div>",
+        "sticks-out",
+    ),
+    "an address that runs out of its card": (
+        ".who{width:140px;border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}",
+        "<div class='who'><p>maria.gonzalez@example.org</p></div>",
+        "sticks-out",
+    ),
     "the indigo to purple button": (
         ".cta{background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;padding:14px 28px;border:0;min-height:44px}",
         "<button class='cta' type='button'>Get started</button>",
@@ -173,6 +184,11 @@ HARMLESS: dict[str, tuple[str, str]] = {
         "<div class='s'><table><tr><td>January</td><td>February</td><td><button type='button'>Open</button></td></tr></table></div>",
     ),
     "a disabled button in grey": ("button:disabled{color:#bbb}", "<button type='button' disabled>Save</button>"),
+    "a card with a badge on its corner and a button over its lower edge": (
+        ".offer{position:relative;width:200px;margin:30px;border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}"
+        ".offer b{position:absolute;top:-12px;right:-12px;padding:2px 8px;background:#fff;border:1px solid #ddd}.offer button{display:block;min-height:44px;margin-bottom:-34px}",
+        "<div class='offer'><b>New</b><p>One more list</p><button type='button'>Take it</button></div>",
+    ),
     "a link in a sentence": ("", "<p>Read <a href='#more'>more</a> about it, or <a href='#a'>ask</a> us.</p>"),
     "a fade at the end of a list": (
         ".fade{height:24px;background:linear-gradient(to bottom,rgba(255,255,255,0),#fff)}",
@@ -328,6 +344,28 @@ async def test_a_gradient_that_was_to_go_is_gone_only_when_it_is(name: str, tmp_
     now = await _measured(_changed("todo", tmp_path / "now", css, html))
     assert [finding.rule for _, finding in still_there(approved, now, before=had)] == left
     assert not_measured_again(approved, now, before=had) == []
+
+
+_ITEM = ".items{display:grid;grid-template-columns:191px}.item{border:1px solid #ddd;border-radius:12px;padding:12px;background:#fff}.acts{display:flex;gap:9px}.acts button{flex:none;width:89px;min-height:44px}"
+_ACTS = "<div class='items'><div class='item'><div class='acts'><button type='button'>Edit</button><button type='button'>Delete</button></div></div></div>"
+
+
+@pytest.mark.parametrize(("css", "left"), [(_ITEM, ["sticks-out"]), (_ITEM + ".acts{flex-wrap:wrap}", [])], ids=["left", "wrapped"])
+async def test_a_button_that_was_to_go_back_into_its_card_is_on_the_list_until_it_does(css: str, left: list[str], tmp_path: Path) -> None:
+    had = await _measured(_changed("todo", tmp_path / "had", _ITEM, _ACTS))
+    approved = [item for item in items_of(absolute(had)) if item.rule == "sticks-out"]
+    assert [(item.said, item.seen) for item in approved] == [("a control or a text sticks out of its card, 9 px past the edge", 'button "Delete"')]
+    now = await _measured(_changed("todo", tmp_path / "now", css, _ACTS))
+    assert [finding.rule for _, finding in still_there(approved, now, before=had)] == left
+    assert not_measured_again(approved, now, before=had) == []
+
+
+async def test_the_next_one_that_sticks_out_is_not_new_when_the_furthest_is_put_right(tmp_path: Path) -> None:
+    css, wraps = _ITEM + ".item{width:150px}.acts button{width:190px}", ".acts{flex-wrap:wrap}"
+    had, now = await _measured(_changed("todo", tmp_path / "had", css, _ACTS)), await _measured(_changed("todo", tmp_path / "after", css + wraps, _ACTS))
+    assert [[p.element.name for p in looks.looks[0].pages[0].problems if p.rule == "sticks-out"] for looks in (had, now)] == [["Delete"], ["Edit"]]
+    for diff in ("", _diff(tmp_path, wraps, "")):
+        assert [f for f in findings(had, now, diff=diff) if f.rule == "sticks-out"] == []
 
 
 @pytest.mark.parametrize("app", STATIC)
