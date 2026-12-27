@@ -144,6 +144,7 @@ async def test_the_coding_agent_is_told_what_goes_and_what_comes_and_not_to_matc
     assert "section.banner" in prompt and "section.banner" not in _outside_the_block(prompt)
     assert "like a timetable" in prompt and "`DESIGN.md`" in prompt
     assert prompt.count("Replace, do not remove") == 1
+    assert "tells that item from the others" in prompt
     # The brief of any other run says to reuse the colours that are there: the ones that are to go are among them.
     assert "Match it" not in prompt and "smallest complete change" not in prompt
 
@@ -203,6 +204,45 @@ async def test_the_repair_is_told_what_is_gone_already_and_has_to_stay_gone(proj
     assert THE_GRADIENT.said in gone and "coloured glow" not in gone.split("\n\n")[0]
     # Nothing but the list was changed, so it is not asked to put anything back: asked for that, it undid the gradients too.
     assert "put it back" not in agent.prompts[1] and "Leave everything else as it is now" in agent.prompts[1]
+
+
+NOTES_JS = """
+const notes = [{ text: "Drip runs out at 2:30", urgent: true }, { text: "Wants the lamp on", urgent: false }];
+document.querySelector(".banner").insertAdjacentHTML("beforeend", `<ul>${notes
+  .map((note) => `<li CLASS>${note.text}</li>`)
+  .join("")}</ul>`);
+"""
+WITH_THE_EDGE = NOTES_JS.replace("CLASS", 'class="${note.urgent ? "edge-red" : "edge-grey"}"')
+WITH_A_WORD = NOTES_JS.replace(" CLASS", "").replace("${note.text}</li>", '${note.urgent ? "<b>Urgent</b> " : ""}${note.text}</li>')
+
+
+@pytest.fixture
+def with_notes(project: Path) -> Path:
+    """A list whose urgent notes are told by the colour of an edge and by nothing else."""
+    (project / "index.html").write_text(WITH_BANNER.replace("</body>", '<script src="notes.js"></script></body>'), encoding="utf-8")
+    (project / "notes.js").write_text(WITH_THE_EDGE, encoding="utf-8")
+    (project / "style.css").write_text(SLOP_CSS + ".edge-red { border-left: 4px solid #b3261e; }\n", encoding="utf-8")
+    return project
+
+
+async def test_a_mark_that_is_gone_is_asked_for_once_more_and_comes_back_as_a_word(with_notes: Path) -> None:
+    """Seen live: no edge, no word, every text there, and the run said "Succeeded"."""
+    agent = ScriptedAgent([{**RESTYLED, "notes.js": NOTES_JS.replace(" CLASS", "")}, {"notes.js": WITH_A_WORD}])
+    said: Said = []
+    outcome = await _graph(with_notes, agent, said).run(_contract(with_notes))
+
+    assert outcome.terminal == "succeeded" and outcome.best_attempt == 2 and len(agent.prompts) == 2, outcome.reason
+    assert "note.urgent" in agent.prompts[1] and "note.urgent" not in _outside_the_block(agent.prompts[1])
+    assert "1 mark that told items of a list apart is gone" in _told(said)
+    assert not any("told items of a list apart" in caveat for caveat in outcome.caveats) and not [note for note in outcome.review if note.source == "scan"]
+
+
+async def test_a_mark_that_stays_away_is_said_at_the_end(with_notes: Path) -> None:
+    gone = {**RESTYLED, "notes.js": NOTES_JS.replace(" CLASS", "")}
+    outcome = await _graph(with_notes, ScriptedAgent([gone, {"notes.txt": "Done.\n"}])).run(_contract(with_notes))
+    assert outcome.terminal == "succeeded" and any("told items of a list apart is gone" in caveat for caveat in outcome.caveats), outcome.caveats
+    [note] = [note for note in outcome.review if note.source == "scan"]
+    assert note.file == "notes.js" and note.severity == "high"
 
 
 async def test_a_gradient_that_moved_to_another_element_is_not_gone(project: Path) -> None:

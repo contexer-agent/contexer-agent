@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import contexer.graph.restyle as restyling
+from contexer.checkpoint.shadow import SnapshotError
 from contexer.contract import Contract
 from contexer.contract.restyle import Item, Restyle
 from contexer.contract.store import AUTOMATIC_APPROVAL
@@ -61,8 +62,9 @@ def _clean(*paths: str) -> Looks:
     return _looks(*[_look(path, widths=[width]) for width in DRAWN for path in paths], widths=DRAWN)
 
 
-def _ctx(before: Looks, after: Looks | dict[int, Looks], said: list[str] | None = None, elsewhere: bool = True, **restyle: Any) -> Any:
-    """A run at its end: how the pages looked before it and after each of its attempts. ``elsewhere``: at other widths too, where nothing was."""
+def _ctx(before: Looks, after: Looks | dict[int, Looks], said: list[str] | None = None, elsewhere: bool = True, change: str = "", **restyle: Any) -> Any:
+    """A run at its end: how the pages looked before it and after each of its attempts. ``elsewhere``: at other widths too, where nothing was.
+    ``change``: what the coding agent did, as git gives it with whole files."""
     looks = {0: before, **(after if isinstance(after, dict) else {1: after})}
     for n, look in looks.items():
         if n and elsewhere and look.between is None:
@@ -73,8 +75,10 @@ def _ctx(before: Looks, after: Looks | dict[int, Looks], said: list[str] | None 
     return SimpleNamespace(
         looks=looks,
         look_findings={n: [] for n in looks},
+        marks_gone={},
+        secrets=lambda: ["correct-horse-battery"],
         mirror={"snapshots": {str(n): f"commit-{n}" for n in looks}},
-        shadow=SimpleNamespace(diff=lambda _then, _now, max_chars: ""),
+        shadow=SimpleNamespace(diff=lambda _then, _now, max_chars, whole=False: change if whole else ""),
         contract=contract,
         settings=SimpleNamespace(look="repair"),
         event=lambda _kind, message, **_more: told.append(message),
@@ -723,6 +727,63 @@ async def test_the_width_it_was_kept_for_is_in_the_report() -> None:
     after = _looks(_look(parts=_parts()), between=_kept_for([512, 1440]))
     found = restyling.what_became_of_it(_ctx(BEFORE, after), 1)
     assert found is not None and [(item.state, item.widths) for item in found.items] == [("still there", [512, 1440])]
+
+
+# -- what told one item from another ------------------------------------------------------------------------------
+
+EDGE_GONE = """\
+diff --git a/src/Notes.jsx b/src/Notes.jsx
+--- a/src/Notes.jsx
++++ b/src/Notes.jsx
+@@ -1,3 +1,3 @@
+ const shown = notes.sort((a, b) => b.urgent - a.urgent);
+-shown.map((note) => <li className={note.urgent ? "border-purple-500" : "border-slate-200"}>{note.text}</li>);
++shown.map((note) => <li className="row">{note.text}</li>);
+ export default shown;
+"""
+
+
+@pytest.mark.parametrize("style", ["own", "fresh"])
+async def test_a_mark_that_went_with_the_old_look_starts_the_repair_and_holds_the_pull_request(style: str) -> None:
+    now = _look(parts=_parts()) if style == "own" else _in_ledger()
+    ctx = _ctx(BEFORE, _looks(now), change=EDGE_GONE, style=style, direction=LEDGER if style == "fresh" else None)
+    [note] = _notes(ctx)
+    assert (note.source, note.category, note.severity, note.file) == ("scan", "look", "high", "src/Notes.jsx")
+    assert "note.urgent" in note.seen and "border-purple-500" in note.seen
+    assert "note.urgent" not in note.explanation and "border" not in note.explanation  # code of the project is data too
+    assert blocking_notes([note]) == [note] and holds_pull_request([note])
+    end = _end(ctx)
+    assert end.done and "1 mark that told items of a list apart is gone; the review names it." in end.caveat
+
+
+async def test_in_the_app_s_own_look_it_is_to_be_put_back() -> None:
+    assert restyling.for_the_repair(_ctx(BEFORE, _looks(_look(parts=_parts())), change=EDGE_GONE), 1)["put_back"]
+    assert not restyling.for_the_repair(_ctx(BEFORE, _looks(_look(parts=_parts()))), 1)["put_back"]
+
+
+@pytest.mark.parametrize("secret", ["correct-horse-battery", "ghp_" + "a1B2c3D4e5F6" * 3])
+async def test_a_secret_beside_the_mark_is_in_no_note(secret: str) -> None:
+    """Whole or cut: what is quoted of the code goes to a prompt and into the report."""
+    for before in ("", "border-x " * 8):
+        change = EDGE_GONE.replace("border-purple-500", f"{before}{secret}")
+        [note] = _notes(_ctx(BEFORE, _looks(_look(parts=_parts())), change=change))
+        assert "note.urgent" in note.seen and secret[:9] not in note.seen
+
+
+async def test_a_change_nobody_can_read_costs_no_run() -> None:
+    ctx = _ctx(BEFORE, _looks(_look(parts=_parts())))
+
+    def broken(*_args: Any, **_more: Any) -> str:
+        raise SnapshotError("the snapshot is gone")
+
+    ctx.shadow = SimpleNamespace(diff=broken)
+    assert _end(ctx).done and not _notes(ctx)
+
+
+async def test_the_change_is_read_once_for_each_attempt() -> None:
+    ctx, asked = _ctx(BEFORE, _looks(_look(parts=_parts()))), []
+    ctx.shadow = SimpleNamespace(diff=lambda then, now, max_chars, whole=False: asked.append((then, now, whole)) or EDGE_GONE)
+    assert _end(ctx).caveat == _end(ctx).caveat and asked == [("commit-0", "commit-1", True)]
 
 
 def test_the_coding_agent_is_told_what_stays_of_a_thing_that_holds_words() -> None:
