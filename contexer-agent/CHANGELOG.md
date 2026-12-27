@@ -136,12 +136,21 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **An app in an endless loop no longer holds a run up for ever (#471).** A page whose script never gives the browser back
+  answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
+  report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
+  and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
   failed its first replay. A check now waits for the answer to what its steps made the page send, at most 10 seconds, and
   does the same before it asks the server itself. A page that polls costs only a short pause. A request that never got its
   answer is named in the evidence. Approved checks profit without a change.
+- **A page that still loads is no proof that something is gone (#325).** "Is hidden", "at most 2", "is not ticked" and "is
+  empty" are true for a page that has not drawn its data yet, so a check on a slow app passed before the wrong item came
+  up, and was reported as proven. They are now judged when the page waits for no answer and nothing on it changes, after
+  what must be there, and once more at the end. A page that is not done after 10 seconds is judged all the same, and the
+  evidence says why. **What changes for you:** a check that passed only because it looked too early can fail now.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

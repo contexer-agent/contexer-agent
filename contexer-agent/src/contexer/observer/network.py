@@ -249,6 +249,7 @@ MAX_WRITES = 5
 _WAITED_FOR = ("document", "fetch", "xhr", "script", "stylesheet")
 _READS = ("GET", "HEAD", "OPTIONS")
 _BY_SCRIPT = ("fetch", "xhr")
+_DRAWN_FROM = (*_BY_SCRIPT, "script")
 # How Chromium says the server was not there or went away. Its other failures (a CORS refusal, a blocked request)
 # are the browser's decision, and an app that is started again gets the same.
 _SERVER_GONE = ("net::ERR_CONNECTION_", "net::ERR_EMPTY_RESPONSE", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_TIMED_OUT")
@@ -438,37 +439,52 @@ def without_seconds(trouble: str) -> str:
 
 
 class Unanswered:
-    """The requests a page sent by script or as a form that have no answer yet, whatever server they go to (#460).
+    """The requests a page sent by script or as a form, or for code, that have no answer yet (#460, #325).
 
-    Not only the app's own server: a hosted database is where many apps save. A beacon is left out, as nothing in the
+    To whatever server, not only the app's own: a hosted database is where many apps save. A beacon is left out, as nothing in the
     page waits for one, and so is a stream of events, which stays open.
     """
 
     def __init__(self, page: Page, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._open: dict[Any, float] = {}
+        self._page, self._opened = page, 0.0
         page.on("request", self._begins)
-        page.on("response", lambda response: self._ends(response.request))
+        page.on("response", lambda response: self._answered(response.request))
         page.on("requestfinished", self._ends)
         page.on("requestfailed", self._ends)
 
     def _begins(self, request: Any) -> None:
-        if request.resource_type in _BY_SCRIPT or (request.method not in _READS and request.resource_type != "ping"):
+        if request.resource_type in _DRAWN_FROM or (request.method not in _READS and request.resource_type != "ping"):
             self._open[request] = self._clock()
 
     def _ends(self, request: Any) -> None:
         self._open.pop(request, None)
+
+    def _answered(self, request: Any) -> None:
+        self._ends(request)
+        if request.resource_type == "document" and request.frame == self._page.main_frame:
+            self._opened = self._clock()
 
     def writes(self, since: float, mask: Callable[[str], str] = str) -> list[str]:
         """Those that write and were sent at ``since`` or later, as ``POST /api/loans had no answer after 10.2 s``.
 
         One sent before is not what the check did. The time is the request's own: one sent just now has not waited long.
         """
+        return self._said([(request, at) for request, at in self._open.items() if at >= since and request.method not in _READS], mask)
+
+    def all(self, mask: Callable[[str], str] = str) -> list[str]:
+        """Every one of the page as it is open now, said the same way: what it shows may still change (#325).
+
+        One of a page that was left never ends: the browser drops it, and nothing says so.
+        """
+        return self._said([(request, at) for request, at in self._open.items() if at >= self._opened], mask)
+
+    def _said(self, sent: list[tuple[Any, float]], mask: Callable[[str], str]) -> list[str]:
         now = self._clock()
-        sent = [(request, now - at) for request, at in self._open.items() if at >= since and request.method not in _READS]
         return [
-            f"{_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS]} had no answer after {waited:.1f} s"
-            for request, waited in sent[:MAX_WRITES]
+            f"{_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS]} had no answer after {now - at:.1f} s"
+            for request, at in sent[:MAX_WRITES]
         ]
 
     def reads(self, since: float, until: float) -> bool:

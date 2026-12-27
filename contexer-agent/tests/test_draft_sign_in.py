@@ -706,9 +706,12 @@ async def _sign_in_error(monkeypatch: pytest.MonkeyPatch, address: str, summary:
     async def nothing(*_a: Any, **_k: Any) -> str:
         return ""
 
+    async def context(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(on=lambda *_a: None, pages=[])
+
     @contextlib.asynccontextmanager
     async def browser(_headless: bool) -> Any:
-        yield SimpleNamespace(new_context=nothing)
+        yield SimpleNamespace(new_context=context)
 
     monkeypatch.setattr(runner_module, "chromium", browser)
     monkeypatch.setattr(runner_module, "close_browser", nothing)
@@ -742,7 +745,7 @@ async def test_only_a_sign_in_with_a_first_load_is_cold(monkeypatch: pytest.Monk
         return SimpleNamespace(passed=True), None
 
     async def context(*_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(storage_state=context)
+        return SimpleNamespace(storage_state=context, on=lambda *_a: None, pages=[])
 
     @contextlib.asynccontextmanager
     async def browser(_headless: bool) -> Any:

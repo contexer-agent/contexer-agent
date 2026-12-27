@@ -441,6 +441,18 @@ class Expectation(BaseModel):
     def has_comparator(self) -> bool:
         return any(v is not None for v in (self.equals, self.contains, self.matches, self.changed))
 
+    def holds_on_a_blank_page(self) -> bool:
+        """Whether a page that has not drawn its data yet satisfies this: it is judged when the page is done (#325).
+
+        "is hidden", "at most 2", "is not ticked", a text that is empty or does not say something. A `changed` has its
+        own wait for what was there before (#420), and a `status` is no text of the page.
+        """
+        if self.kind == "count":
+            return not self.min
+        if self.kind in ("hidden", "unchecked"):
+            return True
+        return self.kind in _NEEDS_COMPARATOR - RESPONSE_KINDS and self.changed is None and self.compare("")
+
     def compare(self, actual: str | None, before: str | None = None) -> bool:
         """Apply this expectation's comparators to an observed value."""
         if actual is None:
@@ -1013,6 +1025,9 @@ class CheckResult(BaseModel):
     # What the steps made the page send that had no answer yet when the check opened a page again, or asked the server
     # itself (#460): "POST /api/loans had no answer after 10.2 s". What the app made of it is not known.
     left_unanswered: list[str] = Field(default_factory=list)
+    # Why the page was not done when the check judged that something is not on it (#325): "GET /api/items had no answer
+    # after 10.1 s". It may have been drawn later. Empty when the page was done, and when the check judges no such thing.
+    not_done: str = ""
     # The controls the check used that a person reads under other words than their label's (#323):
     # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
     # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
@@ -1314,6 +1329,8 @@ class CheckResult(BaseModel):
                 proven += f"; uploaded {', '.join(self.uploads)}"
             if self.left_unanswered:
                 proven += f" ({', '.join(self.left_unanswered)} when the check went on: what the app made of it is not known)"
+            if self.not_done:
+                proven += f" (judged before the page was done: {self.not_done})"
             if self.stubbed:
                 proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
@@ -1369,6 +1386,7 @@ class CheckResult(BaseModel):
                 "writes": [mask(w) for w in self.writes],
                 "unanswered": [mask(r) for r in self.unanswered],
                 "left_unanswered": [mask(r) for r in self.left_unanswered],
+                "not_done": mask(self.not_done),
                 "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
                 "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
