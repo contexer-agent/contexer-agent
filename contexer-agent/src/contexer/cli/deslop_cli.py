@@ -632,6 +632,7 @@ def _from_a_sheet(
         with console.status("[dim]Making three looks...[/dim]"):
             made = asyncio.run(
                 _designed(
+                    ready.model,
                     # A model of its own each time: its connection ends with this event loop, and the run needs one too.
                     run_cli.crew_model(ready.project) if ready.model is not None else None,
                     app_name=ready.project.name,
@@ -712,11 +713,11 @@ def _count(found: _Found, made: DesignResult, cost: float | None) -> None:
     found.spent[0].add(made, cost)
 
 
-async def _designed(model: Any, **given: Any) -> DesignResult:
+async def _designed(model_of_the_run: Any, model: Any, **given: Any) -> DesignResult:
     try:
         return await design(model, **given)
     finally:
-        await close_connections(model)
+        await close_connections(model, unless_used_by=model_of_the_run)
 
 
 def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path, today: Today) -> None:

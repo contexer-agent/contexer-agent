@@ -434,6 +434,23 @@ def test_each_new_model_can_be_asked_in_an_event_loop_of_its_own(local_provider:
     assert asyncio.run(later()) == []
 
 
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+async def test_closing_one_model_leaves_the_connection_another_one_uses(provider: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older library gives all models one connection. Closed after the Designer, it was gone for the Reviewer of the run."""
+    config = _config(monkeypatch)
+    done, going_on, apart = (chat_model(provider, "some-model", config=config) for _ in range(3))
+
+    def client_of(model: Any) -> Any:
+        return getattr(model, "root_async_client", None) or model._async_client
+
+    client_of(done)._client = client_of(going_on)._client
+    await close_connections(done, unless_used_by=going_on)
+    assert not client_of(going_on).is_closed()
+    client_of(apart)._client = type(client_of(apart)._client)()  # one of its own, whichever library is installed
+    await close_connections(apart, unless_used_by=going_on)
+    assert client_of(apart).is_closed() and not client_of(going_on).is_closed()
+
+
 async def test_closing_leaves_alone_what_has_no_connection() -> None:
     await close_connections(None)
     await close_connections(ScriptedChatModel(says("hello")))

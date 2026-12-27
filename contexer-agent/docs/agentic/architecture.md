@@ -128,11 +128,11 @@ A hosted version would add Postgres. Nothing in Phases 0–5 needs a server.
 | Evals | The seeded-bug benchmark (7 apps, 40 bugs, benign variants) | Measures what the Tester must do |
 | Coding agents | The adapters in `agents/` | Unchanged |
 
-Versions: `langchain-core` 1.8.2, `langchain-openai` 1.8.2 and
-`langchain-anthropic` 1.7.10 are the floors in `pyproject.toml`, each capped
-below 2.0. The T0.2 spike of 2026-11-15 ran on 1.8.1 and 1.8.0 of the first two;
-before 1.8.2 all models of `langchain-openai` shared one connection, which ends
-with the event loop that opened it.
+Versions: `langchain-core` 1.8.4, `langchain-openai` 1.8.2 and
+`langchain-anthropic` 1.7.12 are the floors in `pyproject.toml`, each capped
+below 2.0. The T0.2 spike of 2026-11-15 ran on 1.8.1, 1.8.0 and 1.7.10; before
+the floors of the last two, all models of one library shared one connection,
+which ends with the event loop that opened it.
 
 **The T3.1 spike, 2026-11-18.** A three-node graph (draft, an `approve`
 node that calls `interrupt`, a `work` node that loops) on `langgraph` 1.2.22

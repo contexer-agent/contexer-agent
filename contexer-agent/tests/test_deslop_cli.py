@@ -519,6 +519,7 @@ def test_the_designer_can_be_asked_again_and_the_run_can_still_ask_its_model(pro
     [model] = given
     asyncio.run(model.ask())
     assert len(asked_ones) == 3 and all(one.closed_in is one.loop for one in asked_ones)
+    assert model.closed_in is None
 
 
 @pytest.mark.parametrize(("typed", "wish"), [("brutalist", "brutalist"), ("like a bus ticket", "like a bus ticket")])
