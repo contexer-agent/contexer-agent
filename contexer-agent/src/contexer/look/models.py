@@ -123,6 +123,9 @@ class Problem(BaseModel):
     when: Literal["", "hover", "focus"] = ""
     # low-contrast: the text's and the one behind it, "#2c4a4f", as they are on the screen and not in the style sheet.
     colours: list[str] = Field(default_factory=list)
+    # sticks-out: the card. Only what is out furthest at each side of it is listed, so the next one is known by its card.
+    card: Element | None = None
+    scrolls: bool = False  # and the page scrolls sideways because of it, which says it already
 
 
 class Used(BaseModel):

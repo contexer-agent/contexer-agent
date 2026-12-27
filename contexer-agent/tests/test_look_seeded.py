@@ -360,6 +360,14 @@ async def test_a_button_that_was_to_go_back_into_its_card_is_on_the_list_until_i
     assert not_measured_again(approved, now, before=had) == []
 
 
+async def test_the_next_one_that_sticks_out_is_not_new_when_the_furthest_is_put_right(tmp_path: Path) -> None:
+    css, wraps = _ITEM + ".item{width:150px}.acts button{width:190px}", ".acts{flex-wrap:wrap}"
+    had, now = await _measured(_changed("todo", tmp_path / "had", css, _ACTS)), await _measured(_changed("todo", tmp_path / "after", css + wraps, _ACTS))
+    assert [[p.element.name for p in looks.looks[0].pages[0].problems if p.rule == "sticks-out"] for looks in (had, now)] == [["Delete"], ["Edit"]]
+    for diff in ("", _diff(tmp_path, wraps, "")):
+        assert [f for f in findings(had, now, diff=diff) if f.rule == "sticks-out"] == []
+
+
 @pytest.mark.parametrize("app", STATIC)
 async def test_an_app_nobody_generated_has_little_to_remove(app: str, tmp_path: Path) -> None:
     """The benchmark's own apps, written plainly: nothing in them looks generated, and no value strays."""

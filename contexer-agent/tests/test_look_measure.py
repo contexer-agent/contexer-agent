@@ -41,6 +41,7 @@ COLUMNS = "".join(f"<div class=c><button>Column {n}</button></div>" for n in ran
 CARD = ".card{box-sizing:border-box;border:1px solid #ccc;border-radius:12px;padding:12px;background:#fff}"
 # As it was seen live: an item of a list on a phone, with a row of two buttons that does not wrap. It ends 9 px past the card.
 ITEM = CARD + ".card{list-style:none;width:191px}.row{display:flex;gap:9px}button{flex:none;width:89px;height:36px}"
+SHELL = "body{height:100vh;display:flex;flex-direction:column}main{flex:1;min-height:0;overflow-y:auto}"  # an app whose main part scrolls
 TWO_BUTTONS = "<li class=card><p>Kayak</p><div class=row><button>Edit</button><button>Delete</button></div></li>"
 ADDRESS = "maria.gonzalez@example.org"  # nothing in it to break it at; 191 px wide in Times, 250 px in Courier New
 
@@ -323,6 +324,91 @@ BROKEN: dict[str, tuple[str, str, str, str]] = {  # name: (rule, css, html, how 
         CARD + ".card{width:200px;height:50px}p{margin:0}input{width:24px;height:24px}",
         "<div class=card><p>Kayak</p><input type=checkbox aria-label='Life vest'></div>",
         'checkbox "Life vest"',
+    ),
+    # What somebody pulled explains as many px as it was pulled by, on that side, and no more.
+    **{
+        f"a button past the edge of its card in a row {how}": ("sticks-out", ITEM + ".row{" + css + "}", TWO_BUTTONS, 'button "Delete"')
+        for how, css in {
+            "that is as wide as the card, to be lit under the pointer": "margin:0 -8px;padding:0 8px",
+            "that is moved up by 1 px": "transform:translateY(-1px)",
+            "that is moved by 3 px": "position:relative;left:3px",
+            "that is a little smaller": "transform:scale(.98)",
+            "that is put in the middle of the height": "position:relative;top:50%;transform:translateY(-50%)",
+            "that is pulled down": "margin-bottom:-40px",
+            "with a gutter at its start": "margin-left:-8px;padding-left:8px",
+        }.items()
+    },
+    "a button in the second column of a row with gutters": (
+        "sticks-out",
+        CARD + ".card{width:200px}.row{display:flex;margin:0 -12px}.col{flex:none;padding:0 12px}button{width:89px;height:36px}",
+        "<div class=card><div class=row><div class=col><button>Edit</button></div><div class=col><button>Delete</button></div></div></div>",
+        'button "Delete"',
+    ),
+    "a button under a low card in a row that is pulled to both sides": (
+        "sticks-out",
+        CARD + ".card{width:200px;height:90px}p{margin:0 0 24px}.row{margin:0 -40px;padding:0 40px}button{height:36px}",
+        "<div class=card><p>Kayak</p><div class=row><button>Reserve</button></div></div>",
+        'button "Reserve"',
+    ),
+    "a button past an entry that is wider than its card": (
+        "sticks-out",
+        ITEM + ".row{width:102%}.row button{width:120px}",
+        TWO_BUTTONS,
+        'button "Delete"',
+    ),
+    "a button in a card below the fold of an app whose main part scrolls": (
+        "sticks-out",
+        ITEM + SHELL + ".chart{height:900px}",
+        f"<header>Paddles</header><main><div class=chart></div>{TWO_BUTTONS}</main>",
+        'button "Delete"',
+    ),
+    "a button in a column of a board that is reached by scrolling": (
+        "sticks-out",
+        ITEM + ".board{display:flex;gap:40px;overflow-x:auto}.card{flex:none}",
+        f"<div class=board><div class=card>To do</div><div class=card>Doing</div>{TWO_BUTTONS}</div>",
+        'button "Delete"',
+    ),
+    "a button in the first column of a board that was scrolled": (
+        "sticks-out",
+        ITEM + ".board{display:flex;gap:40px;overflow-x:auto}.card{flex:none}",
+        f"<div class=board>{TWO_BUTTONS}<div class=card>Doing</div><div class=card>Done</div></div><script>document.querySelector('.board').scrollLeft = 300</script>",
+        'button "Delete"',
+    ),
+    "a button higher than its card and past the end of it": (
+        "sticks-out",
+        CARD + ".card{width:200px;height:48px;padding:0;display:flex;align-items:center}button{flex:none;margin-left:100px;height:60px;width:130px;text-align:left}",
+        "<div class=card><button>Go</button></div>",
+        'button "Go"',
+    ),
+    "a text past the edge of a card that is a link": (
+        "sticks-out",
+        CARD + ".card{display:block;width:160px;color:#111;text-decoration:none}",
+        f"<a class=card href=/1><h3>Maria</h3><p>{ADDRESS}</p></a>",
+        f'p "{ADDRESS}"',
+    ),
+    "words under a card that is a button": (
+        "sticks-out",
+        CARD + ".card{display:block;width:160px;height:64px;font:16px/1.5 Arial}",
+        f"<button class=card>{WORDS}</button>",
+        f'button "{WORDS}"',
+    ),
+    "a button past the edge of a grey card with no border": (
+        "sticks-out",
+        ITEM + ".card{border:0;background:#f3f4f6}",
+        TWO_BUTTONS,
+        'button "Delete"',
+    ),
+    "a button past the edge of a white card with no border, on grey": (
+        "sticks-out",
+        "body{background:#f3f4f6}" + ITEM + ".card{border:0}",
+        TWO_BUTTONS,
+        'button "Delete"',
+    ),
+    "a button higher than its card, with its words under the card": (
+        "sticks-out",
+        CARD + ".card{width:200px;height:48px;padding:0}button{display:block;height:120px;width:120px}",
+        "<div class=card><button>Reserve</button></div>",
+        'button "Reserve"',
     ),
     "a field that its padding makes wider than its card": (
         "sticks-out",
@@ -737,6 +823,93 @@ SILENT: dict[str, tuple[str, str]] = {  # name: (css, html)
         ".w{display:grid;grid-template-columns:repeat(3,100px)}.d{border:1px solid #ccc;background:#fff;height:80px}.e{width:calc(200% - 8px);background:#246;color:#fff;white-space:nowrap}",
         "<div class=w><div class=d><div class=e>School trip to the lake</div></div><div class=d>2</div><div class=d>3</div></div>",
     ),
+    # Not a card.
+    "a text past the end of a wide button": (CARD + ".card{display:block;width:160px;height:44px;white-space:nowrap;font:16px Arial}", f"<button class=card>{ADDRESS}</button>"),
+    "a button past the end of a box in the colour of the page": ("body{background:#f3f4f6}" + ITEM + ".card{border:0;background:#f3f4f6}", TWO_BUTTONS),
+    "a button past the end of a box a shade nobody sees lighter than the page": ("body{background:#fafafa}" + ITEM + ".card{border:0}", TWO_BUTTONS),
+    "a button past the end of a band with square corners": (ITEM + ".card{border:0;border-radius:0;background:#e5e7eb}", TWO_BUTTONS),
+    # A control that is higher than the low bar it stands in, with its words in the bar.
+    "a round button that is higher than the bar it stands in": (
+        ".bar{position:fixed;left:0;right:0;bottom:0;height:56px;display:flex;align-items:center;justify-content:space-around;background:#fff;border-top:1px solid #ddd;box-shadow:0 -2px 8px rgb(0 0 0 / .2)}"
+        "button{border:0;background:none;height:44px}.add{width:72px;height:72px;border-radius:50%;background:#246;color:#fff}",
+        "<nav class=bar><button>Home</button><button class=add aria-label=Add><svg width=24 height=24><path d='M12 2v20M2 12h20' stroke=#fff /></svg></button><button>Chat</button></nav>",
+    ),
+    "a round button that rises out of the end of a bar": (
+        CARD + ".card{width:300px;height:56px;padding:0;margin:60px 20px;display:flex;align-items:flex-end}a{width:72px;height:72px;border-radius:50%;background:#246;color:#fff;display:grid;place-items:center}",
+        "<div class=card><a href=/new>New</a></div>",
+    ),
+    "a logo that hangs out of a header": (
+        "header{height:56px;padding:0 16px;background:#fff;box-shadow:0 1px 4px rgb(0 0 0 / .3)}.logo{display:grid;place-items:center;width:90px;height:90px;background:#246;color:#fff}",
+        "<header><a class=logo href=/>Paddles</a></header>",
+    ),
+    "a picture link that rises out of a card": (
+        CARD + ".card{width:300px;height:100px;margin:80px 20px;display:flex;align-items:flex-end;padding:0 12px}",
+        f"<div class=card><a href=/p><img src='{PIXEL}' width=140 height=140 alt=Kayak></a><p>Kayak tours</p></div>",
+    ),
+    # Put there in other ways.
+    "a word that stands across, by a transform": (
+        CARD + ".card{width:150px;margin:40px;height:60px}.s{display:inline-block;white-space:nowrap;transform:rotate(90deg)}",
+        "<div class=card><span class=s>Only until Sunday evening</span></div>",
+    ),
+    "a button pulled over the lower edge, with an icon that was moved a little": (
+        CARD + ".card{width:200px;margin:20px;padding-bottom:0}button{display:block;height:48px;margin:0 auto -24px}svg{transform:translateY(-1px)}",
+        "<div class=card><p>Kayak</p><button aria-label=Reserve><svg width=40 height=40><circle cx=20 cy=20 r=18 /></svg></button></div>",
+    ),
+    "a drawing in a link that is wider than its card": (
+        CARD + ".card{width:200px;margin:20px 60px;padding:0}a{display:block}svg{display:block;width:120%;height:60px}",
+        "<div class=card><a href=/map aria-label=Map><svg><rect width=240 height=60 /></svg></a></div>",
+    ),
+    "a band that is a tenth wider than its card": (
+        CARD + ".card{width:300px;margin:20px}.band{min-width:110%;box-sizing:border-box;background:#246;color:#fff;display:flex;justify-content:space-between}",
+        "<div class=card><div class=band><span>Sale ends on</span><span>Monday</span></div></div>",
+    ),
+    "a band that is 40 px wider than its card": (
+        CARD + ".card{width:300px;margin:20px}.band{width:calc(100% + 40px);background:#246;color:#fff;text-align:right}",
+        "<div class=card><div class=band>Sale ends on Monday</div></div>",
+    ),
+    "a caption as wide as the window": (
+        CARD + ".card{width:320px;margin:20px 27px}figure{width:100vw;margin:0;position:relative;left:50%;transform:translateX(-50%);text-align:right}",
+        f"<div class=card><figure><figcaption>{WORDS}</figcaption></figure></div>",
+    ),
+    "words on the third slide of a slider that was moved to the second": (
+        "html,body{overflow-x:hidden}" + CARD + ".card{width:300px;margin:20px}.track{display:flex;gap:12px;transform:translate3d(-212px,0,0)}.s{flex:none;width:200px;height:80px;text-align:right}",
+        "<div class=card><div class=track><div class=s>Kayak</div><div class=s>Paddle</div><div class=s>Harbour tour</div></div></div>",
+    ),
+    "a caption as wide as the window, by its margin": (
+        CARD + ".card{width:320px;margin:20px 27px}figure{width:100vw;margin:0 0 0 calc(50% - 50vw);text-align:right}",
+        f"<div class=card><figure><figcaption>{WORDS}</figcaption></figure></div>",
+    ),
+    "an entry over two hours of a calendar": (
+        ".h{border:1px solid #ccc;background:#fff;height:60px;width:200px}button{display:block;width:100%;height:200%;border:0;background:#246;color:#fff}",
+        "<div class=h><button>School trip</button></div><div class=h></div>",
+    ),
+    "a button half over the lower edge, in a row with no height": (
+        CARD + ".card{width:300px;margin:20px;padding-bottom:0}.row{height:0;display:flex;align-items:center;justify-content:center}button{height:36px}",
+        "<div class=card><p>Kayak</p><div class=row><button>Reserve</button></div></div>",
+    ),
+    "a word on the side of a card, in a column with no width": (
+        CARD + ".card{width:300px;margin:20px 60px;padding:12px 0;display:flex}.at{width:0;display:flex;justify-content:center;white-space:nowrap}",
+        "<div class=card><div class=at><b>10:30</b></div><p>Kayak</p></div>",
+    ),
+    "a round picture that what stands before it pulls over the upper edge": (
+        CARD + ".card{width:300px;margin:60px 20px;padding:0 12px}.space{height:1px;margin-bottom:-30px}button{width:48px;height:48px}",
+        "<div class=card><div class=space></div><button>AB</button><p>Maria</p></div>",
+    ),
+    "a card that lets nothing out by its shape": (ITEM + ".card{clip-path:inset(0 round 12px)}", TWO_BUTTONS),
+    "a card that lets nothing out by what it contains": (ITEM + ".card{contain:paint}", TWO_BUTTONS),
+    "a text past a side that only has a shadow inside": (
+        CARD + ".card{width:160px;border-right:0;box-shadow:inset 0 0 6px rgb(0 0 0 / .3)}",
+        f"<div class=card><p>{ADDRESS}</p></div>",
+    ),
+    "a text past a side whose edge nobody sees": (
+        CARD + ".card{width:160px;border-right-color:rgb(0 0 0 / .03)}",
+        f"<div class=card><p>{ADDRESS}</p></div>",
+    ),
+    "a word beside the screen, where nobody can scroll to": (
+        "html{overflow-x:hidden}" + CARD + ".card{width:300px;display:flex}p{flex:none;width:400px}",
+        "<div class=card><p>Kayak</p><p>Paddle</p></div>",
+    ),
+    "marks with no word in them past the side of a card": (CARD + ".card{width:120px}p{white-space:nowrap}", f"<div class=card><p>{'* ' * 20}</p></div>"),
     "a text past a side of a box that draws no edge there": (
         CARD + ".card{width:160px;border-right:0;background:none}",
         f"<div class=card><p>{ADDRESS}</p></div>",
@@ -851,9 +1024,9 @@ OUT: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {  # name: (css, h
         [("sticks-out", "Delete", "9 px past the left edge")],
     ),
     "below": (
-        CARD + ".card{width:200px;height:60px}button{display:block;height:64px;padding:0 14px}",
+        CARD + ".card{width:200px;height:60px}button{display:block;height:56px;padding:0 14px}",
         "<div class=card><button>Reserve</button></div>",
-        [("sticks-out", "Reserve", "17 px past the lower edge")],
+        [("sticks-out", "Reserve", "9 px past the lower edge")],
     ),
     "one for all that is past one side, and it is the one furthest out": (
         CARD + ".card{width:160px}p{white-space:nowrap;margin:0}",
@@ -876,7 +1049,37 @@ OUT: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {  # name: (css, h
         "<div class='card out'><div class='card in'><button>Reserve</button></div></div>",
         [("sticks-out", "Reserve", "73 px past the right edge")],
     ),
+    "a word that is 5 px too long": (
+        CARD + ".card{width:calc(20ch + 8px);font-family:monospace}",
+        "<div class=card>KAYAKKAYAKKAYAKKAYAK</div>",
+        [("sticks-out", "KAYAKKAYAKKAYAKKAYAK", "5 px past the right edge")],
+    ),
     # What another rule says is not said twice.
+    "the page scrolls to the left because of it": (
+        ITEM + "html{direction:rtl}.card{width:340px}button{width:180px}",
+        TWO_BUTTONS,
+        [("sideways-scroll", "Delete", "7 px wider than the screen")],
+    ),
+    "the page scrolls because of the row it stands in": (
+        ITEM + ".card{width:340px}.row{width:420px;justify-content:space-between}",
+        TWO_BUTTONS,
+        [("sideways-scroll", "", "58 px wider than the screen")],
+    ),
+    "the page scrolls because of the words in it": (
+        CARD + ".card{width:340px}button{height:36px;padding:0;font:inherit}span{white-space:nowrap}",
+        f"<div class=card><button><span>{ADDRESS} {ADDRESS}</span></button></div>",
+        [("sideways-scroll", f"{ADDRESS} {ADDRESS}", "")],
+    ),
+    "the page scrolls because of the card itself": (
+        CARD + ".card{min-width:400px;width:400px}button{display:block;width:430px;height:36px}",
+        "<div class=card><button>Reserve</button></div>",
+        [("sideways-scroll", "", "68 px wider than the screen"), ("sticks-out", "Reserve", "43 px past the right edge")],
+    ),
+    "the page scrolls because of what the card stands in": (
+        CARD + "section{min-width:500px}.card{width:380px}button{display:block;width:430px;height:36px}",
+        "<section><div class=card><button>Reserve</button></div></section>",
+        [("sideways-scroll", "", "125 px wider than the screen"), ("sticks-out", "Reserve", "63 px past the right edge")],
+    ),
     "the page scrolls because of it": (ITEM + ".card{width:340px}button{width:180px}", TWO_BUTTONS, [("sideways-scroll", "Delete", "7 px wider than the screen")]),
     "the page scrolls because of one of several": (
         ITEM + ".card{width:340px}button{width:180px}",
@@ -911,8 +1114,49 @@ OUT: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {  # name: (css, h
 async def test_what_sticks_out_of_a_card_is_said_once_with_its_side(name: str, shared: Any) -> None:
     css, html, said = OUT[name]
     seen = await facts(shared, html, css)
+    problems = [p for p in seen.problems if not p.scrolls]
     # An empty number: how long a word is depends on the fonts of this machine.
-    assert [(p.rule, p.element.name, p.found if number else "") for p, (_, _, number) in zip(seen.problems, said, strict=True)] == said
+    assert [(p.rule, p.element.name, p.found if number else "") for p, (_, _, number) in zip(problems, said, strict=True)] == said
+
+
+LOG = "2026-12-27 10:00:01 INFO request GET /api/items took 12 ms and was fine for user 17"
+
+
+@pytest.mark.parametrize(
+    ("space", "line", "out"),
+    [
+        ("pre-wrap", LOG, False),  # every line of it breaks in the card
+        ("pre", LOG, True),
+        ("pre", "INFO" + " " * 45, False),  # all that is out of the card is blanks
+    ],
+)
+async def test_the_words_of_a_long_log_are_not_looked_at_one_by_one(space: str, line: str, out: bool, shared: Any) -> None:
+    """Counted, not timed: a range for each word of 10,000 lines cost the page its whole look."""
+    css = CARD + ".card{width:200px}.log{white-space:" + space + ";overflow-wrap:anywhere}"
+    await shared.set_viewport_size({"width": 375, "height": 812})
+    await shared.set_content(document(f"<div class=card><div class=log>{(line + chr(10)) * 2000}</div></div>", css))
+    counted = await shared.evaluate(
+        """async ([source, options]) => {
+          const real = Range.prototype.setStart;
+          let ranges = 0;
+          Range.prototype.setStart = function (...at) { ranges++; return real.apply(this, at); };
+          try {
+            const facts = await (0, eval)(`(${source})`)(options);
+            return { ranges, rules: facts.problems.map((one) => one.rule) };
+          } finally {
+            Range.prototype.setStart = real;
+          }
+        }""",
+        [(ROOT / "src" / "contexer" / "look" / "facts.js").read_text("utf-8"), measure._options(375)],
+    )
+    assert ("sticks-out" in counted["rules"] or "sideways-scroll" in counted["rules"]) == out
+    assert counted["ranges"] < 1000
+
+
+async def test_the_card_a_thing_sticks_out_of_is_named_with_it(shared: Any) -> None:
+    seen = await facts(shared, TWO_BUTTONS.replace("class=card", "class='card item' id=kayak"), ITEM)
+    [problem] = seen.problems
+    assert problem.card is not None and problem.card.describe() == "li#kayak" and problem.card.classes == ["card", "item"]
 
 
 async def test_a_button_sticks_out_at_the_width_that_is_too_narrow_for_it_only(page: Any) -> None:
@@ -1173,6 +1417,15 @@ async def test_a_name_is_masked_before_it_is_cut(shared: Any) -> None:
 async def test_the_texts_of_a_page_are_what_a_person_reads_on_it_each_once(shared: Any) -> None:
     html = "<h1>Notes</h1><p>Two <b>new</b> notes</p><p>Two <b>new</b> notes</p><p hidden>Gone</p><input value=typed><iframe srcdoc='<p>Framed</p>'></iframe>"
     assert (await facts(shared, html)).texts == ["Notes", "Two notes", "new", "Framed"]
+
+
+async def test_the_words_of_a_card_are_masked_as_those_of_what_sticks_out_of_it(shared: Any) -> None:
+    secret = "orchid-lantern"
+    with masking([secret]):
+        seen = await facts(shared, f"<div class='card {secret}' id='{secret}'>Key {secret}<button>Delete it</button></div>", CARD + ".card{width:160px}button{display:block;width:180px;height:36px}")
+    [problem] = seen.problems
+    assert problem.rule == "sticks-out" and problem.card is not None and problem.card.name.startswith("Key ")
+    assert secret not in seen.model_dump_json()
 
 
 async def test_a_secret_longer_than_what_the_script_returns_is_left_out(shared: Any) -> None:

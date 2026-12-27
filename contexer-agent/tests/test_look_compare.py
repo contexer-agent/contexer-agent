@@ -336,6 +336,84 @@ def test_what_was_broken_and_got_much_worse_is_said_again(rule: str, then: str, 
     assert _said(found) == ([(rule, "new")] if said else [])
 
 
+def _out(name: str, found: str, card: str | None = "card item", tag: str = "button") -> Problem:
+    """What is out furthest at one side of a card: only that is in a look."""
+    return Problem(rule="sticks-out", element=_el(name, tag=tag), found=found, card=None if card is None else _el(tag="li", classes=card))
+
+
+DELETE = _out("Delete", "96 px past the right edge")
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        _out("Mark as done", "18 px past the right edge"),  # it was out behind "Delete", which wraps now or is gone
+        _out("Remove", "104 px past the right edge"),  # "Delete" by another name
+        _out("antonia@example.org", "60 px past the right edge", tag="p"),  # another person's data in the same card
+    ],
+)
+def test_a_card_that_something_was_out_of_already_has_nothing_new_out_there(now: Problem) -> None:
+    assert findings(_looks(_look(problems=[DELETE])), _looks(_look(problems=[now])), diff=_added("<button>Mark as done</button>", "<button>Remove</button>")) == []
+    three = [now] * 3
+    assert findings(_looks(_look(problems=[DELETE] * 3)), _looks(_look(problems=three))) == []
+
+
+@pytest.mark.parametrize(
+    ("then", "now"),
+    [
+        ([DELETE], [_out("Share", "30 px past the lower edge")]),  # another side: the row wraps, and the card is too low for it
+        ([_out("Edit", "20 px past the right edge")], [_out("Delete", "100 px past the right edge")]),  # much further out
+        ([DELETE], [DELETE, _out("Share", "20 px past the right edge")]),  # another card, beside the one that has "Delete" out as before
+        ([DELETE], [_out("Share", "20 px past the right edge", card="checkout-summary")]),  # another card, by its class
+        ([_out("Delete", "20 px past the right edge")], [_out("Delete", "90 px past the right edge")]),
+        ([], [DELETE]),
+    ],
+)
+def test_what_sticks_out_where_nothing_did_is_new(then: list[Problem], now: list[Problem]) -> None:
+    found = findings(_looks(_look(problems=then)), _looks(_look(problems=now)))
+    assert _said(found) == [("sticks-out", "new")] and found[0].count == 1
+
+
+def test_each_card_of_before_answers_for_one_card_and_one_side() -> None:
+    then = _looks(_look(problems=[DELETE, _out("Save", "60 px past the right edge")]))
+    assert findings(then, _looks(_look(problems=[DELETE, _out("Open", "50 px past the right edge")]))) == []
+    # The next one at the right, and one below where nothing was out: only that is new.
+    both = _looks(_look(problems=[_out("Share", "30 px past the lower edge"), _out("Edit", "10 px past the right edge")]))
+    assert [(f.origin, f.elements) for f in findings(_looks(_look(problems=[DELETE])), both)] == [("new", ['button "Share"'])]
+
+
+def test_a_look_of_before_that_names_no_cards_is_compared_by_the_things_alone() -> None:
+    before = _looks(_look(problems=[_out("Delete", "96 px past the right edge", card=None)]))
+    assert findings(before, _looks(_look(problems=[DELETE]))) == []
+    assert _said(findings(before, _looks(_look(problems=[_out("Edit", "18 px past the right edge")])))) == [("sticks-out", "new")]
+
+
+def test_what_makes_the_page_scroll_is_known_to_be_out_of_its_card() -> None:
+    scrolls = _bad("sideways-scroll", _el("Delete"), "27 px wider than the screen")
+    both = _looks(_look(problems=[scrolls, DELETE.model_copy(update={"scrolls": True})]))
+    assert [f.rule for f in absolute(both)] == ["sideways-scroll"]
+    assert _said(findings(_looks(_look()), both)) == [("sideways-scroll", "new")]
+    # The row wraps now. The page scrolls no more, and the next one was out of the card before.
+    assert findings(both, _looks(_look(problems=[_out("Edit", "18 px past the right edge")]))) == []
+    # That the page scrolls is not said when nobody wants to hear it, or when it scrolled before because of something else.
+    assert [f.rule for f in absolute(both, allow=["sideways-scroll"])] == ["sticks-out"]
+    table = _bad("sideways-scroll", _el("Prices", tag="table"), "30 px wider than the screen")
+    assert _said(findings(_looks(_look(problems=[table])), both)) == [("sticks-out", "new")]
+
+
+def test_a_control_that_sticks_out_under_the_next_card_is_said_once() -> None:
+    covered = _bad("covered-control", _el("Delete"), "60% of it is under something else")
+    other = _bad("covered-control", _el("Save"), "100% of it is under something else")
+    both = _looks(_look(problems=[DELETE, covered, other]))
+    assert [(f.rule, f.elements) for f in absolute(both)] == [("covered-control", ['button "Save"']), ("sticks-out", ['button "Delete"'])]
+    assert [(f.rule, f.elements) for f in findings(_looks(_look()), both)] == [("covered-control", ['button "Save"']), ("sticks-out", ['button "Delete"'])]
+    # With the one not to be heard, or known from before, it is the other that has to be said.
+    assert [(f.rule, f.count) for f in absolute(both, allow=["sticks-out"])] == [("covered-control", 2)]
+    assert [(f.rule, f.count) for f in findings(_looks(_look(problems=[DELETE])), both)] == [("covered-control", 2)]
+    # Two with one name, of which one sticks out: the other is covered all the same.
+    assert [(f.rule, f.count) for f in absolute(_looks(_look(problems=[DELETE, covered, covered])))] == [("covered-control", 1), ("sticks-out", 1)]
+
+
 def test_the_worst_of_two_alike_is_compared_with_the_worst_of_before() -> None:
     two = [_bad("cut-off-control", _el("Open"), f"{n} px past the edge") for n in (10, 200)]
     assert findings(_looks(_look(problems=two)), _looks(_look(problems=two[::-1]))) == []
