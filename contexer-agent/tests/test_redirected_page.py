@@ -73,6 +73,7 @@ class _Browser:
     def __init__(self) -> None:
         self.sends: dict[str, str] = {}
         self.html: dict[str, str] = {}
+        self.outline: dict[str, str] = {}
         self.opened: list[str] = []
         self.patient: list[bool] = []
 
@@ -84,7 +85,7 @@ class _Browser:
         landed = self.sends.get(path, path if first else self.sends.get("*", path))
         landed = landed if ":" in landed else url.removesuffix(path) + landed
         at = urlsplit(landed).path
-        return BrowserObservation(url=url, landed_url=landed, ui_snapshot=f'- heading "Shown at {at}"', html=self.html.get(at, ""))
+        return BrowserObservation(url=url, landed_url=landed, ui_snapshot=self.outline.get(at, f'- heading "Shown at {at}"'), html=self.html.get(at, ""))
 
 
 @pytest.fixture
