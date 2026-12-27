@@ -893,6 +893,8 @@ into.
   needs longer than the step has. An expectation has its time
   again on a page that comes while it is looked at, at most 15 s in all, and a
   look that began before that page was here does not count (`came_since`). A page
+  whose answer has ended is on its way until the browser opens it, for 5 s at
+  most: a busy computer needs seconds for that. A page
   that does not come is a failure of the step that opened it, with its address
   and without near matches. A file that is saved and a frame open no page.
 - What a page with nothing on it satisfies too is judged after the other
