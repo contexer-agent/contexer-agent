@@ -419,8 +419,10 @@ def test_a_real_press_while_the_app_starts(tmp_path: Path, never_ready: Path) ->
         assert _wait(lambda pid=pid: not _is_running(pid), 10), f"process {pid} of the app still runs"
 
 
-def test_a_real_press_while_a_check_is_replayed(tmp_path: Path) -> None:
+def test_a_real_press_while_a_check_is_replayed(tmp_path: Path, request: pytest.FixtureRequest) -> None:
     """The app says when the browser has asked for its page: the check waits for its text from then on."""
+    if request.config.getoption("--no-browser"):
+        pytest.skip("needs a browser, which a child process starts, out of the option's reach")
     project = tmp_path / "app"
     project.mkdir()
     (project / "server.py").write_text(
