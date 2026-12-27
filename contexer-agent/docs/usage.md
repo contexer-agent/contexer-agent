@@ -1457,7 +1457,7 @@ behind it, such as a coloured band under the words of a hero, it is read from th
 screen, when most of the text stands on one plain colour or on a faint gradient. The
 page is scrolled for that when all else is measured, to the places where such texts
 stand, so it may ask for a picture then that it would otherwise load later. That ends
-after a second and a half at each width, and once more in the dark; when it was not enough for
+after three seconds at each width, and once more in the dark; when it was not enough for
 every such text, or no picture of the page could be read, it is said.
 
 What it does not see: menus no check opened, frames of another site, what is loaded

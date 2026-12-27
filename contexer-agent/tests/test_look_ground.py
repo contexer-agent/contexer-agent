@@ -597,7 +597,7 @@ async def test_a_page_of_five_hundred_such_texts_takes_a_few_pictures_and_says_w
 async def test_as_much_is_read_as_the_time_allows(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """With the time a look has in earnest. How far it gets is a matter of the machine: what it has read by then counts."""
     monkeypatch.undo()
-    assert measure.GROUND_SECONDS == 1.5
+    assert measure.GROUND_SECONDS == 3.0
     rows = "".join(f"<div class=h><div class=b></div><p>Row {n} of them all</p></div>" for n in range(60))
     seen = await facts(shared, rows, HERO)
     assert len(seen.problems) + seen.unknown_contrast == 60 and seen.unknown_contrast == len(seen.unread)
@@ -632,6 +632,19 @@ async def test_the_grounds_leave_the_other_widths_their_time(shared: Any, monkey
     look = await LookMeter(widths=[375, 768, 1280], limit=8).measure(shared)
     assert ([seen.width for seen in look.pages], look.problem) == ([375, 768, 1280], "")
     assert [(seen.unknown_contrast, len(seen.unread), seen.cut_short) for seen in look.pages] == [(1, 1, True)] * 3
+
+
+async def test_grounds_that_take_long_in_the_dark_do_not_undo_what_was_measured_there(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = measure.read_grounds
+
+    async def slow(world: World, which: str, *given: Any) -> None:
+        await (asyncio.sleep(60) if which.endswith("dark") else real(world, which, *given))
+
+    monkeypatch.setattr(measure, "read_grounds", slow)
+    monkeypatch.setattr(measure, "DARK_SECONDS", 8.0)
+    [light, dark] = await looked(page, BAND, HERO + "@media(prefers-color-scheme:dark){body{background:#111}}")
+    assert (light.cut_short, dark.scheme, dark.unknown_contrast, dark.cut_short, dark.no_picture) == (False, "dark", 1, True, False)
+    assert "dark" in light.tried
 
 
 async def test_a_page_that_goes_away_leaves_its_texts_not_judged(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -64,7 +64,7 @@ MOST_FRAMES = 6  # of the app's own in one page, those in frames too: each is me
 PAGE_SECONDS = 12.0  # for one page, all of it together: a usual one takes 0.4 s and the slowest tried took 7 s
 # Of those, at each width and in the dark, for the texts whose ground is read from a picture (ground.py). It comes when all else is
 # measured, so it takes no time from that. A tenth of it is to put the page back.
-GROUND_SECONDS, READING = 1.5, 0.9
+GROUND_SECONDS, READING = 3.0, 0.9
 DARK_SECONDS = 5.0  # of those, for the page in the dark: one width of a page with very many elements
 VIEWPORT = (1280, 800)  # what a check runs at (verification/runner.py), so a page is opened as a check opens it
 _HEIGHTS = {375: 812, 768: 1024}  # of a usual phone and tablet; for any other width that of VIEWPORT
@@ -324,12 +324,13 @@ class LookMeter:
 
     async def _in_the_dark(self, world: World, seen: _Seen) -> None:
         """The widest page as somebody sees it whose screen is dark, if it has a look for them."""
-        page, width = world.page, max(seen.pages)
+        page, width, began = world.page, max(seen.pages), time.monotonic()
         try:
             if await answers_dark(world):
                 facts, seen.dark_shot = await self._settled(world, _options(width, scheme="dark"), f"{width}-dark", late=False, whole=True)
                 seen.dark = PageFacts.model_validate({**_cleaner()(facts), "scheme": "dark"})
-                await self._read_grounds(world, seen.dark)
+                # What was measured counts, however long the grounds take.
+                await self._read_grounds(world, seen.dark, DARK_SECONDS * READING - (time.monotonic() - began))
             seen.states.tried.append("dark")
         finally:
             await page.emulate_media(color_scheme="light")
@@ -356,7 +357,7 @@ class LookMeter:
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
                 await page.set_viewport_size(cast(Any, size))
 
-    async def _read_grounds(self, world: World, facts: PageFacts) -> None:
+    async def _read_grounds(self, world: World, facts: PageFacts, most: float = PAGE_SECONDS) -> None:
         """Judge the texts of ``facts`` whose ground only a picture shows. What is not read in time stays not judged.
 
         Those that are judged come off the list of all that ``facts.js`` could not judge itself. So whatever goes wrong here, the
@@ -364,7 +365,7 @@ class LookMeter:
         """
         if not facts.cut_short:
             return
-        found, seconds = Grounds(), min(GROUND_SECONDS, self._left())
+        found, seconds = Grounds(), max(0.0, min(GROUND_SECONDS, self._left(), most))
 
         async def read() -> None:
             try:
