@@ -65,6 +65,14 @@ async def test_three_good_ones_are_what_a_person_gets(tmp_path: Path) -> None:
     assert (tmp_path / "agents" / "designer.jsonl").is_file()
 
 
+def test_the_persons_words_come_before_the_list_of_what_to_stay_away_from() -> None:
+    """Seen live: "a wall calendar from the seventies, warm" came back in chalk white and printer's blue. That list warns of cream and terracotta."""
+    told = designer_prompt()
+    wish = told.index("When the person asked for something, their words come before everything on this page, also before the list below.")
+    assert wish < told.index("## What to stay away from") and "in `paper` and in `accent` first" in told
+    assert "Only purple stays out, whoever asks" in told  # code refuses it, so to ask for it would only cost a look
+
+
 async def test_it_is_told_what_the_app_says_what_goes_and_what_may_be_used() -> None:
     model = ScriptedChatModel(submit(directions=THREE))
     own = own_direction(StyleValues(light=Colours(text=["#2b2119"], surface=["#ffffff"], accent=["#9a3b1f"]), fonts=["Lora"]))
