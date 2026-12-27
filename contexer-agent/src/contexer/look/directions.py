@@ -1166,7 +1166,7 @@ OWN_LOOK = (
 OWN_LOOK_RULES = (
     "A gradient becomes one flat colour, the one of the app that comes nearest to it. One that is see-through or fades out was never a full colour: keep it as pale as it was, or take it out when "
     "it was only decoration. One that fades out on every side is a light and goes altogether: in one colour, however pale, it would be a shape with an edge. Text that was painted with "
-    "a gradient takes the colour of the text around it.",
+    "a gradient takes the colour of the text around it, unless the colour of its gradient says something, such as amber for low and red for late. Then it takes that colour, flat.",
     "Every text that stands on something you change can be read on it afterwards, also when another element lies between the two. Where it cannot, change the ground and not the text.",
     "A drawing, a picture or an icon stays, in its place and its size. When its gradient or its glow is on the list, paint the same shapes in flat colours of "
     "the app.",
