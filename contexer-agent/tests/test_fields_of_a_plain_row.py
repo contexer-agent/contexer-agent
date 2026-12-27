@@ -64,9 +64,9 @@ def _fill(value: str = "5000", field: dict[str, Any] = AMOUNT, within: dict[str,
     return {"action": "fill", "target": {**field, **({"within": within} if within else {})}, "value": value}
 
 
-def _made(steps: list[dict[str, Any]], expect: list[dict[str, Any]] | None = None, seen: str | None = SEEN, goal: str = GOAL) -> Check:
+def _made(steps: list[dict[str, Any]], expect: list[dict[str, Any]] | None = None, seen: str | None = SEEN) -> Check:
     check = Check.model_validate({"steps": steps, "expect": expect or [shows("Balance $5,000 | Rate 4.5%")]})
-    return as_on_the_page(check, seen, goal)
+    return as_on_the_page(check, seen)
 
 
 def _lines(check: Check) -> list[str]:
@@ -137,9 +137,9 @@ def test_a_correction_is_taken_when_it_is_what_the_page_has_and_nothing_else_is(
     # An expectation is corrected by the answer too, and not beside it.
     held = {"kind": "value", "target": {"role": "spinbutton", "name": "Loan amount", "within": IN_CAR}, "equals": "5000"}
     reads = Check.model_validate({"steps": [GO, OPEN, _fill("5000")], "expect": [shows("Balance"), held]})
-    whole = as_on_the_page(reads, SEEN, GOAL)
-    assert whole.expect != reads.expect and with_what_was_corrected(reads, whole, SEEN, GOAL) == whole
-    assert with_what_was_corrected(reads, whole.model_copy(update={"expect": reads.expect}), SEEN, GOAL).expect == reads.expect
+    whole = as_on_the_page(reads, SEEN)
+    assert whole.expect != reads.expect and with_what_was_corrected(reads, whole, SEEN) == whole
+    assert with_what_was_corrected(reads, whole.model_copy(update={"expect": reads.expect}), SEEN) == reads  # whole or not at all
     # What it says otherwise beside the correction is not taken, and the correction is.
     assert _settled(RIGHT.model_copy(update={"expect": RIGHT.expect[:1]})) == RIGHT
     assert _settled(RIGHT.model_copy(update={"login": False})) == RIGHT
@@ -183,9 +183,8 @@ LEADS_AWAY: dict[str, dict[str, Any]] = {
 
 @pytest.mark.parametrize("name", LEADS_AWAY)
 def test_where_a_step_may_have_led_away_nothing_is_said_of_the_page(name: str) -> None:
-    edit = {"action": "click", "target": {"role": "button", "name": "Edit", "within": IN_CAR}}
     first = [GO, OPEN] if "while the form" in name else [GO]
-    check = Check.model_validate({"steps": [*first, LEADS_AWAY[name], edit, _fill()], "expect": [shows("Balance $5,000 | Rate 4.5%")]})
+    check = Check.model_validate({"steps": [*first, LEADS_AWAY[name], OPEN, _fill()], "expect": [shows("Balance $5,000 | Rate 4.5%")]})
     assert item_flags(check, SEEN) == [] and as_on_the_page(check, SEEN) == check
     again = check.model_copy(update={"steps": [*check.steps[:-2], check.steps[0], *check.steps[-2:]]})  # opened anew, the page is known
     assert len(item_flags(again, SEEN)) == 1 and "listitem" not in " ".join(_lines(as_on_the_page(again, SEEN)))
@@ -226,23 +225,52 @@ ONLY_THAT = " (the one called exactly that)"
 def test_a_button_whose_name_a_longer_one_on_the_page_holds_is_the_one_called_exactly_that() -> None:
     """The third review: the replay takes "Save loan" of the form at the top for "Save", when nothing is called just "Save"."""
     drafted = Check.model_validate({"steps": [GO, OPEN, _fill(), _press("Save")], "expect": [shows("Balance $5,000")]})
-    right = as_on_the_page(drafted, LONGER, GOAL)
+    right = as_on_the_page(drafted, LONGER)
     assert _lines(right)[2:] == ['fill spinbutton "Loan amount" with "5000"', f'click button "Save"{ONLY_THAT}']
     assert f'-> click button "Save"{ONLY_THAT}' in _placed(drafted, LONGER)[0].flag
     # The model may write the line without the word for it. What is taken has it: that is only stricter.
     loose = right.model_copy(update={"steps": [step.model_copy(update={"exactly": None}) for step in right.steps]})
     assert _settled(loose, drafted, LONGER) == right == _settled(right, drafted, LONGER)
-    # The button that opens the row in the same way.
-    longer = SEEN.replace('  - spinbutton "Loan amount"', '  - button "Edit Car loan limits"')
-    assert _lines(_made([GO, _press("Edit"), _fill()], seen=longer))[1] == f'click button "Edit Car loan"{ONLY_THAT}'
-    there = SEEN.replace('  - spinbutton "Loan amount"', '  - button "Edit Car loan"')  # and not where another place has it already
-    assert _lines(_made([GO, _press("Edit"), _fill()], seen=there))[1] == 'click button "Edit" in listitem "Car loan"'
+    # Its own "Save" without a place is held to that too: else only the field changes, and "Save loan" is pressed for it.
+    unplaced = drafted.model_copy(update={"steps": [*drafted.steps[:3], *DRAFTED.steps[3:]]})
+    assert as_on_the_page(unplaced, LONGER) == right
+    # One more expectation in the same answer, which another line asked for, is not lost for the word.
+    goal = 'Each saved loan has an "Edit" button that opens a form with "Remove". Remove takes that loan away.'
+    gone = Check.model_validate({"steps": [GO, OPEN, _fill("0"), _press("Save")], "expect": [{"kind": "hidden", "target": {"text": "Car loan"}}]})
+    whole = as_on_the_page(gone, LONGER)
+    more = [*gone.expect, *Check.model_validate({"steps": [], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Saved loans"}}]}).expect]
+    answer = whole.model_copy(update={"steps": [step.model_copy(update={"exactly": None}) for step in whole.steps], "expect": more})
+    [(_id, _said, kept)] = [draft for draft in settle(goal, [("gone", "An amount of 0 takes it away", gone)], [("gone", "", answer)], LONGER) if draft[0] == "gone"]
+    assert kept == whole.model_copy(update={"expect": more})
+    # A link or a text with that word is no other button.
+    text = SEEN.replace('  - spinbutton "Loan amount"', '  - link "Save loan"\n  - paragraph: Save your loans here')
+    assert _lines(as_on_the_page(drafted, text))[-1] == 'click button "Save"'
 
 
-def test_a_key_pressed_in_a_field_keeps_its_place() -> None:
-    """Enter in the field of the form at the top adds a loan of 5000: an app whose "Edit" does nothing would show it."""
-    enter = {"action": "press", "target": {**AMOUNT, "within": IN_CAR}, "value": "Enter"}
-    assert "in listitem" in _lines(_made([GO, OPEN, _fill(), enter]))[-1]
+# What may send the form at the top of the page, in which "Loan amount" is typed when "Edit" does nothing.
+MAY_SEND_ANOTHER: dict[str, tuple[str, dict[str, Any]]] = {
+    "Enter": (SEEN, {"action": "press", "value": "Enter"}),
+    "Enter in the field": (SEEN, {"action": "press", "target": AMOUNT, "value": "Enter"}),
+    "Enter in the field, in its place": (SEEN, {"action": "press", "target": {**AMOUNT, "within": IN_CAR}, "value": "Enter"}),
+    "a button the page has": (SEEN.replace('  - spinbutton "Loan amount"', '  - spinbutton "Loan amount"\n  - button "Save"'), SAVE),
+    "a button by its text": (SEEN, {"action": "click", "target": {"text": "Save"}}),
+    "a button by its place in the code": (SEEN, {"action": "click", "target": {"css": "form button"}}),
+    "one without a name": (SEEN, {"action": "click", "target": {"role": "button"}}),
+}
+
+
+@pytest.mark.parametrize("how", MAY_SEND_ANOTHER)
+def test_nothing_is_corrected_when_a_later_press_may_send_another_form(how: str) -> None:
+    seen, press = MAY_SEND_ANOTHER[how]
+    drafted = Check.model_validate({"steps": [GO, OPEN, _fill(), press], "expect": [shows("Balance $5,000")]})
+    assert as_on_the_page(drafted, seen) == drafted and len(item_flags(drafted, seen)) == 1
+    # Before the field is typed into, or once the page is opened again, it is no press of that kind.
+    for steps in ([GO, press, GO, OPEN, _fill()], [GO, OPEN, _fill(), GO, press]):
+        if "within" not in press.get("target", {}):  # that one would keep its place there too
+            check = Check.model_validate({"steps": steps, "expect": [shows("x")]})
+            assert item_flags(as_on_the_page(check, seen), seen) == [] != item_flags(check, seen), steps
+    escape = Check.model_validate({"steps": [GO, OPEN, _fill(), {"action": "press", "value": "Escape"}], "expect": [shows("Balance $8,000")]})
+    assert item_flags(as_on_the_page(escape, seen), seen) == []  # it sends nothing
 
 
 # -- what the page has: the one correction that is taken --------------------------------------------------------------
@@ -270,8 +298,7 @@ def test_an_item_the_page_has_is_seen_however_its_line_is_written(name: str) -> 
     """The review of this rule: on such a page a right app passed the check as it was drafted, and failed what code made of it."""
     role, seen = REAL_ITEMS[name]
     within = {"role": role, "name": "Car loan"}
-    drafted = [{"action": "click", "target": {"role": "button", "name": "Edit", "within": within}}, _fill(within=within)]
-    assert all(f"in {role}" in line for line in _lines(_made(drafted, seen=seen)))
+    assert f"in {role}" in _lines(_made([OPEN, _fill(within=within)], seen=seen))[-1]
 
 
 def test_after_a_press_in_the_form_only_what_belongs_to_the_form_is_named_alone() -> None:
@@ -281,13 +308,14 @@ def test_after_a_press_in_the_form_only_what_belongs_to_the_form_is_named_alone(
         return {"action": "click", "target": {"role": "button", "name": name, "within": {"role": "listitem", "name": row}}}
 
     student = {"role": "listitem", "name": "Student loan"}
-    start = [GO, press("Edit"), _fill("", within=student), press("Save")]
+    edit = {"action": "click", "target": {"role": "button", "name": "Edit Student loan"}}
+    start = [GO, edit, _fill("", within=student), press("Save")]
     assert _lines(_made([*start, press("Archive")]))[-1] == 'click button "Archive" in listitem "Student loan"'
     # The form that refused a value is still open: what was pressed in it before, and what closes it.
     refused = _lines(_made([*start, press("Save"), press("Cancel")]))
-    assert refused[1:] == ['click button "Edit Student loan"', 'fill spinbutton "Loan amount" with ""', *['click button "Save"'] * 2, 'click button "Cancel"']
+    assert refused[2:] == ['fill spinbutton "Loan amount" with ""', *['click button "Save"'] * 2, 'click button "Cancel"']
     # Opened again it is a form of that row again. Not a field that the page has outside of it: that one could be meant then.
-    again = _lines(_made([*start, press("Edit"), _fill("7", within=student)]))
+    again = _lines(_made([*start, edit, _fill("7", within=student)]))
     assert again[-2:] == ['click button "Edit Student loan"', 'fill spinbutton "Loan amount" with "7"']
     assert "in listitem" in _lines(_made([*start, _fill("7", within=student)]))[-1]
 
@@ -353,8 +381,10 @@ def test_what_may_not_be_of_the_open_form_keeps_its_place(name: str) -> None:
 
 
 def test_a_button_pressed_again_is_the_one_of_the_form_where_the_page_has_no_other() -> None:
+    assert _lines(_made([GO, OPEN, _press("Save"), _press("Save")]))[-2:] == ['click button "Save"'] * 2
+    # A check of which a part would stay where it is, is left as it is: with the flag, and with nothing put right by half.
     again = [GO, OPEN, _press("Save"), _press("Archive"), _press("Save")]
-    assert _lines(_made(again))[-2:] == ['click button "Archive" in listitem "Car loan"', 'click button "Save"']
+    assert all("in listitem" in line for line in _lines(_made(again))[2:])
 
 
 @pytest.mark.parametrize(
@@ -422,42 +452,13 @@ def test_what_could_be_about_another_element_keeps_its_place() -> None:
     assert "listitem" in value.describe()
 
 
-def test_the_button_that_opens_the_form_of_such_a_row_has_the_name_of_the_row_in_its_own() -> None:
-    """As the drafting model is told to write it, and as the replay looks for it (#435). No other control is renamed: code cannot
-    tell a button of the row from one of its form ("Save Car loan"), or one that means something else ("Complete task" of "Task")."""
-    edit = {"action": "click", "target": {"role": "button", "name": "Edit", "within": IN_CAR}}
-    assert _lines(_made([GO, edit, _fill(), SAVE]))[1:3] == ['click button "Edit Car loan"', 'fill spinbutton "Loan amount" with "5000"']
-    for name in ("Archive", "Open", "Rename", "Save", "Complete task"):
-        other = {"action": "click", "target": {"role": "button", "name": name, "within": IN_CAR}}
-        assert _lines(_made([GO, other]))[1] == f'click button "{name}" in listitem "Car loan"'
-    whole = {"action": "click", "target": {"role": "button", "name": "Edit Car loan", "within": IN_CAR}}
-    assert _lines(_made([GO, whole, _fill()]))[1:] == ['click button "Edit Car loan"', 'fill spinbutton "Loan amount" with "5000"']
-
-
-@pytest.mark.parametrize(
-    "goal",
-    [
-        'Show the loans as a real list. Each list item has a button called exactly "Edit"',
-        'Show the saved loans in a sortable table with an "Edit" button in each row',
-        "Use <ul> and <li> for the loans and let me edit one",
-        "Make the loans a responsive table",
-        "Use an accessible list for the loans I can edit",
-        "Each loan becomes an article with an Edit button",
-        "Turn the loans into cards I can edit",
-        "Show the loans in a data-grid",
-        # Said of plain blocks too. Code cannot tell, so nothing is corrected here either, and a person reads the flag.
-        'Each row under "Saved loans" gets an Edit button',
-    ],
-)
-def test_nothing_is_corrected_when_the_goal_speaks_of_lists_or_tables(goal: str) -> None:
-    """The live model makes every correction it is asked for, whatever the goal says. A right app with a real table failed the
-    check with the new name, and passed it as it was drafted."""
-    drafted = Check.model_validate({"steps": [GO, _press("Edit"), _fill(), SAVE], "expect": [shows("Balance $5,000")]})
-    assert as_on_the_page(drafted, SEEN, goal) == drafted != as_on_the_page(drafted, SEEN, GOAL)
-    drafts = [("saves", "Saving an amount", drafted)]
-    assert not [note for note in notes(goal, drafts, SEEN) if note.placed]
-    assert [kept for _id, _d, kept in settle(goal, drafts, [("saves", "", as_on_the_page(drafted, SEEN, GOAL))], SEEN)] == [drafted]
-    assert item_flags(drafted, SEEN)  # the person is told
+def test_no_button_is_given_another_name() -> None:
+    """The live model makes every correction it is asked for, whatever the goal says. Told to press "Edit Car loan" for "Edit" in the
+    row, it made a check that a right app with a real table and an "Edit" in each row fails."""
+    for name in ("Edit", "Edit Car loan", "Archive", "Open", "Save", "Complete task"):
+        check = Check.model_validate({"steps": [GO, _press(name), _fill(), SAVE], "expect": [shows("Balance $5,000")]})
+        assert as_on_the_page(check, SEEN) == check and not _placed(check), name
+        assert len(item_flags(check, SEEN)) == 1  # the person is told
 
 
 # -- the flag is no reason to refuse what the model adds or corrects ---------------------------------------------------
@@ -482,12 +483,12 @@ def test_a_check_that_only_says_what_is_gone_is_asked_for_more_beside_its_place(
     """Else it came back with its place put right, and passed on an empty page."""
     remove = {"action": "click", "target": {"role": "button", "name": "Remove"}}
     goal = 'Each saved loan has an "Edit" button that opens a form with "Remove". Remove takes that loan away.'
-    drafted = Check.model_validate({"steps": [GO, _press("Edit"), remove], "expect": [{"kind": "hidden", "target": {"text": "Car loan"}}]})
+    drafted = Check.model_validate({"steps": [GO, OPEN, _fill("0"), remove], "expect": [{"kind": "hidden", "target": {"text": "Car loan"}}]})
     drafts = [("removes", "Remove takes the loan away", drafted)]
     asked = notes(goal, drafts, SEEN)
     assert [note.check_id for note in asked if note.placed] == ["removes"] == [note.check_id for note in asked if note.one_more]
     stays = Check.model_validate({"steps": [], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Saved loans"}}]}).expect
-    whole = as_on_the_page(drafted, SEEN, goal).model_copy(update={"expect": [*drafted.expect, *stays]})
+    whole = as_on_the_page(drafted, SEEN).model_copy(update={"expect": [*drafted.expect, *stays]})
     [(_id, _said, kept)] = [draft for draft in settle(goal, drafts, [("removes", "", whole)], SEEN) if draft[0] == "removes"]
     assert kept == whole
 
@@ -546,7 +547,7 @@ def test_in_a_browser_another_forms_longer_button_is_not_pressed_for_it(tmp_path
 <h4>Saved loans</h4><div><p>Car loan</p><p id=b>Balance $8,000</p><button id=e data-opens="{opens}">Edit Car loan</button></div></main><script>{_ADDS}</script>"""
     (tmp_path / "index.html").write_text(html, encoding="utf-8")
     drafted = Check.model_validate({"steps": [GO, OPEN, _fill(), _press("Save")], "expect": [shows("Balance $5,000")]})
-    right = as_on_the_page(drafted, LONGER, GOAL)
+    right = as_on_the_page(drafted, LONGER)
     loose = right.model_copy(update={"steps": [step.model_copy(update={"exactly": None}) for step in right.steps]})
     with StaticAppServer(tmp_path) as server:
         said, without = asyncio.run(CheckRunner(action_timeout=1.0, expect_timeout=1.5).run(server.url, [("said", right), ("without", loose)]))

@@ -228,6 +228,9 @@ TURNED: list[tuple[dict[str, Any], dict[str, Any], bool]] = [
     ({"expect": [{"kind": "hidden", "target": ERROR, "visible": False}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
     ({"expect": [{"kind": "unchecked", "target": ITEM, "expected": False}]}, {"expect": [{"kind": "unchecked", "target": ITEM}]}, False),
     ({"expect": [{"kind": "count", "target": ERROR, "max": 0, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "max": 0}]}, False),
+    ({"expect": [{"kind": "hidden", "target": ERROR}], "expected": False}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    # "not" beside such a kind turns it around, and nobody knows what was meant: it does not count as put right.
+    ({"expect": [{"kind": "hidden", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, True),
     ({"expect": [{"kind": "count", "target": ERROR, "min": 1, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "min": 1}]}, True),
 ]
 

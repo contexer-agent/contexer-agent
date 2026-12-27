@@ -174,7 +174,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     found: list[Note] = []
     for check_id, description, check in drafts:
-        if not corrected and (lines := corrections(check, seen, goal)):
+        if not corrected and (lines := corrections(check, seen)):
             found.append(Note(check_id, "\n".join([*item_flags(check, seen), *lines]), SAY_WHERE_IT_IS, placed=True))
         for expectation, flag in _says_nothing(check, description, seen, goal, others):
             held = HELD_BEFORE in flag or HELD_ELSEWHERE in flag
@@ -342,7 +342,10 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         position = next(n for n, (name, _d, _c) in enumerate(kept) if name == check_id)
         _name, description, old = kept[position]
         if check_id in placed:  # first where it looks; the rest of the answer is compared with that
-            old = with_what_was_corrected(old, check, seen, goal)
+            right = with_what_was_corrected(old, check, seen)
+            if right != old:
+                check = check.model_copy(update={"steps": right.steps})  # its steps are these, but for a word it may have left out
+            old = right
             kept[position] = (check_id, description, old)
         could_not_fail = [e for e, _flag in _says_nothing(old, description, seen, goal, others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)

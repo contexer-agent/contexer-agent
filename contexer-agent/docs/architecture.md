@@ -2852,19 +2852,18 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   stay as they are is for the goal to say. So the flag goes back to the drafting model
   once, with each step as the page has it, and only that correction is taken: a field or
   a button of the form that was opened for that row by itself, which the replay finds in
-  the form that came last (#445), and the button that opens it with the row's name in its
-  own (`Edit Car loan`). The live model makes every correction it is asked for, also when
-  the goal says that the rows become a real list, and then a right app failed. So nothing
-  is corrected when the goal speaks of lists, tables, rows, cards or the like: code cannot
-  tell what is said of plain blocks, and the person has the flag. A button that the page
-  has elsewhere too is not named alone, and beside a longer name ("Save loan") the step
-  says that it means the one called exactly that: with
-  an "Edit" that opens nothing, the "Save" of another form would be pressed. Nor is any
-  other control of a row ("Archive"), a key pressed in a field, or a text that is looked
-  for inside it. The flag does not count against a check the model adds. Those, and
-  what the model left as it was, a person reads at the approval. Nothing is asked after a
-  person's correction, which may be about just that. An empty list tells nothing, and
-  there the role is still a guess (#437).
+  the form that came last (#445), in a real list too. With an "Edit" that opens nothing
+  the check would type into another form of the page. So each press after such a field
+  has to be one that only the form of the row can have: nothing on the page is called
+  that, and beside a longer name ("Save loan") the step says that it means the one called
+  exactly that. With another press, or a key, nothing is corrected. Nor is a check that
+  would still look inside such an item afterwards: "Edit" or "Archive" in it, or a text
+  that is looked for there. No button gets another name: the live model makes every
+  correction it is asked for, and a right app with a real table and an "Edit" in each row
+  failed the check that pressed "Edit Car loan". What stays as it was, a person reads at
+  the approval; the flag does not count against a check the model adds. Nothing is asked
+  after a person's correction, which may be about just that. An empty list tells nothing,
+  and there the role is still a guess (#437).
 - **Two checks that expect the opposite are flagged** (#499,
   `contract/filters.py: opposite_flags`): the same steps from the same start, one
   element, and one says `visible` or `checked` where the other says `hidden`, a count of

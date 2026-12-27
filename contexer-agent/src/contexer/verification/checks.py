@@ -115,29 +115,32 @@ def _refuse_unread_keys(data: Any, model: type[BaseModel], what: str, info: Vali
         raise UnreadKey(f'"{key}" is not a key of {what}, so it would not be read: its keys are {", ".join(names)}{hint}')
 
 
-def _says_not(data: Any) -> bool:
-    """Whether a key of ``data`` that nothing reads turns around what the rest of it says."""
+def _says_not(data: Any, *, already: bool = False) -> bool:
+    """Whether a key of ``data`` that nothing reads turns around what the rest of it says. ``already``: that is a "not" by
+    itself, and ``"visible": false`` beside ``hidden`` is it said twice."""
     if not isinstance(data, dict):
         return False
     words = {str(key).lower().lstrip("_$/"): value for key, value in data.items()}
-    return any((word in _NOT and value is not None and value is not False) or (word in _NOT_SO and value is False) for word, value in words.items())
+    turned = any(word in _NOT and value is not None and value is not False for word, value in words.items())
+    return turned or (not already and any(word in _NOT_SO and value is False for word, value in words.items()))
 
 
 def lost_its_not(raw: Any, check: Check) -> bool:
     """Whether ``check``, which came back for ``raw``, still expects what a "negate" of ``raw`` had turned around (#498).
 
     A model that is told of such a key may leave out the word and nothing else. The check is valid then, and says the opposite.
-    Not one of a kind that says "not" by itself: ``"visible": false`` beside ``hidden`` is that said twice.
     """
     said = raw.get("expect") if isinstance(raw, dict) else None
     if not isinstance(said, list):
         return False
-    whole = _says_not(raw)
     try:
-        turned = [Expectation.model_validate(one) for one in said if whole or _says_not(one)]  # read as a saved one is: without the key
+        read = [(one, Expectation.model_validate(one)) for one in said]  # as a saved one is: without the key
     except ValidationError:
         return False
-    return any(expectation in check.expect and expectation.kind not in _SAYS_NOT and expectation.max != 0 for expectation in turned)
+    return any(
+        expectation in check.expect and any(_says_not(part, already=expectation.kind in _SAYS_NOT or expectation.max == 0) for part in (raw, one))
+        for one, expectation in read
+    )
 
 
 class Locator(BaseModel):

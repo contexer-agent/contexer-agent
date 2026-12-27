@@ -8,22 +8,21 @@ So the check has a flag (``item_flags``), which goes back to the drafting model 
 (``contract/sendback.py``). Code changes no check by itself. It did in a first version, and a review found right apps that
 failed then and wrong ones that passed: whether the rows stay as they are is for the goal to say, and code reads only the page.
 
-What code does is to say what a correction may be (``as_on_the_page``), and only such a one is taken:
+What code does is to say what a correction may be (``as_on_the_page``), and only such a one is taken: a field or a button of the
+form that a step has opened for that row is named by itself. The replay takes the one in the form that came last
+(``verification/opened.py``), in a real list as in plain blocks, so it holds whatever the work makes of the rows.
 
-- a field or a button of the form that a step has opened for that row is named by itself. The replay takes the one in the form
-  that came last (``verification/opened.py``);
-- the button that opens it has the row's name in its own: ``button "Edit Car loan"``.
+It is said only where the page tells it: it was read whole and every row of it is listed, the steps have not left it, one row of
+exactly that name is on it, and no element of the role that the check names holds the words of that name. And only while the form
+is surely the last thing that was opened: once something was pressed in it, it may be closed.
 
-Both are said only where the page tells it: it was read whole and every row of it is listed, the steps have not left it, one row
-of exactly that name is on it, and no element of the role that the check names holds the words of that name. What the form
-holds is named alone only where the page does not say the same outside of it: with an "Edit" that opens nothing, the check
-would press the "Save" of another form. A longer name on the page ("Save loan") is held against it too: the step says then
-that it means the one called exactly that. And only while the form is surely the last thing that was opened: once something was
-pressed in it, it may be closed. A place that is left in keeps its flag, and a person reads it.
+With an "Edit" that opens nothing, the check would type into another form of the page and send that one. So every press after
+such a field is one that only the form of the row can have: nothing on the page is called that, and beside a longer name
+("Save loan") the step says that it means the one called exactly that. With any other press, or a key, nothing is corrected.
 
-Nothing is corrected when the goal speaks of a list, a table or the like: the work may make the rows items, and a right app
-failed then. The live model is no help there, it makes every correction it is asked for. "Each row" is said of plain blocks
-too; code cannot tell, and the person has the flag.
+It is all or nothing: a check that would still look inside such an item stays as it was drafted, with its flag. The button that
+opens the row is one of these. Its name was put right too in a first version, and a right app with a real table failed: the live
+model makes every correction it is asked for, whatever the goal says of it.
 """
 
 from __future__ import annotations
@@ -46,11 +45,6 @@ SAY_WHERE_IT_IS = (
 # The role an element has on its line of the outline, which YAML quotes when a name has a colon in it.
 _ROLE = re.compile(r"\s*- '?(\w+)")
 _WORD = re.compile(r"\w+")
-# A goal with one of these may turn the rows into items.
-_OF_ITEMS = re.compile(
-    r"\b(?:lists?|(?:list|grid)?items?|bullets?|bulleted|tables?|tabular|(?:data)?grids?|spreadsheets?|cards?|tiles?|articles?|rows?|columns?|ul|ol|li|tr|td)\b",
-    re.IGNORECASE,
-)
 # What a step does without the page becoming another one. With a form open, a field, a box or a list of it is of the form;
 # without one, what is typed may be a search that draws the rows anew.
 _STAYS = {"hover", "wait", "accept_dialog", "dismiss_dialog"}
@@ -66,6 +60,8 @@ class _Read:
     page: str = ""  # where the steps are; '' when that is not known
     opened: str = ""  # the name of the row whose form is open
     pressed: set[str] = field(default_factory=set)  # and what was pressed in it since
+    alone: bool = False  # a field of that form was named by itself since the page was opened
+    unsure: bool = False  # and a press after it may send another form
 
 
 def item_flags(check: Check, seen: str | None) -> list[str]:
@@ -80,32 +76,33 @@ def _misplaced(check: Check, seen: str | None) -> list[Locator]:
     return [*read.items, *(item for item in ends if item is not None and _plain_row(item, read.page, rows) is not None)]
 
 
-def as_on_the_page(check: Check, seen: str | None, goal: str = "") -> Check:
-    """``check`` with nothing of a form looked for inside such an item: the one correction of it that is taken."""
-    if _OF_ITEMS.search(goal):
-        return check
+def as_on_the_page(check: Check, seen: str | None) -> Check:
+    """``check`` with nothing looked for inside such an item, when that is told for all of it; else ``check``."""
     read = _read(check, seen)
     expect = [*check.expect]
     if read.opened and not read.pressed:
         expect = [_read_alone(expectation, read.opened, read.page) for expectation in expect]
-    return check if read.steps == check.steps and expect == check.expect else check.model_copy(update={"steps": read.steps, "expect": expect})
+    right = check.model_copy(update={"steps": read.steps, "expect": expect})
+    return check if read.unsure or _misplaced(right, seen) else right
 
 
-def corrections(check: Check, seen: str | None, goal: str = "") -> list[str]:
+def corrections(check: Check, seen: str | None) -> list[str]:
     """What ``as_on_the_page`` writes otherwise, one line for each: ``<as it was drafted> -> <as the page has it>``."""
-    right = as_on_the_page(check, seen, goal)
+    right = as_on_the_page(check, seen)
     both = [*zip(check.steps, right.steps, strict=True), *zip(check.expect, right.expect, strict=True)]
     return list(dict.fromkeys(f"{was.describe()} -> {now.describe()}" for was, now in both if was != now))
 
 
-def with_what_was_corrected(old: Check, answered: Check, seen: str | None, goal: str = "") -> Check:
-    """``old`` with each step and expectation that ``answered`` writes as the page has it, and with nothing else of ``answered``."""
-    right = as_on_the_page(old, seen, goal)
-    if right == old or len(answered.steps) != len(old.steps):
-        return old
-    steps = [now if said in (now, now.model_copy(update={"exactly": None})) else was for was, now, said in zip(old.steps, right.steps, answered.steps, strict=True)]
-    expect = [now if now in answered.expect else was for was, now in zip(old.expect, right.expect, strict=True)]
-    return old.model_copy(update={"steps": steps, "expect": expect})
+def with_what_was_corrected(old: Check, answered: Check, seen: str | None) -> Check:
+    """``old`` as the page has it, when ``answered`` says all of that; else ``old``. Nothing else of ``answered`` is taken.
+
+    Where a step means the one called exactly that and ``answered`` left the word out, it is there: that is only stricter.
+    """
+    right = as_on_the_page(old, seen)
+    said = len(answered.steps) == len(right.steps) and all(
+        step in (now, now.model_copy(update={"exactly": None})) for step, now in zip(answered.steps, right.steps, strict=True)
+    )
+    return right if said and all(now in answered.expect for was, now in zip(old.expect, right.expect, strict=True) if was != now) else old
 
 
 def _read(check: Check, seen: str | None) -> _Read:
@@ -123,17 +120,27 @@ def _read(check: Check, seen: str | None) -> _Read:
             read.items.append(item)
             if row.name == read.opened and _of_its_form(step, step.target, row, read.pressed, read.page):
                 step = _at(step, step.target.model_copy(update={"within": None}), read.page)
-            else:
-                step = _with_the_row(check, step, step.target, row, rows, read.page)
+                read.alone = read.alone or step.action != "click"
+        elif read.alone and step.action in ("click", "press") and item is None:
+            step = _only_in_the_form(read, step)
         read.steps.append(step)
         _go_on(read, check, step, rows, seen)
     return read
 
 
+def _only_in_the_form(read: _Read, step: Step) -> Step:
+    """``step``, a press after a field that is named alone, as only the form of the row can have it. ``unsure`` when another could."""
+    target = step.target
+    if step.action == "click" and target is not None and target.role and target.name and read.page and not _on_page(_called(target), read.page):
+        return _at(step, target, read.page)
+    read.unsure = read.unsure or step.action == "click" or not shuts_a_form(step)  # Escape sends nothing
+    return step
+
+
 def _go_on(read: _Read, check: Check, step: Step, rows: Sequence[PageRow], seen: str | None) -> None:
     """Where ``step`` leaves the check. A press that code cannot follow may have opened another page, or another view of this one."""
     if step.action == "goto":
-        read.page, read.opened, read.pressed = _told(page_after([step], seen)), "", set()
+        read.page, read.opened, read.pressed, read.alone = _told(page_after([step], seen)), "", set(), False
         return
     if step.action in _STAYS or (step.action in _CHOOSES and read.opened):
         return
@@ -205,17 +212,6 @@ def _of_its_form(step: Step, target: Locator, row: PageRow, pressed: set[str], p
     if target.role == "button":
         return bool(called) and not _on_page(called, page) and (not pressed or shuts_a_form(step) or called in pressed)
     return _is_field(target) and not pressed
-
-
-def _with_the_row(check: Check, step: Step, target: Locator, row: PageRow, rows: Sequence[PageRow], page: str) -> Step:
-    """``step`` with the name of ``row`` in the name of its control, when it then opens that row to be changed; else ``step``."""
-    if target.role not in ("button", "link") or not target.name or _has_already(target, row):
-        return step
-    name = target.name if whole_words(row.name).search(target.name) else f"{target.name} {row.name}"
-    if _on_page(_folded(name), page):
-        return step
-    named = _at(step, target.model_copy(update={"within": None, "name": name}), page)
-    return named if {opened.name for opened in opens_to_edit(check, named, rows)} == {row.name} else step
 
 
 def _read_alone(expectation: Expectation, opened: str, page: str) -> Expectation:
