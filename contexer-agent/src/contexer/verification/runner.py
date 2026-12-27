@@ -71,6 +71,7 @@ from contexer.verification.checks import (
     whole_words,
     word_edges,
 )
+from contexer.verification.grown import is_known, know
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.pagecut import names_in, with_page_cut
@@ -2095,11 +2096,18 @@ async def _several(page: Page, target: Locator | None) -> str:
     return await places(found) or "nothing on the page says where" if len(found) > 1 else ""
 
 
+async def _told_under(items: PWLocator, heading: str) -> tuple[list[PWLocator], list[PWLocator]]:
+    """Those of ``items`` in sight that the page has under ``heading``, and of them those it stands above on the screen too."""
+    told = await _visible(items.locator(f"xpath={item_xpath(heading)}"))
+    return told, [one for one in told if not await one.evaluate_all(OTHER_ABOVE, heading_xpath(heading))]
+
+
 async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]:
     """``_within`` for an item named with the heading it is ``under`` (#350): that one item, seen, or why there is none.
 
     When something on the page is called exactly what the check says, or has an element that says exactly that, only
-    such items are looked at: of an item that moved to another list, one here with a longer name is not taken for it.
+    such items are looked at: of an item that moved to another list, one here with a longer name is not taken for it. The
+    row this check found here before is, when it says more by now (``grown.py``, #489).
     An item that holds another item of the name is not the one named either. What the target finds in an item inside
     the item is not the item's own, and is refused.
     """
@@ -2119,12 +2127,18 @@ async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]
             found = called
             break
     items = found.filter(has_not=found)
-    told = await _visible(items.locator(f"xpath={item_xpath(heading)}"))
-    seen = [one for one in told if not await one.evaluate_all(OTHER_ABOVE, heading_xpath(heading))]
+    told, seen = await _told_under(items, heading)
     if len(seen) > 1:
         return None, f'{said} matched {len(seen)} elements under "{heading}"; "within" has to name one', False
+    with_hidden = _locate(page, await _as_read(page, loc.within, hidden=True), hidden=True)
+    if seen:
+        others = with_hidden.filter(has_not=with_hidden).locator(f"xpath={item_xpath(heading)}")
+        await know(page, loc.within, seen[0], alone=await others.count() == 1)
+    elif found is not holds:
+        _, longer = await _told_under(holds.filter(has_not=holds), heading)
+        if len(longer) == 1 and await is_known(page, loc.within, longer[0]):
+            seen = longer
     if not seen:
-        with_hidden = _locate(page, await _as_read(page, loc.within, hidden=True), hidden=True)
         here = with_hidden.locator(f"xpath={item_xpath(heading)}")
         if told:
             why = "another heading stands above it on the screen"

@@ -423,8 +423,19 @@ is called exactly the name, or has an element that says exactly the name,
 only such items are looked at: "Atorvastatin 20 mg XR" is not taken for one
 that moved to another list, and does not stand in the way of it. A row that
 says "Atorvastatin 20 mg (tablet)" beside another list's "Atorvastatin 20 mg"
-is refused for the same reason, and has to be named by more of its text; so
-is a row whose name grew in a step ("Atorvastatin 20 mg (12 left)").
+is refused for the same reason, and has to be named by more of its text.
+
+A row whose line grew in a step ("Atorvastatin 20 mg 12 left") is found again
+(`grown.py`, #489). When a check finds a row under its heading and no other
+item there has the name in it, what the row says is kept. Later one item
+there with the name in it is that row when it still says all of that in the
+same order, more or not; also after the page was opened again. Words with a
+digit do not count, and neither do those of buttons and fields: a count or a
+date may have changed, and "Save" becomes "Saved". A row that says only its
+name and has no control is not kept, for "Milk removed" would read the same.
+It is not known from another list: "Buy milk" that did not move to "Done" is
+still not "Buy milk twice" there.
+
 Whatever fails, the step does nothing (blocked), and the
 expectation fails with the reason, whichever kind it is: `hidden`, a `count`
 with `max: 0` and `changed` do not hold because the item is gone, as `hidden`

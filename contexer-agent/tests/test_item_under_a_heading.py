@@ -433,8 +433,8 @@ SAVES = {
     "right": "show(row, value)",
     "right, and the row moves to the top": "show(row, value); now.prepend(row)",
     "right, and the row is drawn anew with more text": "show(row, value); row.outerHTML = row.outerHTML.replace('</span>', '</span> (' + value + ' left)')",
-    # Right too, and refused: the other list says the name alone, and this one is now called something longer.
-    "the name in the row says more": "show(row, value); row.outerHTML = row.outerHTML.replace('20 mg', '20 mg (' + value + ' left)')",
+    # The other list says the name alone, and this one is now called something longer (#489).
+    "right, and the name in the row says more": "show(row, value); row.outerHTML = row.outerHTML.replace('20 mg', '20 mg (' + value + ' left)')",
     "nothing happens": "",
     "the row of the other list shows it": "show(day, value)",
     "the row that now stands in its place shows it": "now.prepend(row); show(now.lastElementChild, value)",

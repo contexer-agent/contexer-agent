@@ -86,6 +86,11 @@
   what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
   and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
   "Save loan" of another form then.
+- **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
+  and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
+  still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
+  heading is known again now when no other item there had the name in it and it still says all it said before. A longer
+  name in a list where the item was never seen is still another item.
 - **A check that only says what is gone is flagged (#381).** "Delete the task, and its row is hidden" passes on an empty page
   as well as on one where the task was deleted, with or without `no_errors`, and nothing said so. The flag names what is
   missing: something that must still be there, such as another row or the heading of the list. The drafting model is asked
@@ -167,6 +172,15 @@
   answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
   report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
   and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
+- **A draft for a page behind a sign-in stops in seconds when there is no `[auth]` (#407).** Without a sign-in set up, the
+  checks were drafted from the sign-in page. That took minutes, and none of them could work. `contract draft`,
+  `verify "GOAL"` and `run "GOAL"` now stop before a model is called and print the `[auth]` section to add, with the
+  address and the fields of the app's own sign-in page. `--signed-out` drafts all the same. A page that is still loading
+  on a dev server is waited for up to 60 seconds before it is read, as its first answer is.
+- **A draft says what it is doing while it does it (#270).** With its output in a file, a pipe or an editor, `contract draft`
+  printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
+  signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
+  live line says the same. `contexer run` does it too when it drafts without its own agents.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
