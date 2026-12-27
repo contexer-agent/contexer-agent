@@ -54,7 +54,7 @@ from contexer.evidence.test_report import AgentUsage
 from contexer.gate.session import VerificationSession
 from contexer.llm.chat import close_connections
 from contexer.look.compare import absolute, items_of, seen_whole
-from contexer.look.directions import AppWords, OwnStyle, app_kind, own_style, words_of
+from contexer.look.directions import AppWords, OwnStyle, app_kind, marks_of, own_style, words_of
 from contexer.look.keep import MAX_KEPT_PAGES, apart, kept, named_in, openable, together, worded
 from contexer.look.measure import LookMeter
 from contexer.look.models import Finding, Look, Looks
@@ -574,7 +574,7 @@ def _the_look(
     if not going:
         refuse("everything that goes is on pages no check could be made for", "name one page to work on: `contexer deslop settings`.")
     values = style_values(found.looks, going)
-    today = values_of_today(found.looks, items_of(going), values.light.text, values.light.accent)
+    today = values_of_today(found.looks, items_of(going), values.light.text, marks_of(values.light), values.corners)
     own = own_style(values, found.looks, today)
     if chosen == "own" and own.direction is None:
         refuse(" ".join(own.said), "`--style fresh` offers three new looks.")

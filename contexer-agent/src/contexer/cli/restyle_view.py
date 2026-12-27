@@ -20,6 +20,7 @@ from contexer.contract import Contract
 from contexer.contract.restyle import Direction, Restyle, Today
 from contexer.look.directions import read_on, wrong_with
 from contexer.look.models import Finding
+from contexer.look.values import px
 from contexer.look.words import widths_said
 
 
@@ -84,6 +85,8 @@ def look_rows(console: Console, look: Direction, today: Today | None = None) -> 
     text, page, surface, accent = light.ink, light.paper, light.surface, light.accent
     if today is not None:
         page, surface = today.page, next(iter(today.panels), "")
+        if len(sizes := sorted({one for one in map(px, today.corners[:4]) if one is not None})) > 1:
+            corners = f"{', '.join(f'{one:g}' for one in sizes[:-1])} and {sizes[-1]:g} px"
         if not read_on(light, today):
             text, accent = next(iter(today.texts), ""), next(iter(today.accents), "")
     named = [(what, colour) for what, colour in (("text", text), ("page", page), ("surface", surface), ("accent", accent)) if colour]

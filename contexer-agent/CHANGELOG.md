@@ -22,6 +22,8 @@
   one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
   more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
   requests. The report and `contexer look` name every page that was opened because of a link.
+- **`contexer look --plain`** prints without colour and with its marks as words, for a CI log, a pipe or a screen reader,
+  as `contexer run --plain` does (#514).
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
@@ -84,6 +86,15 @@
   them. A lost field is sent for one repair with what was typed and what came back, and the run does not end as succeeded
   while it is still lost. The result also names the fields that were tried and kept their value, and those that could not be
   tried. It uses no model and adds no check.
+- **A run names a message that answers a press where nobody sees it (#508).** Seen live: "Save" with an amount of zero showed
+  "Enter an amount greater than 0." at the top of the page, 1,388 px above the window. All the checks passed, and to the
+  person the button did nothing. When a check ends with a click or Enter and the text it expects was not there before, the
+  same replay now measures where that text stands, without scrolling to it, and gives the page a second to scroll there or
+  set the focus on it. A text that stays outside the window is a note for a person with the button, the text and the
+  distance: in the result, the report and the pull request. Nothing is said when the person sees the same words, or another
+  text that came with the press, in the window, nor of a row of a list, a link or a button. It fails no check, takes no
+  "Succeeded" away and costs no turn of the coding agent, which is told where such a message belongs before it starts. The
+  size is the 1280 x 800 the checks run at; a phone's is not measured.
 - **A draft says when no check looks for a saved change after a reload, and which refused values no check tries (#443, #444).**
   Seen live with DeepSeek V4.1: "the new values are still there after reloading" was in no check that had typed a new value,
   and of "empty, zero or negative" only zero was tried. An app that never stores the change, or that saves -500, passed. The
@@ -92,6 +103,27 @@
 
 ### Fixed
 
+- **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
+  `"negate": true` beside an error that must not be shown yet. The word was ignored, and you were asked to approve that the
+  error is shown. Such a check now goes back to the model with the word to use, in `contexer contract draft` too. What you
+  approved before runs as it did.
+- **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
+  descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
+  It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
+  that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
+- **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,
+  drafted checks typed into `"Loan amount" in listitem "Car loan"` and no app could pass them. The model that drafts is told
+  what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
+  and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
+  "Save loan" of another form then.
+- **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
+  has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
+  performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even
+  hidden, the one row of that name is looked for, and its own button or link is pressed. The result says so, and so does
+  the answer to an agent that presses it. Two such rows, two such buttons, a longer name, or a button that may belong to
+  something in the row (a payment of the loan): the step cannot be performed, as before. An expectation still goes by the
+  whole name. A step that runs out of time now names the same time in each replay.
 - **A row that says more after a step is still found under its heading (#489).** Seen live: a medicine is in today's doses
   and in the current medicines. After "Save" its row in the second list said "Atorvastatin 20 mg 20 left" and the first
   still just "Atorvastatin 20 mg", and five right checks of five failed on a right app. The row a check found under a
@@ -193,6 +225,10 @@
   printed nothing for minutes and then everything at once. It now prints a line when each step begins: starting the app,
   signing in, reading the pages, asking the model, trying the checks, and asking and trying once more. On a terminal the
   live line says the same. `contexer run` does it too when it drafts without its own agents.
+- **A check that loads the page again before it reads a value is not flagged any more (#344).** "Fill, save, open the page
+  again, the field has the value" was said to pass whatever the app does. It is the check "still there after reloading" needs.
+- **"No flag is left" is said only when none is shown (#497).** After its one redraft a draft could say so right under a check
+  with a flag: only what goes back to the model was counted.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
@@ -208,6 +244,11 @@
   had to come within them. So a check on a right app failed when the server needed 4 seconds for the next page, as a dev
   server that compiles it does, and the repair was sent to look for a link that was there. The page now has the 15 seconds
   a `goto` has. When it does not come, the check says which page the step asked for.
+- **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
+  their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
+  was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
+  radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

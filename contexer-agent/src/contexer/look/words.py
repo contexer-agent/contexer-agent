@@ -57,7 +57,7 @@ _NEEDED = {
     "hidden-focus": "Somebody who uses the keyboard has to see where they are: give it an outline with :focus-visible.",
     "purple-gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient": f"{_GENERATED} use a plain colour of the app instead.",
-    "gradient-text": f"{_GENERATED} use the app's text colour instead.",
+    "gradient-text": f"{_GENERATED} use a text colour of the app instead.",
     "glow": f"{_GENERATED} use a shadow the app has, or none.",
     "glass": f"{_GENERATED} use a plain surface of the app instead.",
     "accent-stripe": f"{_GENERATED} use the app's own border instead.",

@@ -20,7 +20,7 @@ from typing import Any, cast
 import pytest
 
 from contexer.observer.network import Unanswered
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import EXPECT_TIMEOUT, Check, CheckResult
 from contexer.verification.runner import CheckRunner, _was_made
 
 pytestmark = pytest.mark.anyio
@@ -39,10 +39,21 @@ HOME = """<!doctype html><title>Home</title><h1>Home</h1><a href="/next">Reports
 DRAWN = "<h1>Reports</h1><script>setTimeout(() => { document.body.innerHTML += '<label>Month <input></label>' }, 2000)</script>"
 SECRET = "correct-horse-battery"
 NEXT = """<!doctype html><title>Reports</title><h1>Reports</h1><label><input type="checkbox" checked>All</label>
-<label>Month <input onkeydown="if (event.key == 'Enter') document.querySelector('h1').textContent = 'Saved'"></label>"""
+<label>Month <input onkeydown="if (event.key == 'Enter') document.querySelector('h1').textContent = 'Saved'"></label>
+<label><input type="checkbox">Paid</label>"""
 ROWS = """<!doctype html><title>List</title><h1>Opened TIMES times</h1><ul><li>Bike <a href="/next/list">Open</a>
 <label><input type="checkbox" TICKED onchange="location.href = '/next/list'">Done</label>
 <label><input type="checkbox" onchange="location.href = '/next/list'">Lost</label></li></ul>"""
+
+# A list whose buttons do not say their row (#435), and a page that opens a moment after a press.
+LOANS = """<!doctype html><title>Loans</title><h1>Loans</h1><button onclick="setTimeout(() => { location.href = '/next/WHERE' }, 300)">Later</button>
+<ul><li><b>Car loan</b> <a href="/next/list">Open</a> <button onclick="document.title = 'Wrong page'">Edit</button></li>
+<li><b>Home loan</b> <a href="/next">Open</a> <button>Edit</button></li></ul>"""
+SAVES = "onclick=\"document.querySelector('h1').textContent = 'Saved'\""
+EDITS = {"named": f"<title>Loans</title><h1>Reports</h1><button {SAVES}>Edit Car loan</button>",
+         "in_rows": f"<title>Loans</title><h1>Reports</h1><ul><li><b>Car loan</b> <button {SAVES}>Edit</button></li><li><b>Home loan</b> <button>Edit</button></li></ul>"}
+EDITS["named_late"] = EDITS["in_rows"].replace("'Saved'", "'Too early'") + "<script>setTimeout(() => { document.body.append(document.createElement('button')); " \
+    "const late = document.body.lastChild; late.textContent = 'Edit Car loan'; late.onclick = () => { document.querySelector('h1').textContent = 'Saved' } }, 1000)</script>"
 
 
 @pytest.fixture
@@ -60,11 +71,16 @@ def slow() -> Iterator[Callable[..., str]]:
             def do_GET(self) -> None:
                 asked = self.path.startswith(("/next", "/endless", "/drawn", "/parts"))
                 opened.extend([self.path] if self.path == "/next/list" else [])
-                over.wait(seconds if self.path.startswith("/next") else {"/again": 1.0, "/drawn": 0.5}.get(self.path, 0.0))
+                over.wait(seconds if self.path.startswith("/next") else {"/again": 1.0, "/drawn": seconds or 0.5}.get(self.path, 0.0))
                 home = HOME.replace("'/next'", f"'{leads_to}/next'").replace("SECRET", "a/" * 48 + SECRET)
                 body = (DRAWN if self.path == "/drawn" else NEXT if asked else "<script>location.href = '/again'</script>" if self.path == "/again" else home).encode()
                 if self.path.endswith(("/list", "/times")):
                     body = ROWS.replace("TIMES", str(len(opened))).replace("TICKED", "checked" if opened else "").encode()
+                where = self.path.rpartition("/")[2]
+                if self.path.startswith("/loans/"):
+                    body = LOANS.replace("WHERE", where).encode()
+                elif where in EDITS:
+                    body = EDITS[where].encode()
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html")
@@ -109,8 +125,8 @@ HERE = {"kind": "visible", "target": {"role": "heading", "name": "Home"}}
 REPORTS = {"kind": "visible", "target": {"role": "heading", "name": "Reports"}}
 
 
-async def _run(url: str, *steps: dict[str, Any], expect: dict[str, Any] = REPORTS, opens_within: float = 15.0) -> CheckResult:
-    runner = CheckRunner(replay_failed=False, action_timeout=2.5, navigation_timeout=opens_within, secrets=[SECRET])
+async def _run(url: str, *steps: dict[str, Any], expect: dict[str, Any] = REPORTS, opens_within: float = 15.0, shows_within: float = EXPECT_TIMEOUT) -> CheckResult:
+    runner = CheckRunner(replay_failed=False, action_timeout=2.5, expect_timeout=shows_within, navigation_timeout=opens_within, secrets=[SECRET])
     check = Check.model_validate({"steps": [{"action": "goto", "value": "/"}, *steps], "expect": [expect]})
     [result] = await runner.run(url, [("c", check)])
     return result
@@ -135,24 +151,59 @@ def _opened(url: str) -> str:
         return re.findall("<h1>(.+?)</h1>", answer.read().decode())[0]
 
 
-@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done")], ids=["a link", "a link in a row", "a box"])
+@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("click", "Open", in_a_row=True), _in_the_list("check", "Done"), _in_the_list("check", "Done", in_a_row=True)], ids=["a link", "a link in a row", "a box", "a box in a row"])
 async def test_a_click_is_made_once_though_the_next_page_has_the_same_link(slow: Callable[..., str], step: dict[str, Any]) -> None:
     url = slow(4.0)
     result = await _run(url, THE_LIST, step, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
     assert result.passed and _opened(url) == "Opened 1 times", result.summary()
 
 
-async def test_a_box_that_the_next_page_shows_without_its_tick_fails(slow: Callable[..., str]) -> None:
-    """As it does when that page is fast."""
-    result = await _run(slow(4.0), THE_LIST, _in_the_list("check", "Lost"), expect={"kind": "visible", "target": {"role": "listitem"}})
-    assert not result.passed and "step 3" in result.summary(), result.summary()
+GONE = {"kind": "hidden", "target": {"role": "heading", "name": "Opened 0 times"}}
 
 
-async def test_a_box_in_a_row_gets_one_click_at_most(slow: Callable[..., str]) -> None:
-    """Whether it was ticked cannot be told before the page comes: the step fails, as it did, and clicks no second time."""
+@pytest.mark.parametrize("step", [_in_the_list("click", "Open"), _in_the_list("check", "Done")], ids=["a link", "a box"])
+async def test_a_click_is_made_once_when_the_check_is_about_something_that_goes(slow: Callable[..., str], step: dict[str, Any]) -> None:
+    """For such a check the step looks at the page first, and what is left of its time is said as the whole of it (#435)."""
     url = slow(4.0)
-    result = await _run(url, THE_LIST, _in_the_list("check", "Lost", in_a_row=True), expect={"kind": "visible", "target": {"role": "listitem"}})
-    assert not result.passed and _opened(url) == "Opened 1 times", result.summary()
+    result = await _run(url, THE_LIST, step, expect=GONE)
+    assert result.passed and _opened(url) == "Opened 1 times", result.summary()
+
+
+async def test_a_box_of_the_page_on_its_way_is_ticked_when_the_check_is_about_something_that_goes(slow: Callable[..., str]) -> None:
+    result = await _run(slow(4.0), LATER, {"action": "check", "target": {"role": "checkbox", "name": "Paid"}}, expect={**HERE, "kind": "hidden"})
+    assert result.passed, result.summary()
+
+
+async def test_the_button_of_a_row_is_pressed_once_when_it_opens_a_slow_page(slow: Callable[..., str]) -> None:
+    """Nothing is called "Open Car loan": the "Open" in that row is meant (#435)."""
+    url, press = slow(4.0), {"action": "click", "target": {"role": "link", "name": "Open Car loan"}}
+    result = await _run(url, {"action": "goto", "value": "/loans/named"}, press, expect={"kind": "visible", "target": {"role": "heading", "name": "Opened 1 times"}})
+    assert result.passed and _opened(url) == "Opened 1 times", result.summary()
+    assert 'the link "Open" in the row "Car loan" was used' in str(result.model_dump()), result
+
+
+@pytest.mark.parametrize(("where", "seconds"), [("named", 4.0), ("in_rows", 4.0), ("named_late", 4.0)])
+async def test_a_button_of_the_page_on_its_way_has_the_time_of_a_step_to_come(slow: Callable[..., str], where: str, seconds: float) -> None:
+    """Only then is the "Edit" in the row taken for the "Edit Car loan" that is meant."""
+    press = {"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}
+    result = await _run(slow(seconds), {"action": "goto", "value": f"/loans/{where}"}, LATER, press, expect={"kind": "visible", "target": {"role": "heading", "name": "Saved"}})
+    assert result.passed, result.summary()
+    assert ("nothing is called" in str(result.model_dump())) is (where == "in_rows"), result
+
+
+AN_ITEM = {"kind": "visible", "target": {"role": "listitem"}}
+
+
+@pytest.mark.parametrize(
+    ("seconds", "in_a_row", "expect"),
+    [(4.0, False, AN_ITEM), (0.0, False, AN_ITEM), (4.0, True, AN_ITEM), (0.0, True, AN_ITEM), (4.0, False, GONE)],
+    ids=["a slow page", "a fast page", "a slow page, in a row", "a fast page, in a row", "a slow page, and the check is about something that goes"],
+)
+async def test_a_box_that_the_next_page_shows_without_its_tick_gets_no_second_click(slow: Callable[..., str], seconds: float, in_a_row: bool, expect: dict[str, Any]) -> None:
+    url = slow(seconds)
+    result = await _run(url, THE_LIST, _in_the_list("check", "Lost", in_a_row=in_a_row), expect=expect)
+    assert not result.passed and "step 3" in result.summary() and "clicked it, but it stayed unchecked" in result.summary(), result.summary()
+    assert _opened(url) == "Opened 1 times"
 
 
 async def test_a_key_for_a_field_of_the_page_on_its_way_is_pressed_there(slow: Callable[..., str]) -> None:
@@ -206,6 +257,12 @@ async def test_a_page_that_does_not_come_is_named(slow: Callable[..., str], then
     assert result.summary().startswith("""Could not perform step 2 'click link "Reports page"' (the page it opens did not come within 3 s: GET /next had no answer)"""), result.summary()
     assert not result.missing_target and not result.near and not result.blocked and "closest" not in result.summary()
     assert time.monotonic() - began < 40
+
+
+async def test_a_box_whose_page_does_not_come_ends_too(slow: Callable[..., str]) -> None:
+    """Nobody answers what the box says while that page is on its way, and the driver sets no limit to the question."""
+    result = await asyncio.wait_for(_run(slow(600.0), TICK, opens_within=3.0), timeout=60)
+    assert "(the page it opens did not come within 3 s: GET /next had no answer)" in result.summary(), result.summary()
 
 
 @pytest.mark.parametrize("step", [EXPORT, FRAME], ids=["a file", "a frame"])
@@ -341,7 +398,8 @@ def test_an_answer_that_opens_nothing_for_another_reason_is_waited_for_a_few_sec
 
 
 async def test_what_the_page_that_comes_draws_later_has_the_time_of_an_expectation(slow: Callable[..., str]) -> None:
-    result = await _run(slow(0.0), DRAWS, expect={"kind": "visible", "target": {"label": "Month"}})
+    """The page comes 4.3 s after the click and draws its field 2 s later: too late for 5 s from the click, with 3 s to spare from the page."""
+    result = await _run(slow(4.0), DRAWS, expect={"kind": "visible", "target": {"label": "Month"}}, shows_within=5.0)
     assert result.passed, result.summary()
 
 

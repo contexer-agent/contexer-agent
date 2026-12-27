@@ -23,6 +23,7 @@ Source = Literal["own", "curated", "model"]
 Density = Literal["compact", "regular", "roomy"]
 _HEX = re.compile(r"#[0-9a-f]{6}")
 _FONT = re.compile(r"[A-Za-z0-9 -]{0,40}")
+_CORNER = re.compile(r"[0-9]{1,4}(\.[0-9]{1,3})?px|pill")
 
 
 class Item(BaseModel):
@@ -96,7 +97,8 @@ class Today(BaseModel):
     sections: list[str] = Field(default_factory=list)  # and what is as wide as the page: a band, a footer
     # As they are, the most used first: told where nothing was measured that they could be read on, and a look has to guess.
     texts: list[str] = Field(default_factory=list)
-    accents: list[str] = Field(default_factory=list)  # what fills the buttons
+    accents: list[str] = Field(default_factory=list)  # what fills the buttons, or else the colour the app uses most
+    corners: list[str] = Field(default_factory=list)  # "10px", "pill": the most used first
     dark: bool = False  # it has a dark mode
     night: str = ""  # what the page stands on in it; "" where that was not measured, or goes
 
@@ -105,6 +107,13 @@ class Today(BaseModel):
     def _colours(cls, value: str | list[str]) -> str | list[str]:
         if any(one and not _HEX.fullmatch(one) for one in ([value] if isinstance(value, str) else value)):
             raise ValueError("a colour is written #rrggbb")
+        return value
+
+    @field_validator("corners")
+    @classmethod
+    def _corners(cls, value: list[str]) -> list[str]:
+        if not all(_CORNER.fullmatch(one) for one in value):
+            raise ValueError("a corner is written 10px or pill")
         return value
 
     @field_validator("heading_font", "text_font")

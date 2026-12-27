@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -58,6 +59,22 @@ def test_a_plain_page_is_measured_and_nothing_is_wrong_with_it(project: Path) ->
     run = next((project / ".contexer" / "runs").iterdir())
     assert json.loads((run / "look.json").read_text(encoding="utf-8"))["looks"]
     assert list((run / "look").glob("*.jpg"))
+
+
+def test_plain_says_it_in_words_and_without_colour(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As `contexer run --plain`, for a log, a pipe and a screen reader. It was "No such option"."""
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    _write(project, SLOP)
+    result = _look("--dir", str(project), "--width", "1280", "--plain")
+    assert result.exit_code == 0, result.output
+    assert "\x1b[" not in result.output and "contexer look, notes" in result.output
+    assert re.search(r"^  warning: A purple gradient, #6366f1 to #a855f7.*instead\.$", result.output, re.M), result.output  # one line, however long
+    assert not re.search("[·✓✗›│─]", result.output), result.output
+
+
+def test_plain_and_json_are_two_forms_of_output(project: Path) -> None:
+    result = _look("--dir", str(project), "--plain", "--json")
+    assert result.exit_code == 2 and "two forms of output" in result.output and not (project / ".contexer").exists()
 
 
 def test_what_is_new_since_a_saved_look_is_said_and_never_fails_the_command(project: Path, tmp_path: Path) -> None:

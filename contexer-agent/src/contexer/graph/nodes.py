@@ -198,6 +198,7 @@ from contexer.graph.look import (
     with_style,
 )
 from contexer.graph.other_fields import lost_line, lost_note, names_of, tried_lines, try_other_fields, unsettled_note
+from contexer.graph.out_of_sight import out_of_sight_notes
 from contexer.graph.replays import (
     _NOT_STARTED,
     _carried_from_baseline,
@@ -213,6 +214,7 @@ from contexer.graph.replays import (
     _replay_without_a_cause,
     _restart,
     _sign_in_scale,
+    _what_changed,
     _without,
 )
 from contexer.graph.restyle import (
@@ -382,6 +384,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
             if existing is not None:
                 updates.update(_left_as_corrected(state, existing, contract))
+                if correction and (changed := _what_changed(existing, contract)):
+                    ctx.event("strategy", f"Of the checks, the correction {changed}")
         elif correction:
             ctx.event("strategy", "The correction changed no check; the approved checks stand.")
         if correction:
@@ -1336,6 +1340,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]
+        # A message that came outside the window when a check pressed, as the replay of this attempt measured it (#508).
+        found.notes = [*_sight_notes(ctx, state["n"], contract), *found.notes]
         # What the checks leave unchanged in the form they save is changed once, by code (#446).
         updates.update(await _other_fields(ctx, state, contract, found))
         # One note that quotes the goal and has no test is put to the browser, once in a run (#314).
@@ -2306,6 +2312,14 @@ async def _replay_alone(
     replayed = await session.verify(ctx.app, [one], require_approval=False, judged_policy=ctx.settings.judged_policy)
     results = [r.check_result for outcome in replayed.contracts for r in (outcome.verification.criteria_results if outcome.verification else [])]
     return results[0] if results else None
+
+
+def _sight_notes(ctx: RunContext, n: int, contract: Contract) -> list[ReviewNote]:
+    """Where the messages stand that the run's own checks waited for. Not an earlier goal's: this change may not touch them."""
+    result = ctx.result(n)
+    own = [outcome.verification for outcome in result.contracts if outcome.contract.id == contract.id] if result is not None else []
+    checks = [r.check_result for one in own if one is not None for r in one.criteria_results if r.check_result is not None]
+    return out_of_sight_notes(checks)
 
 
 async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:

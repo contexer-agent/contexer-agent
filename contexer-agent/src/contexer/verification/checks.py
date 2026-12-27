@@ -23,9 +23,10 @@ from datetime import datetime
 from functools import lru_cache, wraps
 from typing import Any, Literal, ParamSpec, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, ValidationInfo, model_validator
 
 from contexer.observer.network import answered_late, stalled
+from contexer.oneline import one_line
 from contexer.verification.under import ITEM_ROLES
 from contexer.verification.uploads import upload_value
 
@@ -72,7 +73,76 @@ _LOCATOR_KEY_ALIASES = {
 LOCATOR_STRATEGIES = ("role", "text", "label", "placeholder", "test_id", "css")
 # How a key that is a note begins: "_comment", "$schema", "//". Such a key is nobody's misspelling.
 NOTE_KEYS = ("_", "$", "//")
+# And the words models put beside a step or an expectation to say what it is for. Nothing is dropped with one (#498).
+_NOTES = {
+    "note", "notes", "comment", "comments", "description", "reason", "reasoning", "why", "rationale", "explanation", "purpose",
+    "goal", "covers", "behaviour", "behavior", "id", "step",
+}  # fmt: skip
+# What says "not" in other languages of checks: in this one, the kind says it.
+_NOT = {"negate", "negated", "negative", "not", "invert", "inverted", "inverse"}
+# And what says it with ``false``: "expected": false.
+_NOT_SO = {"expected", "exists", "exist", "visible", "present", "shown", "displayed", "should", "should_exist", "should_be_visible", "result"}
+_SAYS_NOT = {"hidden", "unchecked"}
+_OPPOSITE = {"visible": "hidden", "hidden": "visible", "checked": "unchecked", "unchecked": "checked"}
 MAX_WAIT_MS = 10_000
+
+
+class UnreadKey(ValueError):
+    """A drafted check has a key that nothing reads."""
+
+
+def _refuse_unread_keys(data: Any, model: type[BaseModel], what: str, info: ValidationInfo, *also: str) -> None:
+    """Refuse a key that ``model`` does not have, in a check that nobody has approved.
+
+    Seen live (#498): ``"negate": true`` beside the error a form must not show when it opens. The word was dropped, and the
+    check that was offered for approval said the opposite. One that is saved loads as before: such a key is not in its hash.
+    ``"negate": false`` is what the kind says already. Refused, it came back as the opposite kind, which the hint is about.
+    """
+    if not isinstance(data, dict) or not (info.context or {}).get("drafted"):
+        return
+    names = [field.alias or name for name, field in model.model_fields.items()]
+    known = {*names, *model.model_fields}
+    for key, value in data.items():
+        word = str(key).lower()
+        turns = word.lstrip("_$/") in _NOT  # also when it is written as a note
+        if key in known or value is None or (turns and value is False):
+            continue
+        if not turns and (word.startswith(NOTE_KEYS) or word in _NOTES or word in also):
+            continue
+        hint = ""
+        if turns:
+            kind = _OPPOSITE.get(str(data.get("kind")))
+            hint = f". To say the opposite use the kind '{kind}'" if kind else ". What must not be there is said with the kind 'hidden'"
+        raise UnreadKey(f'"{key}" is not a key of {what}, so it would not be read: its keys are {", ".join(names)}{hint}')
+
+
+def _says_not(data: Any, *, already: bool = False) -> bool:
+    """Whether a key of ``data`` that nothing reads turns around what the rest of it says. ``already``: that is a "not" by
+    itself, and ``"visible": false`` beside ``hidden`` is it said twice."""
+    if not isinstance(data, dict):
+        return False
+    words = {str(key).lower().lstrip("_$/"): value for key, value in data.items()}
+    turned = any(word in _NOT and value is not None and value is not False for word, value in words.items())
+    return turned or (not already and any(word in _NOT_SO and value is False for word, value in words.items()))
+
+
+def lost_its_not(raw: Any, check: Check) -> bool:
+    """Whether ``check``, which came back for ``raw``, still expects what a "negate" of ``raw`` had turned around (#498).
+
+    A model that is told of such a key may leave out the word and nothing else. The check is valid then, and says the opposite.
+    """
+    said = raw.get("expect") if isinstance(raw, dict) else None
+    if not isinstance(said, list):
+        return False
+    for one in said:
+        try:
+            expectation = Expectation.model_validate(one)  # as a saved one is read: without the key
+        except ValidationError:
+            continue
+        already = expectation.kind in _SAYS_NOT or expectation.max == 0
+        if expectation in check.expect and any(_says_not(part, already=already) for part in (raw, one)):
+            return True
+    return False
 
 
 class Locator(BaseModel):
@@ -206,6 +276,8 @@ class Step(BaseModel):
     action: StepAction
     target: Locator | None = None
     value: str | None = None
+    # `click` of a role and a name: only the one called exactly that. "Save loan" of another form is not taken for "Save".
+    exactly: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -223,12 +295,21 @@ class Step(BaseModel):
             raise ValueError("'within' is given twice: say it once, in the target")
         return {**rest, "target": {**target, "within": data["within"]}}
 
+    @model_validator(mode="before")
+    @classmethod
+    def _keys_are_read(cls, data: Any, info: ValidationInfo) -> Any:
+        _refuse_unread_keys(data, cls, "a step", info, "within")
+        return data
+
     @model_validator(mode="after")
     def _validate_shape(self) -> Step:
         if self.action in _TARGET_REQUIRED and self.target is None:
             raise ValueError(f"'{self.action}' needs a target")
         if self.target is not None:
             self.target.refuse_under()
+        self.exactly = self.exactly or None  # false says nothing, and is in no hash
+        if self.exactly and not (self.action == "click" and self.target is not None and self.target.role and self.target.name and self.target.within is None):
+            raise ValueError("'exactly' belongs to a 'click' on a role and a name on the whole page")
         if self.action in _VALUE_REQUIRED and self.value is None:
             raise ValueError(f"'{self.action}' needs a value")
         if self.action == "wait":
@@ -261,7 +342,7 @@ class Step(BaseModel):
             return f"upload {self.value} to {target}"
         if self.action in DIALOG_ACTIONS:
             return f"{DIALOG_ACTIONS[self.action]} the dialog the next step opens"
-        return f"{self.action} {target}"
+        return f"{self.action} {target}{' (the one called exactly that)' if self.exactly else ''}"
 
 
 ExpectKind = Literal[
@@ -366,6 +447,12 @@ class Expectation(BaseModel):
             wanted = str(data.get("equals", "true")).strip().lower()
             state = {"kind": "checked" if wanted in _TRUTHY else "unchecked", "target": data.get("target")}
             return {**state, "within": data["within"]} if data.get("within") is not None else state
+        return data
+
+    @model_validator(mode="before")  # the last one is the first that runs: the one above drops what it does not need
+    @classmethod
+    def _keys_are_read(cls, data: Any, info: ValidationInfo) -> Any:
+        _refuse_unread_keys(data, cls, "an expectation", info)
         return data
 
     def _not_read(self) -> list[str]:
@@ -773,6 +860,12 @@ class Check(BaseModel):
     # can run it itself (``npm run db:reset && npm run db:empty``). ``None``: the default reset, as before.
     data: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _keys_are_read(cls, data: Any, info: ValidationInfo) -> Any:
+        _refuse_unread_keys(data, cls, "a check", info, "name", "title", "verification_method")  # the draft's own words for it, said again
+        return data
+
     @model_validator(mode="after")
     def _data_is_a_name(self) -> Check:
         if self.data is not None and not valid_data_name(self.data):
@@ -958,6 +1051,10 @@ SAME_AT_FIRST = "the page the check came from said the same before the steps"
 UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
 
 
+# How much of a text the page said is shown in a line about where it stands.
+_MAX_SAID_CHARS = 100
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -983,6 +1080,19 @@ class TwoNames(BaseModel):
     shown: str
     # `shown` with a space between the pieces of its markup, where that differs: "Inbox 3" for `Inbox<b>3</b>`.
     spaced: str = ""
+
+
+class OutOfSight(BaseModel):
+    """A text that answers the last press of a check and stands outside the window (sight.py, #508)."""
+
+    expectation: str  # as its outcome describes it
+    pressed: str  # `button "Save"`, or `Enter in field labelled "Amount"`
+    text: str  # text from the page: one line, masked
+    away: int  # px from the edge of the window
+    where: Literal["above", "below"]
+
+    def line(self) -> str:
+        return f'When {self.pressed} is pressed, "{one_line(self.text, _MAX_SAID_CHARS)}" stands {self.away:,} px {self.where} the window'
 
 
 class CheckResult(BaseModel):
@@ -1018,6 +1128,8 @@ class CheckResult(BaseModel):
     uploads: list[str] = Field(default_factory=list)
     # Every step whose target matched more than one element the person can see, and which one was used.
     ambiguous: list[str] = Field(default_factory=list)
+    # What a step pressed for something nothing on the page is called: the "Edit" in the row "Car loan" for "Edit Car loan" (#435).
+    used_instead: list[str] = Field(default_factory=list)
     # Every route of `[checks.routes]` that answered a request of this check from a fixture file, as
     # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
     # app against the fixture, not against the live service, and every reader of the result is told (#265).
@@ -1032,6 +1144,9 @@ class CheckResult(BaseModel):
     # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
     # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
     two_names: list[TwoNames] = Field(default_factory=list)
+    # A passed check only: what it expected to come with its last press, where that stands outside the window and nothing
+    # brought it into sight (sight.py, #508). A fact beside the pass, and no verdict reads it (graph/out_of_sight.py).
+    out_of_sight: list[OutOfSight] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -1327,6 +1442,8 @@ class CheckResult(BaseModel):
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
             if self.uploads:
                 proven += f"; uploaded {', '.join(self.uploads)}"
+            if self.used_instead:
+                proven += f" ({'; '.join(self.used_instead)})"
             if self.left_unanswered:
                 proven += f" ({', '.join(self.left_unanswered)} when the check went on: what the app made of it is not known)"
             if self.not_done:
@@ -1371,6 +1488,7 @@ class CheckResult(BaseModel):
                 "absent": [mask(name) for name in self.absent] if self.absent is not None else None,
                 "several": mask(self.several),
                 "ambiguous": [mask(said) for said in self.ambiguous],
+                "used_instead": [mask(said) for said in self.used_instead],
                 "first_failure": mask(self.first_failure),
                 "page_errors": [mask(e) for e in self.page_errors],
                 "console_errors": [mask(e) for e in self.console_errors],
@@ -1391,6 +1509,9 @@ class CheckResult(BaseModel):
                 "near": mask(self.near),
                 "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
                 "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown), spaced=mask(t.spaced)) for t in self.two_names],
+                "out_of_sight": [
+                    o.model_copy(update={"expectation": mask(o.expectation), "pressed": mask(o.pressed), "text": mask(o.text)}) for o in self.out_of_sight
+                ],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
@@ -1431,6 +1552,7 @@ class CheckResult(BaseModel):
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
             lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
+        lines.extend(f"  {said}" for said in self.used_instead)
         for said in self.which_was_used():
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")

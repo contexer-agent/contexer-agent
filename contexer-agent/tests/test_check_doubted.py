@@ -306,17 +306,31 @@ def test_a_filter_turned_on_over_an_item_nothing_was_done_to_is_read_without_a_s
 
 
 def test_two_checks_with_the_same_steps_that_expect_the_opposite() -> None:
-    steps = [*_add("shown alpha"), _ONLY]
-    shown = Check.model_validate({"steps": steps, "expect": [{"kind": "visible", "target": {"role": "listitem", "name": "shown alpha"}}]})
+    steps = [*_add("still-shown alpha"), _ONLY]
+    shown = Check.model_validate({"steps": steps, "expect": [{"kind": "visible", "target": {"role": "listitem", "name": "still-shown alpha"}}]})
     gone = Check.model_validate(
-        {"steps": [*_add("gone alpha"), _ONLY], "expect": [{"kind": "hidden", "target": {"role": "listitem", "name": "gone alpha"}}]}
+        {"steps": [*_add("then-gone alpha"), _ONLY], "expect": [{"kind": "hidden", "target": {"role": "listitem", "name": "then-gone alpha"}}]}
     )
-    [fact] = check_facts("shown", shown, {"shown": shown, "gone": gone})
-    assert fact.kind == "contradicts" and "check gone expects" in fact.line and fact.expectation == shown.expect[0].describe()
+    [fact] = check_facts("still-shown", shown, {"still-shown": shown, "then-gone": gone})
+    assert fact.kind == "contradicts" and "check then-gone expects" in fact.line and fact.expectation == shown.expect[0].describe()
     result = CheckResult.model_validate(
-        {"criterion_id": "shown", "passed": False, "outcomes": [{"description": shown.expect[0].describe(), "passed": False, "actual": "hidden"}]}
+        {"criterion_id": "still-shown", "passed": False, "outcomes": [{"description": shown.expect[0].describe(), "passed": False, "actual": "hidden"}]}
     )
     assert suspected([fact], result) is fact
+
+
+def test_the_opposite_from_another_start_is_no_contradiction() -> None:
+    """A visitor sees "Sign in" and who is signed in does not. With both in one contract a real failure was blamed on the check."""
+    sign_in, home = {"role": "link", "name": "Sign in"}, [{"action": "goto", "value": "/"}]
+    visitor = {"steps": home, "expect": [{"kind": "visible", "target": sign_in}], "login": False}
+    member = {"steps": home, "expect": [{"kind": "hidden", "target": sign_in}]}
+    signed_in = {**visitor, "login": True}  # as a check that says nothing of it is, where the project has an [auth]
+    assert [fact.kind for fact in check_facts("a", Check.model_validate(signed_in), {"b": Check.model_validate(member)})] == ["contradicts"]
+    for one, other in ((visitor, member), ({**member, "data": "empty"}, {**visitor, "login": None})):
+        a, b = Check.model_validate(one), Check.model_validate(other)
+        assert check_facts("a", a, {"b": b}) == [] and check_facts("b", b, {"a": a}) == []
+    same = Check.model_validate({**visitor, "login": None})
+    assert [fact.kind for fact in check_facts("a", same, {"b": Check.model_validate(member)})] == ["contradicts"]
 
 
 def _seen(step: int = 4, *, missing: str = 'listitem "star-while-filtered alpha"', offered: str = '- list "Tasks"\n- checkbox "Starred only" [checked]') -> CheckResult:
