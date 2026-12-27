@@ -21,7 +21,7 @@ from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
 from contexer.config.project import AppSettings, given_to_the_app
 
 HOST = "127.0.0.1"
-_SCRIPT_PREFERENCE = ("dev", "start", "serve", "preview")
+SCRIPTS_THAT_START = ("dev", "start", "serve", "preview")
 _PORT_IN_SCRIPT = re.compile(r"(?:--port[ =]|-p[ =]|PORT=)(\d{2,5})")
 
 
@@ -95,10 +95,10 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml."
         )
     scripts: dict[str, str] = {k: str(v) for k, v in (pkg.get("scripts") or {}).items()}
-    script = next((s for s in _SCRIPT_PREFERENCE if s in scripts), None)
+    script = next((s for s in SCRIPTS_THAT_START if s in scripts), None)
     if script is None:
         raise StartPlanError(
-            f"package.json has no {'/'.join(_SCRIPT_PREFERENCE)} script; set [app].start in contexer.toml."
+            f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script; set [app].start in contexer.toml."
         )
 
     body = scripts[script]

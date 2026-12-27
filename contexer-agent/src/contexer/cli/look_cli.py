@@ -25,6 +25,7 @@ from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import refuse_two_hosts
 from contexer.cli.term import escape
 from contexer.config.project import LookSettings, ProjectConfigError, load_project_config
@@ -83,6 +84,7 @@ def look(
     widths = list(dict.fromkeys(width)) or (before.widths if before else list(settings.widths))
 
     term.header(console, "look", project.name)
+    settle_live_servers(console, project, url, ask=False)  # it only opens pages
     wanted, counts = links_wanted(linked, asked, settings)
     known = asked or list(dict.fromkeys([*_known_pages(project), *(_pages_of(before) if before else ())]))
     run, after, opened_for_a_link, address = asyncio.run(

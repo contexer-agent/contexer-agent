@@ -117,7 +117,7 @@ class LiveTester:
 
     async def explore(self, goal: str, app: RunningApp, project_dir: Path) -> Exploration:
         from contexer.browser.freeze import freeze
-        from contexer.browser.tools import BrowserSession, credential_secrets
+        from contexer.browser.tools import BrowserSession, sign_in_secrets
         from contexer.cli.test_cli import build_model
         from contexer.crew.tester import DEFAULT_MAX_STEPS, run_tester
         from contexer.gate.session import DEV_SERVER_TIMEOUT_SCALE
@@ -153,7 +153,7 @@ class LiveTester:
                 browser,
                 run_dir=run.path,
                 max_steps=self.max_steps or DEFAULT_MAX_STEPS,
-                secrets=credential_secrets(session.auth.as_check()) if session.auth is not None else [],
+                secrets=sign_in_secrets(session.auth),
             )
         finally:
             await browser.close()

@@ -27,6 +27,7 @@ from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import live_site, term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.look_cli import (
     MAX_PAGES,
     _as_json,
@@ -180,6 +181,9 @@ def deslop(
         refuse(str(exc), "correct the file, then run this again.")
 
     term.header(console, "deslop", project.name)
+    live = settle_live_servers(console, project, url, ask=ready is not None and not yes and not json_output and is_interactive())
+    if ready is not None:
+        ready.settings.live_servers = live
     found = _read_the_app(console, project, url, asked, linked, config, only_list=dry_run)
     if json_output:
         listed = {"event": "deslop", **_listed(found)}

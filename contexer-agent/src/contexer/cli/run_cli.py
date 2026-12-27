@@ -43,6 +43,7 @@ from contexer.cli.gate_cli import (
     why_not_tried,
 )
 from contexer.cli.leftover import contract_left, left_line, use_leftover
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.restyle_view import refuse_a_bad_look
 from contexer.cli.run_approval import (
     ELSEWHERE_QUESTION,
@@ -305,6 +306,7 @@ def run(
         refuse(*not_there)
     if not tries_draft:
         live_site.say_real(console, url)
+    ready.settings.live_servers = settle_live_servers(console, project, url, ask=not yes and not json_output and is_interactive())
     draft_id: str | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
