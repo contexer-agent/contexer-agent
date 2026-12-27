@@ -289,7 +289,8 @@ async def test_what_the_app_always_had_there_is_one_line_for_the_person_and_no_m
     ctx = _at_1577(ASIDE)
     end = _end(ctx)
     assert end.done and end.line == "1 of 1 thing approved to go is gone.", end
-    assert end.caveat.startswith("Your app had this at 1577 px on / before, and it was not on the list: a purple gradient"), end
+    # Only what was seen: a change can hide in what no snapshot holds, and then "your app had this before" is not true.
+    assert end.caveat.startswith("This is at 1577 px on / with the files from before the change too, so it counts as your app's own: a purple gradient"), end
     assert _notes(ctx) == []  # nothing the coding agent is told, or asked to repair
     [item] = restyling.what_became_of_it(ctx, 1).items  # type: ignore[union-attr]
     assert (item.state, item.widths) == ("gone", [])
@@ -300,7 +301,7 @@ async def test_two_such_things_are_said_in_one_line() -> None:
     between, then = (_looks(*(_look(path, decor=[ASIDE], widths=[1577]) for path in ("/", "/about")), widths=[1577]) for _ in range(2))
     between.as_found = then
     end = _end(_ctx(before, _looks(_look(parts=_parts()), _look("/about", parts=_parts()), between=between)))
-    assert end.done and "Your app had these before, and they were not on the list: a purple gradient" in end.caveat, end
+    assert end.done and "These are there with the files from before the change too, so they count as your app's own: a purple gradient" in end.caveat, end
     assert "at 1577 px on /;" in end.caveat and end.caveat.endswith("at 1577 px on /about."), end
 
 
@@ -381,7 +382,27 @@ async def test_an_app_that_does_not_is_not_asked_whose_a_thing_is(usual: Look | 
     """It ended as succeeded: the attempt was compared with itself, and the approved gradient was called the app's own."""
     found = _asked_there(THERE, *([usual] if usual else []), before=before)
     end = _end(_at_1577(ASIDE, then=found))
-    assert not end.done and "Your app had" not in end.line + end.caveat and f"the app as it was found could not be asked: {why}" in end.line, end
+    assert not end.done and "your app's own" not in end.line + end.caveat and f"the app as it was found could not be asked: {why}" in end.line, end
+
+
+async def test_a_page_is_known_by_what_is_asked_about_and_not_by_a_text_that_says_the_time() -> None:
+    """Everything was gone, and "Saved just now" was "Saved a moment ago" when the app as it was found was asked: a person was sent for."""
+    def opened(when: str, *decor: Decor, widths: Sequence[int] = WIDTHS) -> Look:
+        pale = Problem(rule="low-contrast", element=Element(tag="p", name=when), found="1.9:1")
+        return _look(parts=_parts(), pages=[PageFacts(width=width, height=800, elements=30, decor=list(decor), problems=[pale]) for width in widths])
+
+    before, between = _looks(opened("Saved just now", VIOLET)), _seen_at(1577, ASIDE)
+    ctx = _ctx(before, _looks(_look(parts=_parts()), between=between))
+    restyle = ctx.contract.restyle
+    assert {item.rule for item in restyle.remove} == {"purple-gradient", "low-contrast"}
+    known_by = restyling._known_by(restyle, restyling._compared(ctx, restyle, 1), before)
+    usual = [*known_by["/"]]
+    between.as_found = restyling._of_the_list(_looks(THERE, opened("Saved a moment ago", VIOLET, widths=usual)), known_by, [1577])
+    end = _end(ctx)
+    assert end.done and "it counts as your app's own: a purple gradient" in end.caveat, end
+    # The gradient is what was asked about, and it has to be there under its name.
+    between.as_found = restyling._of_the_list(_looks(THERE, opened("Saved just now", widths=usual)), known_by, [1577])
+    assert not _end(ctx).done
 
 
 @pytest.mark.parametrize("asked", [True, False])
@@ -611,6 +632,16 @@ async def test_the_new_texts_are_quoted_and_cut_as_those_that_are_gone() -> None
     ctx = _ctx(_looks(_says(PLAN, decor=[VIOLET])), _looks(_says(PLAN, *(f"{word} {'long ' * 60}" for word in ("One", "Two", "Three", "Four", "Five", "Six", "Seven")))))
     [note] = _notes(ctx)
     assert note.explanation.startswith("7 texts") and note.seen.count(" | ") == 4 and "Six" not in note.seen and len(note.seen) < 5 * 130
+    assert note.seen.count("...") == 5 and note.seen.endswith(" and 2 more")
+
+
+async def test_the_longest_new_texts_are_quoted_when_there_are_too_many() -> None:
+    """Five labels came first, and "Approved by the ministry of health" was counted and quoted nowhere."""
+    said = ["Start", "More", "Overview", "Your notes", "Tools", "Plans", "Approved by the ministry of health", CLAIM]
+    ctx = _ctx(_looks(_says(PLAN, decor=[VIOLET])), _looks(_says(PLAN, *said)))
+    [note] = _notes(ctx)
+    assert note.seen == f"/: Start | Overview | Your notes | Approved by the ministry of health | {CLAIM} and 3 more"
+    assert _end(ctx).caveat == "8 texts are new on the pages; the review names the longest of them."
 
 
 @pytest.mark.parametrize(

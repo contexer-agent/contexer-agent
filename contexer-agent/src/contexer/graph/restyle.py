@@ -169,6 +169,7 @@ class _Compared:
     unsure: list[tuple[Item, Finding]] = field(default_factory=list)
     why_unsure: str = ""  # as a part of a sentence, like the next one
     ask: dict[int, list[str]] = field(default_factory=dict)  # by width: the pages to ask it about
+    about: dict[str, list[str]] = field(default_factory=dict)  # by page: the rules of what is asked about
     unseen: list[tuple[Item, list[int]]] = field(default_factory=list)  # and these on a page that was not measured there, or not in full: where
     why_unseen: str = ""  # what was tried, as the end of a sentence
     own: list[Finding] = field(default_factory=list)  # others of the kind there, which the app had before
@@ -245,6 +246,7 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
         unsure=unsure,
         why_unsure=_why_unsure(untouched, unsure),
         ask=other.ask if there_too.as_found is None else {},
+        about=other.about,
         unseen=unseen,
         why_unseen=_why_unseen(there_too, [item.path for item, _ in unseen]),
         own=other.own,
@@ -470,7 +472,18 @@ def _notes(found: _Compared) -> list[ReviewNote]:
 
 
 def _quoted(path: str, texts: Sequence[str]) -> str:
-    return f"{path}: {' | '.join(text[:_LONGEST_TEXT] for text in texts[:MAX_TEXTS_NAMED])}"
+    """Some of them in the order of the page: the longest, because a claim is longer than a label."""
+    longest = sorted(range(len(texts)), key=lambda n: -len(texts[n]))[:MAX_TEXTS_NAMED]
+    quoted = [text if len(text) <= _LONGEST_TEXT else f"{text[:_LONGEST_TEXT].rstrip()}..." for text in (texts[n] for n in sorted(longest))]
+    more = len(texts) - len(quoted)
+    return f"{path}: {' | '.join(quoted)}{f' and {more} more' if more else ''}"
+
+
+def _names_them(many: int, by_page: Mapping[str, Sequence[str]]) -> str:
+    """What the review does with these texts, as the end of a sentence."""
+    if any(len(texts) > MAX_TEXTS_NAMED for texts in by_page.values()):
+        return "the review names the longest of them"
+    return f"the review names {'it' if many == 1 else 'them'}"
 
 
 def without_what_is_open(notes: Sequence[ReviewNote], left: Sequence[ReviewNote]) -> list[ReviewNote]:
@@ -516,11 +529,12 @@ async def _open_at_other_widths(ctx: RunContext, n: int, restyle: Restyle, why: 
 async def _ask_the_untouched(ctx: RunContext, state: LoopState, restyle: Restyle, run_it: RunIt, why: str) -> None:
     """Look at the pages as they were found, only those and at only the widths where something of the kind is there now. Once."""
     n, after, before = state["n"], _looks(ctx, state["n"]), _looks(ctx, 0) or Looks()
-    ask = _compared(ctx, restyle, n).ask
+    found = _compared(ctx, restyle, n)
+    ask = found.ask
     if after is None or after.between is None or not ask:
         return
     folder = ctx.attempt_dir(n).path / BETWEEN_DIR
-    known_by = {path: drawn.to_show(restyle.remove, path, before) for paths in ask.values() for path in paths}
+    known_by = _known_by(restyle, found, before)
     wanted: dict[int, list[str]] = {}
     for path, shown in known_by.items():
         for width in sorted({*(width for width, paths in ask.items() if path in paths), *shown}) if shown else ():
@@ -547,6 +561,14 @@ async def _ask_the_untouched(ctx: RunContext, state: LoopState, restyle: Restyle
         )
     after.between.as_found = _of_the_list(seen_then or Looks(why=problem), known_by, sorted(ask))
     _keep(ctx, n, after)
+
+
+def _known_by(restyle: Restyle, found: _Compared, before: Looks) -> dict[str, dict[int, Any]]:
+    """What each page that is asked about something has to show again: what was approved on it of that kind (``drawn.py: to_show``).
+
+    Not all of the list. A pale "Saved just now" says something else a minute later, and is no reason to doubt a gradient.
+    """
+    return {path: drawn.to_show([item for item in restyle.remove if item.rule in rules], path, before) for path, rules in found.about.items()}
 
 
 def _of_the_list(seen: Looks, known_by: Mapping[str, Mapping[int, Any]], widths: list[int]) -> Looks:
@@ -763,11 +785,11 @@ def _caveat(found: _Compared) -> str:
     said, many = [], sum(map(len, found.lost.values()))
     if many:
         said.append(
-            f"{many} text{'' if many == 1 else 's'} that could be read before the change cannot be read on the same page any more; the review names "
-            f"{'it' if many == 1 else 'them'}."
+            f"{many} text{'' if many == 1 else 's'} that could be read before the change cannot be read on the same page any more; "
+            f"{_names_them(many, found.lost)}."
         )
     if new := {worded(text) for texts in found.added.values() for text in texts}:  # one of a shared header is one
-        said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; the review names {'it' if len(new) == 1 else 'them'}.")
+        said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; {_names_them(len(new), found.added)}.")
     if others := [one for one in found.changes if not one.decides]:
         said.append(f"{len(others)} change{' was' if len(others) == 1 else 's were'} not on the list: {_named(others)}.")
     if unread := [path for path in found.unread if not any(one.path == path for one in found.uncompared)]:
@@ -781,9 +803,9 @@ def _caveat(found: _Compared) -> str:
         said.append(f"{_pages(one_way)} measured in full at {widths_said(found.widths)} only, and not at every other width.")
     if len(found.own) == 1:
         [one] = found.own
-        said.append(f"Your app had this {_at(one)} before, and it was not on the list: {_lower(one.said)}.")
+        said.append(f"This is {_at(one)} with the files from before the change too, so it counts as your app's own: {_lower(one.said)}.")
     elif found.own:
-        said.append(f"Your app had these before, and they were not on the list: {_at_their_widths(found.own)}.")
+        said.append(f"These are there with the files from before the change too, so they count as your app's own: {_at_their_widths(found.own)}.")
     return " ".join(said)
 
 

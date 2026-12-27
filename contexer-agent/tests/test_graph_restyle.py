@@ -328,7 +328,7 @@ def with_a_promo(project: Path) -> Path:
 
 
 def _own(width: int) -> str:
-    return f"Your app had this at {width} px on / before, and it was not on the list: a purple gradient"
+    return f"This is at {width} px on / with the files from before the change too, so it counts as your app's own: a purple gradient"
 
 
 async def test_what_the_app_always_had_on_a_large_screen_is_not_what_was_approved_to_go(with_a_promo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -458,7 +458,7 @@ def _built(css: str, name: str) -> dict[str, str]:
 
 def _not_that_app(outcome: RunOutcome, agent: ScriptedAgent, width: int, why: str) -> None:
     assert outcome.terminal == "needs_human" and len(agent.prompts) == 1, outcome.reason
-    assert "Your app had this" not in outcome.reason and f"at {width} px on /" in outcome.reason
+    assert "your app's own" not in outcome.reason and f"at {width} px on /" in outcome.reason
     assert f"the app as it was found could not be asked: / was {why}" in outcome.reason
 
 

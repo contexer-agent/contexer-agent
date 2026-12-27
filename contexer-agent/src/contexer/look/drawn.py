@@ -12,8 +12,9 @@ have there came with the change, or is the approved thing under another name. Wh
 the build the list was made from: on the list it was to go, and else it is the app's own and is said in one line.
 
 Whether it is that build has to be seen. A build folder or a database that no snapshot holds stays as the change left it, and the
-attempt was compared with itself. So a page has to show again what was approved on it, at a usual width and under its exact
-name (``to_show`` and ``shows``), before anything it has at another width is called the app's own.
+attempt was compared with itself. So a page has to show again what was approved on it of the kind that is asked about, at a
+usual width and under its exact name (``to_show`` and ``shows``), before anything it has at another width is called the app's
+own. That shows that the old look is back, and not that nothing of the change is left: decision 0008 says what that misses.
 """
 
 from __future__ import annotations
@@ -104,6 +105,7 @@ class Compared:
     unsure: list[tuple[Item, Finding]] = field(default_factory=list)  # that or the app's own: the untouched page was not seen there, or does not tell
     own: list[Finding] = field(default_factory=list)  # the untouched page had it there too, and it is not on the list
     ask: dict[int, list[str]] = field(default_factory=dict)  # by width: the pages to see untouched before anybody can say
+    about: dict[str, list[str]] = field(default_factory=dict)  # by page: the rules of the things it is asked about
 
 
 def compared(approved: Sequence[Item], now: Looks, then: Looks, *, before: Looks, known: Sequence[Item] = (), named: Look | None = None) -> Compared:
@@ -153,7 +155,7 @@ class _At:
         if left is not None or new is None:
             return left, None
         not_seen = [width for width in new.widths if self._untouched(new.path, width) is None]
-        self._ask(new.path, not_seen)
+        self._ask(new.path, new.rule, not_seen)
         return (None, new) if not_seen else (new, None)
 
     def _things(self, item: Item) -> tuple[list[_Seen], list[_Seen], list[_Seen]]:
@@ -177,7 +179,7 @@ class _At:
                 continue  # what a person kept there is theirs
             untouched = self._untouched(item.path, width, when)
             if untouched is None:
-                self._ask(item.path, [width])
+                self._ask(item.path, item.rule, [width])
                 for s in things:
                     if s.key in kept[s.rule]:
                         continue
@@ -238,10 +240,11 @@ class _At:
         looks = (look for look in reversed(self.then.looks) if look.path == path and not look.missing)
         return next((look for look in looks if seen_whole(look, [width], when)), None)
 
-    def _ask(self, path: str, widths: Iterable[int]) -> None:
+    def _ask(self, path: str, rule: str, widths: Iterable[int]) -> None:
         for width in widths:
-            pages = self.found.ask.setdefault(width, [])
+            pages, rules = self.found.ask.setdefault(width, []), self.found.about.setdefault(path, [])
             pages += [path] if path not in pages else []
+            rules += [rule] if rule not in rules else []
 
 
 def _least_width(widths: Sequence[int]) -> int:

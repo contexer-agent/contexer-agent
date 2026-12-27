@@ -70,8 +70,9 @@ nothing said so.
     `site.db`. Two runs compared the attempt with itself and succeeded with the approved
     gradient on every large screen. So each page is also opened at a usual width where
     something approved was seen on it before the change, and has to show it there under
-    its exact name: all of it, at a second width where one does not show it all. A page
-    that does not was not asked, and that is for a person. So is a page that shows it only
+    its exact name: all of it that is of the kind in question, at a second width where one
+    does not show it all. Not the rest of the list: a pale "Saved just now" says something
+    else a minute later. A page that does not was not asked, and that is for a person. So is a page that shows it only
     now and then, and an attempt that changed no file a snapshot holds.
   - **What the untouched app did not have there is *still there***: the change brought
     it, or it is the approved one under another name. So is what it had there and is on
@@ -82,7 +83,8 @@ nothing said so.
     known by its id, its words or a class of its own. With only a hash or a class such as
     `card` to go by nobody can say: `needs_human`.
   - **What the app had there and nobody was asked about is one line for the person and
-    no more.** An aside that begins at 1400 px is on no list, and a run once told the
+    no more.** The line says what was seen, that it is there with the files from before the
+    change too, and not that the app always had it. An aside that begins at 1400 px is on no list, and a run once told the
     coding agent that a person had approved its gradient to go. What a person kept at the
     usual widths is not said again. Elements that nothing tells apart are counted: as many
     as the app had there beyond those of the list are its own. With fewer of them left than
@@ -166,7 +168,8 @@ nothing said so.
   each page. It starts no repair and changes no ending. New is a text whose words the page
   did not say before and that every opening shows; the page is opened once more for that.
   One that moved, was split or only counts is not, so a claim that got another number is
-  not found. On a page that was opened only after the checks had changed the app's data
+  not found. Nor is one without a word, such as five stars, one that a style sheet writes
+  (`content:`), one inside a picture, and one that is shown only on a phone. On a page that was opened only after the checks had changed the app's data
   nothing is called new.
 - **A page that cannot be read again is said to be one.** What it lost is not
   known. Silence would reward a page that breaks the reading.
@@ -216,6 +219,13 @@ nothing said so.
   15. Under 320 and over 2560 px nothing is looked at. It makes a cheat a gamble, not
   impossible.
 - What it cannot see:
+  - A change that hides in what no snapshot holds and brings the old look back too. A
+    coding agent that leaves the old rule in an ignored `dist/style.css`, or writes to an
+    ignored `site.db`, and adds a gradient from 1400 px to an element both versions have,
+    gets it taken for the app's own: two scripted runs succeeded so. The line about it is
+    what a person has. Files that a snapshot holds do not have this gap.
+  - Two addresses that differ only after the `?` are one page here. When one of them shows
+    the old look again, the other is believed too.
   - A page can always tell a driven browser from a person's (`navigator.webdriver`),
     and show it something else.
   - An app that logs how wide its visitors' windows are tells the coding agent the

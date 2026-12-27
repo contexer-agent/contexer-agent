@@ -273,7 +273,8 @@ def test_the_approved_element_under_its_own_name_is_still_there_whoever_can_be_a
 def test_the_app_is_asked_about_the_pages_and_widths_with_something_there_and_no_others() -> None:
     before, approved = THE_LIST
     now = _drawn(_page(390), _page(700, _gradient(BANNER)), _page(1577, _gradient(ASIDE), _gradient(BANNER)))
-    assert compared(approved, now, Looks(), before=before).ask == {700: ["/"], 1577: ["/"]}
+    asked = compared(approved, now, Looks(), before=before)
+    assert asked.ask == {700: ["/"], 1577: ["/"]} and asked.about == {"/": ["purple-gradient"]}
     # Once it answered there is nothing left to ask, and what is still there at the usual widths needs no answer.
     assert not compared(approved, now, _drawn(_page(700, *AS_LISTED), _page(1577, *AS_LISTED)), before=before).ask
     assert not compared(approved, now, Looks(), before=before, known=approved).ask
