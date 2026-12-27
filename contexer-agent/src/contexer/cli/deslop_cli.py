@@ -46,7 +46,7 @@ from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
 from contexer.config.project import ProjectConfig, ProjectConfigError, load_project_config
 from contexer.contract import Contract
-from contexer.contract.restyle import Direction, Restyle, Style, Today
+from contexer.contract.restyle import BEFORE_THAT, Direction, Restyle, Style, Today
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.crew.designer import DesignResult, design
 from contexer.evidence.rundir import RunDir, write_whole
@@ -628,6 +628,9 @@ def _from_a_sheet(
     shown: list[Direction] = []
     choice: list[Direction] = []  # of the sheet that was shown last
     sheets = 0
+    first = 1  # the one that Enter stands for
+    anew = False  # the person looked at a sheet and then said something
+    said = [wish] if wish.strip() else []
     while True:
         with console.status("[dim]Making three looks...[/dim]"):
             made = asyncio.run(
@@ -645,6 +648,8 @@ def _from_a_sheet(
                     allow_fonts=values.fonts,
                     dark=values.dark is not None,
                     taken=shown,
+                    sheet=choice,
+                    anew=anew,
                     run_dir=found.run.path,
                     secrets=found.secrets,
                     budget=ready.budget,
@@ -664,29 +669,49 @@ def _from_a_sheet(
         else:  # cannot be: the list made by hand has more than three
             _stopped(console, found, "there is no look to choose from")
         if pick is not None or not asks:
-            return choice[min(pick or 1, len(choice)) - 1], wish
+            number = pick or 1
+            if number <= len(choice):
+                return _with_its_words(choice[number - 1], wish)
+            # A wish may bring fewer than three, and another look than the one that was named is nobody's choice.
+            there = f"here {'is 1 new look' if len(choice) == 1 else f'are {len(choice)} new looks'} and no number {number}"
+            if not asks:
+                _stopped(console, found, f"t{there}", "run it again, or leave out --pick.")
+            console.print(f"  T{there}.", highlight=False)
+            pick = None
         shown += made.directions
-        answer = _which_one(console, ready.project, len(choice), more=bool(made.directions))
+        if made.directions and sheets > 1:
+            # Who asked for others, or said what it should look like, does not mean the app as it is with the Enter key (#527).
+            first = len(kept_as_it_is) + 1 if made.by_wish or not anew else 1
+        answer = _which_one(console, ready.project, len(choice), more=bool(made.directions), first=first)
         if answer is None:
             _stopped(console, found, "you chose none of the looks")
         if isinstance(answer, int):
-            look = choice[answer - 1]
-            return look, "" if look.source == "own" else wish  # a wish was for the new ones, and none of them is it
-        wish = answer or wish
+            return _with_its_words(choice[answer - 1], wish)
+        anew = bool(answer)
+        if answer:
+            # "The third one, but green" alone forgets the old grocer's shop, and tells a coding agent nothing.
+            said.append(answer)
+            wish = BEFORE_THAT.join(reversed(said))
+
+
+def _with_its_words(look: Direction, wish: str) -> tuple[Direction, str]:
+    """The person's words go with a look that was made from them, and not with their own style or one of the fixed list."""
+    return look, wish if look.source == "model" else ""
 
 
 _STOPS = ("q", "quit", "exit")
 _NO_MORE = "There are no more looks to show. Take one of the last ones, or say in your own words what it should look like."
 
 
-def _which_one(console: Console, project: Path, count: int, *, more: bool) -> int | str | None:
+def _which_one(console: Console, project: Path, count: int, *, more: bool, first: int = 1) -> int | str | None:
     """The number of a look, the person's words for others, '' for others as they come, or None to stop.
 
+    ``first``: the one that Enter stands for.
     ``more``: whether there may be others. When the last ones were shown, asking again would only pay a model for nothing.
     """
-    console.print(f"  [dim]1 to {count} · more: others · q: stop · or say what it should look like, in your own words[/]", highlight=False)
+    console.print(f"  [dim]{f'1 to {count}' if count > 1 else '1'} · more: others · q: stop · or say what it should look like, in your own words[/]", highlight=False)
     while True:
-        typed = " ".join(typer.prompt("Which one?", default="1").split())
+        typed = " ".join(typer.prompt("Which one?", default=str(first)).split())
         low = typed.lower()
         if typed.isdecimal():
             if len(typed) < 4 and 1 <= int(typed) <= count:
@@ -721,7 +746,7 @@ async def _designed(model_of_the_run: Any, model: Any, **given: Any) -> DesignRe
 
 
 def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path, today: Today) -> None:
-    term.section(console, "What comes instead", f"{len(choice)} looks to choose from")
+    term.section(console, "What comes instead", f"{len(choice)} look{'' if len(choice) == 1 else 's'} to choose from")
     for number, look in enumerate(choice, 1):
         [(_, name), *rest] = look_rows(console, look, today if look.source == "own" else None)
         console.print(f"  [dim]{number:>2}[/]  {name}", highlight=False)

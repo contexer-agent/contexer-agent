@@ -10,6 +10,12 @@ The value the approved check types is the witness (:func:`judged`): it is there 
 it with the value it had before was lost. A save the app refuses loses the witness too, and nothing is said then. A field with a
 third value is one the app changed (a rounded amount), and nothing is said of that either.
 
+A number is also cleared once, when the others were kept (#510). Seen live: `Number(rate || 0)` saved a cleared rate of 6% as 0%,
+and said "Loan updated". One that comes back as a number nobody typed is said (:func:`changed_itself`). A refusal, the old number
+and an empty field are all fine, and so is an app that says what it makes of an empty one. No word is looked for, as an app may
+speak any language: the form has that number in a hint, or the page says something after this save that it did not say after the
+same save with a number in the field (:func:`says_more`).
+
 What is typed is a small step from what is there (:func:`new_value`), as an app may refuse a value far from it. Nothing is typed
 into a field of a kind this file does not know (an address of a person, a phone number, a file), and the caller hands in none of
 a form with a password or a card.
@@ -29,6 +35,10 @@ from pydantic import BaseModel, Field
 from contexer.contract.gaps import STAYS_FILLED, opens_an_edit, saved_and_seen
 from contexer.verification.checks import Check, Expectation, Locator, Step
 
+# The name of a field says that it can be empty, or what 0 means there: "Monthly payment (0 if deferred)".
+_MEANS_NONE = re.compile(r"(?<![\w.,])0(?![\w.,]*\d)|\b(?:zero|none|nothing|empty|blank|optional)\b", re.IGNORECASE)
+_A_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_SENTENCE_ENDS = re.compile(r"(?<=[.!?;])\s+|\n+")
 FieldKind = Literal["text", "number", "date", "select", "checkbox", "other"]
 # How long the app has to store what was saved before the page is opened again. A person takes as long.
 _STORES_MS = "1500"
@@ -47,6 +57,8 @@ class FormField(BaseModel):
     most: str = ""
     step: str = ""
     longest: int = 0  # how many characters fit; 0: any number
+    numbers: list[str] = Field(default_factory=list)  # those its label, its placeholder and the hints of its form have
+    may_be_empty: bool = False  # one of those says so
 
     def target(self) -> Locator:
         return Locator(placeholder=self.name) if self.by == "placeholder" else Locator(label=self.name)
@@ -61,6 +73,8 @@ class Way:
     typed: Step
     saves: Step
     login: bool | None = None
+    ends: bool = True  # nothing more is filled in after the save: it was the form's last step
+    clears: bool = False  # a number is emptied on the way: what the page says then is compared
 
 
 @dataclass(frozen=True)
@@ -68,6 +82,15 @@ class Lost:
     name: str
     typed: str
     back: str
+
+
+@dataclass(frozen=True)
+class Cleared:
+    """A number that was emptied and saved, and that was ``after`` when the page was opened again."""
+
+    name: str
+    before: str
+    after: str
 
 
 @dataclass
@@ -98,7 +121,9 @@ def way_in(goal: str, checks: Sequence[tuple[str, Check]]) -> Way | None:
             if opened is None and not any(e.kind == "value" and e.target == typed.target for e in check.expect):
                 continue
             opens = check.steps[: first + 1] if opened is not None else before
-            ways.append(Way(check_id, opens, typed, check.steps[saves_at], check.login))
+            after = next((step for step in check.steps[saves_at + 1 :] if step.action != "wait"), None)
+            ends = after is None or after.action == "goto" or opens_an_edit(after)
+            ways.append(Way(check_id, opens, typed, check.steps[saves_at], check.login, ends))
     return next((way for way in ways if _number(way.typed.value or "") is not None), ways[0] if ways else None)
 
 
@@ -117,6 +142,67 @@ def not_changed(way: Way, fields: Sequence[FormField], checks: Sequence[tuple[st
 def attempt(way: Way, others: Sequence[FormField], today: dt.date) -> Check:
     """The check that changes ``others`` beside the witness, saves, and opens the form again after the page."""
     return _until(way, [*_filled(way, others, today), way.saves, Step(action="wait", value=_STORES_MS), *way.opens])
+
+
+def to_clear(way: Way, before: Sequence[FormField], kept: Sequence[str], checks: Sequence[tuple[str, Check]]) -> FormField | None:
+    """The first number field of ``kept`` that has a number other than 0 and that no check empties; None when there is none.
+
+    Not one whose name or hint says that it may be empty, or what an empty one means ("0 if deferred").
+    """
+    emptied = {id(_meant(step.target, before)) for _id, check in checks for step in check.steps if step.action == "fill" and not (step.value or "").strip()}
+    witness = _meant(way.typed.target, before)
+    for one in before:
+        if one.kind == "number" and one.by and one.name in kept and one is not witness and id(one) not in emptied:
+            if _number(one.value) and not one.may_be_empty and not _MEANS_NONE.search(one.name):
+                return one
+    return None
+
+
+def clearing(way: Way, others: Sequence[FormField], one: FormField, today: dt.date) -> Check:
+    """The check that :func:`attempt` makes of ``others``, but with ``one`` of them emptied: all else that a page says is the same."""
+    made = attempt(way, others, today)
+    steps = [step.model_copy(update={"value": ""}) if step.action == "fill" and step.target == one.target() else step for step in made.steps]
+    return made.model_copy(update={"steps": steps})
+
+
+def changed_itself(
+    way: Way, before: Sequence[FormField], one: FormField, back: Sequence[FormField], today: dt.date, goal: str = ""
+) -> Cleared | None:
+    """``one`` as it came back in ``back`` after it was emptied and saved, when that is a number nobody typed.
+
+    None when the form has that number in a hint ("Leave empty for 0%"), or a sentence of ``goal`` that names the field has it.
+    ``today`` is the day of the try before this one: the value typed then may still be there.
+    """
+    again = _again(one, back)
+    now, typed = _number(again.value) if again is not None else None, new_value(one, today)
+    if again is None or now is None or not judged(way, before, [], back, today).saved:
+        return None
+    if _same(again.value, one.value) or (typed is not None and _same(again.value, typed)):
+        return None
+    words = _words(one.name)
+    said = [*one.numbers, *(number for sentence in _SENTENCE_ENDS.split(goal) if words & _words(sentence) for number in _A_NUMBER.findall(sentence))]
+    return None if any(_same(number, again.value) for number in said) else Cleared(one.name, one.value, again.value)
+
+
+def says_more(cleared: Sequence[str], saved: Sequence[str] | None) -> bool:
+    """Whether the page says something else after a save with an empty field than after the same save with a number there (``saved``).
+
+    Each has the page before the save, right after it, and before it is opened again, and its dialogs. Numbers do not count, as
+    the field's own is one. A text that is there for a moment counts when it was at no time there with a number: the form may be
+    open a little longer after one of the two. True when it is not known.
+    """
+    if saved is None or not len(saved) == len(cleared) == 4:
+        return True
+    now, then = [_lines(text) for text in cleared], [_lines(text) for text in saved]
+    return now[2:] != then[2:] or bool(now[1] - set().union(*then))
+
+
+def _lines(text: str) -> set[str]:
+    return {_A_NUMBER.sub("0", " ".join(line.split())) for line in text.splitlines()} - {""}
+
+
+def _words(text: str) -> set[str]:
+    return {word.casefold() for word in re.findall(r"[^\W\d_]{3,}", text)}
 
 
 def typed_only(way: Way, others: Sequence[FormField], today: dt.date) -> Check:

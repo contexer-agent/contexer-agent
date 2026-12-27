@@ -474,6 +474,15 @@ goal means it, add a check or say so in the goal. If not, approve: it is a note,
 it changes no result, and the pull request says it too. The contract then has the
 key `unused_fields`, and the line above about a pinned merge gate holds for it.
 
+The coding agent is told the same line. When every check has passed, Contexer opens
+the new form and compares it with that one, and the result then says, for example,
+`A program opened "Edit Car loan" and saw no field for "Monthly payment". The form
+"Quick add loan" has it. Look there yourself: it may be missing, or come later or after
+a click.` Whether the goal means it is yours to say: the run still ends
+as succeeded, and no coding turn is spent on it. The first line stays when Contexer
+cannot tell, for example when the form has a choice, a tab or a button that may show
+more fields.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:
@@ -889,6 +898,13 @@ If a reset or a data command fails, its check is not run: it is unverified
 reset that fails ends the run there, with nothing spent on the coding agent.
 The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset.
+
+One thing `contexer run` tries only with an `[app] reset`: once every check has
+passed, it clears one number in the form your checks save, saves, and reads what
+the app made of it. An app that turns an interest rate of 6% into 0% gets a note.
+Some apps drop an item with an empty quantity, so without a reset that puts the
+data back nothing is cleared, and you are not told how the app takes it. When the
+reset fails after that, the result says so: run it by hand.
 
 ## Flaky checks
 
@@ -1489,9 +1505,18 @@ contexer deslop --like "a printed timetable"
    in `.contexer/runs/<id>/looks.html`; the command prints the path. One of Contexer's
    agents proposes them from what the app is about; code checks that every text can be
    read and that the fonts need no download. `--like`, or a sentence instead of a number,
-   says in your own words what you want. Without a model the looks come from a fixed list
-   of Contexer's own, chosen by the kind of app, and your words do not change them: that
-   is said, and `--yes --like` is refused.
+   says in your own words what you want. Your words come before Contexer's taste: a cream
+   page with a terracotta accent is refused as one of today's defaults, but not when you
+   asked for paper labels and brown bags. Text that cannot be read is still refused, and
+   so is purple. Inter comes back only when you ask for it and your app loads it. You can
+   also name a look that you see: "the third one, but with a green button". After your
+   words you may get fewer than three looks, and Enter takes the first that was made from
+   them. `--pick 3`
+   takes no other look when there is no third: with `--yes` nothing is changed then, and
+   at a terminal you are asked. Without a model, or when none of its looks can be used,
+   they come from a fixed list of Contexer's own, chosen by the kind of app. Your words did
+   not choose them then: that is said, the approval does not show them as yours, and
+   `--yes --like` is refused.
 3. **Your approval.** Before you approve, you see what goes, what comes and what
    stays. What stays is checks: each page opens without errors and still has its main
    heading and controls. They were replayed on the app as it is; one that did not pass

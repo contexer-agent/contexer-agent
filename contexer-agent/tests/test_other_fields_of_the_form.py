@@ -486,10 +486,12 @@ async def test_no_replay_starts_when_the_time_of_the_run_is_up(monkeypatch: pyte
     for elapsed, expected in ((10.0, 1), (60.0, 0)):
         replayed.clear()
         ctx: Any = SimpleNamespace(
-            elapsed=lambda now=elapsed: now, settings=SimpleNamespace(wall_clock=60.0), runner=CheckRunner(), app=None, event=lambda *_a, **_k: None
+            elapsed=lambda now=elapsed: now, settings=SimpleNamespace(wall_clock=60.0), runner=CheckRunner(), app=None, event=lambda *_a, **_k: None,
+            config=lambda: None,
         )
         found = SimpleNamespace(notes=[])
-        assert await nodes._other_fields(ctx, {}, contract, found) == {"tried_fields": [], "lost_fields": []} and not found.notes
+        said = await nodes._other_fields(ctx, {}, contract, found)
+        assert said == {"tried_fields": [], "lost_fields": []} and not found.notes
         assert len(replayed) == expected
 
 

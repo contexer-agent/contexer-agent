@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 
 from pydantic import BaseModel, Field
 
@@ -41,12 +41,12 @@ from contexer.verification.checks import Check, Expectation, Locator, Step
 
 _FEWEST_USED = 2
 _MAX_NAMED = 4  # to a person. The model is told of more: it is to change them all.
-_MAX_ASKED = 20
+MAX_ASKED = 20
 _MAX_NAME_CHARS = 60
 _ASIDE = re.compile(r"\([^()]*\)")
 _WORD = re.compile(r"[^\W_]+")
 _NUMBER = re.compile(r"\d+")
-_NAMELESS = re.compile(r"^\((?P<what>an? (?P<kind>\w+) field without a name)\)$")
+NAMELESS = re.compile(r"^\((?P<what>an? (?P<kind>\w+) field without a name)\)$")
 _ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SMALL = frozenset("a an the of in to for and or your optional required".split())
 # Words of a heading that do not say what is under it.
@@ -80,7 +80,7 @@ class UnusedField(BaseModel):
     # The fields of that form whose name holds this one or is held by it: a check that says theirs means theirs.
     beside: list[str] = Field(default_factory=list)
 
-    def _names(self) -> _Names:
+    def names(self) -> _Names:
         return {self.field: self.also, **{name: () for name in self.beside}}
 
 
@@ -100,8 +100,8 @@ def find_unused(checks: Sequence[Check], seen: str | None, goal: str = "") -> li
             continue
         meant = _named_to_change(goal, heading, names) or set(names)
         for name in names:
-            beside = [_cut(other) for other in names if other != name and _shares(_words(other), _words(name))]
-            field = UnusedField(form=_cut(heading), field=_cut(name), also=[_cut(one) for one in names[name]], beside=beside)
+            beside = [cut_name(other) for other in names if other != name and _shares(words_of(other), words_of(name))]
+            field = UnusedField(form=cut_name(heading), field=cut_name(name), also=[cut_name(one) for one in names[name]], beside=beside)
             if name in meant and name not in changed and field not in found:
                 found.append(field)
     return found
@@ -112,12 +112,12 @@ def _edits_a_row(heading: str, names: _Names, checks: Sequence[Check], rows: Seq
 
     The form has to be about what the list is about: "Name" may be a field of a loan and of the person who has it.
     """
-    of_the_form = _stems(" ".join([heading, *names]))
-    called = [_words(one) for name, also in names.items() for one in (name, *also)]
+    of_the_form = stems(" ".join([heading, *names]))
+    called = [words_of(one) for name, also in names.items() for one in (name, *also)]
     for check in checks:
         for at, step in enumerate(check.steps):
-            if any(_stems(row.heading) & of_the_form for row in opens_to_edit(check, step, rows)):
-                typed = [_words(said) for later in check.steps[at + 1 :] if later.action in _GIVES for said in _said(later.target)]
+            if any(stems(row.heading) & of_the_form for row in opens_to_edit(check, step, rows)):
+                typed = [words_of(said) for later in check.steps[at + 1 :] if later.action in _GIVES for said in _said(later.target)]
                 if any(_shares(words, one) for words in typed for one in called):
                     return True
     return False
@@ -125,31 +125,34 @@ def _edits_a_row(heading: str, names: _Names, checks: Sequence[Check], rows: Seq
 
 def _named_to_change(goal: str, heading: str, names: _Names) -> set[str]:
     """The fields that ``goal`` orders to change. Empty when it speaks of the whole: "correct a loan" names no field of it."""
-    counted = Counter(word for name in names for word in _stems(name))
-    # What tells one field from the others: "loan" is in the heading, or in two names.
-    telling = {name: {word for word in _stems(name) if counted[word] == 1} - _stems(heading) for name in names}
-    found: set[str] = set()
+    tells, found = telling(heading, names), set[str]()
     for sentence in _SENTENCE.findall(goal):
         order = _ORDER.search(sentence)
         if order is None or _NOT.search(sentence[: order.start("rest")]):
             continue
         rest = _NOT.split(order["rest"], maxsplit=1)[0]
         what = _OF.split(rest, maxsplit=1)[0]
-        if _WHOLE.search(what) or not any(words & _stems(what) for words in telling.values()):
+        if _WHOLE.search(what) or not any(words & stems(what) for words in tells.values()):
             return set()
-        found |= {name for name, words in telling.items() if words & _stems(rest)}
+        found |= {name for name, words in tells.items() if words & stems(rest)}
     return found
 
 
-def _stems(text: str) -> set[str]:
-    return {word.rstrip("s") for word in _words(re.sub(r"['’]s\b", "", text)) - _EMPTY}
+def telling(heading: str, names: Collection[str]) -> dict[str, set[str]]:
+    """For each of ``names``, the words that tell it from the others: not "loan", which is in the heading or in two names."""
+    counted = Counter(word for name in names for word in stems(name))
+    return {name: {word for word in stems(name) if counted[word] == 1} - stems(heading) for name in names}
+
+
+def stems(text: str) -> set[str]:
+    return {word.rstrip("s") for word in words_of(re.sub(r"['’]s\b", "", text)) - _EMPTY}
 
 
 def still_unused(fields: Sequence[UnusedField], checks: Sequence[Check]) -> list[UnusedField]:
     """Those of ``fields`` that none of ``checks`` changes: a check added by hand takes its field off."""
     if any(_by_selector(step) for check in checks for step in check.steps):
         return []
-    return [field for field in fields if field.field not in _changed(field._names(), checks)]
+    return [field for field in fields if field.field not in _changed(field.names(), checks)]
 
 
 def tries(check: Check, field: UnusedField, seen: str | None = None) -> bool:
@@ -157,7 +160,7 @@ def tries(check: Check, field: UnusedField, seen: str | None = None) -> bool:
 
     Not a text that the page read for the draft (``seen``) has already: it is there whatever the app does with the field.
     """
-    given = [step.value for step in check.steps if step.value and field.field in _meant_by(step, field._names())]
+    given = [step.value for step in check.steps if step.value and field.field in _meant_by(step, field.names())]
     page = _folded(" ".join([seen or "", *(text for row in rows_in(seen or "") for text in row.texts)])).replace(",", "")
     return any(_shows(expectation, value) and not _whole(_text_of(expectation), page) for value in given for expectation in check.expect)
 
@@ -175,14 +178,14 @@ def _whole(said: str, text: str) -> bool:
 
 def is_the_field(step: Step, field: UnusedField) -> bool:
     """Whether ``step`` puts something into ``field``, by whatever name the goal's own form has for it."""
-    return field.field in _meant_by(step, field._names())
+    return field.field in _meant_by(step, field.names())
 
 
 def unused_lines(fields: Sequence[UnusedField], most: int = _MAX_NAMED) -> list[str]:
     """One sentence for each form, with the first ``most`` of its fields."""
     forms: dict[str, list[str]] = {}
     for field in fields:
-        nameless = _NAMELESS.match(field.field)
+        nameless = NAMELESS.match(field.field)
         forms.setdefault(field.form, []).append(nameless["what"] if nameless else f'"{field.field}"')
     lines: list[str] = []
     for form, names in forms.items():
@@ -195,16 +198,16 @@ def unused_lines(fields: Sequence[UnusedField], most: int = _MAX_NAMED) -> list[
 
 def asked_line(fields: Sequence[UnusedField]) -> str:
     """The sentence for ``fields``, all of one form, as the drafting model is told it."""
-    return unused_lines(fields, _MAX_ASKED)[0]
+    return unused_lines(fields, MAX_ASKED)[0]
 
 
-def _cut(text: str) -> str:
+def cut_name(text: str) -> str:
     said = " ".join(text.split())
     return said if len(said) <= _MAX_NAME_CHARS else said[: _MAX_NAME_CHARS - 1].rstrip() + "…"
 
 
-def _words(name: str) -> set[str]:
-    nameless = _NAMELESS.match(name)
+def words_of(name: str) -> set[str]:
+    nameless = NAMELESS.match(name)
     return {nameless["kind"].casefold()} if nameless else {word.casefold() for word in _WORD.findall(_ASIDE.sub(" ", name))} - _SMALL
 
 
@@ -214,7 +217,7 @@ def _shares(one: set[str], other: set[str]) -> bool:
 
 def _says_what(name: str) -> bool:
     """Whether a person can tell from ``name`` which field it is."""
-    return bool(_words(name)) and name != "(a field without a name)"
+    return bool(words_of(name)) and name != "(a field without a name)"
 
 
 def _by_selector(step: Step) -> bool:
@@ -245,7 +248,7 @@ def _changed(names: _Names, checks: Sequence[Check]) -> set[str]:
 def _meant_by(step: Step, names: _Names) -> set[str]:
     if step.action not in _GIVES:
         return set()
-    dates = {name for name in names if _words(name) == {"date"} and _NAMELESS.match(name)} if _ISO_DATE.search(step.value or "") else set()
+    dates = {name for name in names if words_of(name) == {"date"} and NAMELESS.match(name)} if _ISO_DATE.search(step.value or "") else set()
     return _meant(step.target, names) or dates
 
 
@@ -253,11 +256,11 @@ def _meant(target: Locator | None, names: _Names) -> set[str]:
     """Which of ``names`` ``target`` means: the one with the closest name, or several that are as close."""
     best, found = 0, set[str]()
     for said in _said(target):
-        words = _words(said)
+        words = words_of(said)
         for name, also in names.items():
             for one in (name, *also):
-                mine = _words(one)
-                if _folded(one) != _folded(said) and not (mine <= words if _NAMELESS.match(one) else _shares(mine, words)):
+                mine = words_of(one)
+                if _folded(one) != _folded(said) and not (mine <= words if NAMELESS.match(one) else _shares(mine, words)):
                     continue
                 far = 1 if _folded(one) == _folded(said) else 2 + len(mine ^ words)
                 if not found or far < best:
@@ -265,6 +268,11 @@ def _meant(target: Locator | None, names: _Names) -> set[str]:
                 elif far == best:
                     found.add(name)
     return found
+
+
+def closest(said: str, names: _Names) -> set[str]:
+    """Which of ``names`` a field that is called ``said`` is: the closest one, or several that are as close."""
+    return _meant(Locator(label=said), names)
 
 
 def _said(target: Locator | None) -> Iterator[str]:
