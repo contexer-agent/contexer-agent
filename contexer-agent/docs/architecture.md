@@ -2852,7 +2852,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   stay as they are is for the goal to say. So the flag goes back to the drafting model
   once, with each step as the page has it, and only that correction is taken: a field or
   a button of the form that was opened for that row by itself, which the replay finds in
-  the form that came last (#445), in a real list too. With an "Edit" that opens nothing
+  the form that came last (#445), in a real list too, unless the app draws its whole page
+  anew for "Edit" and has another field of that name. With an "Edit" that opens nothing
   the check would type into another form of the page. So each press after such a field
   has to be one that only the form of the row can have: nothing on the page is called
   that, and beside a longer name ("Save loan") the step says that it means the one called

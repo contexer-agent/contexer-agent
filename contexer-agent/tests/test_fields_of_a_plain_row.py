@@ -255,7 +255,8 @@ MAY_SEND_ANOTHER: dict[str, tuple[str, dict[str, Any]]] = {
     "a button the page has": (SEEN.replace('  - spinbutton "Loan amount"', '  - spinbutton "Loan amount"\n  - button "Save"'), SAVE),
     "a button by its text": (SEEN, {"action": "click", "target": {"text": "Save"}}),
     "a button by its place in the code": (SEEN, {"action": "click", "target": {"css": "form button"}}),
-    "one without a name": (SEEN, {"action": "click", "target": {"role": "button"}}),
+    "one without a name": ("\n".join(["The page at index.html:", *OUTLINE, *fact_lines([row.model_copy(update={"controls": []}) for row in ROWS], [], GOAL)]), {"action": "click", "target": {"role": "button"}}),
+    "what closes a form, by its text": (SEEN, {"action": "click", "target": {"text": "Cancel"}}),
 }
 
 

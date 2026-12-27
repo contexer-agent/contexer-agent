@@ -229,6 +229,12 @@ TURNED: list[tuple[dict[str, Any], dict[str, Any], bool]] = [
     ({"expect": [{"kind": "unchecked", "target": ITEM, "expected": False}]}, {"expect": [{"kind": "unchecked", "target": ITEM}]}, False),
     ({"expect": [{"kind": "count", "target": ERROR, "max": 0, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "max": 0}]}, False),
     ({"expect": [{"kind": "hidden", "target": ERROR}], "expected": False}, {"expect": [{"kind": "hidden", "target": ERROR}]}, False),
+    # Another expectation of the draft could not be read at all: that says nothing about this one.
+    (
+        {"expect": [{"kind": "visible", "target": ERROR, "negate": True}, {"kind": "text", "target": ITEM}]},
+        {"expect": [{"kind": "visible", "target": ERROR}, {"kind": "text", "target": ITEM, "contains": "Milk"}]},
+        True,
+    ),
     # "not" beside such a kind turns it around, and nobody knows what was meant: it does not count as put right.
     ({"expect": [{"kind": "hidden", "target": ERROR, "negate": True}]}, {"expect": [{"kind": "hidden", "target": ERROR}]}, True),
     ({"expect": [{"kind": "count", "target": ERROR, "min": 1, "exists": False}]}, {"expect": [{"kind": "count", "target": ERROR, "min": 1}]}, True),

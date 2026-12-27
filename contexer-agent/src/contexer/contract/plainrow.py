@@ -10,7 +10,9 @@ failed then and wrong ones that passed: whether the rows stay as they are is for
 
 What code does is to say what a correction may be (``as_on_the_page``), and only such a one is taken: a field or a button of the
 form that a step has opened for that row is named by itself. The replay takes the one in the form that came last
-(``verification/opened.py``), in a real list as in plain blocks, so it holds whatever the work makes of the rows.
+(``verification/opened.py``), in a real list as in plain blocks. Two right apps with a real list fail then that pass the draft: one
+that draws the whole page anew for "Edit", when the page has another field of that name, and one that calls its button "Save
+changes" beside a "Save loan". An ordinary draft has the first limit too, and the coding task quotes the name of the button.
 
 It is said only where the page tells it: it was read whole and every row of it is listed, the steps have not left it, one row of
 exactly that name is on it, and no element of the role that the check names holds the words of that name. And only while the form

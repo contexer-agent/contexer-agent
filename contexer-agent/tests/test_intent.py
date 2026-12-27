@@ -359,19 +359,20 @@ async def test_what_the_page_wrote_into_a_check_is_quoted_when_the_person_correc
 
 
 async def test_what_a_person_just_corrected_is_not_asked_back_for_where_it_looks(tmp_path: Path) -> None:
-    """The person says that the button is called "Edit" and stands in the list item. A page of plain blocks does not overrule them (#501)."""
+    """The person says that the field stands in the list item. A page of plain blocks does not overrule them (#501)."""
     row = PageRow(heading="Loans", name="Car loan", texts=["Car loan", "$8,000"], controls=['button "Delete Car loan"'])
     page = "\n".join(["- main:", '  - heading "Loans"', "  - paragraph: Car loan", '  - button "Delete Car loan"', *fact_lines([row], [], GOAL)])
-    edit = {"action": "click", "target": {"role": "button", "name": "Edit", "within": {"role": "listitem", "name": "Car loan"}}}
-    drafted = {"steps": [{"action": "goto", "value": "/"}, edit], "expect": [{"kind": "visible", "target": {"role": "button", "name": "Save"}}]}
+    edit = {"action": "click", "target": {"role": "button", "name": "Edit Car loan"}}
+    fill = {"action": "fill", "target": {"label": "Amount", "within": {"role": "listitem", "name": "Car loan"}}, "value": "5"}
+    drafted = {"steps": [{"action": "goto", "value": "/"}, edit, fill], "expect": [{"kind": "visible", "target": {"role": "button", "name": "Save"}}]}
     first = submit(behaviours=["A loan can be edited"], checks=[_check("edits", "Edit opens the form", drafted)])
-    for more, rounds in (({}, 2), ({"existing_checks": [_saved("edits", drafted)], "correction": 'The button is called "Edit", in the list item'}, 1)):
+    for more, rounds in (({}, 2), ({"existing_checks": [_saved("edits", drafted)], "correction": 'The amount is typed in the list item'}, 1)):
         model = ScriptedChatModel(first, submit(checks=[]))
         result = await run_intent(GOAL, model, ui_snapshot=page, run_dir=tmp_path, **more)
         asked = [str(messages[1].content) for messages in model.seen if "list item the page does not have" in str(messages[1].content)]
         assert len(asked) == rounds - 1, more
         [kept] = [c for c in result.checks if c.id == "edits"]
-        assert kept.check.steps[1].describe() == 'click button "Edit" in listitem "Car loan"'  # and nobody else changed it
+        assert kept.check.steps[2].describe() == 'fill field labelled "Amount" in listitem "Car loan" with "5"'  # and nobody else changed it
 
 
 async def test_a_check_that_comes_back_without_its_not_is_dropped_and_reported(tmp_path: Path) -> None:

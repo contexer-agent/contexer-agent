@@ -133,14 +133,15 @@ def lost_its_not(raw: Any, check: Check) -> bool:
     said = raw.get("expect") if isinstance(raw, dict) else None
     if not isinstance(said, list):
         return False
-    try:
-        read = [(one, Expectation.model_validate(one)) for one in said]  # as a saved one is: without the key
-    except ValidationError:
-        return False
-    return any(
-        expectation in check.expect and any(_says_not(part, already=expectation.kind in _SAYS_NOT or expectation.max == 0) for part in (raw, one))
-        for one, expectation in read
-    )
+    for one in said:
+        try:
+            expectation = Expectation.model_validate(one)  # as a saved one is read: without the key
+        except ValidationError:
+            continue
+        already = expectation.kind in _SAYS_NOT or expectation.max == 0
+        if expectation in check.expect and any(_says_not(part, already=already) for part in (raw, one)):
+            return True
+    return False
 
 
 class Locator(BaseModel):
