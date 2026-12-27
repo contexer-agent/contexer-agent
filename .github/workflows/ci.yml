@@ -32,7 +32,9 @@ jobs:
     # limit with every test passed. So Ubuntu runs it in two halves, on two machines at the same time
     # (--part, tests/conftest.py; tests/test_ci_halves.py checks that no test is in neither).
     # The limit leaves room for the apt step, which adds about 9 minutes when Chromium will not start.
-    timeout-minutes: 45
+    # On macOS (4 slow cores) the job took 34 to 42 minutes on 2026-12-27, and two runs were cancelled at 45,
+    # one with 99% of the tests done and none failed: its own limit is below.
+    timeout-minutes: ${{ matrix.limit || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +56,7 @@ jobs:
           - os: macos-15-intel
             name: Tests (macOS, no browser)
             browser: false
+            limit: 75
     defaults:
       run:
         shell: bash
