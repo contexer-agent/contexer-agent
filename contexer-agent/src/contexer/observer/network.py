@@ -249,6 +249,8 @@ MAX_WRITES = 5
 _WAITED_FOR = ("document", "fetch", "xhr", "script", "stylesheet")
 _READS = ("GET", "HEAD", "OPTIONS")
 _BY_SCRIPT = ("fetch", "xhr")
+# What a dev server's own overlay asks it: Next.js has the source of a stack trace looked up by a POST.
+_OF_THE_DEV_SERVER = "/__nextjs"
 _DRAWN_FROM = (*_BY_SCRIPT, "script")
 # How Chromium says the server was not there or went away. Its other failures (a CORS refusal, a blocked request)
 # are the browser's decision, and an app that is started again gets the same.
@@ -554,6 +556,16 @@ class Unanswered:
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""
         return any(since <= at <= until and request.method in _READS for request, at in self._open.items())
+
+
+def may_store(method: str, url: str = "", kind: str = "") -> bool:
+    """Whether a request can have changed what is stored, on whatever server: a hosted database is where many apps save (#366).
+
+    By its method: a query that is sent as a POST is not told from a change, and counts. Left out, though they may change
+    something: a GET, a beacon, and what goes over a socket, which is no request. A request that a stub answers
+    (``[checks.routes]``) reaches no server: the runner does not ask about it.
+    """
+    return method not in _READS and kind != "ping" and not urlsplit(url).path.startswith(_OF_THE_DEV_SERVER)
 
 
 def watch_answers(page: Page, log: RequestLog) -> None:

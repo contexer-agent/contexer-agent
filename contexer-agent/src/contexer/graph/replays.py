@@ -22,11 +22,12 @@ from contexer.appserver import AppStartError, RunningApp
 from contexer.appserver.devserver import DevServerError
 from contexer.checkpoint.outside import is_database
 from contexer.contract import Contract
+from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, RunResult
-from contexer.gate.session import VerificationSession
+from contexer.gate.session import VerificationSession, data_stays
 from contexer.graph.context import RunContext
 from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
@@ -45,7 +46,7 @@ from contexer.graph.facts import (
 )
 from contexer.graph.state import LoopState
 from contexer.observer.network import without_seconds
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, LEFT_BY_OTHERS, PUT_IT_BACK, RATE_LIMIT_WAIT
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier, put_verdicts
@@ -227,10 +228,10 @@ _OTHERWISE = "fails otherwise on the data the other checks left, as shown above"
 _PASSED = "passed, alone and with every check again"
 _MIXED = "passed alone and failed again with the other checks"
 _ALONE = "passed when replayed alone"  # and not proven with the others: another check fails, or the app stopped it
-_LEFT = "passed when replayed on the data the other checks left"
+_LEFT = LEFT_BY_OTHERS
 _STOPPED = "could not be checked then, so the failure seen before stands"
 _BROKE = "failed when every check was replayed"
-_NOT_COUNTED = " A pass counts only when the app's data is put back first: set [app] reset in contexer.toml."
+_NOT_COUNTED = f" {PUT_IT_BACK}"
 
 
 def _failing_now(ctx: RunContext, state: LoopState, result: RunResult) -> dict[str, CriterionResult]:
@@ -246,14 +247,11 @@ def _data_put_back(ctx: RunContext, label: str) -> bool:
     """Whether a check that is replayed again starts from its own data, and not from what the checks after it left.
 
     Seen in a review: a new list page answered 500 while nothing was stored, a later check added a row, and then the
-    first one passed, alone and with the others. The crash was in the code. A static site alone stores nothing on a
-    server, and every replay has a new browser.
+    first one passed, alone and with the others. The crash was in the code. The rule is ``gate/session.py: data_stays``.
     """
-    app, config = ctx.app, ctx.config()
-    if app is not None and app.kind == "static" and not app.restartable:
-        return True
+    config = ctx.config()
     named = any(c.check is not None and c.check.data is not None for k in _contracts(ctx) for c in k.criteria if f"{k.id}/{c.id}" == label)
-    return named or bool(config is not None and config.app.reset)
+    return named or not data_stays(ctx.app, config.app.reset if config is not None else None)
 
 
 def _later_failure(was: CriterionResult, now: CriterionResult) -> CriterionResult:
@@ -304,7 +302,10 @@ def _told(replay: Mapping[str, Any], without: Collection[str] = ()) -> str:
 def _say_beside(r: CriterionResult, other: str) -> None:
     """Say on a check that failed what another replay of it came to: ``passed when ...``."""
     if r.check_result is not None:
-        r.check_result.quote(other)
+        if other == _LEFT:
+            r.check_result.not_counted()
+        else:
+            r.check_result.quote(other)
         r.evidence = r.check_result.summary()
 
 
@@ -527,6 +528,77 @@ async def _replay_failing(
     }
 
 
+def _wrote(result: RunResult | None) -> list[tuple[str, bool]]:
+    """The checks of ``result`` in the order they ran, each with whether it stored something, as far as a request says so."""
+    rows = _verdicts(result) if result is not None else {}
+    return [(label, r.check_result is not None and r.check_result.wrote) for label, r in rows.items()]
+
+
+def _others_stored(ctx: RunContext, state: LoopState, result: RunResult, base: int, label: str) -> bool:
+    """Whether another check stored something after ``label`` failed in attempt ``base`` and before it passed in this one.
+
+    What ``label`` stored itself does not count, as in the runner (``CheckRunner._replay``).
+    """
+    since: list[tuple[str, bool]] = []
+    for n in sorted({attempt.n for attempt in checked(_attempts(state)) if base <= attempt.n < state["n"]}):
+        ran = _wrote(ctx.result(n))
+        at = [name for name, _ in ran].index(label) if n == base else 0
+        since += ran[at:]
+    now = _wrote(result)
+    since += now[: [name for name, _ in now].index(label)]
+    return any(wrote for name, wrote in since if name != label)
+
+
+def _with_what_was_left(ctx: RunContext, result: RunResult, replayed: dict[str, Any]) -> dict[str, Any]:
+    """``replayed`` with the checks whose pass did not count, for the caveat of a later attempt; the new ones are said."""
+    found = {label for label, r in _verdicts(result).items() if r.check_result is not None and r.check_result.passed_on_left_data}
+    if new := sorted(found - set(replayed["left"])):
+        ctx.event("strategy", f"{', '.join(new)} failed, and passed on a later replay, on data that other checks may have changed.{_NOT_COUNTED}")
+    return {**replayed, "left": sorted({*replayed["left"], *found})} if found else replayed
+
+
+def began_on_left_data(ctx: RunContext, attempts: list[Attempt], best: int | None) -> str:
+    """For a run that passed after a repair: that its checks began from what the attempts before had stored, or '' (#366).
+
+    A page that crashes while nothing is stored can pass after a change that has nothing to do with it. What a check stored
+    itself counts here: it is only said, and no check fails of it.
+    """
+    config = ctx.config()
+    if best is None or not data_stays(ctx.app, config.app.reset if config is not None else None):
+        return ""
+    if not any(wrote for attempt in attempts if attempt.n < best for _label, wrote in _wrote(ctx.result(attempt.n))):
+        return ""
+    return (
+        f"The project has no [app] reset, so the checks of attempt {best} began with whatever the checks of earlier attempts had stored: "
+        "a page that fails only while nothing is stored would pass there. Set [app] reset in contexer.toml to be sure."
+    )
+
+
+def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: list[str], base: int) -> list[str]:
+    """The checks of ``passed`` whose pass counts. Each failed in attempt ``base`` on these same files.
+
+    Where nothing puts the data back and another check has stored something since, the pass may be the work of that data.
+    The check then stays failed in ``result`` as it was in ``base``, with the log it failed with (#366).
+    """
+    earlier = ctx.result(base)
+    then = _verdicts(earlier) if earlier is not None else {}
+    rows = {
+        label: then[label].model_copy(deep=True)
+        for label in passed
+        if (seen := then[label].check_result) is not None
+        and not seen.limited
+        and not _data_put_back(ctx, label)
+        and _others_stored(ctx, state, result, base, label)
+    }
+    if rows and earlier is not None:
+        for r in rows.values():
+            _say_beside(r, _LEFT)
+        _put_rows(ctx, state, result, rows)
+        if set(_failing_now(ctx, state, result)) <= set(rows):
+            result.server_log_tail = earlier.server_log_tail
+    return [label for label in passed if label not in rows]
+
+
 def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult) -> None:
     """A check that failed on these files in an earlier attempt and passes now, after a turn that changed no file, is flaky.
 
@@ -536,6 +608,8 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
     changed what the app runs, so its pass is a fix. A local database is not a sign of that: the running app writes
     it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
     since a migration can be a real fix.
+
+    Nor does it say even that when it rests on what other checks stored in between (``_that_count``).
     """
     every = _attempts(state)
     attempts = checked(every)
@@ -557,6 +631,8 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         for label, r in now.items()
         if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
     )
+    if not outside:  # a database that changed may be a fix: it is named below, and the check stays flaky
+        flaky = _that_count(ctx, state, result, flaky, base)
     for label in flaky:
         _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
     if flaky:
@@ -597,6 +673,8 @@ def _carried_from_baseline(ctx: RunContext, stale: set[str]) -> dict[str, Criter
         if label in stale and r.verdict != "verified":
             copied = r.model_copy(deep=True)
             copied.evidence = f"{_NOT_REPLAYED} Then: {r.evidence}"
+            if copied.check_result is not None:
+                copied.check_result.wrote = False  # it stored nothing in this attempt
             carried[label] = copied
     return carried
 

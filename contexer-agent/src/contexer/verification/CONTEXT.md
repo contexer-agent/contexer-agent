@@ -19,7 +19,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `says.py` | What an element says to a person |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
-| `sight.py` | How far off the answer to the last press stands |
+| `sight.py` | How far off the last press's answer is |
 | `near.py` | The closest elements to a target not found |
 | `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, in other words |
@@ -40,14 +40,14 @@ Replays checks in a browser and holds the check language. Group: Proof
 
 ## Rules
 
-- The vocabulary is closed: what is outside it is refused.
+- The vocabulary is closed: anything else is refused.
 - A step that could not run is "not found", never "broken".
 - A step looks its `within` up again while it waits, and acts once.
 - Scripts in the page's own world use no `Node`: it may be the app's (#462).
 - `changed` compares with before the first acting step; if absent, each later one.
 - A replay the app's 429s or a lost session stopped is made once more. Stopped again:
   unverified, or failed if it had failed.
-- Of two replays that fail differently, the further one counts.
+- Of two replays that fail differently, the further one counts. A pass counts only on the same data.
 - Secrets are `${NAME}` values, expanded when a step runs, redacted from every result. A name must be
   allowed first.
 - A result is masked where it is made (`masker`): `[auth]` values, known keys, key-shaped text.
@@ -61,7 +61,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 
 ## Tests
 
-`tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has a file named after what it
-settles, as `tests/test_near_target.py`, `tests/test_scope_drawn_anew.py` or `tests/test_what_an_element_says.py`;
+`tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has its own,
+as `tests/test_near_target.py`, `tests/test_pass_on_left_data.py` or `tests/test_what_an_element_says.py`;
 `grep -l CheckRunner tests/*.py` lists them.
 Reference: `docs/architecture.md`.

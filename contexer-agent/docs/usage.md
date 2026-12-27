@@ -888,7 +888,8 @@ If a reset or a data command fails, its check is not run: it is unverified
 `[app] reset` once on the app as it is before the coding agent starts, and a
 reset that fails ends the run there, with nothing spent on the coding agent.
 The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
-on writing a reset.
+on writing a reset. Without one, a check that fails and then passes may stay
+failed ([Flaky checks](#flaky-checks)).
 
 ## Flaky checks
 
@@ -926,8 +927,25 @@ replayed once. Each ran in its own browser context and none found it, so a
 second replay of each would only double the time. A check that fails any
 other way, or a passing check that used the same target, puts every failure
 back on two replays. A check that did not find its target is run again
-after the contract's other checks have run once, not straight away; in an
-app with no `[app] reset` it then starts from the data those checks left.
+after the contract's other checks have run once, not straight away. In an app
+that keeps data on a server and has no `[app] reset`, it is run again at once,
+before another check can save something, unless an earlier check missed the
+same target.
+
+A pass on the second run does not count when other checks changed the data in
+between. With no `[app] reset`, what one check saves is there for the next, and a
+list page that crashes while nothing is stored passes once a row is there. Such a
+check stays failed and says "passed when replayed on the data the other checks
+left", and the result says to set `[app] reset`. A page that was slow once is
+flaky as before, and so is every check of a static site, of a project with a
+reset, or with `data` of its own. What counts as saving is the request: a POST,
+PUT, PATCH or DELETE, to your server or to a hosted database, also one that only
+reads, as a GraphQL query does. A page that gives no answer at the end of its
+check counts as one that saved, since it may have. What a page sends over a
+socket, a GET that changes data, and a request answered by `[checks.routes]` do
+not count. Two limits: what the check saved itself does not count, so a page that
+crashes until its own check has stored something still passes as flaky; nor does
+what an earlier check sent and a slow server stores only later. A reset shows both.
 
 A check can fail both times for different reasons: once because the page
 shows the wrong thing, once because the app's server stalled and a click
@@ -1024,6 +1042,11 @@ nothing on a server and needs no reset. When such a check passes in a later
 attempt, or one whose failure gave way to another on that data, the row that
 hid the failure may still be there, so the run says in its reason that the
 pass may rest on it. It says nothing of a check you corrected or removed since.
+The same holds for a check that passes after a turn that changed no file: when
+other checks have saved something since it failed, it stays failed and is not
+called flaky. And a run that succeeds after a repair says so when its checks began with
+what the checks of earlier attempts had saved: only a reset can tell then
+whether your app works with nothing stored.
 
 An app that really answers 500 costs one restart and one replay of that check
 for the same failure: when it fails the same way in the next attempt, on the

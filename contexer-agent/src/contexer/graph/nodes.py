@@ -215,7 +215,9 @@ from contexer.graph.replays import (
     _restart,
     _sign_in_scale,
     _what_changed,
+    _with_what_was_left,
     _without,
+    began_on_left_data,
 )
 from contexer.graph.restyle import (
     at_the_end,
@@ -1031,6 +1033,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if result.contracts:
                 replayed = await _replay_before_repair(ctx, state, result, log_from)
                 _flaky_on_the_same_files(ctx, state, result)
+                replayed = _with_what_was_left(ctx, result, replayed)
         else:
             session = VerificationSession(ctx.project, folder, config=ctx.config())
             taken = port_taken_line(error or "", _contract(ctx).id)
@@ -1680,6 +1683,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Every check was proven, and nothing more: what the run does not know is said in the same line. The person an
         # earlier check is left to reads it as well.
         caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" or undecided is not None else []
+        # And what the checks of the attempt that stands began from, unless a check is named for it already (#366).
+        if terminal == "succeeded" and not (state.get("replayed") or {}).get("left") and (began := began_on_left_data(ctx, attempts, best)):
+            caveats.append(began)
         # Files the pull request leaves out changed during a turn: the checks may rest on them (#227).
         outside = outside_line(state.get("outside_changes", []))
         if outside and terminal == "succeeded":

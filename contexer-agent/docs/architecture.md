@@ -1145,6 +1145,29 @@ into.
   (`in_doubt`: `held_before`, `not_told`, section 9) is not quoted, only that it needs a person, why, and its
   requests: a coding agent that reads of it changes a page that may be right. Signatures come from the result
   alone, so the same two failures in the other order are the same failure to Triage.
+- A second replay that passes on data that was left (#366, `CheckRunner._replay`). A check that missed
+  its target got its second replay after all the others (#261), so a list page that crashed while nothing
+  was stored passed on the row a later check had added, was `flaky`, and counted. The rule is
+  `gate/session.py: data_stays`, the one the replays of a run use too (section 9): no `[app] reset`, and
+  not a static site alone. `VerificationSession.verify` sets it on the runner; a runner that nobody told
+  works as before. Under it a pass counts only when no other check stored anything between the two
+  replays, by a count (`_stored`) that goes up with every replay that sent something which can store
+  (`observer/network.py: may_store`, by the method, to any host: many apps save in a hosted database) and
+  with every `[app.data]` command. The browser tells of a request from the page's own thread: a page that
+  sent a save and was busy after it had stored a row that no event ever named, also not at the close. So
+  each open page is asked one question at the end of its check (`_all_told`, at most the action timeout),
+  and one that gives no answer counts as one that may have stored something. The requests are read once the
+  context is closed. A save that an earlier check sent and the server stores later is not seen: a page that
+  was left never says how its request ended. Otherwise the first replay is the result, `passed_on_left_data` is set,
+  `other_replay` says it, and the first replay's files are put back. A check with `data` of its own begins
+  from that and is judged as before. Two smaller costs were not taken. No pass without a reset at all: a
+  page that is late once in an app that stores nothing would fail. And what the check itself stored in its
+  first replay: a right app that is late once in a check that sends any POST (a login, a GraphQL query)
+  would fail and pay for a repair. So a page that crashes until its own check has stored something still
+  passes as flaky. To keep a row out of the way in the first place, a check that missed its target is
+  replayed at once under this rule, unless one before it failed on the same target: each failing check
+  still has two replays, in another order. `gate/decision.py` says what a person can set in a caveat and not in
+  a reason: a repair prompt holds the reasons, and `contexer.toml` is not the coding agent's to change.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
   ended at the `[auth]` url (same site and path, by the address alone) has
@@ -4731,8 +4754,9 @@ flowchart LR
   earlier check always and for one of the goal when nothing else is left to repair (a turn is due
   anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
   in that replay is a failure of the attempt.
-  A pass counts only when the check's data was put back before it (`_data_put_back`): by
-  `[app] reset`, by the check's own `data`, or because the app is a static site alone. A list
+  A pass counts only when the check's data was put back before it (`_data_put_back`, by
+  `gate/session.py: data_stays`): by `[app] reset`, by the check's own `data`, or because the
+  app is a static site alone. A list
   page that answers 500 while nothing is stored passes once a later check has stored a row,
   alone and with the others, and the crash is in the code. Without the reset such a check
   stays failed, says "passed when replayed on the data the other checks left", and goes to a
@@ -4742,7 +4766,13 @@ flowchart LR
   and statuses in `server_trouble`, without the seconds, because a page says the same after
   a real 500 and after a stall), and the checks whose failure went away on data nobody put
   back, by a pass or by another failure, quoted or not, which a run that succeeds names in a
-  caveat. A check a person corrects or removes leaves that list (`_left_as_corrected`). A check
+  caveat. So are those the runner itself refused (`passed_on_left_data`, #366). A check that
+  passes after a turn that changed no file is `flaky` (`_flaky_on_the_same_files`), but not
+  when nothing puts the data back and another check stored something since it failed: it is then
+  put back as it had failed (`_that_count`). And a run that succeeds in attempt 2 or later
+  says in a caveat that its checks began with what earlier attempts stored
+  (`began_on_left_data`); it decides nothing, because the repair may well be right.
+  A check a person corrects or removes leaves that list (`_left_as_corrected`). A check
   is replayed once in an attempt, and not at all when it fails as it did on the replay in the
   attempt before: an app that really answers 500 pays for one restart and one replay for the
   same failure, and again when its path holds a new id. Each replay

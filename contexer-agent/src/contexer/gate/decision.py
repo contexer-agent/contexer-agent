@@ -50,6 +50,7 @@ import os
 from collections.abc import Collection, Mapping
 
 from contexer.gate.models import AsFound, ContractOutcome, FlakyPolicy, GateDecision, GateOutcome, JudgedPolicy
+from contexer.verification.checks import PUT_IT_BACK
 from contexer.verification.shown_name import renamed_lines
 
 _SEVERITY: dict[GateOutcome, int] = {"pass": 0, "needs_action": 1, "fail": 2, "error": 3}
@@ -82,6 +83,7 @@ def decide(
     fails_as_found: dict[str, AsFound] = {}
     flaky_checks: list[str] = []
     stubbed: list[str] = []
+    not_put_back: list[str] = []  # failed, and passed on data that was left (#366)
     caveats: list[str] = []
 
     def escalate(level: GateOutcome, reason: str) -> None:
@@ -165,6 +167,8 @@ def decide(
                 # A pass, and weaker proof than one on the live service: said beside it, never as a reason.
                 stubbed.append(f"{cid}/{result.criterion_id}")
                 caveats.append(f"[{cid}/{result.criterion_id}] {result.description}: passed with stubbed responses. {check.stubbed_line()}")
+            if verdict != "verified" and check is not None and check.passed_on_left_data:
+                not_put_back.append(f"{cid}/{result.criterion_id}")
             if verdict == "refuted":
                 escalate("fail", f"[{cid}/{result.criterion_id}] {result.description}: {result.evidence}")
             elif verdict == "unverified":
@@ -175,6 +179,8 @@ def decide(
         if gating == 0:
             escalate("needs_action", f"[{cid}] has no executable checks, so nothing was proven.")
 
+    if not_put_back:  # beside the reasons: a repair prompt reads those, and contexer.toml is not the coding agent's
+        caveats.append(f"{', '.join(not_put_back)} failed, and passed on a later replay, on data that other checks may have changed. {PUT_IT_BACK}")
     caveats += renamed_controls(outcomes)
     return GateDecision(
         outcome=worst,

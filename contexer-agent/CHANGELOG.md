@@ -103,6 +103,13 @@
 
 ### Fixed
 
+- **A check that fails and then passes on another check's data is not called passed any more (#366).** In a project with no
+  `[app] reset`, a list page that crashes while nothing is stored was replayed after a later check had added a row, passed on
+  it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another
+  check saved something does not count: the check stays failed, says so, and the result names `[app] reset`. The same holds in
+  `contexer run` for a check that passes after a turn that changed no file, and a run that succeeds after a repair says when
+  its checks began with what earlier attempts had saved. A page that was only slow once is flaky as before, as is every check
+  of a static site or of a project with a reset.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

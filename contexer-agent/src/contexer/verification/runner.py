@@ -29,6 +29,7 @@ from contexer.observer.network import (
     RateLimits,
     RequestLog,
     Unanswered,
+    may_store,
     watch_answers,
     watch_rate_limits,
     watch_requests,
@@ -320,6 +321,12 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
     return target
 
 
+def _missed_before(result: CheckResult, earlier: list[CheckResult]) -> bool:
+    """Whether a check before this one failed on the same missing target: then it is probably not there (``same_missing_target``)."""
+    missed = result.missing_target or result.refused_item
+    return any(not other.passed and missed == (other.missing_target or other.refused_item) for other in earlier)
+
+
 class SignInError(Exception):
     """The configured login flow did not reach a signed-in state."""
 
@@ -452,6 +459,9 @@ class CheckRunner:
     more: first, second and at most a third. Stopped again, the first replay's
     failure stands and says it was seen once (``_replay``, #295).
 
+    Where nothing puts the data back (``data_stays``), a pass on the second replay does not count when another check sent
+    something in between that can have changed what is stored: the check stays failed and says so (#366).
+
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).
 
@@ -533,6 +543,10 @@ class CheckRunner:
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
         self.cold = False
         self.trace = trace
+        # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
+        # many replays and data commands may have changed it so far (#366).
+        self.data_stays = False
+        self._stored = 0
         # What the last `request` step of the check on each page was answered with: status and body.
         self._responses: weakref.WeakKeyDictionary[Any, tuple[int, str]] = weakref.WeakKeyDictionary()
         # What the app's own server was asked by the check on each page, and how it answered (#353).
@@ -580,9 +594,10 @@ class CheckRunner:
                 name, version = _identity(browser)
                 _tell(on_progress, ReplayProgress("browser", total=total, url=without_credentials(url), headless=self.headless, browser=name, version=version))
                 results: list[CheckResult] = []
-                # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
-                # second replay waits until every check has run once (`_settle_held`, #261).
-                held: dict[int, float] = {}
+                # Checks whose first replay did not find its target: position -> the seconds spent so far, and what
+                # had been stored by then. Their second replay waits until every check has run once
+                # (`_settle_held`, #261).
+                held: dict[int, tuple[float, int]] = {}
                 waits = _LimitWaits(
                     bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait), memory=self.limits, learns=self.learn_pace and self.pause <= 0
                 )
@@ -601,6 +616,7 @@ class CheckRunner:
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
                     problem = await _put_data_back(before_each, check)
+                    self._stored += check.data is not None  # for a check that waits for its second replay
                     if problem:
                         result = CheckResult(criterion_id=cid, passed=False, failed_step=problem)
                     else:
@@ -623,8 +639,11 @@ class CheckRunner:
                             and self.replay_failed
                             and not (check.login is True and storage_state is None)
                         ):
-                            if result.missing_target or result.refused_item:
-                                held[len(results)] = time.monotonic() - began
+                            # Not put off where nothing puts the data back: the others would change what it failed on
+                            # (#366). Unless one before it missed the same target, which is what waiting is for.
+                            waits_its_turn = not self.data_stays or check.data is not None or _missed_before(result, results)
+                            if (result.missing_target or result.refused_item) and waits_its_turn:
+                                held[len(results)] = time.monotonic() - began, self._stored
                                 results.append(result)
                                 continue  # it is said to be done once it is known whether it is replayed again
                             result, storage_state, stopped = await self._replay(
@@ -660,7 +679,7 @@ class CheckRunner:
         url: str,
         checks: list[tuple[str, Check]],
         results: list[CheckResult],
-        held: dict[int, float],
+        held: dict[int, tuple[float, int]],
         artifacts_dir: Path | None,
         storage_state: dict[str, Any] | None,
         before_each: BeforeEach | None,
@@ -677,12 +696,12 @@ class CheckRunner:
         absent = same_missing_target(checks, results)
         if absent:
             logger.debug("%d checks did not find %s: none is replayed a second time", len(held), absent)
-        for position, spent in held.items():
+        for position, (spent, stored) in held.items():
             cid, check = checks[position]
             began = time.monotonic()
             if not absent:
                 results[position], storage_state, _stopped = await self._replay(
-                    browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position], waits
+                    browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position], waits, stored
                 )
             result = results[position]
             took = spent + time.monotonic() - began
@@ -699,6 +718,7 @@ class CheckRunner:
         before_each: BeforeEach | None,
         first: CheckResult,
         waits: _LimitWaits,
+        stored: int | None = None,
     ) -> tuple[CheckResult, dict[str, Any] | None, CheckResult | None]:
         """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed.
 
@@ -720,11 +740,17 @@ class CheckRunner:
         replaced the first, so the coding agent was sent the stall and repaired something else. The result is
         the replay that got further (``CheckResult.reached``), whichever came first, and the later one when they
         got as far. The other is quoted beside it (``CheckResult.beside``). Both failed, so the check failed.
+
+        A pass proves nothing when other checks changed the data ``first`` failed on (#366): a list page crashed while
+        nothing was stored, a later check added a row, and the page passed on that row. ``stored`` is what ``_stored`` was
+        after ``first``, for one that waited for the others. Where nothing put the data back and they stored something,
+        ``first`` is the result. What ``first`` itself stored does not count: a right app that was slow once would fail.
         """
         if self.pause > 0:
             await asyncio.sleep(self.pause)
         if await _put_data_back(before_each, check):
             return first, storage_state, None  # the app could not be reset, so a second replay would prove nothing
+        rests_on_others = self.data_stays and check.data is None and stored is not None and self._stored > stored
         aside = _set_aside(first)
         mine: set[str] = set()  # the evidence files the result owns; the first replay's are put back for the others
         try:
@@ -741,6 +767,11 @@ class CheckRunner:
                 first.second_replay_stopped = last.stopped_how()
                 first.duration_seconds = last.duration_seconds
                 return first, storage_state, last
+            first.wrote = last.wrote = first.wrote or last.wrote  # whichever of the two is the result
+            if last.passed and rests_on_others:
+                first.duration_seconds = last.duration_seconds
+                first.not_counted()
+                return first, storage_state, None
             mine = {name for name in (last.screenshot, last.trace) if name}
             if last.passed:
                 last.flaky = True
@@ -933,6 +964,13 @@ class CheckRunner:
             ignore_https_errors=True,
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
+        sent: list[bool] = []  # of every page the check opens, also of one that stops answering; a stub stores nothing
+        context.on(
+            "request",
+            lambda request: sent.append(
+                may_store(request.method, request.url, request.resource_type) and not any(route.matches(request.url, url) for route in self.routes)
+            ),
+        )
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
         await context.add_init_script(NOTES_WHAT_COMES)
         # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
@@ -954,9 +992,27 @@ class CheckRunner:
                 result = result.model_copy(update={"out_of_sight": out_of_sight})
             if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
                 await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
-            return result
+            unknown = self.data_stays and not any(sent) and not await self._all_told(context)
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
+        # Read once the context is closed: until then a page can send something.
+        own = [may_store(request_parts(step.value or "")[0]) for step in check.steps[: result.got_to] if step.action == "request"]
+        result.wrote = unknown or any(sent) or any(own)
+        self._stored += result.wrote
+        return result
+
+    async def _all_told(self, context: BrowserContext) -> bool:
+        """Whether every request the pages of ``context`` sent so far has been told of; False when one gives no answer in time.
+
+        The browser tells of a request from the page's own thread, so a page that sent a save and is busy since has stored a
+        row nobody was told of. What was sent before is told before the answer to a question. No page is left when it was
+        closed for giving no answer. An error is an answer: the page was just left.
+        """
+        # Beside the wait for them: a call of Playwright that is cancelled waits for the page once more.
+        asked = [asyncio.ensure_future(page.evaluate("1")) for page in context.pages]
+        for one in asked:
+            one.add_done_callback(lambda task: task.cancelled() or task.exception())
+        return bool(asked) and not (await asyncio.wait(asked, timeout=self.action_timeout))[1]
 
     async def _show_judged(self, on_judged: Judged, url: str, criterion_id: str, check: Check, page: Page, artifacts_dir: Path | None) -> None:
         """Give ``on_judged`` the page, for :data:`JUDGED_SECONDS` at most. What goes wrong in it is logged and dropped.

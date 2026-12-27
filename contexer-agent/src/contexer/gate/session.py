@@ -107,6 +107,17 @@ class _FromProject:
 FROM_PROJECT = _FromProject()
 
 
+def data_stays(app: RunningApp | None, reset: str | None) -> bool:
+    """Whether what one check stores is there for the next one: no ``[app] reset``, and an app with a server.
+
+    The one rule for whether a pass after a failure can be the work of other data (#364, #366): the runner asks it for a
+    second replay (``verification/runner.py: _replay``), a run for the replays of an attempt (``graph/replays.py``). A check
+    that names its own ``data`` begins from that either way. A static site alone stores nothing on a server.
+    """
+    static = app is not None and app.kind == "static" and not app.restartable
+    return not static and not reset
+
+
 # What a check is told when the [app] reset failed before it for the reason it failed with before an earlier check.
 RESET_FAILED_EARLIER = "it failed the same way before an earlier check"
 
@@ -526,6 +537,7 @@ class VerificationSession:
         else:
             state = await self.signed_in_state(app)
             before_each = self.reset_before_each(app)
+            self.verifier.runner.data_stays = data_stays(app, self.reset)
             for contract in contracts:
                 extra: dict[str, Any] = {"artifacts_dir": self.run.checks_dir(contract.id)}
                 if state is not None:
