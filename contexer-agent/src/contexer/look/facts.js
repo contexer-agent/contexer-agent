@@ -734,13 +734,55 @@ async (options) => {
 
   // -- clipped-text -----------------------------------------------------------------------------------------------
 
-  // A preview that fades out is cut on purpose.
-  const fades = memo((el) => {
+  // Whether a straight gradient gets so solid at that side of its box that what is under it goes, and lets it be seen
+  // before: a fade. A bar of colour is solid all over, and a sheen, stripes or a round light are nowhere.
+  const solidAt = (image, side, opacity) =>
+    listed(image).some((layer) => {
+      const found = /^(-webkit-)?linear-gradient\((?:(?:to )?((?:left|right|top|bottom)[a-z ]*)|(-?[\d.e-]+)deg)?/.exec(layer);
+      if (!found) return layer.startsWith("-webkit-gradient(linear");
+      // The browser leaves the direction out where it is the usual one, downwards. With the prefix a side is where it
+      // starts, and an angle turns the other way round from the right.
+      const [, old, sides = "", angle = old ? "-90" : "180"] = found;
+      const turned = ((old ? 90 - angle : +angle) * Math.PI) / 180;
+      const way = (one, other) => (old ? -1 : 1) * (sides.includes(one) - sides.includes(other));
+      const x = sides ? way("right", "left") : Math.sin(turned), y = sides ? way("bottom", "top") : -Math.cos(turned);
+      const towards = { right: x, left: -x, bottom: y, top: -y }[side];
+      const solid = partsOf(layer).filter(Boolean).map((colour) => colour[3] * opacity);
+      return Math.abs(towards) > 0.3 && Math.min(...solid) <= 0.4 && solid[towards > 0 ? solid.length - 1 : 0] >= 0.6;
+    });
+  // Every gradient that can lie over something, with its box and how solid it is as a whole. Looked for only when a text is
+  // cut. What is drawn before or after an element is placed in the first box around it that is positioned.
+  let laid = null;
+  const veils = () =>
+    (laid ||= seen.flatMap((e) => {
+      const drawn = layersBehind(e.el).filter((l) => laidOver(l) && l.backgroundImage !== "none" && !(l.zIndex < 0));
+      const own = e.s.position !== "static" && e.s.backgroundImage !== "none" ? [{ el: e.el, box: boxOf(e.el), image: e.s.backgroundImage, opacity: e.opacity }] : [];
+      if (!drawn.length) return own;
+      let n = e.el;
+      while (up(n) && styleOf(n).position === "static" && styleOf(n).transform === "none") n = up(n);
+      const around = boxOf(n);
+      const placed = (l) => ({ l: around.l + px(l.left), t: around.t + px(l.top), r: around.r - px(l.right), b: around.b - px(l.bottom) });
+      return own.concat(drawn.map((l) => ({ box: placed(l), image: l.backgroundImage, opacity: e.opacity * l.opacity, inside: e.el })));
+    }));
+  // A preview that fades out where it is cut is cut on purpose. The fade is in the box or laid over it from beside it.
+  const fades = (e, { edge, side, line }) => {
+    const { el, box } = edge;
     const s = styleOf(el);
     if ((s.maskImage || s.webkitMaskImage || "none") !== "none") return true;
-    if (layersBehind(el).some((l) => laidOver(l) && /gradient/.test(l.backgroundImage))) return true;
-    return childrenOf(el).some((c) => laidOver(styleOf(c)) && /gradient/.test(styleOf(c).backgroundImage));
-  });
+    const shown = (of) => ({ l: Math.max(of.l, box.l), t: Math.max(of.t, box.t), r: Math.min(of.r, box.r), b: Math.min(of.b, box.b) });
+    const fadesAt = (which, part) =>
+      veils().some((veil) => {
+        if (veil.el && within(veil.el, e.el)) return false; // the ground the text stands on
+        const past = which === "right" || which === "bottom" ? veil.box[which[0]] - box[which[0]] : box[which[0]] - veil.box[which[0]];
+        if (past < -2 || (past > 4 && !within(el, veil.el || veil.inside))) return false; // it ends elsewhere, so that is where it is solid
+        const down = Math.min(veil.box.b, part.b) - Math.max(veil.box.t, part.t), along = Math.min(veil.box.r, part.r) - Math.max(veil.box.l, part.l);
+        const over = which === "right" || which === "left" ? down > (part.b - part.t) * 0.4 && along > 0 : along > (part.r - part.l) * 0.4 && down > 0;
+        return over && solidAt(veil.image, which, veil.opacity);
+      });
+    // Lines that keep their breaks, as those of a piece of code: where the box goes on below and fades out there, it is
+    // a preview as a whole, and nobody reads the end of a long line of it either.
+    return fadesAt(side, shown(line)) || (e.s.whiteSpace.startsWith("pre") && el.scrollHeight > el.clientHeight + 1 && fadesAt("bottom", { ...box, t: box.b - 1 }));
+  };
   const clampedIn = (el, edge) => {
     for (let n = el; n; n = up(n)) {
       if ((styleOf(n).webkitLineClamp || "none") !== "none") return true;
@@ -757,18 +799,18 @@ async (options) => {
       for (let k = cutInside(e.el); k && (x || y); k = k.next) {
         if (k.shut || (k.x === "cut" && x && (r <= k.box.l + 1 || l >= k.box.r - 1)) || (k.y === "cut" && y && (line.b <= k.box.t + 1 || line.t >= k.box.b - 1))) break; // all of it is away
         if (k.x === "cut" && x) {
-          const over = Math.max(r - spacing - k.box.r, k.box.l - l);
+          const right = r - spacing - k.box.r, over = Math.max(right, k.box.l - l);
           if (over > 2) { // a letter may reach 1 or 2 px out of its line, as an italic f does
             if (endsWithDots(e.el, k.el)) (l = Math.max(l, k.box.l)), (r = Math.min(r, k.box.r));
-            else if (!worst || over > worst.over) worst = { over, edge: k, across: true, found: `${Math.round(over)} px of a line cut off` };
+            else if (!worst || over > worst.over) worst = { over, edge: k, line, side: over === right ? "right" : "left", found: `${Math.round(over)} px of a line cut off` };
           }
         }
         if (k.y === "cut" && y && k.el) {
-          const over = Math.max(line.b - k.box.b, k.box.t - line.t);
+          const below = line.b - k.box.b, over = Math.max(below, k.box.t - line.t);
           // A line is higher than its letters: up to a third can go before one is touched. Less than a fifth left is
           // the blank top of the next line, not a line cut through.
           if (over > line.h / 3 && line.h - over > line.h / 5 && !clampedIn(e.el, k.el) && (!worst || over > worst.over)) {
-            worst = { over, edge: k, found: `a line ${Math.round(line.h)} px high cut to ${Math.round(line.h - over)} px` };
+            worst = { over, edge: k, line, side: over === below ? "bottom" : "top", found: `a line ${Math.round(line.h)} px high cut to ${Math.round(line.h - over)} px` };
           }
         }
         if (k.x === "scroll") x = false;
@@ -781,8 +823,8 @@ async (options) => {
     // What is hidden from a screen reader and shown is a drawing, such as a piece of the product on its front page.
     if (!e.lines.length || e.moving || e.hidden || !readable(e.text)) continue;
     const cut = cutText(e);
-    if (!cut || (cut.edge.el && fades(cut.edge.el)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
-    if (!cut.across || !scrolledByScript(e.el, cut.edge)) problem("clipped-text", e.el, cut.found);
+    if (!cut || (cut.edge.el && fades(e, cut)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
+    if (/top|bottom/.test(cut.side) || !scrolledByScript(e.el, cut.edge)) problem("clipped-text", e.el, cut.found);
   }
 
   // -- low-contrast -----------------------------------------------------------------------------------------------

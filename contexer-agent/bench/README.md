@@ -341,6 +341,9 @@ run` with models for its own agents, up to the question whether to approve the
 checks, which the suite answers with no. `contexer run` with no such model
 drafts by a copy of `contract draft`'s steps; no number is for that copy.
 
+The commands draft nothing for a page behind a sign-in that is not set up, so
+the drafts of `members-signed-out` are asked for as `--signed-out` asks for one.
+
 The apps with a sign-in are replayed signed in. A draft of `members-signed-out`
 may sign in by itself instead, which is right for a project where no sign-in is
 set up. When it is not usable signed in, it is replayed on that project too, and

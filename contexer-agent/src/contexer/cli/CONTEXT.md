@@ -11,11 +11,11 @@ The `contexer` command: parses, calls the packages below, prints, exits. Group: 
 | `run_cli.py`, `run_approval.py`, `run_resources.py` | `contexer run`; the approval prompt (only `y` or `yes` approves); its agent, models and budget |
 | `leftover.py` | A stopped run's approved contract, for the same goal |
 | `test_cli.py` | `contexer test`: understand the goal, test the app, write the fix prompt. No coding agent |
-| `issue_cli.py` | `contexer issue`: from an issue to a pull request |
+| `issue_cli.py` | `contexer issue`: an issue to a pull request |
 | `look_cli.py` | `contexer look`: how pages look. Never a gate |
 | `deslop_cli.py`, `restyle_view.py` | `contexer deslop`: replace what looks generated; how its list and look are shown |
-| `runview.py`, `term.py` | The live view of a run; terminal style |
-| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block, the mascot, tokens in words |
+| `runview.py`, `ending.py`, `term.py` | A run's live view, its end in short; terminal style |
+| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block, mascot, tokens in words |
 | `runs_cli.py`, `measure_cli.py` | `contexer runs`, `show`, `prune`, `restore`, `row`, `compare` |
 | `live_site.py`, `live_server.py` | `--allow-remote` for a public `--url`; the question about an app's live server |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup`, `models`; `doctor` |
@@ -38,7 +38,7 @@ The `contexer` command: parses, calls the packages below, prints, exits. Group: 
 
 - A command holds no rule. What `run`, `test` and the issue flow must agree on lives below them in one place
   (`run_resources.py` holds what a run works with).
-- Nothing but a command prints. The MCP server and the stop hook own stdout, so `integrations/` returns text.
+- Only a command prints. The MCP server and the stop hook own stdout, so `integrations/` returns text.
 - Text from outside (an issue, a page, an agent, a log) is shown, never obeyed. It goes into markup through
   `term.escape`, never `rich.markup.escape` alone, and into a `Text` through `term.inert`: both show control
   characters as stand-ins (`␛`). The run view makes every event inert before it draws it.

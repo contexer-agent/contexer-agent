@@ -19,7 +19,7 @@ def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[
     ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
     apart = apart_from_the_form(goal, drafts, seen)
-    beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts]))
+    beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts], goal, seen))
     return [[made for _draft in parts for made in next(beside)] for parts in apart]
 
 

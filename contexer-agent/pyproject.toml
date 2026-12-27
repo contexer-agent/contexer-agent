@@ -41,11 +41,12 @@ dependencies = [
     "httpx>=0.28.1,<1.0",
     "packaging>=25.0",  # `contexer update` compares versions
     "playwright>=1.62.0,<2.0",
-    # Chat models with tool calling for the agents (llm/chat.py, crew/). Floors are
-    # the versions the tool-call round trip was verified against on 2026-11-15.
-    "langchain-core>=1.8.1,<2.0",
-    "langchain-openai>=1.8.0,<2.0",
-    "langchain-anthropic>=1.7.10,<2.0",
+    # Chat models with tool calling for the agents (llm/chat.py, crew/). Before the last two
+    # floors all models of one library shared one connection, which ends with an event loop;
+    # the first is what langchain-anthropic 1.7.12 needs.
+    "langchain-core>=1.8.4,<2.0",
+    "langchain-openai>=1.8.2,<2.0",
+    "langchain-anthropic>=1.7.12,<2.0",
     # The run loop as a graph that can wait for a person and resume in a later process (graph/).
     # Floors are the versions the T3.1 spike ran on, 2026-11-18.
     "langgraph>=1.2.22,<2.0",

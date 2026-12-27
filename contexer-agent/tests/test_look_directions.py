@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import random
 import re
+from collections.abc import Sequence
 from itertools import combinations
 from typing import Any
 
 import pytest
 
-from contexer.contract.restyle import Direction, Palette, Restyle
+from contexer.contract.restyle import Direction, Item, Palette, Restyle, Today
+from contexer.controller.prompts import restyle_brief
 from contexer.look.colour import chroma, delta_e, oklch, parse_hex
 from contexer.look.directions import (
     CURATED,
@@ -624,12 +626,105 @@ def test_without_the_parts_of_the_pages_the_own_style_is_still_told() -> None:
     assert "keeps its colour" in said and own.light.accent in said and "recognised by" not in said
 
 
+def _own_and_today(parts: Parts, dark: Colours | None = None, night: str = "", gone: Sequence[Item] = (), **light: list[str]) -> tuple[Any, Today]:
+    pages = [PageFacts(width=1280, height=800)]
+    if dark:
+        body = [Used(prop="colour", role="surface", value=night, element=Element(tag="body"))] if night else []
+        pages.append(PageFacts(width=1280, height=800, scheme="dark", used=body))
+    looks = Looks(looks=[Look(path="/", pages=pages, parts=parts)])
+    colours = {"text": ["#1f2937"], "surface": ["#fde68a"], "accent": ["#0f766e"]} | light
+    today = values_of_today(looks, gone, colours["text"], colours["accent"])
+    style = own_style(StyleValues(light=Colours(**colours), dark=dark, fonts=["Lora"]), looks, today)
+    assert style.direction is not None and problems_of(style.direction) == []
+    return style, today
+
+
+def _own_and_told(parts: Parts, dark: Colours | None = None, night: str = "", **light: list[str]) -> tuple[Any, str]:
+    style, today = _own_and_today(parts, dark, night, **light)
+    return style, for_the_coder(style.direction, dark=dark is not None, today=today)
+
+
+@pytest.mark.parametrize(
+    ("page", "texts", "accents"),
+    [
+        ("", ["#ffffff", "#e0e7ff"], ["#0f766e"]),
+        ("", ["#ffffff"], ["#2563eb"]),
+        ("", ["#444444", "#9ca3af"], ["#facc15"]),
+        ("#2563eb", ["#ffffff"], ["#facc15"]),  # a flat colour in the middle: nothing is worked out against another one
+    ],
+)
+def test_without_a_ground_to_read_on_the_colours_are_told_as_they_are(page: str, texts: list[str], accents: list[str]) -> None:
+    """Of white words on a gradient a grey was made that is on no page, and told as measured."""
+    style, said = _own_and_told(Parts(text_font="Lora", page=page, grounds=[]), text=texts, accent=accents)
+    [line] = [line for line in said.splitlines() if line.startswith("- Text")]
+    assert set(re.findall("#[0-9a-f]{6}", line)) == {*texts, *accents} and style.said == []
+    assert ("one flat colour on which its texts can be read" in said) == (not page)
+
+
+def test_the_apps_own_dark_mode_is_only_told_with_a_ground_it_has() -> None:
+    flat = Parts(text_font="Lora", page="#fafaf9", grounds=[])
+    night = Colours(text=["#f5f5f4"], surface=["#422006"], accent=["#2dd4bf"])
+    style, said = _own_and_told(flat, dark=night)
+    assert style.direction.dark is None and "#422006" not in said
+    style, said = _own_and_told(flat, dark=night, night="#0b1020")
+    assert style.direction.dark.paper == "#0b1020" and "paper #0b1020" in said and "#422006" not in said and "surface" not in said
+
+
+def test_a_dark_mode_whose_ground_was_not_measured_or_goes_is_still_named() -> None:
+    """The coding agent was not told that there is one, or was offered the purple that a person had put on the list."""
+    flat = Parts(text_font="Lora", page="#fafaf9", grounds=[])
+    colours = Colours(text=["#f5f5f4"], surface=["#2e1065"], accent=["#2dd4bf"])
+    purple = [Item(rule="purple-gradient", path="/", said="a purple gradient, #2e1065 to #4c1d95")]
+    for night, gone in (("", []), ("#2e1065", purple)):
+        style, today = _own_and_today(flat, colours, night, gone)
+        assert style.direction.dark is None
+        said = restyle_brief(Restyle(style="own", pages=["/"], remove=gone, direction=style.direction, today=today)).split("The look to keep")[1]
+        assert "Its dark mode keeps the colours it has" in said and "#2e1065" not in said
+    style, today = _own_and_today(flat)
+    assert "dark mode" not in restyle_brief(Restyle(style="own", pages=["/"], direction=style.direction, today=today))
+
+
+def test_a_page_colour_that_goes_is_not_what_the_sample_stands_on() -> None:
+    lilac = [Item(rule="purple-gradient", path="/", said="a purple gradient, #f5f3ff to #ddd6fe")]
+    pages = [PageFacts(width=1280, height=800, used=[Used(prop="colour", role="surface", value="#f5f3ff", element=Element(tag="body"))])]
+    looks = Looks(looks=[Look(path="/", pages=pages, parts=Parts(text_font="Lora", page="#f5f3ff", grounds=[]))])
+    values = StyleValues(light=Colours(text=["#1f2937"], accent=["#0f766e"]), fonts=["Lora"])
+    for gone, paper in (([], "#f5f3ff"), (lilac, "#ffffff")):
+        own = own_style(values, looks, values_of_today(looks, gone, ["#1f2937"], ["#0f766e"])).direction
+        assert own is not None and own.light.paper == paper
+
+
+def test_values_that_were_worked_out_are_not_told_as_measured() -> None:
+    """A yellow button on white is told as a brown nobody can find on the pages."""
+    _, said = _own_and_told(Parts(text_font="Lora", page="#ffffff", grounds=[]), accent=["#facc15"])
+    assert "#facc15" not in said and "They were measured in the browser, or made from what was" in said
+
+
+def test_the_colour_of_a_label_is_not_told_as_what_the_page_stands_on() -> None:
+    """The page stands on a gradient, so no colour was measured for it. The most used one was a label's, and the button got darker for it."""
+    style, said = _own_and_told(Parts(text_font="Lora", page="", grounds=[]))
+    assert "#fde68a" not in said and "no flat colour" in said and "the page #" not in said and "panels" not in said
+    assert style.direction.light.accent == "#0f766e" and "#fde68a" not in style.direction.light.model_dump().values() and style.said == []
+
+
+def test_a_page_with_light_words_on_a_gradient_is_a_dark_one() -> None:
+    style, said = _own_and_told(Parts(text_font="Lora", page="", grounds=[]), text=["#eaf0f6"], accent=["#5ee0b0"])
+    assert (style.direction.light.ink, style.direction.light.accent, style.said) == ("#eaf0f6", "#5ee0b0", []) and "#eaf0f6" in said
+
+
+def test_panels_are_only_told_where_there_are_some() -> None:
+    _, said = _own_and_told(Parts(text_font="Lora", page="#fbfaf6", grounds=[]))
+    assert "the page #fbfaf6" in said and "panels" not in said and "#fde68a" not in said
+
+
 def test_what_faded_out_does_not_become_a_full_colour_and_texts_on_it_can_still_be_read() -> None:
     """Seen live: a band of 10 percent teal became solid teal, and the text of the hero that stands on it was hard to read."""
     own = own_direction(BAKERY)
     assert own is not None
     for said in (for_the_coder(own, dark=False), " ".join(OWN_LOOK_RULES)):
         assert "keep it as pale as it was, or take it out" in said and "Every text that stands on something you change" in said
+        # Seen live too: a soft light behind a form became a flat disc with an edge, in the same see-through yellow.
+        assert "fades out on every side is a light" in said and "a shape with an edge" in said
 
 
 def test_whatever_was_measured_the_result_may_be_used() -> None:

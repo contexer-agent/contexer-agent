@@ -338,6 +338,9 @@ With `[auth]`, Contexer runs the sign-in steps once per verification and starts
 every check from that signed-in browser state (cookies and local storage, kept
 in memory only). Use a dedicated test account:
 
+- Without `[auth]`, a goal for a page behind the sign-in is not drafted: the
+  command stops and prints the section to add, with the address and the fields
+  of your sign-in page. `--signed-out` drafts it for a visitor all the same.
 - `${NAME}` values are read from the environment (CI secrets) or the project's
   `.env` or `.env.local` at run time. They are never written to contracts. Typed `${NAME}`
   values and password fields are masked in `result.json`, `report.html` and

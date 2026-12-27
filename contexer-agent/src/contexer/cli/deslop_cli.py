@@ -26,7 +26,7 @@ from rich.console import Console
 
 from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
-from contexer.cli import live_site, term
+from contexer.cli import live_site, run_cli, term
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.look_cli import (
@@ -46,12 +46,13 @@ from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
 from contexer.config.project import ProjectConfig, ProjectConfigError, load_project_config
 from contexer.contract import Contract
-from contexer.contract.restyle import Direction, Restyle, Style
+from contexer.contract.restyle import Direction, Restyle, Style, Today
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.crew.designer import DesignResult, design
 from contexer.evidence.rundir import RunDir, write_whole
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.session import VerificationSession
+from contexer.llm.chat import close_connections
 from contexer.look.compare import absolute, items_of, seen_whole
 from contexer.look.directions import AppWords, OwnStyle, app_kind, own_style, words_of
 from contexer.look.keep import MAX_KEPT_PAGES, apart, kept, named_in, openable, together, worded
@@ -573,20 +574,21 @@ def _the_look(
     if not going:
         refuse("everything that goes is on pages no check could be made for", "name one page to work on: `contexer deslop settings`.")
     values = style_values(found.looks, going)
-    today = values_of_today(found.looks, items_of(going))
+    today = values_of_today(found.looks, items_of(going), values.light.text, values.light.accent)
     own = own_style(values, found.looks, today)
     if chosen == "own" and own.direction is None:
         refuse(" ".join(own.said), "`--style fresh` offers three new looks.")
     if chosen is None and not asks:
         chosen = "own" if own.direction is not None else "fresh"
     direction = own.direction
-    if chosen != "fresh":
-        for line in own.said:  # what was repaired in the app's own style, or why it has none left
+    unread = not any(look.parts is not None for look in found.looks.looks)
+    if chosen != "fresh" and (direction is None or not unread):
+        for line in own.said:  # why the app has no style left, or what was repaired in it where that is told at all
             console.print(f"  [dim]{escape(line)}[/]", highlight=False)
     if chosen != "own":
-        direction, wish = _from_a_sheet(console, ready, found, going, values, own, wish, pick, beside_own=chosen is None, asks=asks)
+        direction, wish = _from_a_sheet(console, ready, found, going, values, own, wish, pick, today, beside_own=chosen is None, asks=asks)
     stays = direction is not None and direction.source == "own"
-    if stays and not any(look.parts is not None for look in found.looks.looks):
+    if stays and unread:
         # What was used most is no answer to what the page stands on: a guess sent the coding agent to a colour of a label.
         term.note(console, "warn", "What the pages stand on could not be read, so the coding agent is told no colour or font of your app. It takes them from what stands beside a thing.")
         direction, today = None, None
@@ -610,6 +612,7 @@ def _from_a_sheet(
     own: OwnStyle,
     wish: str,
     pick: int | None,
+    today: Today,
     *,
     beside_own: bool,
     asks: bool,
@@ -628,12 +631,15 @@ def _from_a_sheet(
     while True:
         with console.status("[dim]Making three looks...[/dim]"):
             made = asyncio.run(
-                design(
+                _designed(
                     ready.model,
+                    # A model of its own each time: its connection ends with this event loop, and the run needs one too.
+                    run_cli.crew_model(ready.project) if ready.model is not None else None,
                     app_name=ready.project.name,
                     kind=kind,
                     words=found.words,
                     now=own.direction,
+                    today=today,
                     remove=items_of(going),
                     wish=wish,
                     allow_fonts=values.fonts,
@@ -652,7 +658,7 @@ def _from_a_sheet(
             page = found.run.path / ("looks.html" if sheets == 1 else f"looks-{sheets}.html")
             choice = [*kept_as_it_is, *made.directions]
             write_whole(page, sheet(choice, app_name=ready.project.name, words=found.words, now=before))
-            _print_looks(console, choice, made, page)
+            _print_looks(console, choice, made, page, today)
         elif choice:
             console.print(f"  {_NO_MORE}", highlight=False)
         else:  # cannot be: the list made by hand has more than three
@@ -707,14 +713,23 @@ def _count(found: _Found, made: DesignResult, cost: float | None) -> None:
     found.spent[0].add(made, cost)
 
 
-def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path) -> None:
+async def _designed(model_of_the_run: Any, model: Any, **given: Any) -> DesignResult:
+    try:
+        return await design(model, **given)
+    finally:
+        await close_connections(model, unless_used_by=model_of_the_run)
+
+
+def _print_looks(console: Console, choice: Sequence[Direction], made: DesignResult, page: Path, today: Today) -> None:
     term.section(console, "What comes instead", f"{len(choice)} looks to choose from")
     for number, look in enumerate(choice, 1):
-        [(_, name), *rest] = look_rows(console, look)
+        [(_, name), *rest] = look_rows(console, look, today if look.source == "own" else None)
         console.print(f"  [dim]{number:>2}[/]  {name}", highlight=False)
         term.fields(console, rest, indent=6)
     for line in made.said:
         console.print(f"  [dim]{escape(line)}[/]", highlight=False)
+    if any(look.source == "own" and look.light.paper != today.page for look in choice):
+        console.print("  [dim]The sample of your own look is drawn on a plain ground.[/]", highlight=False)
     if made.cost_usd:
         console.print(f"  [dim]Asking for them cost ${made.cost_usd:.4f}.[/]", highlight=False)
     term.fields(console, [("Samples", f"{escape(term.path(page))} [dim]open it in a browser[/]")])

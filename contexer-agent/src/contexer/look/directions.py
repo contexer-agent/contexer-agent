@@ -24,7 +24,7 @@ from contexer.contract.restyle import Direction, Palette, Restyle, Today
 from contexer.look.colour import contrast as contrast_of
 from contexer.look.colour import delta_e, oklch, parse_hex, to_hex
 from contexer.look.models import Element, Look, Looks, PageFacts, Used
-from contexer.look.parts import values_of_today
+from contexer.look.parts import page_ground, values_of_today
 from contexer.look.rules import COLOURED, PURPLE_HUES, is_purple
 from contexer.look.strays import Colours, StyleValues
 from contexer.look.values import ANOTHER_FONT, font_key, font_name, px, shadow_layers
@@ -875,11 +875,23 @@ def own_style(values: StyleValues, looks: Looks | None = None, today: Today | No
     if not (coloured or lettered or _colours_in(values.light.accent)):
         return OwnStyle(None, ["Without what goes, the app has greys and a plain font left, and no style of its own to go back to."])
     said: list[str] = []
+    measured = any(look.parts is not None for look in looks.looks) if looks else today is not None
     today = today or (values_of_today(looks) if looks else Today())
-    ground = today.page or _ground(looks, "light")
-    # An app can be dark from the start, with no dark mode beside it: its page says so.
-    light = _own_palette(values.light, ground, said, panels=today.panels, dark=bool(_colours_in([ground])) and _is_ground(ground, dark=True))
-    dark = _own_palette(values.dark, _ground(looks, "dark"), said, dark=True, where=" in the dark mode") if values.dark else None
+    ground = today.page if measured else page_ground(looks, "light")
+    panels = [*today.panels, *today.sections] if measured else values.light.surface
+    under = _grounds([ground, *today.panels])
+    # An app can be dark from the start, with no dark mode beside it: its page says so, or else the colour of its words.
+    if under or not measured:
+        light = _own_palette(values.light, ground, said, panels=panels, dark=bool(under) and _is_ground(under[0], dark=True))
+    else:
+        # A page on a gradient, a picture or a colour in the middle. This is for the samples: the colours are told as they are.
+        words = _colours_in(values.light.text)[:1]
+        light = _own_palette(values.light, "", [], panels=(), dark=bool(words) and contrast(words[0], "#121212") > contrast(words[0], "#ffffff"))
+    night = today.night if measured else page_ground(looks, "dark")
+    # Where its ground was not measured nothing is said of its dark mode: the most used colour there can be a label's.
+    dark = None
+    if values.dark and (not measured or any(_is_ground(one, dark=True) for one in _colours_in([night]))):
+        dark = _own_palette(values.dark, night, said, dark=True, where=" in the dark mode", panels=() if measured else values.dark.surface)
     body = today.text_font or (fonts[0] if fonts else "system")
     heading = today.heading_font or _heading_font(looks, fonts) or body
     corners = [size for corner in values.corners if (size := px(corner)) is not None]
@@ -906,14 +918,16 @@ def _colours_in(values: Iterable[str]) -> list[str]:
     return [to_hex(colour) for value in values if (colour := parse_hex(value))]
 
 
-def _own_palette(colours: Colours, ground: str, said: list[str], *, dark: bool, where: str = "", panels: Sequence[str] = ()) -> Palette:
+def _own_palette(colours: Colours, ground: str, said: list[str], *, dark: bool, where: str = "", panels: Sequence[str]) -> Palette:
+    """``panels``: what things stand on beside the page, the most used first. The colour of a label is none, where that was measured."""
     end = 255 if dark else 0  # what a text colour is moved towards
     accents, texts, fills = _colours_in(colours.accent), _colours_in(colours.text), _colours_in([*panels, *colours.surface])
-    grounds = [one for one in dict.fromkeys([*_colours_in([ground]), *fills]) if one not in accents and _is_ground(one, dark=dark)]
+    under = _colours_in(panels)
+    grounds = [one for one in dict.fromkeys([*_colours_in([ground]), *under]) if one not in accents and _is_ground(one, dark=dark)]
     paper = grounds[0] if grounds else ("#121212" if dark else "#ffffff")
     # The fill of a field, or a white button on a coloured section: nobody can tell it from the page, so it marks nothing.
     accents = [one for one in accents if contrast(one, paper) >= MIN_ACCENT_ON_PAPER]
-    grounds = [paper, *(one for one in fills if one != paper and one not in accents and _is_ground(one, dark=dark))]
+    grounds = [paper, *(one for one in under if one != paper and one not in accents and _is_ground(one, dark=dark))]
     surface = grounds[1] if len(grounds) > 1 else paper
 
     def readable(colour: str, what: str) -> str:
@@ -944,6 +958,16 @@ def _own_palette(colours: Colours, ground: str, said: list[str], *, dark: bool, 
     )
 
 
+def _grounds(colours: Iterable[str]) -> list[str]:
+    """Those that text can stand on, whether they are light or dark."""
+    return [one for one in _colours_in(colours) if _is_ground(one, dark=True) or _is_ground(one, dark=False)]
+
+
+def read_on(palette: Palette, today: Today) -> list[str]:
+    """What the app has that the colours of its own look were worked out for; none where nothing was measured that would do."""
+    return [one for one in dict.fromkeys((palette.paper, palette.surface)) if one in (today.page, *today.panels)]
+
+
 def _is_ground(colour: str, *, dark: bool) -> bool:
     """Whether text can stand on it: a page in a mid-tone leaves room for neither dark words nor light ones."""
     return contrast(colour, "#ffffff") >= 9 and oklch(_rgb(colour))[0] <= MAX_DARK_LIGHTNESS if dark else contrast(colour, "#000000") >= 9
@@ -960,19 +984,6 @@ def _until_read(colour: str, grounds: Sequence[str], end: int) -> str:
 
 def _mixed(one: str, other: str, part: float) -> str:
     return to_hex([a + (b - a) * part for a, b in zip(_rgb(one), _rgb(other))])
-
-
-def _ground(looks: Looks | None, scheme: str) -> str:
-    """The background of the page itself, on most pages; '' where it was not measured."""
-    found = Counter(
-        used.value
-        for look in (looks.looks if looks else ())
-        for page in look.pages
-        if page.scheme == scheme and not look.missing
-        for used in page.used
-        if used.prop == "colour" and used.role == "surface" and used.element.tag in ("body", "html")
-    )
-    return found.most_common(1)[0][0] if found else ""
 
 
 def _heading_font(looks: Looks | None, fonts: Sequence[str]) -> str:
@@ -1060,7 +1071,7 @@ def for_the_coder(direction: Direction, *, dark: bool, today: Today | None = Non
     is another job than a new one: nothing is built, and what is not on the list stays. ``today`` is what it has by role.
     """
     if direction.source == "own":
-        return _own_for_the_coder(direction, today or Today(), dark=dark)
+        return _own_for_the_coder(direction, today, dark=dark)
     of = steps(direction)
     row, gap, inside, between = SPACE[direction.density]
     light_weight, heavy = min(direction.weights, default=400), max(direction.weights, default=700)
@@ -1131,7 +1142,8 @@ OWN_LOOK = (
 )
 OWN_LOOK_RULES = (
     "A gradient becomes one flat colour, the one of the app that comes nearest to it. One that is see-through or fades out was never a full colour: keep it as pale as it was, or take it out when "
-    "it was only decoration. Text that was painted with one takes the colour of the text around it.",
+    "it was only decoration. One that fades out on every side is a light and goes altogether: in one colour, however pale, it would be a shape with an edge. Text that was painted with "
+    "a gradient takes the colour of the text around it.",
     "Every text that stands on something you change can be read on it afterwards, also when another element lies between the two. Where it cannot, change the ground and not the text.",
     "A drawing, a picture or an icon stays, in its place and its size. When its gradient or its glow is on the list, paint the same shapes in flat colours of "
     "the app.",
@@ -1142,35 +1154,51 @@ OWN_LOOK_RULES = (
 )
 
 
-def _own_for_the_coder(direction: Direction, today: Today, *, dark: bool) -> str:
+_NO_PAGE_COLOUR = (
+    "- The page itself has no flat colour of its own today that stays. If what it stands on goes, give it one flat colour on which its texts can be read "
+    "as they are: a dark one where they are light."
+)
+
+
+def _own_for_the_coder(direction: Direction, today: Today | None, *, dark: bool) -> str:
     """The app's own look: what is on the list goes and the rest stays, with values to take a replacement from.
 
     A table of values, as a new look has one, made a coding agent press the whole page into it: the headings got the font of the
     text, the cards a tint, and a drawing went because gradients were on a list of things to leave out. So the values stand
     here by what has them, more than one where the app has more, and nothing is named that a person did not take off the page.
+    What was measured and is not there is not made up: a page on a gradient has no colour, and the most used one is a label's.
     """
     palette = direction.light
-    named = (("headings", today.heading_font or direction.heading_font), ("text", today.text_font or direction.body_font))
-    fonts = {use: font_stack(name) for use, name in named}
-    grounds = [f"the page {today.page or palette.paper}"]
-    grounds += [f"panels and cards {_listed(today.panels or [palette.surface], '')}"]
+    today = today or Today(heading_font=direction.heading_font, text_font=direction.body_font, page=palette.paper, panels=[palette.surface])
+    fonts = {use: font_stack(name) for use, name in (("headings", today.heading_font), ("text", today.text_font))}
+    grounds = [f"the page {today.page}"] if today.page else []
+    grounds += [f"panels and cards {_listed(today.panels, '')}"] if today.panels else []
     grounds += [f"parts as wide as the page {_listed(today.sections, '')}"] if today.sections else []
+    if known := read_on(palette, today):
+        words = (
+            f"- Text {palette.ink}, quieter text {palette.muted}, lines {palette.line}, buttons and links {palette.accent} with {palette.on_accent} for the words on "
+            f"a button. Read on {_listed(known, '')}; on another ground take what stands there today."
+        )
+    else:
+        buttons = f", buttons and links {_listed(today.accents, '')}" if today.accents else ""
+        words = f"- Text {_listed(today.texts, '')}{buttons}: as they are today, the most used first. On each ground take what stands there."
     sizes = today.heading_sizes or direction.sizes[:1:-1] or direction.sizes[-1:]
     lines = [
         OWN_LOOK,
         "",
-        "Where something has to come instead of what goes, take it from what stands beside it, or from these values of the app. They were measured in the browser. "
-        "They are there to choose from: that a thing has another value is no reason to change it.",
+        "Where something has to come instead of what goes, take it from what stands beside it, or from these values of the app. They were measured in the browser, "
+        "or made from what was, so that a text can be read. They are there to choose from: that a thing has another value is no reason to change it.",
         *(f"- The font of the {use}: {stack or 'the font the project has for it already'}." for use, stack in fonts.items()),
         *([f"- Headings are {_listed(sizes)}."] if sizes else []),
-        f"- What things stand on: {', '.join(grounds)}.",
-        f"- Text {palette.ink}, quieter text {palette.muted}, lines {palette.line}, buttons and links {palette.accent} with {palette.on_accent} for the words on "
-        f"a button. Read on {palette.paper} and {palette.surface}; on another ground take what stands there today.",
+        *([f"- What things stand on: {', '.join(grounds)}."] if grounds else []),
+        *([] if today.page else [_NO_PAGE_COLOUR]),
+        *([words] if known or today.texts else []),
         f"- Corners {f'{direction.radius}px' if direction.radius else 'square'}, shadow {shadow_css(direction)}.",
     ]
     if dark and direction.dark:
         of = colours(direction.dark)
-        lines.append(f"- In its dark mode: {', '.join(f'{name} {of[name]}' for name in ('paper', 'surface', 'ink', 'muted', 'line', 'accent'))}.")
+        names = [name for name in ("paper", "surface", "ink", "muted", "line", "accent") if name != "surface" or of[name] != of["paper"]]
+        lines.append(f"- In its dark mode: {', '.join(f'{name} {of[name]}' for name in names)}.")
     elif dark:
         lines.append("- Its dark mode keeps the colours it has, without what is removed.")
     return "\n".join([*lines, "", *OWN_LOOK_RULES])

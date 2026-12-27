@@ -15,7 +15,7 @@ import pytest
 
 from contexer.contract import Contract
 from contexer.contract.drafted import as_drafted, mended
-from contexer.contract.gone import HOLDS_ITS_NAME, held_all_the_time
+from contexer.contract.gone import HOLDS_ITS_NAME, ONLY_SAYS_GONE, held_all_the_time
 from contexer.contract.lint import check_flags
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.crew.intent import run_intent
@@ -114,6 +114,40 @@ def test_a_form_is_closed_whatever_cancel_does_once_the_page_is_opened_again() -
     assert added.expect[0] == check.expect[0]
     # Drafts are mended more than once on their way.
     assert mended(GOAL, [first, (name, said, added)], SEEN) == [[first], [(name, said, added)]]
+
+
+HEADING = {"kind": "visible", "target": {"role": "heading", "name": "Saved loans"}}
+# A draft reads the page at "/", and those that the goal names (gate/grounding.py).
+PAGES = f'- main:\n  - heading "Welcome"\n\nThe page at /loans:\n{SEEN}'
+
+
+def _beside(check: Check, seen: str | None = PAGES) -> Check:
+    [[_draft, (_name, _said, added)]] = mended(GOAL, [("cancel", "Cancel closes the form", check)], seen)
+    return added
+
+
+def test_the_check_that_is_added_says_too_what_the_draft_says_is_still_there() -> None:
+    """Else it passes on an empty page (#381), and what the draft said of the page is lost on the way."""
+    save = gone("Save", exactly=True)
+    added = _beside(_reopened(save, HEADING, *BOTH, NO_ERRORS))
+    assert [e.model_dump(exclude_none=True) for e in added.expect] == [save, HEADING, NO_ERRORS]
+    assert check_flags(added, "Cancel closes the form", seen=PAGES, goal=GOAL) == []
+    start = {"action": "goto", "value": "/"}
+    assert len(_beside(_reopened(save, HEADING, steps=[OPEN, CANCEL, start]), SEEN).expect) == 2  # a check starts at "/"
+    # Of another page, or of one that nobody read, code cannot tell: the check keeps its flag.
+    elsewhere, link = {"action": "goto", "value": "/profile"}, {"action": "click", "target": {"role": "link", "name": "Loans"}}
+    for check, seen in (
+        (_reopened(save, HEADING), None),
+        (_reopened(save, {"kind": "visible", "target": {"role": "heading", "name": "Your loans"}}), PAGES),
+        (_reopened(save, {"kind": "visible", "target": {"role": "heading", "name": "Welcome"}}), PAGES),
+        (_reopened(save, HEADING, steps=[OPEN, CANCEL, start]), PAGES),
+        (_reopened(save, HEADING, steps=[AGAIN, OPEN, CANCEL, elsewhere]), PAGES),
+        (_reopened(save, HEADING, steps=[OPEN, CANCEL, AGAIN]), PAGES),
+        (_reopened(save, HEADING, steps=[AGAIN, link, OPEN, CANCEL, AGAIN]), PAGES),
+        (_reopened(save, HEADING, steps=[AGAIN, OPEN, CANCEL, AGAIN, link]), PAGES),
+    ):
+        added = _beside(check, seen)
+        assert [e.kind for e in added.expect] == ["hidden"] and check_flags(added, "x", seen=seen, goal=GOAL) == [ONLY_SAYS_GONE], check
 
 
 @pytest.mark.parametrize(

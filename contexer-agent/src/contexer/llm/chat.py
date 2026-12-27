@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -517,3 +518,24 @@ def _cannot_call_tools(label: str) -> str:
         f"The {label} cannot call tools, which Contexer's agents need. "
         "Choose a model that supports tool calling (`contexer models` marks them)."
     )
+
+
+async def close_connections(model: object, *, unless_used_by: object = None) -> None:
+    """Close what a model opened, in the event loop it was used in. For a model that is asked in a loop of its own.
+
+    Left alone it is closed when Python clears the model away, in whatever loop runs then. The connection belongs to a loop
+    that has ended by then, so that fails, and the person reads a traceback in the middle of something else. Nothing is
+    raised here either: what the model answered, or why it did not, is what counts.
+
+    ``unless_used_by`` is a model that goes on being used. Libraries older than `pyproject.toml` asks for give all models
+    one connection: closed here, it would be gone for that one too, and nothing would say so but "Connection error".
+    """
+    held = getattr(model, "__dict__", {})  # not `getattr`: that makes the client of Claude's, which may be what failed
+    client = held.get("root_async_client") or held.get("_async_client")
+    if client is None:  # never asked, one of Contexer's stand-ins, or the model of a coding agent's login
+        return
+    with suppress(Exception):
+        connection = getattr(client, "_client", None)
+        other = getattr(unless_used_by, "root_async_client", None) or getattr(unless_used_by, "_async_client", None)
+        if connection is None or connection is not getattr(other, "_client", None):
+            await client.close()

@@ -17,8 +17,8 @@ from rich.table import Table
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract
-from contexer.contract.restyle import Direction, Restyle
-from contexer.look.directions import wrong_with
+from contexer.contract.restyle import Direction, Restyle, Today
+from contexer.look.directions import read_on, wrong_with
 from contexer.look.models import Finding
 from contexer.look.words import widths_said
 
@@ -65,7 +65,7 @@ def print_look(console: Console, restyle: Restyle) -> None:
     """The look that comes instead, in values a person can check against the sheet."""
     own = restyle.style == "own"
     term.section(console, "What comes instead", "the app's own style" if own else "a new look")
-    rows = look_rows(console, restyle.direction) if restyle.direction is not None else []
+    rows = look_rows(console, restyle.direction, restyle.today) if restyle.direction is not None else []
     if restyle.wish:
         rows.append(("In your words", escape(restyle.wish)))
     if restyle.guide:
@@ -73,12 +73,20 @@ def print_look(console: Console, restyle: Restyle) -> None:
     term.fields(console, rows)
 
 
-def look_rows(console: Console, look: Direction) -> list[tuple[str, str]]:
-    """One look as ``key  value`` lines. The name and the idea may be a model's: shown as text, never as markup."""
+def look_rows(console: Console, look: Direction, today: Today | None = None) -> list[tuple[str, str]]:
+    """One look as ``key  value`` lines. The name and the idea may be a model's: shown as text, never as markup.
+
+    ``today``: what the app has, for its own look. A page on a gradient has no colour, and none is shown as its own.
+    """
     fonts = " and ".join(dict.fromkeys((look.heading_font, look.body_font)))
     corners = f"{look.radius} px" if look.radius else "square"
     light = look.light
-    named = (("text", light.ink), ("page", light.paper), ("surface", light.surface), ("accent", light.accent))
+    text, page, surface, accent = light.ink, light.paper, light.surface, light.accent
+    if today is not None:
+        page, surface = today.page, next(iter(today.panels), "")
+        if not read_on(light, today):
+            text, accent = next(iter(today.texts), ""), next(iter(today.accents), "")
+    named = [(what, colour) for what, colour in (("text", text), ("page", page), ("surface", surface), ("accent", accent)) if colour]
     # The app's own has no name to be known by: its sentence says what it is.
     called = escape(look.idea) if look.source == "own" and look.idea else f"{escape(look.name)}{f' [dim]· {escape(look.idea)}[/]' if look.idea else ''}"
     return [
