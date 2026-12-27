@@ -28,6 +28,7 @@ from contexer.look.directions import (
     field_line,
     for_the_coder,
     marks,
+    marks_of,
     own_direction,
     own_style,
     problems_of,
@@ -633,7 +634,7 @@ def _own_and_today(parts: Parts, dark: Colours | None = None, night: str = "", g
         pages.append(PageFacts(width=1280, height=800, scheme="dark", used=body))
     looks = Looks(looks=[Look(path="/", pages=pages, parts=parts)])
     colours = {"text": ["#1f2937"], "surface": ["#fde68a"], "accent": ["#0f766e"]} | light
-    today = values_of_today(looks, gone, colours["text"], colours["accent"])
+    today = values_of_today(looks, gone, colours["text"], marks_of(Colours(**colours)))
     style = own_style(StyleValues(light=Colours(**colours), dark=dark, fonts=["Lora"]), looks, today)
     assert style.direction is not None and problems_of(style.direction) == []
     return style, today
@@ -659,6 +660,24 @@ def test_without_a_ground_to_read_on_the_colours_are_told_as_they_are(page: str,
     [line] = [line for line in said.splitlines() if line.startswith("- Text")]
     assert set(re.findall("#[0-9a-f]{6}", line)) == {*texts, *accents} and style.said == []
     assert ("one flat colour on which its texts can be read" in said) == (not page)
+
+
+@pytest.mark.parametrize(
+    ("text", "surface", "accent", "told"),
+    [
+        # Seen by hand: the mint of the buttons was a gradient that goes, and the black of the menu was left as "buttons and links".
+        (["#9aa7b4", "#62707e", "#eaf0f6", "#ffb454", "#ff5c72"], ["#11161d", "#0b0f14", "#5ee0b0"], ["#11161d"], ["#5ee0b0"]),
+        (["#1f2937", "#be123c"], ["#ffffff"], ["#ffffff"], ["#be123c"]),  # white buttons on a light picture, and red links
+        (["#1f2937"], ["#ffffff"], ["#fafafa"], []),  # no colour at all: nothing is told
+        (["#1f2937"], ["#ffffff"], ["#111111"], ["#111111"]),  # black buttons are a choice
+        (["#1f2937"], ["#ffffff"], ["#fef9c3"], ["#fef9c3"]),  # and so is a pale yellow
+    ],
+)
+def test_what_nobody_can_tell_from_the_ground_marks_nothing(text: list[str], surface: list[str], accent: list[str], told: list[str]) -> None:
+    style, today = _own_and_today(Parts(text_font="Lora", page="", grounds=[]), text=text, surface=surface, accent=accent)
+    said = for_the_coder(style.direction, dark=False, today=today)
+    assert today.accents == told
+    assert (f"and {told[0]} for what can be used" in said) if told else ("for what can be used" not in said)
 
 
 def test_the_apps_own_dark_mode_is_only_told_with_a_ground_it_has() -> None:

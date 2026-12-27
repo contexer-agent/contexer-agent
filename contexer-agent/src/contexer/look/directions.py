@@ -926,7 +926,7 @@ def _colours_in(values: Iterable[str]) -> list[str]:
 def _own_palette(colours: Colours, ground: str, said: list[str], *, dark: bool, where: str = "", panels: Sequence[str]) -> Palette:
     """``panels``: what things stand on beside the page, the most used first. The colour of a label is none, where that was measured."""
     end = 255 if dark else 0  # what a text colour is moved towards
-    accents, texts, fills = _colours_in(colours.accent), _colours_in(colours.text), _colours_in([*panels, *colours.surface])
+    accents, texts = _colours_in(colours.accent), _colours_in(colours.text)
     under = _colours_in(panels)
     grounds = [one for one in dict.fromkeys([*_colours_in([ground]), *under]) if one not in accents and _is_ground(one, dark=dark)]
     paper = grounds[0] if grounds else ("#121212" if dark else "#ffffff")
@@ -949,9 +949,7 @@ def _own_palette(colours: Colours, ground: str, said: list[str], *, dark: bool, 
     ink = readable(strongest, "the text")
     # What cannot be seen on the page at all stands on something else: the words on a button.
     muted = readable(next((one for one in greys if one != strongest and contrast(one, paper) >= MIN_ACCENT_ON_PAPER), ink), "the small text")
-    # Without such a button it is a link's colour or that of a coloured area, whichever is used more among its own.
-    placed = [(place, one) for its in (texts, fills) for place, one in enumerate(its) if oklch(_rgb(one))[1] >= 0.08 and contrast(one, paper) >= MIN_ACCENT_ON_PAPER]
-    links = [one for _, one in sorted(placed, key=lambda found: found[0])]
+    links = _coloured(colours, paper, panels)  # without such a button
     if not accents and not links:
         said.append(f"The app has no colour for what can be used{where}: buttons and links take that of the text.")
     accent = readable((accents or links or [ink])[0], "buttons and links")
@@ -971,6 +969,26 @@ def _grounds(colours: Iterable[str]) -> list[str]:
 def read_on(palette: Palette, today: Today) -> list[str]:
     """What the app has that the colours of its own look were worked out for; none where nothing was measured that would do."""
     return [one for one in dict.fromkeys((palette.paper, palette.surface)) if one in (today.page, *today.panels)]
+
+
+def marks_of(colours: Colours) -> list[str]:
+    """What marks a thing that can be used, as the app has it: the fill of its buttons, the most used first.
+
+    Once a gradient is off its buttons that can be the black of a menu bar on a black page. What nobody can tell from the ground
+    marks nothing: then it is the colour the app uses most, of its links or of a small area. What the ground is, is not known
+    here, so the words tell whether it is dark.
+    """
+    words = _colours_in(colours.text)[:1]
+    ground = "#121212" if words and contrast(words[0], "#121212") > contrast(words[0], "#ffffff") else "#ffffff"
+    filled = [one for one in _colours_in(colours.accent) if contrast(one, ground) >= MIN_ACCENT_ON_PAPER or oklch(_rgb(one))[1] >= COLOURED]
+    return filled or _coloured(colours, ground)[:1]
+
+
+def _coloured(colours: Colours, ground: str, fills: Sequence[str] = ()) -> list[str]:
+    """The colours that can be told from the ground, of links and of areas: whichever is used more among its own."""
+    kinds = (_colours_in(colours.text), _colours_in([*fills, *colours.surface]))
+    placed = [(place, one) for its in kinds for place, one in enumerate(its) if oklch(_rgb(one))[1] >= 0.08 and contrast(one, ground) >= MIN_ACCENT_ON_PAPER]
+    return [one for _, one in sorted(placed, key=lambda found: found[0])]
 
 
 def _is_ground(colour: str, *, dark: bool) -> bool:
@@ -1185,8 +1203,8 @@ def _own_for_the_coder(direction: Direction, today: Today | None, *, dark: bool)
             f"a button. Read on {_listed(known, '')}; on another ground take what stands there today."
         )
     else:
-        buttons = f", buttons and links {_listed(today.accents, '')}" if today.accents else ""
-        words = f"- Text {_listed(today.texts, '')}{buttons}: as they are today, the most used first. On each ground take what stands there."
+        marks = f", and {_listed(today.accents, '')} for what can be used" if today.accents else ""
+        words = f"- Text {_listed(today.texts, '')}{marks}: colours the app has today, the most used first. On each ground take what stands there."
     sizes = today.heading_sizes or direction.sizes[:1:-1] or direction.sizes[-1:]
     lines = [
         OWN_LOOK,

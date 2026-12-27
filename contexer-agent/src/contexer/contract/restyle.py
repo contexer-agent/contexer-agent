@@ -96,7 +96,7 @@ class Today(BaseModel):
     sections: list[str] = Field(default_factory=list)  # and what is as wide as the page: a band, a footer
     # As they are, the most used first: told where nothing was measured that they could be read on, and a look has to guess.
     texts: list[str] = Field(default_factory=list)
-    accents: list[str] = Field(default_factory=list)  # what fills the buttons
+    accents: list[str] = Field(default_factory=list)  # what fills the buttons, or else the colour the app uses most
     dark: bool = False  # it has a dark mode
     night: str = ""  # what the page stands on in it; "" where that was not measured, or goes
 
