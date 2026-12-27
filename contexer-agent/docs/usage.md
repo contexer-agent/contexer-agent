@@ -937,6 +937,11 @@ app has the answer to what the steps before it saved, at most 10 seconds. If a
 request still has none then, the evidence names it, also for a check that passed
 (`left_unanswered` in `--json`): what your app made of it is not known.
 
+That something is not shown is judged when the page is done: it waits for no
+answer, and nothing on it changes any more. A page that still loads shows
+nothing, which proves nothing. If a page is not done after 10 seconds, the
+evidence of a check that passed says why (`not_done` in `--json`).
+
 Where a flaky check is marked:
 
 - **`result.json`, which `verify --json` and `replay --json` print:** the
