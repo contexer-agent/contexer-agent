@@ -183,6 +183,68 @@ BROKEN: dict[str, tuple[str, str, str, str]] = {  # name: (rule, css, html, how 
         f"<div class=c><i></i><p>{WORDS}</p></div>",
         f'p "{WORDS}"',
     ),
+    "text cut off at the side of a card with a bar of colour on top": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;top:0;left:0;right:0;height:4px;background:linear-gradient(90deg,#667eea,#764ba2)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card with a thin line that fades at both ends": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(to right,transparent,#22d3ee,transparent)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card with a sheen across": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;inset:0;background:linear-gradient(135deg,rgba(255,255,255,.2),transparent)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card with stripes": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;inset:0;background:repeating-linear-gradient(45deg,rgba(0,0,0,.04) 0 2px,transparent 2px 8px)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card with a fade at the other side": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;inset:0 80% 0 0;background:linear-gradient(to left,transparent,#fff)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card with a fade that is solid at the other side": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;inset:0;background:linear-gradient(to right,#fff,transparent)}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "text cut off at the side of a card with a picture's shade at the lower end": (
+        "clipped-text",
+        ".c{position:relative;width:120px;overflow:hidden;white-space:nowrap}"
+        ".c::before{content:'';position:absolute;inset:0;background:linear-gradient(transparent,rgba(0,0,0,.8))}",
+        f"<div class=c><p>{WORDS}</p></div>",
+        f'p "{WORDS}"',
+    ),
+    "a line cut through beside a bar of colour": (
+        "clipped-text",
+        ".n{position:relative;width:200px;height:34px;overflow:hidden}"
+        ".n::before{content:'';position:absolute;top:0;bottom:0;left:0;width:4px;background:linear-gradient(transparent,#764ba2)}",
+        f"<div class=n>{WORDS}</div>",
+        f'div "{WORDS}"',
+    ),
+    "a line cut through in the middle of a shaded part of the page": (
+        "clipped-text",
+        ".o{position:relative;height:400px}.o i{position:absolute;inset:0;background:linear-gradient(transparent,#fff)}.n{width:200px;height:34px;overflow:hidden}",
+        f"<div class=o><div class=n>{WORDS}</div><i></i></div>",
+        f'div "{WORDS}"',
+    ),
     "text cut through a line": ("clipped-text", ".n{width:200px;height:34px;overflow:hidden}", f"<div class=n>{WORDS}</div>", f'div "{WORDS}"'),
     "an ellipsis asked for where none is drawn": (
         "clipped-text",
@@ -399,6 +461,26 @@ SILENT: dict[str, tuple[str, str]] = {  # name: (css, html)
     "a line that fades out at its end, by an angle": (
         ".r{position:relative;width:120px;overflow:hidden;white-space:nowrap}.r i{position:absolute;inset:0 0 0 60%;background:linear-gradient(270deg,#fff,transparent)}",
         f"<div class=r>{WORDS}<i></i></div>",
+    ),
+    "a line that fades out at its end, in the old way of writing it": (
+        ".r{position:relative;width:120px;overflow:hidden;white-space:nowrap}.r::after{content:'';position:absolute;inset:0 0 0 60%;background:-webkit-linear-gradient(0deg,transparent,#fff)}",
+        f"<div class=r>{WORDS}</div>",
+    ),
+    "a line that fades out at both ends": (
+        ".r{position:relative;width:120px;overflow:hidden;white-space:nowrap}.r::after{content:'';position:absolute;inset:0;background:linear-gradient(to right,#fff,transparent 20% 80%,#fff)}",
+        f"<div class=r>{WORDS}</div>",
+    ),
+    "a preview with its fade beside the box": (
+        ".o{position:relative;width:200px}.n{height:34px;overflow:hidden}.o b{position:absolute;inset:auto 0 0;height:30px;background:linear-gradient(to top,#fff,transparent)}",
+        f"<div class=o><div class=n>{WORDS}</div><b></b></div>",
+    ),
+    "a preview with its fade in a wrapper": (
+        ".n{position:relative;width:200px;height:34px;overflow:hidden}.n i{position:absolute;inset:0;background:linear-gradient(transparent,#fff)}",
+        f"<div class=n>{WORDS}<span><i></i></span></div>",
+    ),
+    "a folded piece of code that fades out below, with a long line": (
+        ".r{position:relative;width:200px;height:72px;overflow:hidden}pre{margin:0}.r::after{content:'';position:absolute;inset:auto 0 0;height:48px;background:linear-gradient(transparent,#fff)}",
+        f"<div class=r><pre>one line\n{WORDS}\nand a third\nand a fourth\nand a fifth\nand a sixth</pre></div>",
     ),
     "a box cut exactly between two lines": (".n{width:200px;height:48px;overflow:hidden}", f"<div class=n>{WORDS}</div>"),
     "a drawing of the product on its own front page": (".n{width:120px;overflow:hidden;white-space:nowrap}", f"<div class=n aria-hidden=true><p>{WORDS}</p></div>"),
