@@ -175,7 +175,10 @@ def restyle_brief(restyle: Restyle) -> str:
     else:
         parts.append("\n".join([OWN_LOOK, "", *OWN_LOOK_RULES]))
     if restyle.wish.strip():
-        parts.append(f"The person you are working for asked for the look in these words:\n{restyle.wish.strip()}")
+        parts.append(
+            "The person you are working for asked for the look in these words, while they chose among several looks. The one they chose is "
+            f"described above, and its values decide:\n{restyle.wish.strip()}"
+        )
     if _PLAIN_FILE.fullmatch(restyle.guide):
         right = "it is right" if restyle.style == "own" else "the look above is right: it was approved for this job"
         parts.append(f"The project describes its design in `{restyle.guide}`. Read it before you change a file. Where the two say something different, {right}.")
