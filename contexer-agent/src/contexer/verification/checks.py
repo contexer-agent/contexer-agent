@@ -623,6 +623,15 @@ def word_edges(name: str) -> tuple[str, str]:
     return before, f"(?![{WORD_CHAR}])" if re.search(f"[{WORD_CHAR}]$", said) else ""
 
 
+def for_the_browser(text: str) -> str:
+    """``text`` as it is, in a pattern that Playwright may write into a selector.
+
+    It stands there between two slashes and none inside it is escaped, so a name with a date ("Dentist 12/25/2026")
+    ended the pattern early, and the check failed whatever the app did (#475). Python reads the escaped one the same.
+    """
+    return re.escape(text).replace("/", r"\/")
+
+
 def whole_words(name: str) -> re.Pattern[str]:
     """``name`` as a part of a longer name that neither starts nor ends inside a word, whatever the case and spacing.
 
@@ -633,7 +642,7 @@ def whole_words(name: str) -> re.Pattern[str]:
     is, and so is a script whose words are not letters and digits of this alphabet.
     """
     before, after = word_edges(name)
-    body = r"\s+".join(re.escape(part) for part in name.split())
+    body = r"\s+".join(for_the_browser(part) for part in name.split())
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 

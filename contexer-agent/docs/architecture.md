@@ -231,10 +231,35 @@ read together over such an end, and two cells or blocks never at all: "Item
 and "5". A name found in pieces that ends in a number is the whole number:
 "$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
 and "2 left"). A piece ends where an element begins or ends; text nodes side
-by side are one, as a person sees them. The pieces are
-what the driver's own text search puts together, with the label of an
-`<input type=submit>` and an open shadow root and without scripts and styles,
-so an item that is there is not missed by `hidden`.
+by side are one, as a person sees them. The pieces hold the label of an
+`<input type=submit>` and an open shadow root, and no scripts or styles.
+Inside a `within` an expectation reads names the same way (#415). A step does
+for a list item, a row, a cell, an article or a tree item, and never for what
+is pressed: it acts at once, and "Save", "3" is often another button than the
+"Save" still to come. A page that cannot be read raises, and the check does not
+pass: that a name was not found is a proof for `hidden`.
+
+What an element says is what a person sees of it (`says.py`, #413): not what
+a closed dropdown in it offers, but the option that is chosen, and not a part
+that is not drawn (`display: none`, what a closed `<details>` holds). A text that is only
+for a screen reader counts. So a row "Lunch" whose dropdown offers "Rent" is
+not the row "Rent", and the evidence says "only an option of a closed dropdown
+in listitem "Lunch" says that". The driver's own text search reads all of it,
+which is why this is a selector engine of its own, like `rows.js`. `text` is
+the browser's `innerText`, which gives every option: with a closed dropdown in
+the element, it is put together the same way with the chosen one alone (#455).
+A dropdown itself is still called by all it offers, because many have no other
+name. A button is called by its tooltip too (`visibility: hidden` until the
+mouse is over it), and one that shows no letter (an icon) by all the words it
+holds. An element that holds others of its own role (a list item with a list in
+it, an `article` in an `article`, a tree item) is their group (#414): it says a
+name when its own words, a label or a field of its own do, not when only one of
+the others does. So a "Milk" under "Dairy" is one `listitem "Milk"`. A group with
+no words but those of its buttons is found as before, because it is as well a
+card whose fields are list items; a button in its heading is its name. A table
+or a list for the layout only (`role=presentation`) holds no items, an item
+without a box is not taken out of its group, and a button in a card that is
+itself pressed is no item of a group.
 
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
