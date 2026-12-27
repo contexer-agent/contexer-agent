@@ -7,13 +7,15 @@ in the same label the switch that everybody sees. The driver aims at the input, 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from contexer.browser.launch import chromium
-from contexer.verification.checks import Step
+from contexer.verification.checks import Check, Step
 from contexer.verification.runner import CheckRunner, describe_failed_action, locate, short_error
+from contexer.workflow.app_server import StaticAppServer
 
 pytestmark = pytest.mark.anyio
 
@@ -24,6 +26,9 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Loans</title><
 .toggle { display: inline-flex; position: relative }
 .track { width: 44px; height: 24px; border-radius: 12px; background: #ccc }
 .sr:checked + .track { background: #06f }
+.switch { position: relative; display: inline-block; width: 60px; height: 34px }
+.switch input { opacity: 0; width: 0; height: 0 }
+.slider { position: absolute; inset: 0; background: #ccc }
 </style></head><body><p>Loans</p><div id="row"></div><script>
 window.did = [];
 document.addEventListener("mousedown", () => did.push("mouse"), true);
@@ -31,6 +36,7 @@ document.addEventListener("change", (e) => did.push(e.target.checked ? "ticked" 
 </script></body></html>"""
 
 TOGGLE = '<label class="toggle"><input type="checkbox" class="sr"><div class="track"></div><span>Paid</span></label>'
+SWITCH = '<label class="switch"><input type="checkbox" aria-label="Paid"><span class="slider"></span></label>'  # as W3Schools teaches it
 PAID: dict[str, Any] = {"role": "checkbox", "name": "Paid"}
 OVER = '<div id="over" style="position: fixed; inset: 0"></div>'
 
@@ -86,8 +92,18 @@ async def why_not(runner: CheckRunner, page: Any, done: Step) -> str:
         (f"<ul><li>Car {TOGGLE}</li><li>Bike {TOGGLE}</li></ul>", {**PAID, "within": {"role": "listitem", "name": "Bike"}}),
         (f'<div style="height: 3000px"></div>{TOGGLE}', PAID),
         ('<div style="height: 3000px"></div><label class="toggle" style="position: static"><input type="checkbox" style="position: absolute; top: -9999px; left: -9999px"><div class="track"></div>Paid</label>', PAID),
+        (TOGGLE.replace('class="sr"', 'class="sr" data-testid="paid"'), {"test_id": "paid"}),
+        (SWITCH, PAID),
+        (f"<ul><li>Car {SWITCH}</li><li>Bike {SWITCH}</li></ul>", {**PAID, "within": {"role": "listitem", "name": "Bike"}}),
+        ('<input type="checkbox" id="p" style="position: absolute; clip: rect(0, 0, 0, 0); pointer-events: none"><p>Choose</p><label for="p">Paid</label>', PAID),
+        ('<input type="checkbox" id="p" style="visibility: hidden"><p>Choose</p><label for="p">Paid</label>', {"label": "Paid"}),
+        (f'<div style="zoom: 2.5; padding: 100px 0 0 200px">{TOGGLE}</div>', PAID),
+        (TOGGLE.replace("<label ", '<label role="button" '), PAID),
+        ('<label class="toggle"><input type="checkbox" class="sr"><a style="display: block; padding: 10px">Paid</a></label>', PAID),
+        ('<label class="toggle"><input type="checkbox" class="sr"><span role="button" style="padding: 10px">Paid</span></label>', PAID),
     ],
-    ids=["a toggle", "text first", "aria-label", "label for", "a radio card", "no pointer events", "under its label", "off the page", "by its label", "not shown", "in a row", "far down", "far from its label"],
+    ids=["a toggle", "text first", "aria-label", "label for", "a radio card", "no pointer events", "under its label", "off the page", "by its label", "not shown", "in a row", "far down", "far from its label",
+         "by its test id", "no size", "no size, in a row", "cut to nothing", "kept unseen", "enlarged", "a label called a button", "a link that leads nowhere", "text called a button"],
 )
 @pytest.mark.parametrize("action", ["check", "click"])
 async def test_a_box_that_its_label_draws_is_ticked_with_one_real_click(runner: CheckRunner, page: Any, html: str, target: dict[str, Any], action: str) -> None:
@@ -110,8 +126,68 @@ async def test_it_is_unticked_too_and_left_alone_when_it_is_as_wanted(runner: Ch
     assert await did(page) == ["mouse", "unticked"]
 
 
+@pytest.mark.parametrize(("action", "ticked"), [("check", True), ("uncheck", False)])
+async def test_a_box_between_ticked_and_not_is_left_alone_when_it_is_as_wanted(runner: CheckRunner, page: Any, action: str, ticked: bool) -> None:
+    """A press on "select all" would tick every row."""
+    await draw(page, TOGGLE)
+    await page.evaluate("(ticked) => { const box = document.querySelector('#row input'); box.checked = ticked; box.indeterminate = true; }", ticked)
+    await runner.perform(page, step(action, PAID), "http://127.0.0.1")
+    assert await did(page) == []
+
+
+SMOOTH = "<style>:root { scroll-behavior: smooth }</style>"  # Bootstrap 5 has it
+LONG = '<div style="height: 8000px"></div>'
+
+
+@pytest.mark.parametrize("html", [f"{LONG}<label><input type='checkbox'> Paid</label>", LONG + TOGGLE, LONG + SWITCH], ids=["a box in sight", "a toggle", "no size"])
+@pytest.mark.parametrize("action", ["check", "click"])
+async def test_a_page_that_scrolls_smoothly_is_not_waited_for(runner: CheckRunner, page: Any, html: str, action: str) -> None:
+    runner.action_timeout = 3.0
+    await draw(page, SMOOTH + html + '<div style="height: 500px"></div>')
+    await runner.perform(page, step(action, PAID), "http://127.0.0.1")
+    assert await did(page) == ["mouse", "ticked"]
+
+
+COVERED_BOX = """<label style="position: relative; display: inline-block; padding-left: 30px">
+<input type="checkbox" style="position: absolute; left: 0; top: 0; width: 20px; height: 20px; margin: 0">
+<span style="position: absolute; left: 0; top: 0; width: 22px; height: 22px; background: #ccc"></span>Paid</label>"""
+
+
+@pytest.mark.parametrize("html", [TOGGLE, COVERED_BOX, "<label><input type='checkbox'> Paid</label>"], ids=["a toggle", "a box under its own drawing", "a box in sight"])
+async def test_what_a_bar_covers_is_scrolled_from_under_it(runner: CheckRunner, page: Any, html: str) -> None:
+    bar = '<div style="position: fixed; top: 0; left: 0; right: 0; height: 90px; background: #eee; z-index: 9">Loans</div>'
+    await draw(page, f'{bar}<div style="height: 1000px"></div><div id="here">{html}</div><div style="height: 3000px"></div>')
+    await page.evaluate("() => { scrollTo(0, scrollY + document.getElementById('here').getBoundingClientRect().y - 30); }")
+    await runner.perform(page, step("check", PAID), "http://127.0.0.1")
+    assert await did(page) == ["mouse", "ticked"]
+
+
+async def test_a_page_that_is_busy_while_it_scrolls_is_waited_for(runner: CheckRunner, page: Any) -> None:
+    await draw(page, f'<div style="height: 3000px"></div>{TOGGLE}')
+    await page.evaluate("() => { addEventListener('scroll', () => { const until = performance.now() + 700; while (performance.now() < until); }); }")
+    await runner.perform(page, step("check", PAID), "http://127.0.0.1")
+    assert await did(page) == ["mouse", "ticked"]
+
+
+async def test_a_page_whose_scripts_replace_what_the_browser_has(runner: CheckRunner, page: Any) -> None:
+    await draw(page, TOGGLE)
+    await page.evaluate("() => { Array.prototype.entries = function () { return this.slice(); }; }")  # as Prototype.js does
+    await runner.perform(page, step("check", PAID), "http://127.0.0.1")
+    assert await did(page) == ["mouse", "ticked"]
+
+
 LINK_IN_IT = "<a href=\"#terms\" onclick=\"did.push('opened')\" style=\"display: block; {}\">terms</a>"
 BOX = '<input type="checkbox" class="sr" aria-label="I accept the terms">'
+
+
+@pytest.mark.parametrize("text", ["Paid", "<b>Paid</b>", '<a href="#terms">Paid</a>'], ids=["a text", "an element", "a link"])
+async def test_the_label_of_a_web_component_holds_what_the_page_puts_into_it(runner: CheckRunner, page: Any, text: str) -> None:
+    await draw(page, f"<x-box>{text}</x-box>")
+    await page.evaluate("""() => { document.querySelector("x-box").attachShadow({ mode: "open" }).innerHTML = `
+        <label style="display: inline-block; border: 1px solid"><input type="checkbox" aria-label="Paid" style="position: absolute; opacity: 0; pointer-events: none"><slot></slot></label>`; }""")
+    await runner.perform(page, step("check", PAID), "http://127.0.0.1")
+    assert await page.evaluate("[document.querySelector('x-box').shadowRoot.querySelector('input').checked, location.hash]") == [True, ""]
+    assert await did(page) == ["mouse"]
 
 
 @pytest.mark.parametrize("action", ["check", "click"])
@@ -130,9 +206,10 @@ async def test_a_link_in_the_label_is_not_opened(runner: CheckRunner, page: Any,
     assert await did(page) == ["mouse", "ticked"]
 
 
+@pytest.mark.parametrize("html", [TOGGLE, COVERED_BOX], ids=["a toggle", "a box under its own drawing"])
 @pytest.mark.parametrize("action", ["check", "click"])
-async def test_a_label_that_is_free_a_moment_later_is_waited_for(runner: CheckRunner, page: Any, action: str) -> None:
-    await draw(page, TOGGLE + OVER)
+async def test_a_label_that_is_free_a_moment_later_is_waited_for(runner: CheckRunner, page: Any, html: str, action: str) -> None:
+    await draw(page, html + OVER)
     await page.evaluate("() => { setTimeout(() => document.getElementById('over').remove(), 700); }")
     await runner.perform(page, step(action, PAID), "http://127.0.0.1")
     assert await did(page) == ["mouse", "ticked"]
@@ -162,8 +239,13 @@ async def test_the_tick_that_comes_with_the_answer_is_waited_for(runner: CheckRu
         (TOGGLE.replace('class="toggle"', 'class="toggle" onclick="event.preventDefault()"'), "clicked it, but it stayed unchecked", 1),
         (TOGGLE.replace('class="sr"', 'class="sr" disabled'), "the element is disabled", 0),
         (TOGGLE.replace('class="toggle"', 'class="toggle" style="pointer-events: none"'), None, 0),
+        ('<div style="position: relative"><input type="checkbox" id="p" style="position: absolute; opacity: 0; width: 1px; height: 1px; z-index: -1"><label for="p" style="position: absolute; width: 1px; height: 1px; overflow: hidden">Paid</label><div class="track"></div></div>', None, 0),
+        ('<input type="checkbox" class="sr" id="p"><label for="p" style="opacity: 0">Paid</label>', None, 0),
+        ('<label style="position: relative; display: inline-block"><input type="checkbox" style="width: 20px; height: 20px; margin: 0"><a href="#terms" style="position: absolute; left: 0; top: 0; width: 30px; height: 30px">i</a><span style="margin-left: 30px">Paid</span></label>', "another element of the page covered it", 0),
+        ('<label style="display: block; position: relative; width: 600px; height: 60px"><input type="checkbox" class="sr"><div class="track"></div>Paid</label><div style="position: relative; width: 560px; height: 120px; margin-top: -80px; background: #fff">Cookies</div>', "another element of the page covered it", 0),
     ],
-    ids=["covered", "no label", "drawn beside no label", "a box in sight with something over it", "a label that does nothing", "locked", "a label that takes no click"],
+    ids=["covered", "no label", "drawn beside no label", "a box in sight with something over it", "a label that does nothing", "locked", "a label that takes no click",
+         "a label nobody sees", "a label one sees through", "a link over the box", "all but the edge covered"],
 )
 async def test_what_a_person_cannot_tick_is_not_ticked(runner: CheckRunner, page: Any, html: str, said: str | None, clicks: int) -> None:
     await draw(page, html)
@@ -178,6 +260,60 @@ async def test_a_box_that_is_not_there_is_said_in_the_words_of_the_step(runner: 
     with pytest.raises(Exception) as caught:  # noqa: PT011
         await runner.perform(page, step(action, PAID), "http://127.0.0.1")
     assert short_error(caught.value) == f"Locator.{action}: Timeout 1500ms exceeded."
+
+
+# -- whole checks: each looks at the page in more places than the step does -----------------------------------
+
+SAYS = """<p id="says">Open</p><button id="save">Save</button><script>
+addEventListener("change", (e) => { document.getElementById("says").textContent = e.target.checked && e.target.ariaLabel === "Paid" ? "Paid now" : "Open"; document.getElementById("save").remove(); });
+</script>"""
+IN_A_ROW = {**PAID, "within": {"role": "listitem", "name": "Bike"}}
+PAGES = {
+    "switch": SWITCH + SAYS,
+    "row": f"<ul><li>Car {SWITCH}</li><li>Bike {SWITCH}</li></ul>{SAYS}",
+    "later": f"<div id='late'></div>{SAYS}<script>setTimeout(() => {{ document.getElementById('late').innerHTML = `{SWITCH}`; }}, 700)</script>",
+    "beside": f"<label><input type='checkbox'> Paid in cash</label>{SWITCH}{SAYS}",
+    "twice": f"<div style='display: none'>{SWITCH}</div>{SWITCH}{SAYS}",
+    "nobody": f"<input type='checkbox' aria-label='Paid' style='opacity: 0; width: 0; height: 0'><span class='track'></span>{SAYS}",
+}
+
+
+@pytest.fixture(scope="module")
+def app_url(tmp_path_factory: pytest.TempPathFactory):
+    site: Path = tmp_path_factory.mktemp("site")
+    for name, html in PAGES.items():
+        (site / f"{name}.html").write_text(PAGE.replace('<div id="row"></div>', html), encoding="utf-8")
+    with StaticAppServer(site) as server:
+        yield server.url
+
+
+async def judged(app_url: str, on: str, action: str, target: dict[str, Any], *expect: dict[str, Any]) -> Any:
+    check = Check.model_validate({"steps": [{"action": "goto", "value": f"/{on}.html"}, {"action": action, "target": target}], "expect": list(expect)})
+    (result,) = await CheckRunner(action_timeout=4.0, expect_timeout=2.0, replay_failed=False).run(app_url, [("paid", check)])
+    return result
+
+
+TEXT = {"kind": "visible", "target": {"text": "Paid now"}}
+GONE = {"kind": "hidden", "target": {"role": "button", "name": "Save"}}
+
+
+@pytest.mark.parametrize("expect", [TEXT, GONE, {"kind": "checked", "target": PAID}], ids=["a text", "something that goes", "the tick"])
+@pytest.mark.parametrize("on", ["switch", "later", "beside", "twice"])
+@pytest.mark.parametrize("action", ["check", "click"])
+async def test_a_box_that_has_no_size_is_ticked_whatever_the_check_expects(app_url: str, on: str, action: str, expect: dict[str, Any]) -> None:
+    result = await judged(app_url, on, action, PAID, expect, TEXT)
+    assert result.passed, (result.failed_step, result.outcomes)
+
+
+@pytest.mark.parametrize("action", ["check", "click"])
+async def test_a_box_that_has_no_size_is_ticked_in_its_row(app_url: str, action: str) -> None:
+    result = await judged(app_url, "row", action, IN_A_ROW, TEXT, GONE, {"kind": "checked", "target": IN_A_ROW})
+    assert result.passed, (result.failed_step, result.outcomes)
+
+
+@pytest.mark.parametrize("expect", [TEXT, GONE], ids=["a text", "something that goes"])
+async def test_a_box_that_nothing_draws_is_still_not_ticked(app_url: str, expect: dict[str, Any]) -> None:
+    assert not (await judged(app_url, "nobody", "check", PAID, expect)).passed
 
 
 async def test_a_radio_button_behind_its_label_is_not_unticked(runner: CheckRunner, page: Any) -> None:

@@ -4,7 +4,8 @@ Tailwind's toggle is the usual one: an input of one pixel, and beside it in the 
 sees. The driver aims at the input, and the label lies over it. A person clicks the label, and so does the step then.
 
 Only for an input nobody can click, and only its own label: a box that is in sight and has something else over it is
-covered, for a person too, and the driver says so.
+covered, for a person too, and the driver says so. The same for a label: one that nobody sees is not clicked, and one
+whose middle is covered is not clicked at a free edge.
 """
 
 from __future__ import annotations
@@ -14,41 +15,81 @@ import time
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from playwright.async_api import TimeoutError as OutOfTime
+
 if TYPE_CHECKING:
     from playwright.async_api import ElementHandle, Position
+    from playwright.async_api import Locator as PWLocator
 
 T = TypeVar("T")
 
+_SEEN = """const sized = (one) => { const { width, height } = one.getBoundingClientRect(); return width > 1 && height > 1; };
+  const seen = (one) => sized(one) && one.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const isBox = (one) => one.type === 'checkbox' || one.type === 'radio';"""
+
 # {}: the step acts on the input itself. {wait}: nothing to click now. Else the number of its label, and where in it: the
-# middle, or the nearest place that no link or button in the label has for itself.
-_SPOT_JS = """(el, action) => {
-  const labels = [...(el.labels || [])];
-  if (!el.isConnected || !['checkbox', 'radio'].includes(el.type) || !labels.length) return {};
-  if (action !== 'click' && el.checked === (action === 'check') && !el.indeterminate) return {};
-  if (action === 'uncheck' && el.type === 'radio') return {};
+# middle, or the nearest place that no link or button in the label has for itself. A page may scroll smoothly, and would
+# still be on its way at the next look, so what is out of sight is brought at once, and to the middle: a bar may lie over
+# the edges of the window.
+_SPOT_JS = f"""(el, action) => {{
+  {_SEEN}
+  if (!el.isConnected || !isBox(el) || !el.labels || !el.labels.length) return {{}};
+  if (action !== 'click' && el.checked === (action === 'check')) return {{}};
+  if (action === 'uncheck' && el.type === 'radio') return {{}};
   const hit = (x, y) => el.getRootNode().elementFromPoint(x, y);
-  const show = (one) => one.scrollIntoViewIfNeeded ? one.scrollIntoViewIfNeeded() : one.scrollIntoView({ block: 'nearest' });
-  show(el);
-  const own = el.getBoundingClientRect(), over = hit(own.x + own.width / 2, own.y + own.height / 2);
-  const unseen = !over || own.width <= 1 || own.height <= 1 || getComputedStyle(el).opacity === '0';
-  if (over === el && own.width > 1 && own.height > 1) return {};
-  if (!unseen && !labels.some((label) => label.contains(over))) return {};
-  const USED = 'a, button, input, select, textarea, summary, [contenteditable], [role=button], [role=link]';
-  for (const [index, label] of labels.entries()) {
-    show(label);
-    const box = label.getBoundingClientRect(), style = getComputedStyle(label);
-    for (const down of [0.5, 0.25, 0.75, 0.1, 0.9]) {
-      for (const along of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9, 0.05, 0.95]) {
-        const x = box.x + box.width * along, y = box.y + box.height * down, at = hit(x, y);
-        if (!at || !label.contains(at)) continue;
-        const used = at.closest(USED);
-        if (used && used !== el && label.contains(used)) continue;
-        return { index, x: x - box.x - (parseInt(style.borderLeftWidth) || 0), y: y - box.y - (parseInt(style.borderTopWidth) || 0) };
-      }
-    }
-  }
-  return { wait: true };
-}"""
+  const middle = (box) => hit(box.x + box.width / 2, box.y + box.height / 2);
+  const bring = (one) => one.scrollIntoView({{ block: 'center', inline: 'nearest', behavior: 'instant' }});
+  const inside = (label, at) => {{  // also what a page puts into the label of a web component, by its slot
+    for (let one = at; one; one = one.assignedSlot || one.parentElement) if (one === label) return true;
+    return !!at && at === el.getRootNode().host && !!label.querySelector('slot');  // a bare text there is the component's
+  }};
+  const free = (label, at) => {{  // 2: a click there is the label's. 1: on what is only called a button. 0: not the label's
+    if (!inside(label, at)) return 0;
+    const holds = (names) => {{ const one = at.closest(names); return one && one !== el && one !== label && inside(label, one); }};
+    return holds('a[href], button, input, select, textarea, summary, [contenteditable]') ? 0 : holds('[role=button], [role=link]') ? 1 : 2;
+  }};
+  const style = getComputedStyle(el), inSight = seen(el) && style.clip === 'auto' && style.clipPath === 'none';
+  let over = middle(el.getBoundingClientRect());
+  if (inSight && over !== el) {{
+    bring(el);
+    over = middle(el.getBoundingClientRect());
+  }}
+  if (over === el && sized(el)) return {{}};
+  const place = (label) => {{
+    const box = label.getBoundingClientRect(), {{ borderLeftWidth, borderTopWidth }} = getComputedStyle(label);
+    let second = null;
+    for (const line of label.getClientRects()) {{
+      if (!inside(label, middle(line))) continue;
+      for (const down of [0.5, 0.25, 0.75, 0.1, 0.9]) {{
+        for (const along of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9, 0.05, 0.95]) {{
+          const x = line.x + line.width * along, y = line.y + line.height * down, whose = free(label, hit(x, y));
+          const at = {{ x: x - box.x - (parseInt(borderLeftWidth) || 0), y: y - box.y - (parseInt(borderTopWidth) || 0) }};
+          if (whose === 2) return at;
+          if (whose === 1) second = second || at;
+        }}
+      }}
+    }}
+    return second;
+  }};
+  let drawn = !inSight || !over;
+  for (let index = 0; index < el.labels.length; index++) drawn = drawn || free(el.labels[index], over) === 2;
+  for (let index = 0; drawn && index < el.labels.length; index++) {{
+    const label = el.labels[index];
+    if (!seen(label)) continue;
+    let at = place(label);
+    if (!at) {{
+      bring(label);
+      at = place(label);
+    }}
+    if (at) return {{ index, ...at }};
+  }}
+  return {{ wait: true }};
+}}"""
+
+_BY_THEIR_LABELS_JS = f"""(found) => {{
+  {_SEEN}
+  return found.map((el, index) => isBox(el) && [...(el.labels || [])].some(seen) ? index : -1).filter((index) => index >= 0);
+}}"""
 
 
 async def answered(asked: Awaitable[T], seconds: float = 0.5) -> asyncio.Future[T]:
@@ -77,12 +118,31 @@ async def label_to_click(box: ElementHandle, action: str, ends: float) -> tuple[
             if asking.exception():
                 return None  # it is gone; the driver says how
             spot: dict[str, Any] = asking.result()
-            if "index" in spot:
-                label = await answered(box.evaluate_handle("(el, index) => el.labels[index]", spot["index"]))
-                element = label.result().as_element() if label.done() and not label.exception() else None
-                return (element, {"x": spot["x"], "y": spot["y"]}) if element is not None else None
             if not spot:
                 return None
+            if "index" in spot:
+                named = await answered(box.evaluate_handle("(el, index) => el.labels[index]", spot["index"]))
+                label = named.result().as_element() if named.done() and not named.exception() else None
+                if label is not None:
+                    return label, {"x": spot["x"], "y": spot["y"]}
         if time.monotonic() >= until:
             return None
         await asyncio.sleep(0.1)
+
+
+async def by_their_labels(found: PWLocator) -> list[int]:
+    """Which of the elements ``found`` are boxes that a person sees by their label; the box itself may have no size at all."""
+    asking = await answered(found.evaluate_all(_BY_THEIR_LABELS_JS))
+    return asking.result() if asking.done() and not asking.exception() else []
+
+
+async def wait_until_drawn(box: PWLocator, timeout: float) -> None:
+    """Wait until a person sees ``box``, or its label. ``timeout`` in ms, and what a time that ran out raises: as the driver has it."""
+    ends = time.monotonic() + timeout / 1000
+    while not await by_their_labels(box):
+        left = (ends - time.monotonic()) * 1000
+        try:
+            return await box.wait_for(state="visible", timeout=max(1.0, min(left, 200.0)))
+        except OutOfTime:
+            if left <= 200:
+                raise

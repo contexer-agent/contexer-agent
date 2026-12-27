@@ -72,7 +72,7 @@ from contexer.verification.checks import (
     whole_words,
     word_edges,
 )
-from contexer.verification.drawn import answered, label_to_click
+from contexer.verification.drawn import answered, by_their_labels, label_to_click, wait_until_drawn
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
@@ -1587,7 +1587,8 @@ class CheckRunner:
             await self._upload(page, named, found, timeout)
             return
 
-        target, matched, _called_so = await _step_target(page, step.target, exactly=bool(step.exactly))
+        box = _may_be_a_box(step)
+        target, matched, _called_so = await _step_target(page, step.target, exactly=bool(step.exactly), box=box)
         opened = await came_last(page, matched)
         target = opened or target
         self._note_several(page, step.target, len(matched), await _where(step.target, matched), last=opened is not None)
@@ -1597,14 +1598,17 @@ class CheckRunner:
             if self._names.get(page) or page in self._awaited or may_be:
                 # The action would wait for this too. What is noted has to come from a page that has drawn the target.
                 began = time.monotonic()
-                await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
+                if box:
+                    await wait_until_drawn(target, timeout)
+                else:
+                    await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
                 may_be = False
                 began += await self._before_acting(page, target)
                 left = max(1.0, timeout - (time.monotonic() - began) * 1000)
             self._begun[page] = True
             if step.action in ("check", "uncheck"):
                 return await _tick(target, step.action, left, of=timeout, clicked=self._clicked.pop(page, False))
-            await _act(target, step.action, value, left, cold=self.cold, box=_may_be_a_box(step))
+            await _act(target, step.action, value, left, cold=self.cold, box=box)
         except _NotDone:
             raise  # a box: said with all of the step's time already, and whether it was clicked
         except Exception as exc:
@@ -1638,7 +1642,7 @@ class CheckRunner:
                 elif step.action in ("check", "uncheck"):
                     await looks.tick(page, elements[0], clicked=clicked)
                 else:
-                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold, box=_may_be_a_box(step))
+                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold, box=looks.box)
             except Exception as exc:
                 if _had_left(exc) and not looks.over():
                     continue
@@ -1812,7 +1816,7 @@ class CheckRunner:
                 assert exp.target is not None
                 if await _locate(scope, exp.target).count() == 0:
                     return False, _MISSING
-                checked = await (await _expected(scope, exp.target)).is_checked(timeout=500)
+                checked = await (await _expected(scope, exp.target, box=True)).is_checked(timeout=500)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
             if exp.kind == "order":
@@ -2522,7 +2526,7 @@ class _Looks:
 
     def __init__(self, step: Step, timeout: float) -> None:
         assert step.target is not None and step.target.within is not None
-        self.action, self.target, self.timeout = step.action, step.target, timeout
+        self.action, self.target, self.timeout, self.box = step.action, step.target, timeout, _may_be_a_box(step)
         self.ends = time.monotonic() + timeout / 1000
         self.came = False  # what the target is `within` was there
         self.exactly = False  # the target was in sight, called exactly what the check says
@@ -2569,7 +2573,7 @@ class _Looks:
         if self.action == "upload":  # a file input is very often not visible
             target = _locate(scope, self.target)
         else:
-            target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly)
+            target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly, box=self.box)
             self.exactly = self.exactly or exact
         if not await target.count() or (to_act and not await self._usable(target, matched)):
             raise self._timed_out()
@@ -2670,8 +2674,10 @@ async def _ticked(box: PWLocator | ElementHandle, said: bool | None = None) -> b
 
 
 def _may_be_a_box(step: Step) -> bool:
-    """Whether what a ``click`` names can be a checkbox or a radio button, as far as the check says."""
-    return step.target is not None and (step.target.role in ("checkbox", "radio", "switch") or bool(step.target.label))
+    """Whether a step presses what can be a checkbox or a radio button, as far as the check says: the app may hide it (``drawn.py``)."""
+    if step.target is None or step.action not in ("check", "uncheck", "click"):
+        return False
+    return step.action != "click" or step.target.role in ("checkbox", "radio", "switch") or bool(step.target.label or step.target.test_id)
 
 
 async def _click(on: PWLocator | ElementHandle, timeout: float, *, cold: bool, box: bool) -> None:
@@ -3097,11 +3103,15 @@ async def _shown(page: Page | PWLocator, loc: Locator) -> tuple[bool, str]:
     return False, _MISSING
 
 
-async def _expected(page: Page | PWLocator, loc: Locator) -> PWLocator:
+async def _expected(page: Page | PWLocator, loc: Locator, *, box: bool = False) -> PWLocator:
     """The element an expectation reads: the first visible one called exactly what ``loc`` says, then the first
-    visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet."""
-    exact = await _first_seen(_locate_exact(page, loc))
-    return exact if exact is not None else await _first_visible(_locate(page, loc))
+    visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet.
+    ``box``: a checkbox that a person sees only by its label is a visible one too."""
+    exact, held = _locate_exact(page, loc), _locate(page, loc)
+    if box:
+        return next(iter((await _in_sight(exact, box=True) if exact is not None else []) or await _in_sight(held, box=True)), held.first)
+    seen = await _first_seen(exact)
+    return seen if seen is not None else await _first_visible(held)
 
 
 async def control_of(page: Page, step: Step) -> PWLocator | None:
@@ -3111,8 +3121,13 @@ async def control_of(page: Page, step: Step) -> PWLocator | None:
     scope, _why, _missing = await _within(page, step.target)
     if scope is None:
         return None
-    _first, matched, _called_so = await _step_target(scope, step.target)
+    _first, matched, _called_so = await _step_target(scope, step.target, box=_may_be_a_box(step))
     return (await came_last(page, matched) if scope is page else None) or next(iter(matched), None)
+
+
+async def _in_sight(found: PWLocator, *, box: bool) -> list[PWLocator]:
+    """What a person sees of ``found``. ``box``: when that is nothing, the checkboxes and radio buttons whose label they see (``drawn.py``)."""
+    return await _visible(found) or ([found.nth(i) for i in (await by_their_labels(found))[:_VISIBILITY_SCAN_LIMIT]] if box else [])
 
 
 async def _visible(loc: PWLocator) -> list[PWLocator]:
@@ -3149,7 +3164,7 @@ async def _in_its_row(page: Page, step: Step) -> tuple[PWLocator, str] | None:
         return None
 
 
-async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False) -> tuple[PWLocator, list[PWLocator], bool]:
+async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False, box: bool = False) -> tuple[PWLocator, list[PWLocator], bool]:
     """The element a step acts on, the visible elements it could have been, and whether they are called exactly that.
 
     A name in a check is matched as whole words of a name (``checks.py: whole_words``), so a check written from what a
@@ -3157,18 +3172,19 @@ async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = 
     upload", which came first on the page. So an element whose name is exactly what the check says is
     taken before one that only contains it. When several are left, the first is used, as before, and
     all are returned so the result can say so, and where they are (#376). ``exactly``: an earlier look of the step saw
-    one called exactly that, so one that only contains the name is another element.
+    one called exactly that, so one that only contains the name is another element. ``box``: it may be a checkbox that a
+    person sees only by its label.
     """
     exact = _locate_exact(page, loc)
-    candidates = await _visible(exact) if exact is not None else []
+    candidates = await _in_sight(exact, box=box) if exact is not None else []
     if candidates:
         return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)
-    candidates = await _visible(found)
+    candidates = await _in_sight(found, box=box)
     if not candidates and not exactly and (spelled := await _as_a_step_reads(page, loc)) is not loc:
         found = _locate(page, spelled)
         # Each by its own words: "Milk", "5" gives the spelling, and "Milky way" has those letters too.
-        candidates = [one for one in await _visible(found) if any(_spelling(loc.name or "", read) for read in await says.pieces(one, loc.role or ""))]
+        candidates = [one for one in await _in_sight(found, box=box) if any(_spelling(loc.name or "", read) for read in await says.pieces(one, loc.role or ""))]
     if not candidates:
         return found.first, [], False  # nothing to see yet: Playwright's own wait applies
     return candidates[0], candidates, False
