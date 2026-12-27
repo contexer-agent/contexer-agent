@@ -58,7 +58,7 @@ class Read(BaseModel):
     moved: bool = False
     on_top: bool = False  # nothing lies over it, not even something that cannot be seen
     middle: bool = False  # it stood in the middle of the screen, or as near to it as the page lets it
-    coming: bool = False  # it is clearer than it was, and not whole yet
+    coming: bool = False  # it is clearer than it was, and not whole yet, or it is so faint that it waits for that
 
 
 @dataclass(frozen=True)

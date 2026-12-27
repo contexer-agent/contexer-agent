@@ -388,6 +388,18 @@ async def test_words_that_are_half_way_to_being_seen_are_not_called_pale(then: f
     assert (pale(seen), seen.unknown_contrast) == found
 
 
+@pytest.mark.parametrize(("css", "found"), [
+    (".h p{color:#fff;opacity:.15}", ([], 1)),  # it waits for its turn, which may come a moment after it was scrolled to
+    (".h p{color:#fff}.w{opacity:.25}", ([], 1)),
+    (".h p{color:rgb(255 255 255/.15)}", ([("1.36:1", ["#338589", "#0f6f74"])], 0)),  # a colour somebody chose
+    (".h p{color:#fff;opacity:.4}", ([("2.23:1", ["#6fa9ac", "#0f6f74"])], 0)),
+])
+async def test_words_that_are_hardly_there_wait_for_their_turn(css: str, found: Any, shared: Any) -> None:
+    html = f"<div class=h><div class=b></div><div class=w><p>{WORDS}</p></div></div>"
+    seen = await facts(shared, html, HERO + ".w{position:relative}" + css)
+    assert (pale(seen), seen.unknown_contrast) == found
+
+
 async def test_words_that_are_clearer_once_they_are_scrolled_to_are_judged(page: Any) -> None:
     script = COMES_IN % "if(e.isIntersecting)p.classList.add('in')"
     seen = await facts(page, f"{FAR}{BAND.replace('<p>', '<p class=w>')}{FAR}{script}", WHITE_WORDS + ".w{opacity:.15;transition:opacity .3s}.w.in{opacity:1}")

@@ -12,6 +12,7 @@
   const NO_LETTERS = 4; // ink that differs from its ground by less leaves no letters to find: then it has to be `on_top`
   const PICTURES = /^(?:svg|canvas|video|img|iframe|object|embed)$/;
   const UNSEEN = 0.05; // as in facts.js
+  const WAITING = 0.3; // the opacity of words that are there and wait for their turn: nobody shows any to be read like that
 
   let asked = { texts: [], through: [] }; // the page they are asked of now, as `facts.js` left it
   const paint = (css) => asked.paint(css);
@@ -39,7 +40,7 @@
       const s = getComputedStyle(el), opacity = opacityOf(el);
       const [r, g, b, a] = paint(s.webkitTextFillColor || s.color);
       const lines = nodes.flatMap(linesOf), words = nodes.map((node) => node.data).join("\n");
-      return { n, lines, words, ink: [r, g, b, a * opacity], as: JSON.stringify([words, lines, r, g, b, a, opacity, s.visibility]) };
+      return { n, lines, words, opacity, ink: [r, g, b, a * opacity], as: JSON.stringify([words, lines, r, g, b, a, opacity, s.visibility]) };
     } catch {
       return null;
     }
@@ -234,14 +235,14 @@
   // the part that something lies over; `on_top`: nothing does, nor anything that does not show. `middle`: it was read where a
   // person reads it, or as near to that as the page lets it. `moved`: it is not where it was when the picture was taken, or not
   // as it was; or it is not the text that was measured any more: it has other words, they have faded, or a picture is to come
-  // behind them. `coming`: they are clearer than they were, and not whole yet. `calm`: what `stirred` said before and after the picture, "" when that was not the same, and for how many ms.
+  // behind them. `coming`: they are clearer than they were, and not whole yet, or wait for it. `calm`: what `stirred` said before and after the picture, "" when that was not the same, and for how many ms.
   const readTexts = async (picture) => {
     const { texts } = asked;
     const before = calm, after = stirred(), ms = Math.min(calmFor(), performance.now() - scrolled);
     const shown = await opened(picture), pictures = picturesHere();
-    const found = withAll((untouchable) => here.map(({ n, sought, lines, ink, as }) => {
+    const found = withAll((untouchable) => here.map(({ n, sought, lines, ink, opacity, as }) => {
       waiting.delete(n);
-      const { el, needed, words, seen } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines), coming: ink[3] > seen + 0.02 && ink[3] < 0.98 };
+      const { el, needed, words, seen } = texts[n], where = { n, needed, ink, middle: !!sought || inMiddle(lines), coming: (ink[3] > seen + 0.02 && ink[3] < 0.98) || opacity < WAITING };
       const now = standing(n), faded = ink[3] < seen - 0.02;
       if (faded && !sought) waiting.add(n); // it may come when it is scrolled to
       if (!now || now.as !== as || now.words !== words || faded || pictures.some((one) => isBehind(one, texts[n], lines))) return { ...where, grounds: [], moved: true };
