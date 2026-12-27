@@ -207,6 +207,18 @@ class Ground(BaseModel):
     area: float = 0.0  # of all of them together, in px²
     count: int = 1
     nested: bool = False  # one of them stands in another panel, or another panel in it
+    behind: str = ""  # the colour it stands on itself. "" on a gradient or a picture
+    element: Element = Field(default_factory=Element)
+
+
+class Box(BaseModel):
+    """What a person sees as a box, by its fill, its edge or its shadow, and the corners it has."""
+
+    corner: str  # as the page has it: "18px", "0px" for a square one, "8%", "pill" for one that is all round at any size
+    radius: float = 0.0  # px, as it is drawn: no more than half of its shorter side
+    round: bool = False  # it is drawn all round, by whatever value
+    area: float = 0.0  # px²
+    says: str = ""  # a number made from its text, to find it again under another class. No text: see `parts.js`
     element: Element = Field(default_factory=Element)
 
 
@@ -226,6 +238,8 @@ class Parts(BaseModel):
     text_font: str = ""  # the font most letters outside headings are set in, as the page writes it: page text
     page: str = ""  # the colour the page itself stands on; "" where that is a gradient or a picture
     grounds: list[Ground] = Field(default_factory=list)
+    low: list[Ground] = Field(default_factory=list)  # what is too low or too small for a panel, and may have been one
+    boxes: list[Box] = Field(default_factory=list)
     pictures: list[Picture] = Field(default_factory=list)
 
 

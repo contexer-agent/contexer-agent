@@ -16,7 +16,7 @@ How pages look, measured in the browser: what is broken, looks generated or is n
 | `compare.py` | `findings(before, after)`: new, old or unclear; `still_there` for a list to remove; `Contrast`: was a text judged there |
 | `change.py`, `classes.py` | Whether the diff names an element; class names without build hashes |
 | `goal.py`, `words.py` | What the goal asks for; the sentences, and the look the coding agent is told |
-| `keep.py`, `said.py`, `parts.py` | What has to stay when looks are replaced: texts, headings, grounds, pictures |
+| `keep.py`, `said.py`, `parts.py` | What stays when looks are replaced: texts, fonts, grounds, corners, pictures |
 | `arrived.py`, `drawn.py` | Is the chosen look on the pages; the list at widths nobody knows |
 | `directions.py`, `sheet.py` | The looks to choose from, what makes one usable; their page |
 

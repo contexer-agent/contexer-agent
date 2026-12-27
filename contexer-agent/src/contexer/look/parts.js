@@ -46,11 +46,16 @@
   const hex = (rgba) => "#" + rgba.slice(0, 3).map((one) => one.toString(16).padStart(2, "0")).join("");
   const opaque = (el) => { const rgba = painted(of(el).style.backgroundColor); return rgba[3] >= 230 ? hex(rgba) : ""; };
   const flat = (text) => (text || "").replace(/\s+/g, " ").trim();
+  // An id a library made up is another one the next time the page is built. As in facts.js: an item is known by it.
+  const madeUp = (id) =>
+    /[:«»]|^(?:radix|headlessui|react-aria|mui|mantine|chakra|downshift|floating-ui|ember|ext-gen|yui|cdk|base-ui)\b|^_r_|\d{5}|^\d+$/i.test(id) ||
+    /[0-9a-f]{8}-[0-9a-f]{4}/i.test(id) || /(?:^|[-_])(?=[a-f]*\d)[0-9a-f]{8,}(?:$|[-_])/i.test(id);
+  const named = (el) => flat([dom.attribute(el, "data-testid"), dom.attribute(el, "id")].find((one) => one && !madeUp(one))).slice(0, letters);
   const describe = (el) => ({
     tag: dom.tag(el),
     role: flat(dom.attribute(el, "role")).slice(0, letters),
     name: flat(dom.attribute(el, "aria-label") || dom.attribute(el, "alt")).slice(0, letters),
-    id: flat(dom.attribute(el, "data-testid") || dom.attribute(el, "id")).slice(0, letters),
+    id: named(el),
     classes: [...dom.classes(el)].slice(0, 8).map((one) => one.slice(0, letters)),
   });
 
@@ -71,12 +76,13 @@
   }
 
   // -- pictures ---------------------------------------------------------------------------------------------------
+  const fades = (image) => /transparent|rgba\([^)]*,\s*0\)|\/\s*0\)/.test(image);
   // A shape somebody sees: not a blurred spot of light, and not a gradient that fades out into what is behind it.
   const shape = (el) => {
     const { style, box } = of(el);
     if (box.width < 2 || box.height < 2 || /blur/.test(style.filter) || PICTURES.includes(dom.tag(el))) return false;
     if (painted(style.backgroundColor)[3] >= 10) return true;
-    if (/gradient/.test(style.backgroundImage) && !/transparent|rgba\([^)]*,\s*0\)|\/\s*0\)/.test(style.backgroundImage)) return true;
+    if (/gradient/.test(style.backgroundImage) && !fades(style.backgroundImage)) return true;
     return ["Top", "Right", "Bottom", "Left"].some((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10);
   };
   const drawn = (el) => {
@@ -102,21 +108,69 @@
   }
 
   // -- grounds ----------------------------------------------------------------------------------------------------
-  const grounds = new Map(), panels = new Set();
+  const grounds = new Map(), panels = new Set(), soft = new Set();
+  const behind = (el) => {
+    for (let at = dom.parent(el); at && !whole.has(at); at = dom.parent(at)) {
+      if (!plain(at)) return "";
+      if (opaque(at)) return opaque(at);
+    }
+    return page;
+  };
   for (const el of all) {
-    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || dom.closest(el, CONTROL) || within(el, drawings)) continue;
-    const { box } = of(el), colour = opaque(el);
-    if (!colour) continue;
-    const kind = box.width >= 0.9 * innerWidth && box.height >= 40 ? "section" : box.width * box.height >= 8000 && box.height >= 60 ? "panel" : "";
-    if (!kind) continue;
+    if (/blur/.test(of(el).style.filter)) soft.add(el);  // a spot of light, with all that is in it
+    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || (dom.parent(el) && dom.closest(dom.parent(el), CONTROL)) || within(el, drawings) || within(el, soft)) continue;
+    const { box } = of(el), colour = opaque(el), size = box.width * box.height, control = dom.matches(el, CONTROL);
+    if (!colour || size < (control ? 8000 : 2000)) continue;
+    const kind = control ? "low" : box.width >= 0.9 * innerWidth && box.height >= 40 ? "section" : size >= 8000 && box.height >= 60 ? "panel" : "low";
     const nested = kind === "panel" && within(dom.parent(el), panels);
     if (kind === "panel") panels.add(el);
-    const key = [colour, kind, nested, dom.tag(el), ...[...dom.classes(el)].slice(0, 8)].join(" ");
-    const one = grounds.get(key) || { colour, kind, nested, area: 0, count: 0, element: describe(el) };
+    const key = [colour, kind, nested, behind(el), named(el), dom.tag(el), ...[...dom.classes(el)].slice(0, 8)].join(" ");
+    const one = grounds.get(key) || { colour, kind, nested, behind: behind(el), area: 0, count: 0, element: describe(el) };
     one.area += Math.round(box.width * box.height);
     one.count += 1;
     grounds.set(key, one);
   }
+
+  // -- boxes ------------------------------------------------------------------------------------------------------
+  // What a person sees as a box: it has a fill, a shadow or an edge around it. No box is a line under something, a spot of
+  // light that fades out into what is behind it, or a gradient that only letters are painted in.
+  const NOTHING = /rgba\([^)]*,\s*0\)|\binset\b/;
+  const edged = (el) => {
+    const { style } = of(el);
+    if (within(el, soft)) return false;
+    if (!/text/.test(style.backgroundClip) && (painted(style.backgroundColor)[3] >= 10 || (!plain(el) && !fades(style.backgroundImage)))) return true;
+    if (style.boxShadow !== "none" && style.boxShadow.split(/,(?![^(]*\))/).some((one) => !NOTHING.test(one))) return true;
+    return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) >= 1 && painted(style[`border${side}Color`])[3] >= 10).length >= 3;
+  };
+  // The largest of the four. A value that is worked out from the size of the box is another one in a lower box: not read.
+  const cornerOf = (el) => {
+    const { style, box } = of(el), shorter = Math.min(box.width, box.height);
+    let most = null;
+    for (const at of ["TopLeft", "TopRight", "BottomRight", "BottomLeft"]) {
+      const [, number, unit] = /^([\d.]+(?:e\+?\d+)?)(px|%)(?: |$)/.exec(style[`border${at}Radius`]) || [];
+      if (!unit) return null;
+      const size = Math.round(Number(number) * 10) / 10, radius = unit === "%" ? (size * shorter) / 100 : size;
+      if (!most || radius > most.radius) most = { corner: size >= (unit === "%" ? 50 : 200) ? "pill" : `${size}${unit}`, radius };
+    }
+    const round = most.radius > 0 && most.radius >= shorter / 2 - 1;
+    return { corner: most.corner, radius: Math.round(Math.min(most.radius, shorter / 2) * 10) / 10, round };
+  };
+  // Its text as a number: enough to find the box again, and no text that has to be masked.
+  const says = (el) => {
+    const words = flat(dom.text(el));
+    let sum = 0x811c9dc5;
+    for (let at = 0; at < words.length; at += 1) sum = Math.imul(sum ^ words.charCodeAt(at), 0x01000193) >>> 0;
+    return words && `${words.length}-${sum.toString(36)}`;
+  };
+  const boxes = [];
+  for (const el of all) {
+    if (whole.has(el) || !shown(el) || dom.closest(el, "svg") || dom.closest(el, CONTROL) || within(el, drawings)) continue;
+    const { box } = of(el);
+    if (box.width >= 0.9 * innerWidth || box.width * box.height < 8000 || box.height < 40 || PICTURES.includes(dom.tag(el)) || !edged(el)) continue;
+    const corner = cornerOf(el);
+    if (corner) boxes.push({ el, area: Math.round(box.width * box.height), ...corner });
+  }
+  const largest = boxes.sort((one, other) => other.area - one.area).slice(0, most);
 
   // -- letters ----------------------------------------------------------------------------------------------------
   const HEADING = "h1, h2, h3, h4, h5, h6, [role=heading]";
@@ -135,11 +189,14 @@
   }
   const [text] = [...fonts].sort((one, other) => other[1] - one[1]);
 
+  const standing = [...grounds.values()].sort((one, other) => other.area - one.area);
   return {
     headings,
     text_font: text ? text[0].slice(0, letters) : "",
     page,
-    grounds: [...grounds.values()].sort((one, other) => other.area - one.area).slice(0, most),
+    grounds: standing.filter((one) => one.kind !== "low").slice(0, most),
+    low: standing.filter((one) => one.kind === "low").slice(0, most).map((one) => ({ ...one, kind: "panel" })),
+    boxes: largest.map(({ el, ...one }) => ({ ...one, says: says(el), element: describe(el) })),
     pictures,
   };
 }
