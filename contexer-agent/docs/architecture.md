@@ -309,6 +309,11 @@ exactly that any more, and what still holds the name. It belongs to `hidden`
 with a role and a name on the whole page, and to nothing else. It is part of
 what a person approves; a contract without it keeps its hash.
 
+A `click` on a role and a name on the whole page can say the same: `{"action":
+"click", "target": {"role": "button", "name": "Save"}, "exactly": true}`. The step
+waits for a button called exactly that then, and does not take the "Save loan" of
+another form for it (#501).
+
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
 another target, one level deep (a `within` in a `within` fails validation),
@@ -485,8 +490,7 @@ drafting model: it has a `refused_item` and no `missing_target`.
 
 A key of a target that the language does not have (`exact`, `nth`, `inside`)
 fails validation by name, in a draft too: `"inside" is not a key of a
-target: its keys are ...`. Every other part of a draft still ignores a key
-it does not know. A target's keys say which element is meant, so one that is
+target: its keys are ...`. A target's keys say which element is meant, so one that is
 dropped changes what the check does: a live draft scoped every click to its
 card, the key was dropped, and the approved contract pressed the first of
 several identical buttons. A drafted check with such a key goes back to the
@@ -548,6 +552,19 @@ goes back to the drafting model with it, the Tester gets it as an error, and
 before still loads and runs, so no run and no merge gate stops; each line of
 that expectation, in the report too, ends `(not checked: contains "Bread")`
 (`verification/checks.py: DRAFTED`).
+
+A key that an expectation, a step or a check does not have is refused in the same
+places (#498), and in a draft that a person edited in the comment of an issue. A live
+draft had `"negate": true` beside the error a form must not show when it opens: the
+word was dropped, and a person was asked to approve that the error is shown. The
+message names the keys there are, and for a "not" the kind that says it (`hidden`,
+`unchecked`); `"negate": false` is what the kind says already and is let through. So
+are a note (`_why`, `comment`, `reason`) and a key with `null`, but not a "not" written
+as a note (`$not`). `contexer contract draft` asks its model once more for such a check
+too, and leaves it out when it does not come back right. An answer that only leaves the
+"not" away is not right: that is the check that said the opposite (`lost_its_not`),
+unless its kind says "not" by itself. In 136 different checks of the live runs that were kept, `negate` was the
+only such key, so this costs next to no round. What was saved before loads as it did.
 
 An option of a select is never `visible`: while the list is closed the
 browser draws no option, and it draws an open list outside the page. To
@@ -2122,7 +2139,8 @@ item right after a control whose name has the word "only" was turned on,
 and no earlier step did anything to that item (`hidden_by_only`); another
 check of the contract ends where that step begins and expects the item
 hidden, or none of its kind (`sibling_hidden`); another check has the same
-steps and expects hidden what this one expects visible (`contradicts`);
+steps, to the letter and from the same start, and expects the opposite of one element
+(`contradicts`, by the rule the approval has: `contract/filters.py: opposed`);
 and an expectation counts, inside an item, what the item's own name holds
 (`own_name`, #321, section 9). Two checks are compared with each one's
 id taken out of its names, because drafted data was often prefixed
@@ -2861,6 +2879,41 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   changes. It is not sent back to the drafting model, which has no second
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
+- **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
+  page lists two loans as plain blocks, a program reads their rows and the draft is told
+  of them, and 14 of 15 checks of a live draft typed into
+  `spinbutton "Loan amount" in listitem "Car loan"`. No app that keeps its page passes
+  that. It is said only of a page that tells it: the steps have not left it, for a press
+  code cannot follow may lead to another one; it was read whole and all of its rows are
+  listed; it has one row of exactly that name and no element of that role with the words
+  of it; and it is the page of somebody signed in, with the usual starting data. Code
+  changes no check. A first version did, and right apps failed then: whether the rows
+  stay as they are is for the goal to say. So the flag goes back to the drafting model
+  once, with each step as the page has it, and only that correction is taken: a field or
+  a button of the form that was opened for that row by itself, which the replay finds in
+  the form that came last (#445), in a real list too, unless the app draws its whole page
+  anew for "Edit" and has another field of that name. With an "Edit" that opens nothing
+  the check would type into another form of the page. So each press after such a field
+  has to be one that only the form of the row can have: nothing on the page is called
+  that, and beside a longer name ("Save loan") the step says that it means the one called
+  exactly that. With another press, or a key, nothing is corrected. Nor is a check that
+  would still look inside such an item afterwards: "Edit" or "Archive" in it, or a text
+  that is looked for there. No button gets another name: the live model makes every
+  correction it is asked for, and a right app with a real table and an "Edit" in each row
+  failed the check that pressed "Edit Car loan". What stays as it was, a person reads at
+  the approval; the flag does not count against a check the model adds. Nothing is asked
+  after a person's correction, which may be about just that. An empty list tells nothing,
+  and there the role is still a guess (#437).
+- **Two checks that expect the opposite are flagged** (#499,
+  `contract/filters.py: opposite_flags`): the same steps from the same start, one
+  element, and one says `visible` or `checked` where the other says `hidden`, a count of
+  none or `unchecked`. A correction had left the wrong check beside the new one. The
+  steps are compared to the letter, but for a check's own id that it types as the name of
+  its data ("Buy milk adds-task"): "secret" and "Secret" are two passwords, and a check
+  called `overdue` that types "overdue invoices" is about that word. A text is counted otherwise than it is seen, so
+  a count of none is the opposite for other elements only. No model is asked: code cannot
+  tell which of the two is wrong, and one that kept the wrong check would leave nothing to
+  see. A message that is shown for a moment passes both, and the flag says so.
 - **Checks no correct app can pass, and a filter nothing reads, are
   flagged** (#312, `contract/filters.py`). Seen in three live drafts in
   a row; in one the repair loop changed a correct filter until the
@@ -3388,7 +3441,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   means. It is taken at the approval prompt, at Triage's question, from
   `--resume RUN --correct TEXT`, and from the controller's `corrections`
   callable before each turn and after each failed attempt. It goes to the
-  Intent agent with the current checks; if the contract's hash changes it is
+  Intent agent with the current checks, each with its steps and what it expects:
+  that is what the person read, and a model that was shown the descriptions only
+  wrote new checks beside the wrong ones (#375). A line then says which checks it
+  changed, added and took out, and which are as they were. If the contract's hash changes it is
   saved unapproved and `approve` waits again. Checks that did not change keep
   the exact criterion that was approved. After a change, the next prompt
   restates the whole job in a fresh session, and the files that are there

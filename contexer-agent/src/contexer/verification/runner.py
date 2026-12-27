@@ -1576,7 +1576,7 @@ class CheckRunner:
             await self._upload(page, named, found, timeout)
             return
 
-        target, matched, _called_so = await _step_target(page, step.target)
+        target, matched, _called_so = await _step_target(page, step.target, exactly=bool(step.exactly))
         opened = await came_last(page, matched)
         target = opened or target
         self._note_several(page, step.target, len(matched), await _where(step.target, matched), last=opened is not None)

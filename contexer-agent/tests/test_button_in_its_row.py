@@ -157,6 +157,15 @@ async def test_a_button_that_has_the_whole_name_is_the_one_meant_however_late(pa
     assert not await _step(page, 10.0) and await _log(page) == "own 1"
 
 
+async def test_a_step_that_means_the_one_called_exactly_that_presses_no_other(page: Any) -> None:
+    """``"exactly": true`` (#501) says that a button of that very name is meant."""
+    await page.set_content(HEAD + FOUND["a list"] + SAYS)
+    step = Step.model_validate({"action": "click", "target": TARGET, "exactly": True})
+    with pytest.raises(Exception, match="Timeout 1500ms exceeded"):
+        await CheckRunner(action_timeout=1.5).perform(page, step, "http://127.0.0.1")
+    assert await _log(page) == "nothing"
+
+
 async def test_one_that_is_there_and_not_in_sight_is_the_one_meant(page: Any) -> None:
     await page.set_content(HEAD + rows(LINE) + '<button style="display: none">Edit Car loan</button>' + SAYS)
     with pytest.raises(Exception, match="Timeout 500ms"):

@@ -24,7 +24,7 @@ MAX_WORDS = 12
 def may_be_in_a_row(step: Step) -> bool:
     """Whether ``step`` presses something whose name could be a control's and its row's."""
     target = step.target
-    if step.action != "click" or target is None or target.within is not None or target.role not in ("button", "link"):
+    if step.action != "click" or step.exactly or target is None or target.within is not None or target.role not in ("button", "link"):
         return False
     return 1 < len((target.name or "").split()) <= MAX_WORDS
 
