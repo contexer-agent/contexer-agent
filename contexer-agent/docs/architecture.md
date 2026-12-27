@@ -3228,8 +3228,45 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     tried, as it is empty after a reload, and neither is one that a
     check opens in more steps than a page and an edit.
 
+  - **a message nobody sees** (`verification/sight.py`,
+    `graph/out_of_sight.py`, #508). Seen live: "Save" with an
+    amount of zero showed the message the goal asks for 1,388 px
+    above the window, and every check passed. `visible` asks
+    whether an element is drawn, and that is right: a person can
+    scroll to a row of a list. So nothing is changed in what
+    passes. The replay itself measures, with no replay more: when
+    a check ends with a click or Enter, it looks just before that
+    step which `visible` and `text` expectations find nothing to
+    read yet, and once the check has passed it takes the box of
+    what they found, without scrolling, against the window and
+    every part of the page that scrolls. The page has a second to
+    scroll there or to set the focus on it. More than 100 px
+    outside is a fact on the result (`CheckResult.out_of_sight`).
+    Nothing is said when any element with that text is in the
+    window; when what came around it begins in the window (a
+    report that opens below the button); of a row, which is an
+    element in a list or a table, one block of several of a kind
+    of which others were there before, or a text the check typed;
+    of a value that changed where it stood ("Draft" to
+    "Published", "Loans: 3" to "Loans: 4");
+    of a control, a text with no word, or one for screen readers
+    alone; when the press led to another address or document, or
+    an answer came in that the page waited for before the press;
+    and when the page cannot be measured. The review makes a
+    `backed`, medium note of it, with what was pressed, the text
+    and the distance. The one repair is asked for it only when the
+    goal quotes the text and says that it is shown; else, and
+    after that repair, it is for a person. It never holds a pull
+    request and never stands in the place of "Succeeded". Known
+    limits: the size is the 1280 x 800 of the checks, not a
+    phone's; an error summary written as a list is taken for a
+    list; a message that goes away before all else was judged is
+    not measured; one behind another element counts as in sight;
+    and with the review off only the check's own row in the
+    report says it.
+
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field. A note from the
+  lost field or a message out of sight. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn

@@ -72,8 +72,9 @@ Severity = Literal["low", "medium", "high"]
 # What a model may call its note; `look` is for what a program measured on the page (graph/look.py).
 ModelCategory = Literal["security", "tests", "debug", "logic", "convention", "other"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other", "look"]
-# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py).
-Source = Literal["scan", "command", "reviewer", "browser", "form"]
+# `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py). `sight`: a
+# message that answers a press outside the window (graph/out_of_sight.py).
+Source = Literal["scan", "command", "reviewer", "browser", "form", "sight"]
 CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
@@ -239,7 +240,7 @@ def found_by(note: ReviewNote) -> str:
     For a model's ``high`` note it also says what that means for the pull request: held because no program
     checked it, or not held because its own test ran and did not support it (``holding_notes``).
     """
-    if note.source in ("browser", "form"):
+    if note.source in ("browser", "form", "sight"):
         return "a program, in the browser"
     if note.source != "reviewer":
         return "a program"
@@ -2087,6 +2088,14 @@ _LOST = (
 )
 
 
+_OUT_OF_SIGHT = (
+    "A message that answers a press comes where the person who pressed does not see it. A program pressed in a window of 1280 x "
+    "800, waited for the page to bring the message into sight, and measured where it stood. Put it beside the button or the field, "
+    "or have the page scroll to it or set the focus on it. Keep its words and its role. What was pressed, and the message as the "
+    "page has it:"
+)
+
+
 def review_section(notes: Sequence[ReviewNote]) -> str:
     """What code saw in the change, as a section of a prompt for the coding agent. '' when there is nothing."""
     todo = [note for note in blocking_notes(notes) if note.source != "browser"]  # those are in `look_section`
@@ -2097,6 +2106,9 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
         where = _where(note)
         if note.source == "form":  # its explanation names fields as the page does (graph/other_fields.py)
             lines += [f"{number}. {_LOST}", untrusted("page", note.evidence)]
+            continue
+        if note.source == "sight":  # it quotes the page (graph/out_of_sight.py)
+            lines += [f"{number}. {_OUT_OF_SIGHT}", untrusted("page", note.evidence)]
             continue
         lines.append(f"{number}. {f'`{where}`: ' if where else ''}{note.explanation}")
         proof = note.proof

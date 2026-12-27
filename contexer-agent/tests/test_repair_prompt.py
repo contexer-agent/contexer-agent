@@ -127,7 +127,8 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
 # A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
 # Since #323 every repair holds KEEP_THE_GOAL (200 characters), and the job a line about the disk outside the project.
 # And since #350 how a name longer than the text shown is given: 50 more.
-BUDGETS = [1800, 4450, 3000, 5950, 2300]
+# And since #508 where a message stands that answers a press: 150 more.
+BUDGETS = [1800, 4600, 3000, 6100, 2300]
 
 
 # -- what it holds -------------------------------------------------------------------------------------

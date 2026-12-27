@@ -17,6 +17,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `says.py` | What an element says to a person |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
+| `sight.py` | Where a text stands that answers the last press: a fact, never a verdict |
 | `near.py` | The closest elements to a target not found |
 | `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, in other words |

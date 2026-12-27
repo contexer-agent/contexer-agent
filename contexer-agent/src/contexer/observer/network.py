@@ -487,6 +487,10 @@ class Unanswered:
             for request, at in sent[:MAX_WRITES]
         ]
 
+    def open(self) -> set[Any]:
+        """Those that have no answer now: what a page still waits for may change it by itself (#508)."""
+        return set(self._open)
+
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""
         return any(since <= at <= until and request.method in _READS for request, at in self._open.items())

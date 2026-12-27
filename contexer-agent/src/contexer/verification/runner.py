@@ -14,6 +14,7 @@ import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import unquote, urljoin, urlsplit
@@ -33,7 +34,7 @@ from contexer.observer.network import (
     watch_requests,
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
-from contexer.verification import says
+from contexer.verification import says, sight
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
@@ -506,6 +507,8 @@ class CheckRunner:
         self._reading: set[asyncio.Task[None]] = set()
         # What the check on each page saw of the names it expects to be gone, while its steps ran (#346).
         self._names: weakref.WeakKeyDictionary[Any, list[_Named]] = weakref.WeakKeyDictionary()
+        # What the check on each page expects to come with its last press, from that step on (sight.py, #508).
+        self._awaited: weakref.WeakKeyDictionary[Any, sight.Awaited] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
         # The `[auth]` address, and what signs the replay in again: set by the session that signed in. With no
         # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
@@ -1218,6 +1221,7 @@ class CheckRunner:
                         at_home[i] = await self._read_or_none(page, exp, 0.0) if exp.target is not None else None
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
+            answers = sight.last_press(check) if stay_on_app else 0  # a sign-in ends on another page
             for n, step in enumerate(check.steps, 1):
                 got_to = n
                 if step.action in DIALOG_ACTIONS:
@@ -1240,6 +1244,8 @@ class CheckRunner:
                 came = (n not in acting and n != first_at) or await self._first_texts(page, compared, step.target, asked_for, firsts)
                 if step.action not in ("goto", "request", "wait"):
                     acted_at.append(time.monotonic())
+                if n == answers and (awaited := sight.awaited(check, n, open_requests)) is not None:
+                    self._awaited[page] = awaited
                 try:
                     if not came and step.target is not None:  # it was waited for as long as the step would
                         scope, problem, missing = await _within(page, step.target)
@@ -1344,7 +1350,12 @@ class CheckRunner:
             got_to = len(check.steps) + 2
             ordered = [outcomes[i] for i in range(len(check.expect))]
             missing, several = await _first_missing(page, check, ordered), await _first_several(page, check, ordered)
-            return finish(all(o.passed for o in ordered), ordered, missing=missing, several=several), page
+            result = finish(all(o.passed for o in ordered), ordered, missing=missing, several=several)
+            # Last, and beside the finished result: what this waits for can change nothing of it.
+            if result.passed and (awaited := self._awaited.get(page)) is not None:
+                there = partial(_seen_as, page)
+                result = result.model_copy(update={"out_of_sight": await sight.measured(page, awaited, there)})
+            return result, page
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, _short(exc))
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
@@ -1472,7 +1483,7 @@ class CheckRunner:
             self._responses[page] = (response.status, body)
             return
         if step.target is None:  # validation guarantees this is a target-less "press"
-            await self._note_holders(page, None)
+            await self._before_acting(page, None)
             await page.keyboard.press(value)
             return
         found = read_upload(self.project_root, step.value or "") if step.action == "upload" else None  # the rules again, then one read
@@ -1481,7 +1492,7 @@ class CheckRunner:
             return
         if found is not None:
             file_input = _locate(page, step.target)
-            await self._note_holders(page, file_input)
+            await self._before_acting(page, file_input)
             await file_input.first.wait_for(state="attached", timeout=timeout)
             named = [file_input.nth(i) for i in range(min(await file_input.count(), _VISIBILITY_SCAN_LIMIT))]
             await self._upload(page, named, found, timeout)
@@ -1492,11 +1503,16 @@ class CheckRunner:
         target = opened or target
         self._note_several(page, step.target, len(matched), await _where(step.target, matched), last=opened is not None)
         self._read_names(page, target, timeout)
-        if self._names.get(page):
+        if self._names.get(page) or page in self._awaited:
             # The action would wait for this too. What is noted has to come from a page that has drawn the target.
             began = time.monotonic()
-            await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
-            await self._note_holders(page, target)
+            try:
+                await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
+            except Exception as exc:
+                if self._names.get(page) or "Timeout" not in str(exc):
+                    raise
+                raise _NotDone(f"Locator.{step.action}: Timeout {timeout:.0f}ms exceeded.") from None  # as the action says it
+            began += await self._before_acting(page, target)
             timeout = max(1.0, timeout - (time.monotonic() - began) * 1000)
         await _act(target, step.action, value, timeout, cold=self.cold)
 
@@ -1514,7 +1530,7 @@ class CheckRunner:
             at = await _where(looks.target, matched)  # read now: after the action the page may be another one
             if found is None:
                 self._read_names(page, target, looks.left())
-            await self._note_holders(page, target)
+            looks.ends += await self._before_acting(page, target)
             try:
                 # Taken last: a list that keeps its elements by position may have given one to another item meanwhile.
                 elements = (await target.element_handles())[:_VISIBILITY_SCAN_LIMIT]
@@ -1561,6 +1577,35 @@ class CheckRunner:
             kept = self._two_names.setdefault(page, [])
             if two not in kept and len(kept) < MAX_CONTROLS:
                 kept.append(two)
+
+    async def _before_acting(self, page: Page, target: PWLocator | None) -> float:
+        """Just before a step acts on ``target``, or sends a key to what has the focus: note what the page says now.
+
+        The seconds that took which are not the step's: for the texts the last press brings up, which decide nothing.
+        """
+        await self._note_holders(page, target)
+        awaited, began = self._awaited.get(page), time.monotonic()
+        if awaited is not None:
+            await self._note_absent(page, awaited)
+        return time.monotonic() - began
+
+    async def _note_absent(self, page: Page, awaited: sight.Awaited) -> None:
+        """Which texts the last press is expected to bring up are not there yet (#508). One nothing is known of counts as there."""
+        awaited.absent = []
+        try:
+            absent = [exp for exp in awaited.expects if not await self._says_something(page, exp)]
+            if absent:
+                awaited.said, awaited.address, awaited.on_their_way = await page.evaluate_handle(sight.SAID), page.url, awaited.sent.open()
+                awaited.absent = absent
+        except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing was seen on it
+            logger.debug("What the last press brings up not noted: %s", _short(exc))
+
+    async def _says_something(self, page: Page, exp: Expectation) -> bool:
+        """Whether ``exp`` holds already, or a person can read something else in what it is about. Yes when it cannot be told."""
+        holds_now, seen = await self._probe(page, exp, _First())
+        if holds_now or seen.startswith("error:"):
+            return True
+        return any([(await one.inner_text(timeout=500)).strip() for one in await _seen_as(page, exp)])
 
     async def _note_holders(self, page: Page, target: PWLocator | None) -> None:
         """Just before a step acts on ``target``, or sends a key to what has the focus: what holds each name the check expects to be gone."""
@@ -2850,6 +2895,14 @@ async def control_of(page: Page, step: Step) -> PWLocator | None:
 async def _visible(loc: PWLocator) -> list[PWLocator]:
     count = await loc.count()
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
+
+
+async def _seen_as(page: Page, exp: Expectation) -> list[PWLocator]:
+    """Every element a person can see that the target of ``exp`` names, also those that only hold the name."""
+    if exp.target is None:
+        return []
+    scope, _why, _missing = await _within(page, exp.target)
+    return await _visible(_locate(scope, await _as_read(scope, exp.target))) if scope is not None else []
 
 
 async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False) -> tuple[PWLocator, list[PWLocator], bool]:
