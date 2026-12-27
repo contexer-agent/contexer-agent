@@ -178,6 +178,9 @@ def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatc
     from contexer.config import project
 
     saved_for_the_app = dict(project._APP_VALUES)
+    monkeypatch.setattr(project, "_BY_FILE", {})
+    monkeypatch.setattr(project, "_BESIDE_ENV", {})
+    monkeypatch.setattr(project, "_env_is_given", False)
     monkeypatch.setattr(project, "_GIVEN", {})
     monkeypatch.setattr(project, "_env_loaded", set())
     yield

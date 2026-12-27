@@ -364,8 +364,8 @@ The coding agent gets from `.env` only the key of the provider its model is from
 typed by the agent would otherwise use it before the one in `.env.local`. If your
 agent needs a key it does not get, for an MCP server for example, export it.
 
-`[auth]` finds a name in your exported variables and in `.env`, not in
-`.env.local`. Keep the test account in one of those two.
+`[auth]` finds a name in your exported variables, in `.env` and in the files
+beside it (`.env.local` and others); see "Apps behind a login" for which one counts.
 
 Up to 0.11.1 every process Contexer started was given all of `.env`.
 
@@ -734,9 +734,16 @@ expect = [{ kind = "url", contains = "/dashboard" }]
 
 It signs in once per run and starts every check signed in; a check marked
 `"login": false` runs as a signed-out visitor. `${NAME}` values come from the
-environment (CI secrets) or the project's `.env`. They are never written to
-contracts, and typed secrets and password fields are masked in reports and in
-what the coding agent sees.
+environment (CI secrets), then from the project's `.env`, and a name that is in
+neither from `.env.development.local`, `.env.local` or `.env.development`, in
+this order (with Vite `.env.local` comes last). They are never written to contracts, and typed secrets and password
+fields are masked in reports and in what the coding agent sees.
+
+If `.env` and `.env.local` hold different accounts, the one of `.env` is typed.
+An app in development goes by `.env.local`, so the sign-in can fail; the message
+and `contexer doctor` then name both files. Export the values that the app uses.
+Do the same with a password that holds `$`, `#`, a backtick or a backslash:
+the app's own reader may understand it in another way.
 
 What real projects ran into:
 
@@ -1252,6 +1259,58 @@ and replay it once, before anyone has read it. It runs on the address the run
 was given, which you allowed by approving that run's checks or with
 `--allow-remote`, and it may name only elements, pages, texts and starting data
 that the approved checks name. Set `prove_notes = false` to leave it out.
+
+### When your app uses a live server
+
+An app Contexer starts on your computer can still work on a server elsewhere.
+Often its code falls back to the hosted one when a variable is not set:
+
+```ts
+const API = process.env.API_URL || "https://api.acme.dev"
+```
+
+A run would then add, change and delete data there with every replay, and
+nothing in the browser shows it. `contexer init` and `contexer doctor` name
+such a variable, the host and the file. They also name an address outside your
+computer in an environment file the app loads or in an exported variable: a
+database always (a host in `DB_HOST` too), a web address when your code names
+its variable. When `start`, or the script it runs, builds the app or is
+`next start`, the files are those of production (`.env.production`). In a
+monorepo each app has to set what the shared code in `packages/` uses, or the
+app that `start` names. Two addresses count without a
+variable: a Supabase project in the code, and the target of a proxy in
+`vite.config`. With an `[app] reset` they name a database of
+`.env` also when `.env.local` has another, because some tools read `.env` alone.
+
+`run`, `verify`, `replay`, `test` and `contract draft` say the same before the
+app is started, and ask whether to go on. With `--yes`, `--json` or no
+terminal it is a warning, and it stands in the report. With `--url` you started
+the app, so nothing is asked. A replay that a coding agent asks for (the stop
+hook, the MCP server) asks nobody either: its answer and its report say it.
+`contexer look` only opens pages, so it says it and does not ask. `contexer issue
+draft` says it on the issue.
+
+Three ways to settle it:
+
+- set the variable to a server on your computer, for example in `.env.local`;
+- set it in `[app] env`, which counts as meant whatever it names;
+- when the host is meant, such as a staging server, name it:
+
+```toml
+[app]
+allow_hosts = ["staging.acme.dev", "*.preview.acme.dev"]   # the second: every host below it
+```
+
+What it does not see: a fallback that is reached through another file or an
+`if`, any other address in the code that no variable can change, a binding of a
+Cloudflare Worker, a service named by an id and not by an address (a
+Firebase project), the files of a mode of your own (`vite --mode staging`), and
+an API that your code calls under the name of the app's own address
+(`APP_URL`). An address under a name such as `DOCS_URL` or `CDN_URL`, the
+app's own (`APP_URL`, `NEXTAUTH_URL`, `CORS_ORIGIN`), and one that everybody
+shares (`api.stripe.com`, `api.openai.com`) give no message. No value is shown, only the host. A host
+that stands only in an environment file is not in the report, which can go into
+a pull request.
 
 ## Ask the API as a visitor
 

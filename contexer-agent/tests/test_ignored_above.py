@@ -200,12 +200,15 @@ def test_a_hand_over_commits_the_rest_and_names_what_the_repository_ignores(web:
 
 def test_a_hand_over_that_fails_before_the_commit_goes_back_to_the_base_branch(web: Path) -> None:
     root = web.parents[1]
+    git(root, "config", "filter.large.clean", "false")  # a filter that git needs and that fails, as Git LFS where it is not installed
+    git(root, "config", "filter.large.required", "true")
     plan = plan_handoff(web)
     _a_coding_turn(web)
+    (web / ".gitattributes").write_text("*.bin filter=large\n", encoding="utf-8")
+    (web / "photo.bin").write_text("a photo\n", encoding="utf-8")
 
-    # `git add` stops at a path that is not there: the run changed a file, and it was deleted since.
     with pytest.raises(HandoffError) as failed:
-        hand_off(plan, _outcome("src/app.js", "ghost.txt"), CONTRACT)
+        hand_off(plan, _outcome("src/app.js", ".gitattributes", "photo.bin"), CONTRACT)
 
     assert "git add failed" in str(failed.value) and "back on main" in str(failed.value)
     assert git(root, "branch", "--show-current") == "main"

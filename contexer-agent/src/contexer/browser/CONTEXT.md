@@ -10,6 +10,7 @@ A browser an agent can operate, a recording of what it did, and findings frozen 
 | `tools.py` | `BrowserSession` and the tools: the verbs of the check language, acting through `CheckRunner` |
 | `recorder.py` | `Recorder`, `Observation`: every action becomes a `Step`, every expectation a replayable check |
 | `freeze.py` | `freeze`, `replay_findings`, `draft_contract`: a finding is shown only if code reproduced it |
+| `stuck.py` | `answering`: closes a page that stopped answering, as one in an endless loop (`PageStuck`, #471) |
 | `launch.py` | `chromium`, `close_browser`: Chromium started and closed with a time limit (`BrowserStartError`); `driver_env`, the driver's environment without Contexer's keys and tokens. Registers `verification/rows.js` |
 
 ## Inputs
@@ -20,7 +21,7 @@ A browser an agent can operate, a recording of what it did, and findings frozen 
 ## Outputs
 
 - `crew/` agents (the Tester) call the tools; `cli/test_cli.py` calls `freeze.py`.
-- `verification/runner.py`, `verification/access.py` and `observer/` call `launch.py`.
+- `verification/runner.py`, `verification/access.py` and `observer/` call `launch.py`, the runner and `observer/` `stuck.py`.
 - `freeze.py` returns confirmed and unconfirmed findings; unconfirmed ones are written out with the reason.
 
 ## Rules
@@ -36,5 +37,5 @@ A browser an agent can operate, a recording of what it did, and findings frozen 
 
 ## Tests
 
-`tests/test_browser_tools.py`, `tests/test_browser_stop.py`, `tests/test_freeze.py`, `tests/test_tool_schemas.py`,
+`tests/test_browser_tools.py`, `tests/test_browser_stop.py`, `tests/test_page_in_an_endless_loop.py`, `tests/test_freeze.py`, `tests/test_tool_schemas.py`,
 `tests/test_tester.py`. Reference: `docs/architecture.md` (the Tester and `contexer test`).

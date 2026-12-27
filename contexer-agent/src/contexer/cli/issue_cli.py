@@ -31,6 +31,7 @@ from contexer.appserver.reset import starting_data
 from contexer.browser.tools import project_secrets, sign_in_secrets
 from contexer.cli import run_cli, run_resources
 from contexer.cli.gate_cli import compiler_llm, preview_draft
+from contexer.cli.live_server import settle_live_servers
 from contexer.cli.run_cli import (
     RUN_AGENTS,
     EscalationRefused,
@@ -161,6 +162,7 @@ def draft(
     with _client(console, project) as client:
         issue = _issue(console, client, number)
         one_engine(None)
+        live = settle_live_servers(console, project, url, ask=False)
         model = run_cli.crew_model(project)
         if model is not None:
             try:  # [agents.intent] in contexer.toml names the model that drafts, as it does for `contexer run`
@@ -218,8 +220,9 @@ def draft(
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
-        if read and read[0].warning:  # whoever approves reads that the checks are of another page than the issue's (#342)
-            left.note = " ".join(part for part in (left.note, read[0].warning) if part)  # `publish` cuts it at 600 characters
+        # `publish` cuts the note at 600 characters, so first whether the checks are of use, then that they are of another
+        # page than the issue's (#342), then a live server: drafting tried steps on it, and a build will (#406).
+        left.note = " ".join(part for part in (left.note, read[0].warning if read else "", *live) if part)
         if hand_over is not None:
             _leave(hand_over, left)
             console.print(f"[green]✓[/] Drafted {len(contract.criteria)} checks for issue #{number}; left in {escape(str(hand_over))} to be posted")
@@ -350,6 +353,7 @@ def build(
             judged_policy=config.gate.judged,
             flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
+            live_servers=settle_live_servers(console, project, None, ask=False),
         )
         outcome = execute_graph(
             console,

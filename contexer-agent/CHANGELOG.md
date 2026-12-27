@@ -12,6 +12,9 @@
   one that wanted to send something is not measured. When a link may have ended the session, its look is thrown away, no
   more links are followed, and the checks sign in again. None is followed on another machine, or where the app limits
   requests. The report and `contexer look` name every page that was opened because of a link.
+- **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
+  `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
+  colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
 - **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
@@ -37,6 +40,17 @@
   gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
   looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
   ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+- **A sign-in finds a test account in `.env.local` (#449).** Many Next.js and Vite projects keep everything there, and
+  the sign-in said that the name was not set. A name that is neither exported nor in `.env` is now looked up in
+  `.env.development.local`, `.env.local` and `.env.development`. Only the names that `[auth]` and checks use are taken
+  from there. When the files hold different values, a failed sign-in and `contexer doctor` say which files disagree, and
+  the passwords that are not typed are masked too.
+- **You are told before your app uses its live server (#406).** Many front ends fall back to the hosted server when a
+  variable is not set (`process.env.API_URL || "https://..."`), and a run then changed data there without a word.
+  `init` and `doctor` name the variable, the host and the file. `run`, `verify`, `replay`, `test` and `contract draft`
+  ask before they start the app. With `--yes`, `--json` or no terminal it is a warning and stands in the report; a draft
+  for an issue says it on the issue. `[app] allow_hosts` names a host that is meant. An address in `.env.local` counts
+  too, when your code uses its variable, a database always, and so does a Supabase project written into the code.
 - **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
   a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
   used one, and the form that was built had the amount and nothing else. The drafting model is
@@ -77,6 +91,10 @@
   the newest Playwright, no check passes any more because something was not found on it.
 - **A check on a name with a slash works (#475).** A row "Dentist 12/25/2026" or a button "Export CSV/PDF now" ended the
   expression that the browser is asked with, and the check failed whatever the app did. So since 0.11.0.
+- **A run whose agent used `git mv`, `git rm` or `git commit` itself is handed over (#357).** The checks passed, and the pull
+  request ended in git's own error: "pathspec did not match any files" for a file the agent had moved or removed with
+  git, and "nothing to commit" when it had committed all of its work. Its commits are now the change; what is read
+  before a push reads them as before.
 - **A model call that is cancelled at once is stopped (#461).** With OpenCode or Claude Code as Contexer's model, a call that
   was cancelled in its first moments (Ctrl+C, an agent's time limit) still started the program and sent the prompt, for
   an answer nobody waited for.
@@ -108,6 +126,10 @@
   versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
   `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
   an environment of its own.
+- **An app in an endless loop no longer holds a run up for ever (#471).** A page whose script never gives the browser back
+  answers nothing, and the check on it never ended: the run stood still, and in CI the job ran into its own limit with no
+  report. After 15 seconds without a sign of life the page is now closed, the check fails with "the page stopped answering"
+  and names the step before it, and the other checks run. The sign-in and the first look at your app end the same way.
 - **A check waits until the app has saved before it opens the page again (#460).** Found through a test that failed once:
   between a click on "Save" and opening the page again there was no pause. With a server that needs 0.1 s to store, a wrong
   app that says "must be more than 0" and stores the 0 all the same passed the check that is there for it, and a right app
