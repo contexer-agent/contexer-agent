@@ -25,6 +25,7 @@ from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
 from contexer.cli import live_site, term
+from contexer.cli.ending import shortened
 from contexer.cli.gate_cli import (
     compiler_llm,
     from_origin,
@@ -1352,7 +1353,10 @@ def _render(
     pr: bool = False,
     next_step: bool = False,
 ) -> None:
-    """The end of a run. ``next_step``: a success that was not handed off says what to do with the change."""
+    """The end of a run. ``next_step``: a success that was not handed off says what to do with the change.
+
+    A long reason of a run that did not succeed is shown in short (``ending.py``), and the report is named for the rest.
+    """
     style = term.TERMINAL_STYLE.get(outcome.terminal, "yellow")
     mark = "pass" if outcome.terminal == "succeeded" else "fail" if style == "red" else "warn"
     if outcome.terminal == "succeeded" and outcome.caveats:
@@ -1367,10 +1371,16 @@ def _render(
         style, mark, title = "yellow", "warn", outcome.first_line
     # The last two are a line of their own; what was proven comes under it, so that neither is read past.
     alone = not outcome.dispute_line and outcome.passed_line
+    report = Path(outcome.run_dir, "report.html")
+    # Nothing is left out that cannot be read elsewhere: with no report the reason is printed whole.
+    short = shortened(outcome) if report.is_file() else None
+    reason = short.said if short is not None else outcome.reason
     console.print()
-    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/]" + ("" if alone else f" [dim]·[/] {escape(outcome.reason)}"))
+    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/]" + ("" if alone else f" [dim]·[/] {escape(reason)}"))
 
     rows: list[tuple[str, str]] = [("Checks", escape(outcome.reason))] if alone else []
+    if short is not None:  # the thing to do, and where the rest is, before what the run did
+        rows += [*short.rows, ("Report", f"{escape(term.path(report))} [dim](the whole reason, with the evidence)[/]")]
     left_open = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
     for index, (reading, said) in enumerate(left_open):
         rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
@@ -1424,7 +1434,8 @@ def _render(
         if note.check is not None:
             rows.append(("Review's check", f"[yellow]{escape(note.check.summary())}[/]"))
             rows += [(" ", f"[dim]{escape(' '.join(line.split()))}[/]") for line in note.check.lines()]
-    rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
+    if short is None:
+        rows.append(("Report", escape(term.path(report))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
     where = phase_words(outcome.phases, outcome.duration_seconds, outcome.limit_waits)

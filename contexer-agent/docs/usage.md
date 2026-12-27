@@ -153,6 +153,16 @@ as before. The summary of a run has the same line for all its coding turns
 (`Coding agent`), `contexer runs show <run>` has it for each attempt, and
 `contexer runs --stats` adds it up over the project's runs, in whole numbers.
 
+When a run did not succeed and its reason is longer than 500 characters, the
+terminal shows it in short: the outcome in a sentence, then a line per thing
+to look at. `In doubt` says each cause once, with its checks by their titles
+(five at most, the rest are counted), `Earlier` counts the checks of earlier
+contracts that fail, `Files` the changed files no commit holds, and `Next` is
+what to do. The `Report` line then says that the whole reason is there; it is
+in `run.json`, the `--json` end event, the commit message and the pull request
+too. A short reason, every success and a run that was stopped are printed as
+they are.
+
 The summary also says where the time went, on its `Time` line, and
 `contexer runs show <run>` says it again: `baseline 1m 35s · coding turns
 4m 00s · replays 19m 10s · review 31s · the rest 8m 43s`. The baseline is
