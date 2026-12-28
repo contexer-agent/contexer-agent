@@ -20,8 +20,8 @@ permissions:
 # every test that starts no browser on each push, a clean install that follows docs/try-it.md,
 # and the benchmark (which does use a browser) once a week. The Ubuntu jobs keep the names
 # "Tests" and "Seeded-bug benchmark": other systems add a suffix, so nothing that waits for
-# those two names has to change. "Tests" is the first half of the suite since 2026-12-25, so who
-# waits for the tests waits for "Tests (second half)" too, or for the whole run.
+# those two names has to change. "Tests" is the first of three parts of the suite, so who waits for
+# the tests waits for "Tests (second part)" and "Tests (third part)" too, or for the whole run.
 jobs:
   test:
     name: ${{ matrix.name }}
@@ -29,8 +29,9 @@ jobs:
     # On one process the suite took 29 to 35 minutes on Ubuntu. On one worker per core (-n auto, below)
     # the job took 12 minutes on Ubuntu (4 cores), 8 on Windows (4) and 9 on macOS (3) on 2026-11-26. The
     # suite has grown since: 40 to 44 minutes on Ubuntu on 2026-12-25, and two runs were cancelled at the
-    # limit with every test passed. So Ubuntu runs it in two halves, on two machines at the same time
-    # (--part, tests/conftest.py; tests/test_ci_halves.py checks that no test is in neither).
+    # limit with every test passed. Two halves took 35 to 45 minutes each on 2026-12-28, by how fast the
+    # machine was, and one was cancelled the same way (#561). So Ubuntu runs it in three parts, on three
+    # machines at the same time (--part, tests/conftest.py; tests/test_ci_halves.py checks that no test is in none).
     # The limit leaves room for the apt step, which adds about 9 minutes when Chromium will not start.
     # On macOS (4 slow cores) the job took 34 to 42 minutes on 2026-12-27, and two runs were cancelled at 45,
     # one with 99% of the tests done and none failed: its own limit is below.
@@ -42,11 +43,15 @@ jobs:
           - os: ubuntu-latest
             name: Tests
             browser: true
-            part: 1/2
+            part: 1/3
           - os: ubuntu-latest
-            name: Tests (second half)
+            name: Tests (second part)
             browser: true
-            part: 2/2
+            part: 2/3
+          - os: ubuntu-latest
+            name: Tests (third part)
+            browser: true
+            part: 3/3
           - os: windows-latest
             name: Tests (Windows, no browser)
             browser: false
@@ -91,10 +96,10 @@ jobs:
           python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()" \
             || python -m playwright install-deps chromium
       - name: Lint
-        if: matrix.part != '2/2'
+        if: "!matrix.part || matrix.part == '1/3'"
         run: python -m ruff check src tests
       - name: Type check
-        if: matrix.part != '2/2'
+        if: "!matrix.part || matrix.part == '1/3'"
         # The interpreter is named so the checker resolves imports from this environment, whatever the
         # editor settings in pyrightconfig.json say. Each system checks the code written for it.
         run: python -m pyright --pythonpath "$(python -c 'import sys; print(sys.executable)')" src
