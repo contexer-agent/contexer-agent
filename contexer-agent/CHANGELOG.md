@@ -145,6 +145,11 @@
   half a second. A page that is busy for longer at a time, as one that draws a chart on a slow computer, was never read, and
   the check failed with "Timeout 500ms exceeded". A look that got no answer is now followed by one that waits longer.
   And a dropdown that the page draws while its text is read no longer lets a check pass on an option that is only offered.
+- **A text that is in the page and never shown no longer passes a check (#565).** When nothing that fits the target of a
+  `text` expectation was in sight, the first one in the page was read, and the browser gives all the words of an element
+  that is not drawn. An app that always has "Saved" in its page and never shows it passed. Such a text now counts as not there,
+  and the reason says what hides it. A check that a text changes also no longer fails a right app whose message was in the
+  page before, hidden. A check you approved can fail now where it passed: then the app does not show that text.
 - **A step on a page that is slow to answer does what it does on a quick one (#556).** What a row says, whether a box is ticked
   and whether a button can be used were each asked with half a second for the answer, and no answer was taken for one. A click
   on "Edit" in the row "Car loan" then failed a right app with "the action did not complete", and a row that says more
