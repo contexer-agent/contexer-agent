@@ -2,7 +2,7 @@
 
 It loads the environment (exported variables, then the nearest ``.env``, then
 what ``contexer setup`` saved) and routes to the commands registered in
-``gate_cli.register``: setup, demo, doctor, init, run, verify, look, deslop, contract,
+``gate_cli.register``: demo, setup, doctor, init, run, verify, look, deslop, contract,
 runs, restore, replay, issue, models and bench. Those render through ``cli/term.py``.
 """
 
@@ -67,7 +67,7 @@ app = typer.Typer(
     cls=_Commands,
     help=(
         "Proof that your coding agent is done: Contexer turns a goal into checks you approve, has your agent "
-        "build it, and proves every check in a real browser. New here? Run `contexer setup`, then `contexer demo`."
+        "build it, and proves every check in a real browser. New here? Run `contexer demo` (no key, no model), then `contexer setup`."
     ),
     add_completion=False,
     no_args_is_help=True,

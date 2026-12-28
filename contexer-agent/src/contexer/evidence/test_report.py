@@ -133,6 +133,11 @@ class ExplorationResult(BaseModel):
     started_at: str = ""
     duration_seconds: float = 0.0
     error: str = ""
+    # What an app or a service that did not start had printed, and what to write into contexer.toml where there is no way to
+    # start one: for the terminal. It is not masked as a terminal's is (``cli/lastwords.py``), and in no file and no --json.
+    start_log: str = Field(default="", exclude=True)
+    start_advice: str = Field(default="", exclude=True)
+    start_log_file: Path | None = Field(default=None, exclude=True)
     contexer_version: str = ""
 
     @property

@@ -83,6 +83,10 @@ class LoopState(_Always, total=False):
     # off, or an older checkpoint, which never measures it later: by then the files are not as they were found.
     look_before: dict[str, Any]
 
+    # Whether the project was files that are served as they are when it was found, and what served in it all the same
+    # (appserver/app.py: _Source.were_files). None: they were not. Absent in an older checkpoint, which is read as None.
+    were_files: list[str] | None
+
     # -- the attempts ---------------------------------------------------------------------
     attempts: list[dict[str, Any]]
     best: int | None

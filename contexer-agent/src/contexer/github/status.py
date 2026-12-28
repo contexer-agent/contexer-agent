@@ -119,7 +119,7 @@ def status_description(decision: GateDecision) -> str:
         counts += f", {len(decision.flaky)} flaky ({', '.join(decision.flaky)})"
     text = f"{head}: {counts}"
     if decision.outcome in ("needs_action", "error") and decision.reasons:
-        text = f"{head}: {decision.reasons[0]}"
+        text = f"{head}: {decision.reasons[0].splitlines()[0]}"  # what to do about it can follow in lines of its own
     return text if len(text) <= 140 else text[:137] + "..."
 
 

@@ -80,7 +80,7 @@ def _ctx(tmp_path: Path, *, linked: int = 4, pause: float = 0.0, **more: Any) ->
         "said": said,
         "event": lambda _kind, message, **_more: said.append(message),
         "secrets": list,
-        "app": SimpleNamespace(url="http://localhost:1/", kind="static", files_changed=True, restartable=False),
+        "app": SimpleNamespace(url="http://localhost:1/", kind="static", is_stale=lambda: False),
         "app_error": "",
         "url": None,
         "signed_in_state": None,
@@ -317,7 +317,7 @@ async def test_with_no_link_to_follow_the_pages_that_were_opened_before_the_chan
         ({"pause": 2.0}, "limits how many requests"),
         ({"runner": _limited()}, "limits how many requests"),  # a check of this run met the limit: the next replay needs what is left
         ({"app": None}, "not running"),  # a resumed run: it is not started for this
-        ({"app": SimpleNamespace(url="", kind="dev", files_changed=True, restartable=True)}, "not running"),
+        ({"app": SimpleNamespace(url="", kind="dev", is_stale=lambda: True)}, "not running"),
         ({"url": "https://staging.example.com"}, "not run on this machine"),
     ],
 )

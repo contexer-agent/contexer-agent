@@ -17,16 +17,25 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
-from contexer.config.project import AppSettings, given_to_the_app
+from contexer.appserver.startline import example_start
+from contexer.config.project import AppSettings, given_to_the_app, say_the_start
+from contexer.workflow.static_site import SCRIPTS_THAT_START, MoreThanFiles, more_than_files
+from contexer.workflow.workspaces import PNPM_WORKSPACE, folders_above, lists_folder
 
 HOST = "127.0.0.1"
-SCRIPTS_THAT_START = ("dev", "start", "serve", "preview")
 _PORT_IN_SCRIPT = re.compile(r"(?:--port[ =]|-p[ =]|PORT=)(\d{2,5})")
 
 
 class StartPlanError(Exception):
-    """No way to start the project could be determined."""
+    """No way to start the project could be determined. ``why`` in a line, and ``advice``: what to write into contexer.toml.
+
+    The advice is no part of the message: that goes into results and to a coding agent, to which contexer.toml is closed.
+    """
+
+    def __init__(self, why: str, advice: str = "") -> None:
+        super().__init__(why)
+        self.why = why
+        self.advice = advice
 
 
 @dataclass
@@ -67,7 +76,17 @@ def start_port_hint(settings: AppSettings) -> str:
     )
 
 
-def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> StartPlan:
+def start_advice(project: Path, more: MoreThanFiles | None = None) -> str:
+    """What to write into this project's contexer.toml so that Contexer can start its app. ``more``: see ``example_start``."""
+    example = example_start(project, more)
+    return say_the_start(project, example.lines, known=example.known)
+
+
+def plan_start(
+    project_dir: str | Path, settings: AppSettings | None = None, was_on: int | None = None, more: MoreThanFiles | None = None
+) -> StartPlan:
+    """How the project's app is started, as its files are now. ``was_on``: its port until now, kept when the project names none.
+    ``more``: why its files are not served as they are, for a caller that has looked; else it is looked up when it is said."""
     project = Path(project_dir).resolve()
     settings = settings or AppSettings()
     pkg = _read_package_json(project)
@@ -76,7 +95,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
     install = _install_argv(manager, project, named_in) if pkg is not None and settings.install else None
 
     if settings.start:
-        port = settings.port or free_port()
+        port = settings.port or was_on or free_port()
         command = settings.start.replace("{port}", str(port))
         return StartPlan(
             argv=shell_argv(command),
@@ -93,21 +112,23 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             picked=not settings.port,
         )
 
-    if pkg is None:
-        raise StartPlanError(
-            f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml."
-        )
-    scripts: dict[str, str] = {k: str(v) for k, v in (pkg.get("scripts") or {}).items()}
+    named = (pkg or {}).get("scripts")
+    scripts: dict[str, str] = {k: str(v) for k, v in named.items()} if isinstance(named, dict) else {}
     script = next((s for s in SCRIPTS_THAT_START if s in scripts), None)
-    if script is None:
-        raise StartPlanError(
-            f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script; set [app].start in contexer.toml."
-        )
+    if pkg is None or script is None:
+        if pkg is None:
+            why = f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml."
+        else:
+            why = f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script, and contexer.toml has no [app].start."
+        if (project / "index.html").is_file():
+            more = more or more_than_files(project)
+            why += f" Its index.html is not served as it is: {more.why}." if more is not None else ""
+        raise StartPlanError(why, start_advice(project, more))
 
     body = scripts[script]
     framework = detect_framework(body, pkg)
     pinned = _PORT_IN_SCRIPT.search(body)
-    port = int(pinned.group(1)) if pinned else (settings.port or free_port())
+    port = int(pinned.group(1)) if pinned else (settings.port or was_on or free_port())
     extra = [] if pinned else _port_args(framework, port)
     argv = _run_script_argv(manager, script, extra)
     env = {**given_to_the_app(settings), "PORT": str(port), "BROWSER": "none", "HOST": HOST, **settings.env}
@@ -183,7 +204,7 @@ def _manager(project: Path, pkg: dict | None) -> tuple[str, Path]:
     """
     if own := _named_by(project, pkg):
         return own, project
-    for folder in _above_in_the_repository(project):
+    for folder in folders_above(project):
         above = _package_json_above(folder)
         named = _named_by(folder, above)
         if named and lists_folder(folder, above, named, project):
@@ -197,13 +218,6 @@ def _named_by(folder: Path, pkg: dict | None) -> str | None:
     declared = str((pkg or {}).get("packageManager") or "")
     named = next((name for name in ("pnpm", "yarn", "bun", "npm") if declared.startswith(name)), None)
     return named or next((name for file, name in _LOCKFILES if (folder / file).exists()), None)
-
-
-def _above_in_the_repository(project: Path) -> list[Path]:
-    """The folders above ``project`` up to the one that holds ``.git``; none when no folder does."""
-    folders = [project, *project.parents]
-    top = next((n for n, folder in enumerate(folders) if (folder / ".git").exists()), 0)
-    return folders[1 : top + 1]
 
 
 def _package_json_above(folder: Path) -> dict | None:
@@ -265,7 +279,7 @@ def _read_package_json(project: Path) -> dict | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:  # not JSON, or not UTF-8
+    except (OSError, ValueError, RecursionError) as exc:  # not JSON, not UTF-8, or nested without end
         raise StartPlanError(f"Unreadable package.json: {exc}") from exc
     return data if isinstance(data, dict) else None
 

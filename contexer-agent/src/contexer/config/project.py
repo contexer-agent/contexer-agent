@@ -50,13 +50,14 @@ import hashlib
 import os
 import re
 import tomllib
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from contexer.addresses import without_credentials, without_credentials_in
+from contexer.config.toml_help import explain
 from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
@@ -921,6 +922,48 @@ def advice_in(text: str) -> str:
     return found[0].strip() if found else ""
 
 
+_APP_TABLE = re.compile(r"""^[ \t]*\[[ \t]*(["']?)app\1[ \t]*\]""", re.MULTILINE)
+_APP_KEY = re.compile(r"""^[ \t]*(["']?)app\1[ \t]*([.=])""", re.MULTILINE)  # `app.port = 3000`, or `app = { port = 3000 }`
+
+
+def say_the_start(project: Path, lines: Sequence[str], *, known: bool) -> str:
+    """``lines`` of ``[app]`` as advice that can be followed to the letter in the contexer.toml this project has (#540).
+
+    With an ``[app]`` table there, a second one is an error of TOML: only the lines go under it. ``[app.data]`` is a
+    table of its own. ``app.port = 3000`` and ``app = { ... }`` before the first table are ``[app]`` written otherwise, and
+    beside them it is an error too, and so is a ``port`` that is there already. ``known``: whether the lines fit this project, or
+    show what such a line looks like.
+    """
+    try:
+        text = (project / CONFIG_FILE).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):  # none yet; one that cannot be read has been said before this
+        text = ""
+    written = _APP_KEY.search(re.split(r"(?m)^[ \t]*\[", text, maxsplit=1)[0])
+    settings, notes = [line for line in lines if not line.startswith("#")], [line for line in lines if line.startswith("#")]
+    port, another = _port_there(text), ""
+    for line in [line for line in settings if port is not None and line.startswith("port = ")]:
+        settings.remove(line)
+        if line != f"port = {port}":
+            another = f"And change its port, which is {port}: the app listens on {line.removeprefix('port = ')}."
+    if _APP_TABLE.search(text) is not None:
+        head = f"Under [app] in {CONFIG_FILE}, set"
+    elif written is not None and written[2] == ".":
+        head, settings = f"Beside the other app. lines at the top of {CONFIG_FILE}, set", [f"app.{line}" for line in settings]
+    elif written is not None:
+        head, settings, notes = f"In the braces of app = {{ ... }} in {CONFIG_FILE}, add", [", ".join(settings)], []
+    else:
+        head, settings = f"Add to {CONFIG_FILE}", ["[app]", *settings]
+    return "\n    ".join([f"{head}{'' if known else ' the command that starts your app, for example'}:", *settings, *notes, *([another] if another else [])])
+
+
+def _port_there(text: str) -> object:
+    try:
+        app = tomllib.loads(text).get("app")
+    except tomllib.TOMLDecodeError:
+        return None
+    return app.get("port") if isinstance(app, dict) else None
+
+
 def for_an_agent(text: str) -> str:
     """``text`` without :func:`pass_env_hint`'s sentence: contexer.toml is closed to a coding agent, and one that
     followed the advice would end its run as tampered."""
@@ -1274,8 +1317,8 @@ def parse_project_config(content: bytes | None, path: Path) -> ProjectConfig:
         return ProjectConfig.model_validate(data)
     except ValidationError as exc:
         raise ProjectConfigError(f"Invalid {path}: {_problems(exc)}") from exc
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ProjectConfigError(f"Invalid {path}: {explain(_text(content, path), str(exc))}") from exc
 
 
 def _text(content: bytes, path: Path) -> str:

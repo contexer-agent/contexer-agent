@@ -41,6 +41,7 @@ from contexer.cli.gate_cli import (
     print_readings,
     print_unused,
     say_auth_example,
+    say_no_app,
     sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
@@ -91,7 +92,7 @@ from contexer.cli.run_resources import (
 )
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
-from contexer.cli.test_cli import GET_A_MODEL, ask_reading, is_interactive
+from contexer.cli.test_cli import CHECKS_BY_HAND, GET_A_MODEL, ask_reading, is_interactive
 from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
@@ -166,10 +167,10 @@ def run(
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code (default), codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
     attempts: int | None = typer.Option(
-        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+        None, "--attempts", min=1, metavar="N", help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
     ),
     rounds: int | None = typer.Option(
-        None, "--rounds", min=0, help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
+        None, "--rounds", min=0, metavar="N", help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
     ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Approve the checklist without asking; the approval is recorded as not reviewed by a person."),
@@ -185,7 +186,7 @@ def run(
         False, "--pr", help="Commit the result to a new branch and open a pull request with the evidence."
     ),
     issue: int | None = typer.Option(
-        None, "--issue", min=1, help="Take the goal from this GitHub issue; the pull request closes it."
+        None, "--issue", min=1, metavar="N", help="Take the goal from this GitHub issue; the pull request closes it."
     ),
     screenshots: bool = typer.Option(
         False,
@@ -213,6 +214,7 @@ def run(
         None,
         "--max-usd",
         min=0.01,
+        metavar="USD",
         help="One budget in USD for the coding agent and Contexer's agents together.",
     ),
     no_review: bool = typer.Option(
@@ -238,7 +240,13 @@ def run(
     allow_remote: bool = live_site.AllowRemoteOption,
     signed_out: bool = SignedOutOption,
 ) -> None:
-    """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
+    """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes.
+
+    \b
+    Examples:
+      contexer run "Tasks can be searched by name"
+      contexer run --contract todo-basics --agent opencode
+    """
     # With --json nothing is printed but events; an error then goes to stderr (term.error).
     console = Console(quiet=True) if json_output else term.plain_console() if plain else Console()
 
@@ -310,7 +318,7 @@ def run(
             refuse(
                 "no model is configured, so nothing can draft checks from the goal",
                 f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
-                "`contexer run --contract ID`.",
+                f"`contexer run --contract ID`. How to write them yourself: {CHECKS_BY_HAND}",
             )
     tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
     contract: Contract | None = None
@@ -1267,6 +1275,7 @@ def _draft(
                 return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin, on_step)
         except AppStartError as exc:
             # nothing runs yet: the checks define the contract
+            say_no_app(console, project, exc)
             on_step(asks)
             drafted = from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin)
             if why_not_tried(drafted):

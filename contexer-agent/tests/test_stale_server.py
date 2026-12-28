@@ -1030,7 +1030,7 @@ def test_a_worker_that_read_its_code_before_the_change_answers_with_the_new_one_
 
 def _ctx(app: RunningApp | None) -> tuple[Any, list[str]]:
     said: list[str] = []
-    event = lambda _kind, message: said.append(message)  # noqa: E731
+    event = lambda _kind, message, **_data: said.append(message)  # noqa: E731
     return SimpleNamespace(app=app, event=event, app_error="", service_error="", needs_install=False), said
 
 

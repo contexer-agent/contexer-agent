@@ -805,6 +805,7 @@ def test_a_service_that_does_not_get_ready_is_named_without_them(monkeypatch: py
     service.name, service.display, service._proc = "api", "run-api", None
     monkeypatch.setattr(Service, "_ready", lambda *_args: False)
     monkeypatch.setattr(Service, "log_tail", lambda *_args: "")
+    monkeypatch.setattr(Service, "printed", lambda *_args: "")
     with pytest.raises(ServiceError) as late:
         service._wait_until_ready()
     assert "http://127.0.0.1:8787/health" in str(late.value)
