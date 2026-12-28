@@ -202,11 +202,15 @@ text. What the masker does not recognise passes through there too. When the
 app or a service does not start, the terminal shows the end of what it printed,
 at most 20 lines: in CI they are in the job's log, which everybody can read when
 the repository is public. So more is masked in them (`cli/lastwords.py`): the
-values in `.env`, `.env.local` and the other environment files of the project
-and of the folders above it in the repository, those of `[app.env]` and of a
-service's `env`, and any value beside a name like `password`, `token` or
-`secret`, in a header or in an address. A short or plain value (`true`, `3000`,
-`development`) stays, unless its name says that it is a secret. A line that
+values in `.env` and every `.env.*` of the project and of the folders above it
+in the repository (not in an `.example`, `.sample` or `.template`), also the
+password inside an address there when it is printed alone, those of
+`[app.env]` and of a service's `env`, those of the environment Contexer runs in
+whose name says that they are secret, a Stripe key, a JSON Web Token, and any
+value beside a name like `password`, `token` or `secret`, in a header or in an
+address. A short or plain value (`true`, `3000`, `development`) stays, unless
+its name says that it is a secret; a number beside a name that counts
+something (`MAX_TOKENS`, `TOKEN_TTL`) stays too. A line that
 cannot be masked for certain is left out, and the terminal says so and names the
 log file. `server.log` itself holds the text as described above. Of an
 install that failed, the reason in a result, a pull request and a commit

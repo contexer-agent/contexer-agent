@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from rich.console import Console
 from rich.padding import Padding
@@ -21,7 +21,7 @@ from rich.text import Text
 
 from contexer.browser.tools import _SECRET_NAME, _is_plain
 from contexer.cli import term
-from contexer.config.envfile import BEFORE_ENV, env_files, file_values
+from contexer.config.envfile import env_files, file_values, is_env_file
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.crew.transcript import Masker
 from contexer.oneline import shorten
@@ -76,22 +76,22 @@ def say_why(console: Console, project: Path | None, printed: str, advice: str = 
 
 # A line that is not shown. No program prints it: a NUL is dropped before a line comes here.
 _LEFT_OUT = "\0"
-# The files of an app that is built or tested, beside those of development.
-_ENV_FILES = (*BEFORE_ENV, ".env.test", ".env.test.local", ".env.production", ".env.production.local")
 _KEY_STARTS, _KEY_ENDS = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY"), re.compile(r"-----END [A-Z ]*PRIVATE KEY")
 _SAYS_NOTHING = re.compile(r"(?:true|false|none|null|undefined|•+)", re.IGNORECASE)
 _AT_HOME = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/?")
 # How a secret is written that nobody named here: a header, and a value beside a name that says what it is.
 _HEADER = re.compile(r"(\b(?:[Bb]earer|BEARER)\s+|\b(?:[Bb]asic|BASIC)\s+(?=[\w+/]*[A-Z0-9=]))[\w.~+/=-]{6,}")
+# A key that says itself what it is: Stripe's, and a JSON Web Token.
+_KEY = re.compile(r"(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_|whsec_)[\w+/=]{4,}|(?<![\w-])eyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?")
 _NAME = re.compile(r"[\w.-]+")
 _SAYS_SECRET = re.compile(r"pass|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|session|signature|jwt|otp|pwd", re.IGNORECASE)
 _ITS_VALUE = re.compile(
-    r"=([^\s&;,\"'<>)\]}]+|\"[^\"]*\"|'[^']*')|\\*[\"']?\s*[:=]\s*\\*(\"[^\"]*\"|'[^']*'|(?=[^\s,;}\"']*\d)[^\s,;}\"']{6,}(?=\s*(?:[,;}]|$)))"
+    r"=([^\s&;,\"'<>)\]}]+|\"[^\"]*\"|'[^']*')|\\*[\"']?\s*(?:=>|[:=])\s*\\*(\"[^\"]*\"|'[^']*'|(?=[^\s,;}\"']*\d)[^\s,;}\"']{6,}(?=\s*(?:[,;}]|$)))"
 )
 # Between the characters of a value these hide it from a search, and a terminal or a reader puts it together again.
 _UNSEEN = re.compile(r"[\x01-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
-# `KEYCLOAK_PORT`, `TOKEN_TTL`: a number that is no secret, whatever else the name says.
-_NAMES_A_NUMBER = re.compile(r"(?:PORT|TTL|LENGTH|SIZE|LIMIT|TIMEOUT|AGE|COUNT|SECONDS|MINUTES|HOURS|DAYS|ROUNDS|EXPIR\w*)$")
+# `KEYCLOAK_PORT`, `TOKEN_TTL`, `MAX_TOKENS`: a number that is no secret, whatever else the name says.
+_NAMES_A_NUMBER = re.compile(r"(?:PORT|TOKENS|TTL|LENGTH|SIZE|LIMIT|TIMEOUT|AGE|COUNT|SECONDS|MINUTES|HOURS|DAYS|ROUNDS|EXPIR\w*)$")
 
 
 def _masker(project: Path | None) -> Callable[[str], list[str]] | None:
@@ -99,7 +99,7 @@ def _masker(project: Path | None) -> Callable[[str], list[str]] | None:
     # Only here: it brings a model package with it, and `contexer hook` and `mcp`, which load this file, have to be quick.
     from contexer.crew.reviewer import secret_kind
 
-    named = _named_values(project) if project is not None else []
+    named = _named_values(project)
     if named is None:
         return None
     anywhere: list[str] = []
@@ -126,7 +126,7 @@ def _masker(project: Path | None) -> Callable[[str], list[str]] | None:
         for line in printed.replace("\0", "").splitlines():
             in_a_key = in_a_key or _KEY_STARTS.search(line) is not None
             ends_a_key, has_short = _KEY_ENDS.search(line) is not None, short.search(line) is not None
-            line = _HEADER.sub(rf"\1{MASK}", word.sub(MASK, masker.text(line)))
+            line = _KEY.sub(MASK, _HEADER.sub(rf"\1{MASK}", word.sub(MASK, masker.text(line))))
             line = _without_what_names_say(line)
             lines.append(_LEFT_OUT if in_a_key or has_short or hidden(line) or secret_kind(line) else line)
             in_a_key = in_a_key and not ends_a_key
@@ -141,7 +141,10 @@ def _without_what_names_say(line: str) -> str:
     parts, at = [], 0
     for name in _NAME.finditer(line):
         value = _ITS_VALUE.match(line, name.end()) if name.start() >= at and _SAYS_SECRET.search(name[0]) else None
-        if value is not None and value.lastindex is not None and not _SAYS_NOTHING.fullmatch(value[value.lastindex].strip("\"'")):
+        if value is None or value.lastindex is None:
+            continue
+        said = value[value.lastindex].strip("\"'")
+        if not _SAYS_NOTHING.fullmatch(said) and not (said.isdigit() and _NAMES_A_NUMBER.search(name[0].upper())):
             parts += [line[at : value.start(value.lastindex)], MASK]
             at = value.end()
     return "".join([*parts, line[at:]])
@@ -151,18 +154,29 @@ def _alone(values: list[str]) -> re.Pattern[str]:
     return re.compile("|".join(rf"(?<!\w){re.escape(value)}(?!\w)" for value in values) or r"(?!)")
 
 
-def _named_values(project: Path) -> list[tuple[str, str]] | None:
-    """What the app of ``project`` may know that nobody else is to read, by name; None when a file of it cannot be read."""
+def _named_values(project: Path | None) -> list[tuple[str, str]] | None:
+    """What the app of ``project`` may know that nobody else is to read, by name; None when a file of it cannot be read. Where
+    no project is known, what the environment has."""
     given: list[Mapping[str, str | None]] = [{name: value for name, value in os.environ.items() if len(value) > 5 and _SECRET_NAME.search(name.upper())}]
     try:
-        above = [folder / name for folder in folders_above(project) for name in (".env", *_ENV_FILES)]
-        files = [*env_files(project, _ENV_FILES), *(file for file in above if file.is_file())]
-        given += [file_values(file.read_bytes()).values for file in files]
-        app = load_project_config(project).app
-        given += [app.env, *(service.env for service in app.services)]
+        if project is not None:
+            above = [file for folder in folders_above(project) for file in folder.glob(".env*") if is_env_file(file.name) and file.is_file()]
+            given += [file_values(file.read_bytes()).values for file in (*env_files(project, None), *above)]
+            app = load_project_config(project).app
+            given += [app.env, *(service.env for service in app.services)]
     except (OSError, ValueError, ProjectConfigError):
         return None
-    return [(name, value) for values in given for name, value in values.items() if value]
+    named = [(name, value) for values in given for name, value in values.items() if value]
+    return named + [(f"{name}_PASSWORD", password) for name, value in named for password in _in_its_address(value)]
+
+
+def _in_its_address(value: str) -> set[str]:
+    """The password in ``value`` when that is an address with one, as it is written there and as it is sent: a program names it alone."""
+    try:
+        password = urlsplit(value).password if "@" in value else None
+    except ValueError:
+        return set()
+    return {password, unquote(password)} if password else set()
 
 
 # -- the lines -----------------------------------------------------------------------------------------------
@@ -177,7 +191,7 @@ _ECHO = re.compile(r"> .*|\$ .*|yarn run v.*")  # the script as npm, pnpm and ya
 # Node, Java and C#; Java's rest; Ruby; PHP; Rust; Go's places. Not Python's: its last line is the cause.
 _FRAME = re.compile(
     r"\s+at \S.*|\s*\.{3} \d+ (?:more|common frames omitted)|\s*from \S+:\d+:in\b.*|(?:PHP )?Stack trace:|\s*#\d+ .*|PHP +\d+\. .*|\s+thrown in \S.* on line \d+"
-    r"|\s+\d+: +(?:0x[0-9a-f]+ - )?\S.*|stack backtrace:|note: .*RUST_BACKTRACE.*|goroutine \d+ .*:|created by \S.*|exit status \d+|\s+\S+\.go:\d+(?: \+0x[0-9a-f]+)?"
+    r"|\s+\d+: +(?:0x[0-9a-f]+ - \S.*|<.+>::\S.*|\S*::\S.*|_*(?:main|start|clone\d*|libc_start\w*|rust_\w+)|<unknown>)|stack backtrace:|note: .*RUST_BACKTRACE.*|goroutine \d+ .*:|created by \S.*|exit status \d+|\s+\S+\.go:\d+(?: \+0x[0-9a-f]+)?"
 )
 _GO_PLACE = re.compile(r"\s+\S+\.go:\d+(?: \+0x[0-9a-f]+)?")
 _CAUSE = re.compile(

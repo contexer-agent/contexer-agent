@@ -23,6 +23,7 @@ from contexer.cli.runview import RunView
 from contexer.contract import ContractStore
 from contexer.contract.models import Contract
 from contexer.graph.context import RunEvent
+from contexer.verification.checks import MASK
 
 TOKEN = "fake-env-token-1234567890"
 TWO_LINES = ("first-half-of-secret-AAAA", "second-half-of-secret-BBBB")
@@ -38,6 +39,10 @@ DEBUG=true
 PORT=3000
 HOST=http://localhost:3000
 KEYCLOAK_PORT=8080
+MAX_TOKENS=4096
+SMTP_URL=smtp://mailer:made-up-in-an-address@mail.test
+AMQP_URL=amqp://mailer:made%2Bup%2F2@mail.test
+REDIS_URL=redis://:orchid@redis.test
 """
 CONFIG = f"[app]\nstart = 'x'\n[app.env]\nDB_LOGIN = \"{IN_TOML}\"\n[[app.services]]\nname = \"db\"\nstart = 'y'\nport = 1\nenv = {{ SEED = \"made-up-seed-99\" }}\n"
 
@@ -88,6 +93,16 @@ def _shown(printed: str, project: Path | None = None) -> list[str]:
         ("AWS AKIA" + "ABCDEFGH23456789", "AKIAABCD"),
         ("slack xoxb-" + "1234567890-madeup", "1234567890-madeup"),
         ("sk-" + "madeupmadeupmadeup12345", "madeupmadeup"),
+        ("No such key: sk_" + "live_madeup0madeup1", "madeup0madeup1"),
+        ("No such key: sk_" + "test_madeup", "test_madeup"),
+        ("No such key: rk_" + "live_madeup0madeup1", "madeup0madeup1"),
+        ("bad signature for whsec_" + "madeup0madeup1", "madeup0madeup1"),
+        ("jwt malformed: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLWZha2U", "eyJzdWIi"),
+        ('{"password"=>"made-up-in-ruby"}', "made-up-in-ruby"),
+        ("{:api_token => 'made-up-in-ruby'}", "made-up-in-ruby"),
+        ("535 for mailer: made-up-in-an-address", "made-up-in-an-address"),
+        ("535 for mailer: made+up/2", "made+up/2"),  # %2B and %2F in the address
+        ("535 for mailer: orchid", "orchid"),
         ("-----BEGIN RSA PRIVATE KEY-----\nMIIBmadeup0\nMIIBmadeup1\n-----END RSA PRIVATE KEY-----", "MIIBmadeup"),
         ("x" * 185 + f" token {TOKEN}", TOKEN[:4]),  # masked first and cut after: a cut would leave the start of it
     ],
@@ -114,6 +129,10 @@ def test_a_line_that_is_left_out_is_said_to_be(project: Path) -> None:
         "Error: secretOrPrivateKey must have a value",
         "a basic example of the bearer of bad news",
         "opensesame.js:3 is not the word",
+        "Error: max 4096 is more than the model has",
+        "max_tokens=4096, TOKEN_TTL: 360000, maxTokens: 128000",
+        "a task_live_0 and a risk_test_12 are no keys",
+        "eyJ is how one begins",
     ],
 )
 def test_an_ordinary_value_is_not_masked(project: Path, line: str) -> None:
@@ -126,6 +145,29 @@ def test_the_files_of_the_folder_above_in_a_repository_count(tmp_path: Path) -> 
     app = tmp_path / "apps" / "web"
     app.mkdir(parents=True)
     assert not any(TOKEN in line for line in _shown(f"token {TOKEN}", app))
+
+
+@pytest.mark.parametrize("name", [".env.test", ".env.test.local", ".env.production", ".env.production.local", ".env.staging", ".env.ci"])
+@pytest.mark.parametrize("folder", ["", "apps/web"], ids=["the project", "a folder of it"])
+def test_every_environment_file_of_the_project_counts(name: str, folder: str, tmp_path: Path) -> None:
+    (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / folder / name).write_text(f"SERVICE_LOGIN={TOKEN}\n", encoding="utf-8")
+    assert _shown(f"login {TOKEN}\nDatabaseError: refused", tmp_path) == [f"login {MASK}", "DatabaseError: refused"]
+
+
+@pytest.mark.parametrize("name", [".env.example", ".env.sample", ".env.template", ".env.production.example"])
+def test_an_example_of_one_holds_no_secret(name: str, tmp_path: Path) -> None:
+    (tmp_path / name).write_text("DATABASE_URL=postgres://db.test/shop\n", encoding="utf-8")
+    assert _shown("cannot reach postgres://db.test/shop", tmp_path) == ["cannot reach postgres://db.test/shop"]
+
+
+@pytest.mark.parametrize("project_is_known", [True, False])
+def test_a_secret_of_the_environment_contexer_runs_in_counts(project_is_known: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CI job has its secrets there, and the app may be given them. A name that says nothing of a secret is left as it is."""
+    monkeypatch.setenv("DEPLOY_TOKEN", "made-up-of-the-job")
+    monkeypatch.setenv("DEPLOY_REGION", "made-up-region")
+    said = _shown("made-up-of-the-job in made-up-region\nDatabaseError: refused", tmp_path if project_is_known else None)
+    assert said == [f"{MASK} in made-up-region", "DatabaseError: refused"]
 
 
 @pytest.mark.parametrize("name, content", [(".env", b"SERVICE_TOKEN=caf\xe9-made-up"), ("contexer.toml", b"[app\n")])
@@ -200,6 +242,11 @@ JAVA = (
 )
 def test_the_frames_of_a_stack_are_left_out(printed: str, said: list[str]) -> None:
     assert _shown(printed) == said
+
+
+def test_a_numbered_list_is_no_stack() -> None:
+    said = ["Error: the settings are not complete", "1: port is missing", "2: the name of the std::shop is missing", "10: MAIL_HOST"]
+    assert _shown("\n".join(["Error: the settings are not complete", *(f"  {line}" for line in said[1:])])) == said
 
 
 def test_what_npm_adds_in_a_workspace_is_left_out() -> None:

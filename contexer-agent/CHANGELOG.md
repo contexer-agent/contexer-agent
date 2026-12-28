@@ -158,8 +158,9 @@
   the service printed now stands under the reason, at most 20 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
   and `doctor --start`, without the frames of a stack and what npm, pnpm, yarn or bun add; an error that is further up is put
   first. The lines are in the log of a CI job too, so more is masked in them than in `server.log`: the values of your
-  environment files and of `[app.env]`, and what is written beside a name like `password` or `token`. A line that cannot be
-  masked for certain is left out, and the log file is named. Control characters are shown and not obeyed. `--json` is what
+  environment files (every `.env.*` but an example) and of `[app.env]`, a password inside an address there, Stripe keys and
+  JSON Web Tokens, and what is written beside a name like `password` or `token`. A line that cannot be masked for certain is
+  left out, and the log file is named. Control characters are shown and not obeyed. `--json` is what
   it was.
 - **The first steps Contexer prints can be followed as they stand (#541).**
   - The help names `contexer demo` first, which needs no key, and then `contexer setup`. `run`, `verify` and `test` have
