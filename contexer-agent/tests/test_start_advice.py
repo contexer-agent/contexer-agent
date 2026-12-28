@@ -16,7 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from contexer.appserver import AppStartError, open_app
-from contexer.appserver.detect import StartPlanError, plan_start
+from contexer.appserver.detect import StartPlanError, free_port, plan_start
 from contexer.appserver.startline import example_start
 from contexer.cli import app as cli
 from contexer.config.project import ProjectConfigError, load_project_config, say_the_start
@@ -275,6 +275,38 @@ def test_app_written_otherwise_gets_no_second_table(tmp_path: Path, text: str, s
     assert advice == said and "contexer.toml" in head
     config.write_text(after.format(text=text, advice=advice), encoding="utf-8")
     assert (load_project_config(tmp_path).app.start, load_project_config(tmp_path).app.port) == ("x", 1)
+
+
+@pytest.mark.parametrize(
+    "text, said, after",
+    [
+        ('[app]\nport = 1\n', 'start = "x"', '{text}{advice}\n'),
+        ('app.port = 1\n', 'app.start = "x"', '{advice}\n{text}'),
+        ('app = { port = 1 }\n', 'start = "x"', 'app = {{ port = 1, {advice} }}\n'),
+    ],
+    ids=["a table", "dotted", "inline"],
+)
+def test_a_port_that_is_there_is_not_said_again(tmp_path: Path, text: str, said: str, after: str) -> None:
+    config = tmp_path / "contexer.toml"
+    config.write_text(text, encoding="utf-8")
+    advice = say_the_start(tmp_path, ['start = "x"', "port = 1"], known=True).partition(":\n    ")[2]
+    assert advice == said
+    # One that is not the port the app listens on has to be changed, and that is no line to add.
+    lines = say_the_start(tmp_path, ['start = "x"', "port = 2"], known=True).splitlines()
+    assert [line.strip() for line in lines[1:]] == [said, "And change its port, which is 1: the app listens on 2."]
+    config.write_text(after.format(text=text, advice=advice), encoding="utf-8")
+    assert (load_project_config(tmp_path).app.start, load_project_config(tmp_path).app.port) == ("x", 1)
+
+
+def test_the_advice_for_a_server_on_the_port_of_the_file_can_be_followed(tmp_path: Path) -> None:
+    port = free_port()
+    (tmp_path / "server.py").write_text(PY_SERVER.format(port=port), encoding="utf-8")
+    config = tmp_path / "contexer.toml"
+    config.write_text(f"[app]\nport = {port}\n", encoding="utf-8")
+    said = _run("doctor", "--dir", str(tmp_path))
+    assert "Under [app]" in said and "port =" not in said
+    _follow(said, config)
+    assert _answers(tmp_path) == "the right app"
 
 
 # -- what TOML says of the two mistakes ------------------------------------------------------------------------

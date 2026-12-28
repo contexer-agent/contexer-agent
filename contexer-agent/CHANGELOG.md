@@ -193,9 +193,10 @@
   said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
   now says where the line goes in the file you have, with a command that fits your project where its files show one
   (`start = "python server.py {port}"`, uvicorn, Flask, Django, Node), or an example in its language (Go, PHP, Ruby).
-  `init`, `verify` and `run` say the same. `--json` keeps the reason in one line, and an `app` event of `run --json` has the
-  advice beside it, as `advice`. A table that is there twice, and a text without quotes, are named in words with their
-  lines: it was "Cannot declare ('app',) twice" and "Invalid value". The text itself is not repeated, as it can be a password.
+  A `port` that `[app]` has already is not said again. `init`, `verify` and `run` say the same. `--json` keeps the reason
+  in one line, and an `app` event of `run --json` has the advice beside it, as `advice`. A table that is there twice, and a
+  text without quotes, are named in words with their lines: it was "Cannot declare ('app',) twice" and "Invalid value". The
+  text itself is not repeated, as it can be a password.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
