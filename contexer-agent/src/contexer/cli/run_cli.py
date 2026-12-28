@@ -1493,7 +1493,8 @@ def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
         style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
         # A model's sentence is one line here and marked as its own, whatever a program did with it: all of it is in the report.
         said = f"{A_MODELS}: {one_line(masked_first(note.explanation))}" if note.source == "reviewer" else note.explanation
-        text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said)
+        seen = f" [dim]{escape(one_line(note.seen))}[/]" if note.category == "look" and note.source == "scan" else ""
+        text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said) + seen
         rows.append(("Review" if index == 0 else " ", text))
     if len(of_diff) > 4:
         rows.append((" ", f"[dim]and {len(of_diff) - 4} more in the report[/]"))

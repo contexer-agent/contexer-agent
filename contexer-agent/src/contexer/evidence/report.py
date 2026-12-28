@@ -548,6 +548,7 @@ def _loop_details(run: AgentRunSummary, run_dir: str) -> str:
             f"<tr><td>{_e(n.severity)}</td><td>{_e(n.category)}</td>"
             f"<td><code>{_e(n.file)}{f':{n.line}' if n.line else ''}</code></td>"
             f"<td>{_e(n.found_by or ('a program' if n.backed else 'a model (advice)'))}</td><td>{_e(n.explanation)}"
+            + (f"<div class='muted'><code>{_e(n.seen)}</code></div>" if n.source == "scan" and n.seen else "")
             # What a model's note shows for its claim: the input it names, and the line code found where it points.
             + (f"<div class='muted'>Case: {_e(n.case)}</div>" if n.case else "")
             + (f"<div class='muted'>{'Line the change removed' if n.quote_removed else 'Line'}: <code>{_e(n.quote)}</code></div>" if n.quote else "")

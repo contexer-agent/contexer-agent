@@ -147,6 +147,11 @@ CANNOT_TELL = (
 )
 # Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
 _FIRST_PAGE_POLL = 0.2
+# What a look waits for the answer to one question about an element. Short at first: one that is replaced under the look is
+# looked for again at once. A page that needs longer for every answer was never read, and a right app failed (#549): after
+# a look without an answer the next one waits twice as long, up to the second of these, also when the time is over by then:
+# one look at such a page can take all of it, and three more are the most there can be.
+_READ_MS, _LONGEST_READ_MS = 500, 4000
 # A page is quiet when no request was under way for this long, as Playwright's "networkidle" counts it.
 _SILENT = 0.5
 # An answer that takes longer than this is one a dev server is compiling, not one of a page that polls.
@@ -1833,10 +1838,12 @@ class CheckRunner:
         its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
-        gone = 0
+        gone, waits = 0, _READ_MS
         while True:
             looked_at = time.monotonic()
-            passed, actual = await self._probe(page, exp, before)
+            passed, actual = await self._probe(page, exp, before, waits)
+            unanswered = actual.startswith("error:") and _too_slow(actual, waits)
+            waits = min(2 * waits, _LONGEST_READ_MS) if unanswered else waits
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
             gone = gone + 1 if passed and actual.startswith(_MISSING) else 0
@@ -1845,7 +1852,7 @@ class CheckRunner:
                 continue
             # By a look that began when the time was over: the next page can come in the middle of one, which then has the
             # answers of two pages (#544).
-            if passed or (looked_at >= deadline and not coming(looked_at)):
+            if passed or (looked_at >= deadline and not unanswered and not coming(looked_at)):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
@@ -1860,7 +1867,7 @@ class CheckRunner:
                 )
             await asyncio.sleep(0.1)
 
-    async def _probe(self, page: Page, exp: Expectation, before: _First) -> tuple[bool, str]:
+    async def _probe(self, page: Page, exp: Expectation, before: _First, waits: float = _READ_MS) -> tuple[bool, str]:
         try:
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp)
@@ -1886,7 +1893,7 @@ class CheckRunner:
                 assert exp.target is not None
                 if await _locate(scope, exp.target).count() == 0:
                     return False, _MISSING
-                checked = await (await _expected(scope, exp.target, box=True)).is_checked(timeout=500)
+                checked = await (await _expected(scope, exp.target, box=True)).is_checked(timeout=waits)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
             if exp.kind == "order":
@@ -1910,7 +1917,7 @@ class CheckRunner:
             if exp.target is not None and await _locate(scope, exp.target).count() == 0:
                 passed, untold = _compare(exp, None, before)
                 return passed, _MISSING + untold
-            value = await self._read(page, exp, scope)
+            value = await self._read(page, exp, scope, waits)
             said, home = before.at_home
             if value is not None and value == said and re.split("[?#]", page.url)[0] == re.split("[?#]", home)[0]:
                 # A Save that stores nothing leads back to the list too. With another query it may be a search's answer.
@@ -1921,7 +1928,7 @@ class CheckRunner:
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
-    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None) -> str | None:
+    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None, timeout: float = _READ_MS) -> str | None:
         if exp.kind == "url":
             return without_credentials(page.url)
         if exp.kind == "title":
@@ -1930,10 +1937,14 @@ class CheckRunner:
         el = await _expected(scope if scope is not None else page, exp.target)
         if exp.kind == "value" and (scope is None or scope is page):
             el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
-        timeout = 500
         if exp.kind == "text":
-            read = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
-            return read if read is not None else await el.inner_text(timeout=timeout)
+            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
+            if chosen is not None:
+                return chosen
+            shown = await el.inner_text(timeout=timeout)
+            # Asked again, for the page may have drawn a dropdown in between: `shown` then has all that it offers (#549).
+            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)
+            return shown if chosen is None else chosen
         if exp.kind == "value":
             return await el.input_value(timeout=timeout)
         if exp.kind == "attribute":
@@ -1988,6 +1999,7 @@ class CheckRunner:
     async def _read_or_none(self, page: Page, exp: Expectation, ends: float | None = None) -> str | None:
         """What ``exp`` reads now, looked up as ``_probe`` does; None when it is not there until ``ends``. Raises why it cannot be told."""
         ends = time.monotonic() + self.first_text_timeout if ends is None else ends
+        waits = _READ_MS
         while True:
             try:
                 if exp.target is None:
@@ -1997,13 +2009,21 @@ class CheckRunner:
                     raise ScopeNotOne(problem, missing=False)
                 target = await _as_read(scope, exp.target) if scope is not None else exp.target
                 if scope is not None and await _locate(scope, target).count():
-                    return await self._read(page, exp.model_copy(update={"target": target}), scope)
-            except Exception:
+                    return await self._read(page, exp.model_copy(update={"target": target}), scope, waits)
+            except Exception as exc:
+                if _too_slow(_short(exc), waits):
+                    waits = min(2 * waits, _LONGEST_READ_MS)
+                    continue
                 if time.monotonic() >= ends:
                     raise
             if time.monotonic() >= ends:
                 return None
             await asyncio.sleep(0.05)
+
+
+def _too_slow(problem: str, waits: float) -> bool:
+    """Whether a look that ended with ``problem`` got no answer within ``waits``, and one that waits longer may (#549)."""
+    return problem.endswith("ms exceeded.") and waits < _LONGEST_READ_MS
 
 
 async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
