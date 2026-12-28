@@ -88,6 +88,7 @@ from contexer.verification.drawn import (
 )
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
+from contexer.verification.left_data import Saves, can_be_why
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.pagecut import names_in, with_page_cut
@@ -585,6 +586,7 @@ class CheckRunner:
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
         self._stored = 0
+        self.left_in_app = Saves()  # which checks did, to say it beside a failure: of every replay of a run (#537)
         # What the page of each check waits for, and how long all of them may still be waited for.
         self._unanswered: weakref.WeakKeyDictionary[Any, Unanswered] = weakref.WeakKeyDictionary()
         self.answers = _AnswerWaits(ANSWER_WAITS)
@@ -724,7 +726,10 @@ class CheckRunner:
     async def _put_data_back(self, before_each: BeforeEach | None, check: Check) -> str | None:
         """``_put_data_back``, counted: the data of an ``[app.data]`` command is there for the check that runs next (#366)."""
         self._stored += check.data is not None
-        return await _put_data_back(before_each, check)
+        problem = await _put_data_back(before_each, check)
+        if check.data is not None and not problem:
+            self.left_in_app.checks.clear()  # such a command also removes what other checks stored
+        return problem
 
     async def _until_answered(self, page: Page, url: str) -> None:
         """Wait while the app's own server owes ``page`` an answer: the replay that follows would meet the same wait (#366).
@@ -1091,7 +1096,15 @@ class CheckRunner:
         own = [may_store(request_parts(step.value or "")[0]) for step in check.steps[: result.got_to] if step.action == "request"]
         result.wrote = unknown or any(sent) or any(own)
         self._stored += result.wrote
+        self._say_what_was_left(criterion_id, check, result)
         return result
+
+    def _say_what_was_left(self, criterion_id: str, check: Check, result: CheckResult) -> None:
+        """Say beside a failure that data can explain what the replays before it may have left, and keep what this one may have (#537)."""
+        if self.data_stays and check.data is None and can_be_why(result):
+            result.left_data = self.left_in_app.before(criterion_id, check)
+        if result.wrote:
+            self.left_in_app.add(criterion_id, check)
 
     async def _all_told(self, context: BrowserContext) -> bool:
         """Whether every request the pages of ``context`` sent so far has been told of; False when one gives no answer in time.

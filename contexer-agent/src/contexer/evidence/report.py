@@ -311,6 +311,8 @@ def _criterion_row(
             details.append(f"<p class='warn'>Where they are: {_e(check.several)}</p>")
         if check.other_line():  # its two replays failed for different reasons (#353)
             details.append(f"<p class='warn'>{_e(check.other_line())}</p>")
+        if check.left_data:  # what may be in the app's data (#537)
+            details.append(f"<p class='warn'>{_e(check.left_data)}</p>")
         if verdict != "verified" and check.request_lines():
             asked = "".join(f"<li>{_e(r)}</li>" for r in check.request_lines()[:5])
             details.append(f"<p>Requests that failed or were slow:</p><ul class='errors'>{asked}</ul>")

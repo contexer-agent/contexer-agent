@@ -236,7 +236,8 @@ def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
         if outcome.contract.id != contract_id or outcome.verification is None:
             continue
         for r in outcome.verification.criteria_results:
-            rows.append({"id": r.criterion_id, "verdict": r.verdict, "evidence": " ".join(r.evidence.split())[:300]})
+            left = r.check_result.left_data if r.check_result is not None else ""  # beside the evidence, which an agent gets too
+            rows.append({"id": r.criterion_id, "verdict": r.verdict, "evidence": " ".join(r.evidence.split())[:300], "left_data": left})
     return rows
 
 

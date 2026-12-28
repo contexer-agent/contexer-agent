@@ -31,6 +31,7 @@ from contexer.cli.gate_cli import (
     SignedOutOption,
     a_check_for_the_goal,
     compiler_llm,
+    data_rows,
     draft_steps,
     from_origin,
     headed_refusal,
@@ -1619,6 +1620,7 @@ def _render(
         if note.check is not None:
             rows.append(("Review's check", f"[yellow]{escape(note.check.summary())}[/]"))
             rows += [(" ", f"[dim]{escape(' '.join(line.split()))}[/]") for line in note.check.lines()]
+    rows += data_rows(outcome.data_left, outcome.final, f"{reason} {rows}", outcome.contract_id)
     if short is None:
         rows.append(("Report", escape(term.path(report))))
     spend = coding_spend(outcome)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
@@ -46,6 +46,7 @@ from contexer.verification.checks import (
     mask_here,
     masking,
 )
+from contexer.verification.left_data import checks_left
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
@@ -116,6 +117,28 @@ def data_stays(app: RunningApp | None, reset: str | None) -> bool:
     """
     static = app is not None and app.kind == "static" and not app.restartable
     return not static and not reset
+
+
+def left_in_the_data(results: Iterable[RunResult]) -> str:
+    """For the end of a command: that what the checks of ``results``, in the order they ran, added is still in the app's data (#537).
+
+    '' when nothing they sent can have been saved, or something puts the data back. A command of ``[app.data]`` also removes
+    what the checks before its own had added.
+    """
+    left: set[str] = set()
+    for result in results:
+        if not result.data_stays:
+            left.clear()
+            continue
+        for outcome in result.contracts:
+            checks = {c.id: c.check for c in outcome.contract.criteria}
+            for r in outcome.verification.criteria_results if outcome.verification is not None else []:
+                check = checks.get(r.criterion_id)
+                if check is not None and check.data is not None:
+                    left.clear()
+                if r.check_result is not None and r.check_result.wrote:
+                    left.add(f"{outcome.contract.id}/{r.criterion_id}")
+    return checks_left(len(left))
 
 
 # What a check is told when the [app] reset failed before it for the reason it failed with before an earlier check.
@@ -571,6 +594,7 @@ class VerificationSession:
         )
         result = self.result(app, outcomes, decision, require_approval=require_approval)
         result.sign_in_failed = sign_in_failed
+        result.data_stays = data_stays(app, self.reset)
         return result
 
     def _replayed(self, contract_id: str, on_check: CheckWatcher | None, progress: ReplayProgress) -> None:

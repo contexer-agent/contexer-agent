@@ -493,6 +493,8 @@ class RunResult(BaseModel):
     browser: BrowserUsed | None = None
     # The app ran though its install failed (`RunningApp.install_problem`), as a sentence; '' when it did not.
     install_problem: str = ""
+    # Nothing put the app's data back before each check (gate/session.py: data_stays): what one added was there for the next.
+    data_stays: bool = False
     # The checks may have run signed out: `expect` of [auth] cannot tell a refusal from a sign-in (#359), as a sentence; '' when it can.
     sign_in_doubt: str = ""
 

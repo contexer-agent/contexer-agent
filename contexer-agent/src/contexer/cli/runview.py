@@ -79,6 +79,7 @@ from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, 
 from contexer.cli.term import escape
 from contexer.cli.usage import count, usage_of, usage_words
 from contexer.graph.context import RunEvent
+from contexer.verification.left_data import without_remedy
 
 # Failed checks listed under a verdict in the lines that stay.
 MAX_FAILED_LINES = 6
@@ -476,14 +477,17 @@ class RunView:
         table = Table.grid()
         table.add_column(width=2, no_wrap=True)
         table.add_column(overflow="fold")
+        hinted = False
         for row in wrong[:MAX_FAILED_LINES]:
             mark = term.mark(STATE_MARK.get(str(row.get("verdict")), "open"))
             why = str(row.get("evidence") or "").strip()
+            left = str(row.get("left_data") or "")  # what may be in the app's data: what to do about it is said once (#537)
+            left, hinted = without_remedy(left) if hinted else left, hinted or bool(left)
             name = escape(described.get(str(row.get("id")), str(row.get("id"))))
             if term.is_plain(self.console):  # --plain: a check and what the browser saw are one line
-                self._line(f"      {mark} {name}" + (f": {escape(' '.join(why.split()))}" if why else ""))
+                self._line(f"      {mark} {name}" + (f": {escape(' '.join(why.split()))}" if why else "") + (f" {escape(left)}" if left else ""))
                 continue
-            table.add_row(mark, name + (f"\n[dim]{escape(why)}[/]" if why else ""))
+            table.add_row(mark, name + (f"\n[dim]{escape(why)}[/]" if why else "") + (f"\n[yellow]{escape(left)}[/]" if left else ""))
         if table.row_count:
             self.console.print(Padding(table, (0, 0, 0, 6), expand=False), highlight=False)
         if len(wrong) > MAX_FAILED_LINES:

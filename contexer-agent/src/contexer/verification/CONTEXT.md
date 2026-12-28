@@ -22,6 +22,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
 | `sight.py` | How far off the last press's answer is |
 | `near.py` | The closest elements to a target not found |
+| `left_data.py` | What earlier checks may have saved |
 | `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, in other words |
 | `access.py` | Signed-in `GET`s asked with no session |
@@ -62,7 +63,6 @@ Replays checks in a browser and holds the check language. Group: Proof
 
 ## Tests
 
-`tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has its own,
-as `tests/test_near_target.py` or `tests/test_pass_on_left_data.py`;
+`tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has its own;
 `grep -l CheckRunner tests/*.py` lists them.
 Reference: `docs/architecture.md`.

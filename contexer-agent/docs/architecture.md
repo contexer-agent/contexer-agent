@@ -1151,6 +1151,19 @@ into.
   (`in_doubt`: `held_before`, `not_told`, section 9) is not quoted, only that it needs a person, why, and its
   requests: a coding agent that reads of it changes a page that may be right. Signatures come from the result
   alone, so the same two failures in the other order are the same failure to Triage.
+- A failure on data that was left (#537, `verification/left_data.py`). A right app that keeps data failed "the count
+  says 1 notes" with "3 notes" and nothing named the reset. The runner keeps which checks sent something that can have
+  been saved since the data was last put back (`Saves`: over the contracts of a replay, the attempts of a run and the replay
+  before its first turn; the copies of a runner share one). Where `data_stays` and the check has no `data`, a failure that
+  data can explain (`can_be_why`: the check met a page of the app and that did not say what was expected) gets
+  `CheckResult.left_data`: how many checks before it, or an earlier replay of its own, may have changed the data. It is no
+  part of `summary`, `failure_report`, a reason or a caveat, because those reach a coding agent, a pull request or a
+  commit status: a repair that reads "left data may be why" stops looking. The terminal, the report and the JSON have
+  it. `not_counted` takes it away, as what is said of such a pass names the reset. At its end a command says
+  once that what the checks added is still in the data (`gate/session.py: left_in_the_data`, from the results in the order
+  they ran, `cli/gate_cli.py: data_rows`), not in CI and not when a check it just showed has said so. Its limits: a check that
+  fails on what an earlier command left has only that command's end line; a login or a search counts as something that
+  may have been saved, so the texts say "may".
 - A second replay that passes on data that was left (#366, `CheckRunner._replay`). A check that missed
   its target got its second replay after all the others (#261), so a list page that crashed while nothing
   was stored passed on the row a later check had added, was `flaky`, and counted. The rule is

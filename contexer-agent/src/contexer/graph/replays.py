@@ -11,6 +11,7 @@ The ``test`` node replays every check once; whatever is replayed after that is h
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import re
 import subprocess
@@ -27,7 +28,7 @@ from contexer.controller.shared import sig_label, signatures
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, RunResult
-from contexer.gate.session import VerificationSession, data_stays
+from contexer.gate.session import VerificationSession, data_stays, left_in_the_data
 from contexer.graph.context import RunContext
 from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
@@ -640,6 +641,18 @@ def began_on_left_data(ctx: RunContext, attempts: list[Attempt], best: int | Non
     )
 
 
+def data_left(ctx: RunContext, attempts: list[Attempt]) -> str:
+    """For the end of a run: that what its checks added is still in the app's data, or '' (#537). With the replay before its first turn.
+
+    A run that crashed asks this too, so a result that cannot be read is left out and is no second crash.
+    """
+    results = [baseline_result(ctx)]
+    for attempt in attempts:
+        with contextlib.suppress(OSError, ValueError):
+            results.append(ctx.result(attempt.n))
+    return left_in_the_data(ran for ran in results if ran is not None)
+
+
 def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: list[str], base: int, *, last: bool = False) -> list[str]:
     """The checks of ``passed`` whose pass counts. Each failed in attempt ``base`` on these same files (``last``: ``_others_stored``).
 
@@ -719,6 +732,15 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
 _NOT_REPLAYED = "Not replayed in this attempt: it was already failing before the first turn."
 
 
+def baseline_result(ctx: RunContext) -> RunResult | None:
+    """The replay of this run before its first turn, from its file; None when there was none."""
+    path = ctx.run.path / BASELINE_DIR / "run-result.json"
+    try:
+        return RunResult.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def _carried_from_baseline(ctx: RunContext, stale: set[str]) -> dict[str, CriterionResult]:
     """The baseline's verdicts on the checks in ``stale``, said as not replayed, by ``contract/check``.
 
@@ -726,12 +748,8 @@ def _carried_from_baseline(ctx: RunContext, stale: set[str]) -> dict[str, Criter
     and could not change the verdict. Empty when there is no baseline file to take them from: then they are
     replayed as before.
     """
-    if not stale:
-        return {}
-    path = ctx.run.path / BASELINE_DIR / "run-result.json"
-    try:
-        baseline = RunResult.model_validate_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    baseline = baseline_result(ctx) if stale else None
+    if baseline is None:
         return {}
     carried: dict[str, CriterionResult] = {}
     for label, r in _verdicts(baseline).items():

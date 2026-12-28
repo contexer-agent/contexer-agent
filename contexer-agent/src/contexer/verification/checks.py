@@ -1245,6 +1245,9 @@ class CheckResult(BaseModel):
     wrote: bool = False
     # A failed check only: a later replay of it passed, on data other checks had left and nobody had put back (#366).
     passed_on_left_data: bool = False
+    # A failed check only: how many checks before it may have changed the app's data, where nothing puts it back and that can be
+    # why (verification/left_data.py, #537). For a person: not in `summary` or `failure_report`, which a coding agent is given.
+    left_data: str = ""
 
     def server_failed(self) -> bool:
         """Whether the app's server answered 5xx, gave no answer or was gone; an answer that only came late is none of these."""
@@ -1332,6 +1335,7 @@ class CheckResult(BaseModel):
     def not_counted(self) -> None:
         """Stay failed though a later replay passed, because other checks may have stored something in between."""
         self.passed_on_left_data = True
+        self.left_data = ""  # what is said of such a pass names the reset (PUT_IT_BACK)
         self.quote(LEFT_BY_OTHERS)
 
     def takes_over(self, was: CheckResult) -> None:
