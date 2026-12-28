@@ -1185,6 +1185,17 @@ async def test_when_the_time_is_over_the_texts_nobody_looked_at_are_not_judged(p
     assert (len(pale(seen)) + seen.unknown_contrast, seen.unknown_contrast >= 20, took < 6) == (40, True, True)
 
 
+@pytest.mark.parametrize("only", ["(max-width:900px)", "(prefers-color-scheme:dark)"], ids=["on a phone", "in the dark"])
+async def test_words_that_would_be_pale_there_only_are_read_there(only: str, page: Any) -> None:
+    """The widest page in the light has nothing to be asked for, so it is not the first one that is shown again."""
+    html, css = _turning("when it is scrolled")
+    html = html.replace("l.style.background=dark()?'#112233':'#fafafa'", "l.classList.toggle('on',dark())")
+    css += f".d{{color:#111}}@media{only}{{.d{{color:#fff}}.on{{background:#112233}}}}"
+    seen = await looked(page, html, css, (375, 1280))
+    assert [text for one in seen for text in not_judged(one)] == ["Second words"]
+    assert [found for one in seen for found in pale(one)] == []
+
+
 async def test_when_the_time_is_over_before_the_page_was_seen_to_turn_the_findings_stand(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Nothing is pale on the widest screen, so nobody has asked the page yet, and at 375 px there is no time to."""
     monkeypatch.setattr(measure, "TURN_SECONDS", 0.0)
@@ -1206,6 +1217,43 @@ async def test_pale_words_are_still_named_when(name: str, page: Any) -> None:
     turns = "addEventListener('scroll',()=>{document.body.style.background=scrollY>80?'#112233':'#fafafa'})"
     for seen in await looked(page, f"{html}<script>{turns}</script>", "body{background:#fafafa}", (375, 1280)):
         assert (pale(seen), seen.unknown_contrast) == ([("1.53:1", ["#cccccc", "#fafafa"])], 0)
+
+
+# What changes while the page is scrolled and is not what the words stand on, or is no better for them.
+ON = "addEventListener('scroll',()=>{document.body.classList.toggle('on',scrollY>300)})"
+NEVER_TURNS = {
+    "an empty layer fades in": ("<div class=l></div>", ".l{position:fixed;inset:0;opacity:0}.on .l{opacity:1}"),
+    "a letter to sign up for opens over it": ("<div class=l>Our letter</div>", ".l{position:fixed;inset:0;z-index:9;display:none;background:#112233}.on .l{display:block}"),
+    "a rail at the side is filled": ("<div class=l></div>", ".l{position:fixed;left:0;top:0;bottom:0;width:4px;background:#eee}.on .l{background:#112233}"),
+    "a dark picture of the hero fades behind a white page": ("<div class=l></div>", ".l{position:fixed;inset:0;z-index:-1;background:#112233;opacity:0}.on .l{opacity:1}main{background:#fafafa}"),
+    "only the margins beside a white page turn": ("", "main{background:#fafafa;max-width:300px;margin:auto}.on{background:#112233}"),
+    "the page takes another light colour": ("", ".on{background:#f1f5f9}"),
+}
+
+
+@pytest.mark.parametrize("name", NEVER_TURNS)
+async def test_pale_words_stay_pale_when(name: str, page: Any) -> None:
+    layer, css = NEVER_TURNS[name]
+    html = f"{layer}<main><div style='height:1500px'></div><p style='color:#ccc'>Pale words</p>{FAR}</main><script>{ON}</script>"
+    for seen in await looked(page, html, "body{background:#fafafa}" + css, (375, 1280)):
+        assert (pale(seen), seen.unknown_contrast) == ([("1.53:1", ["#cccccc", "#fafafa"])], 0)
+
+
+async def test_when_the_time_is_over_a_text_between_two_that_stay_pale_is_pale(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list of forty pale dates with one dark part under it: nobody has the time to look at each date."""
+    monkeypatch.setattr(measure, "TURN_SECONDS", 2.0)
+    rows = "".join(f"<p style='color:#ccc;margin-bottom:380px'>{i} December</p>" for i in range(40))
+    html, css = _turning("when it is scrolled")
+    for seen in await looked(page, f"<div style='height:900px'></div>{rows}{html}", css, (375, 1280)):
+        assert (len([one for one in pale(seen) if one[1][0] == "#cccccc"]), not_judged(seen)) == (40, ["Second words"])
+
+
+async def test_what_the_light_page_does_says_nothing_of_the_dark_one(page: Any) -> None:
+    html, css = _turning("when it is scrolled")
+    html = html.replace("l.style.background=dark()?'#112233':'#fafafa'", "l.classList.toggle('on',dark())")
+    css += ".on{background:#112233}@media(prefers-color-scheme:dark){body,.on{background:#101418}section{color:#eee}.d{color:#333}}"
+    seen = await looked(page, html, css, (1280,))
+    assert [(one.scheme, [found[1] for found in pale(one)], not_judged(one)) for one in seen] == [("light", [], ["Second words"]), ("dark", [["#333333", "#101418"]], [])]
 
 
 async def test_words_that_have_a_dark_half_of_the_page_on_a_wide_screen_only_are_not_called_fine_on_a_phone(page: Any) -> None:

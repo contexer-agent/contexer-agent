@@ -18,8 +18,8 @@ Any other text stays "not judged": it is counted and named (``PageFacts.unread``
 been as pale before, or gone that may still be so.
 
 So does a text that is pale on the page itself, when the page has another background for it once it is in the middle of the
-screen (:func:`where_it_turns`). No picture is taken of that one: a page that turns may be on its way, or turn back a moment later,
-and a text that was called readable by mistake is one nobody hears of.
+screen, one it could be read on (:func:`where_it_turns`). That it can be read is not said: a page that turns may be on its way, or
+turn back a moment later, and a text that was called readable by mistake is one nobody hears of.
 """
 
 from __future__ import annotations
@@ -300,48 +300,86 @@ async def read_grounds(world: World, page: str, into: Grounds, seconds: float, c
 class Turned:
     """What was found so far of the texts that are pale on the page itself: it counts, also when the time runs out."""
 
-    others: set[int] = field(default_factory=set)  # those that stand on another background where a person reads them
-    left: set[int] = field(default_factory=set)  # those of a page that turns that nobody looked at
-    late: bool = False  # the page changes its background only when the scrolling has stopped
+    others: set[int] = field(default_factory=set)  # those that have a background they may be read on where a person reads them
+    stay: set[int] = field(default_factory=set)  # those that are pale there too
+    late: bool = False  # the page changes its background only a while after the scrolling
+
+    def not_judged(self, pale: dict[int, Problem], elsewhere: dict[int, bool]) -> set[int]:
+        """The texts nobody can call pale. On a page that turns, that may be one there was no time to look at.
+
+        ``elsewhere``: what was found of the same text at another width. When that is not known either, the text is as the next
+        ones before and after it in the same colours are: it is pale when they stay so.
+        """
+        if not self.others and not any(elsewhere.values()):
+            return set()
+        found = set(self.others)
+        for kind in _kinds(pale):
+            for place, n in enumerate(kind):
+                if n in self.others or n in self.stay:
+                    continue
+                if n in elsewhere:
+                    found |= {n} if elsewhere[n] else set()
+                    continue
+                known = self.others | self.stay
+                near = [next((one for one in ones if one in known), None) for ones in (kind[:place][::-1], kind[place + 1 :])]
+                if near == [None, None] or self.others & set(near):
+                    found.add(n)
+        return found
 
 
-async def where_it_turns(world: World, page: str, pale: dict[int, Problem], into: Turned, seconds: float, *, listens: bool) -> None:
-    """Which of the texts in ``pale``, by the number ``facts.js`` gave each, stand on another background in the middle of the screen.
+async def where_it_turns(world: World, page: str, pale: dict[int, Problem], into: Turned, seconds: float, *, listens: bool, turns: bool) -> None:
+    """Which of the texts in ``pale``, by the number ``facts.js`` gave each, may be read in the middle of the screen.
 
-    A few are tried first, and the others only on a page that turned for one of them. ``listens``: a script of the page hears that
-    it is scrolled. Whether it answers late is tried with the palest text, and only when that is one nobody would write.
+    A few are tried first, and the others only on a page that ``turns``: for one of them, or at another width. ``listens``: a
+    script of the page hears that it is scrolled. Whether it answers late is tried with the palest text, and only when that is one
+    nobody would write.
     """
     until = time.monotonic() + seconds
 
-    async def look(some: list[int]) -> set[int]:
-        ms = max(0, round((until - time.monotonic()) * 1000))
-        answer = await world.call("turned", {"page": f"{page} again", "some": some, "late": into.late, "ms": ms})
-        into.others |= set(answer["other"])
-        return set(answer["left"])
+    async def look(some: list[int]) -> None:
+        if some and (ms := round((until - time.monotonic()) * 1000)) > 0:
+            answer = await world.call("turned", {"page": f"{page} again", "some": some, "late": into.late, "ms": ms})
+            into.others |= set(answer["other"])
+            into.stay = (into.stay | set(answer["stay"])) - into.others
+            if answer["late"] and not into.late:
+                into.late, into.stay = True, set()  # those were asked before the page had answered
 
-    few = _a_few(pale)
-    left = await look(few)
-    palest = min(pale, key=lambda n: (_contrast(pale[n]), n))
-    if not into.others and not into.late and listens and _contrast(pale[palest]) < VERY_PALE:
+    kinds = [_spread(kind) for kind in _kinds(pale)]
+    each = max(1, min(MOST_OF_A_KIND, MOST_TRIED // len(kinds)))
+    few = [kind[i] for i in range(each) for kind in kinds[:MOST_TRIED] if i < len(kind)]
+    await look(few)
+    if not into.others and not into.late and listens and _contrast(pale[few[0]]) < VERY_PALE:
         into.late = True
-        await look([palest])
-        into.late, left = bool(into.others), set(few)
-    if into.others:
-        into.left = (pale.keys() - set(few) | left) - into.others
-        into.left = await look(sorted(into.left))
+        await look(few[:1])
+        into.late = bool(into.others)
+        if into.late:
+            into.stay.clear()
+    if into.others or into.late or turns:
+        every = [kind[i] for i in range(max(map(len, kinds))) for kind in kinds if i < len(kind)]
+        await look([n for n in every if n not in into.others and n not in into.stay])
 
 
 def _contrast(problem: Problem) -> float:
     return float(problem.found.partition(":")[0])
 
 
-def _a_few(pale: dict[int, Problem]) -> list[int]:
-    """Some texts of each colour, spread over the page, the palest colours first. A page that turns for none of them does not turn."""
+def _kinds(pale: dict[int, Problem]) -> list[list[int]]:
+    """The texts in one colour on one ground, in the order of the page; the palest colours first."""
     kinds: dict[tuple[str, ...], list[int]] = {}
-    for n in sorted(pale, key=lambda n: (_contrast(pale[n]), n)):
-        kinds.setdefault(tuple(pale[n].colours), []).append(n)
-    each = max(1, min(MOST_OF_A_KIND, MOST_TRIED // len(kinds)))
-    return sorted({kind[i * (len(kind) - 1) // max(1, each - 1)] for kind in list(kinds.values())[:MOST_TRIED] for i in range(each)})
+    for n in sorted(pale):
+        kinds.setdefault((*pale[n].colours, pale[n].needed), []).append(n)
+    return sorted(kinds.values(), key=lambda kind: (_contrast(pale[kind[0]]), kind[0]))
+
+
+def _spread(ones: list[int]) -> list[int]:
+    """The same, with the first, the last and those halfway between two before all others: any part of it is spread over the page."""
+    order, gaps = [ones[0], ones[-1]], [(0, len(ones) - 1)]
+    for first, last in gaps:
+        if last - first > 1:
+            middle = (first + last) // 2
+            order.append(ones[middle])
+            gaps += [(first, middle), (middle, last)]
+    return list(dict.fromkeys(order))
 
 
 def low_contrast(element: Element, verdict: Told) -> Problem:

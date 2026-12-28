@@ -234,7 +234,6 @@ async (options) => {
   };
 
   const seen = []; // in the order of the document
-  const layers = []; // what stays on the screen, seen or not
   const entryOf = new Map();
   {
     let visited = 0;
@@ -251,7 +250,6 @@ async (options) => {
       // Not laid out at all: `display: none`, or the inside of a closed <details>.
       if (s.display === "none" || (s.display !== "contents" && !el.checkVisibility())) continue;
       if (clippedAway(el, s)) continue;
-      if (s.position === "fixed") layers.push(el);
       const own = {
         opacity: above.opacity * s.opacity,
         // Its colours are changed on the way to the screen, so nobody can tell its contrast.
@@ -652,7 +650,7 @@ async (options) => {
     const needed = neededFor(e.s);
     // Rounded down: 4.499 is not 4.5.
     const said = { found: `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`, needed: `${needed}:1`, colours: colours.map((c) => hex(c.map(Math.round))) };
-    return { low: ratio < needed - 1e-9, ratio, ground, ...said };
+    return { low: ratio < needed - 1e-9, ratio, ground, back: colours[1], ...said };
   };
 
   // Where an element was put by its own style. When the pointer changes that, the element moves.
@@ -906,14 +904,13 @@ async (options) => {
     } else if (read && read.low) {
       const turns = again.length < MOST_PER_RULE && mayTurn(e, read.ground);
       problem("low-contrast", e.el, read.found, read.needed, read.colours, turns ? { again: again.length } : {});
-      if (turns) again.push({ el: real(e.el), nodes: textNodesOf(e.el) });
+      if (turns) again.push({ el: real(e.el), nodes: textNodesOf(e.el), on: read.back, needed: neededFor(e.s) });
     } else if (read) legible.add(e.el);
   }
   const through = seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el));
-  const key = `${facts.width} ${options.scheme}`, acrossTheMiddle = (box) => box.t <= height / 4 && box.b >= height * 0.75;
+  const key = `${facts.width} ${options.scheme}`;
   globalThis.contexer.unread.set(key, { texts: asked, paint, photo, through });
-  globalThis.contexer.unread.set(`${key} again`, { texts: again, paint, photo, through, layers: layers.filter((el) => acrossTheMiddle(boxOf(el))).map(real) });
-  if (again.length) globalThis.contexer.keepGrounds(`${key} again`);
+  globalThis.contexer.unread.set(`${key} again`, { texts: again, paint, photo, through, over, light });
   facts.cut_short = asked.some(Boolean); // until somebody has looked
 
   // -- small-target -----------------------------------------------------------------------------------------------

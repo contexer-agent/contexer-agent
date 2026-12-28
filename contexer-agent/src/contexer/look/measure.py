@@ -35,7 +35,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin
 from weakref import WeakSet
 
@@ -206,7 +206,7 @@ class LookMeter:
                     await _bounded(_all_of([release(worlds[0]), page.emulate_media(color_scheme="light")]), 1.0)
             if why := await _bounded(self._behind_texts(worlds[0], seen), self._left()):
                 logger.debug("Not every ground was read: %s", why)
-            if any(seen.on_the_page.get(f"{width} light") for width in seen.pages):
+            if any(seen.on_the_page.values()):
                 self.measured = True
                 if why := await _bounded(self._where_it_turns(worlds[0], seen), self._left()):
                     logger.debug("Not every pale text was looked at again: %s", why)
@@ -388,40 +388,45 @@ class LookMeter:
                 await page.set_viewport_size(cast(Any, size))
 
     async def _where_it_turns(self, world: World, seen: _Seen) -> None:
-        """Take back what is pale only on the background the page has at its top, at each width, the widest first: it is not judged.
+        """Take back what is pale only on the background the page has at its top: it is not judged.
 
-        A page that has no other one at the first width does not turn, and is not asked at the others. Of one that does, the texts
-        nobody has time for are not judged either: what they were measured on may not be what a person reads them on.
+        The widest page is asked first, with half of the time, then the same in the dark, then the others. A page that does not turn
+        for a text of the first of them is one that does not turn, and the others are not asked.
         """
-        page, widest, late, turns = world.page, max(seen.pages), False, False
-        until = time.monotonic() + min(TURN_SECONDS, self._left() * READING)
+        page, widest = world.page, max(seen.pages)
+        ends, late, turns = time.monotonic() + min(TURN_SECONDS, self._left() * READING), False, False
+        dark = [(widest, seen.dark)] if seen.dark is not None else []
+        every = [(widest, seen.pages[widest]), *dark, *((width, seen.pages[width]) for width in sorted(seen.pages, reverse=True)[1:])]
+        todo = [(width, facts, pale) for width, facts in every if (pale := seen.on_the_page.get(f"{width} {facts.scheme}"))]
         try:
-            for width in sorted(seen.pages, reverse=True):
-                name, facts = f"{width} light", seen.pages[width]
-                if not (pale := seen.on_the_page.get(name)):
-                    continue
-                found = Turned(late=late)
-                if until - time.monotonic() > (_RESIZE_SECONDS if width != widest else 0):
-                    if width != widest:
-                        # From its top: a page that turns only where there is room would keep the background of the part it is at.
-                        await world.call("settle", False)
-                        await page.set_viewport_size({"width": width, "height": _height(width)})
-                        await world.call("settle", seen.late)
-                    seconds = max(0.0, until - time.monotonic())
-                    await _bounded(where_it_turns(world, name, pale, found, seconds, listens=seen.listens), seconds + _ANSWER_SECONDS)
-                elif turns:
-                    found.left = set(pale)
-                _not_judged(facts, [pale[n] for n in sorted(found.others | found.left)])
+            for place, (width, facts, pale) in enumerate(todo):
+                name, found, left = f"{width} {facts.scheme}", Turned(late=late), ends - time.monotonic()
+                if (width, facts.scheme) != (widest, "light"):
+                    left -= _RESIZE_SECONDS
+                    if left > 0:
+                        await self._show(world, width, facts.scheme, whole=seen.late)
+                        left = ends - time.monotonic()
+                if (seconds := left / (1 if place == len(todo) - 1 else 2 if not place else len(todo) - place)) > 0:
+                    await _bounded(where_it_turns(world, name, pale, found, seconds, listens=seen.listens, turns=turns), seconds + _ANSWER_SECONDS)
+                elsewhere = {n: may for n, may in await world.call("turnedElsewhere", f"{name} again")} if turns else {}
+                _not_judged(facts, [pale[n] for n in sorted(found.not_judged(pale, elsewhere))])
                 late, turns = late or found.late, turns or bool(found.others)
-                if width == widest:
-                    if not turns:
-                        break
-                    if seen.dark is not None and (dark := seen.on_the_page.get(f"{width} dark")):
-                        _not_judged(seen.dark, [dark[n] for n in await world.call("alsoTurned", {"page": f"{width} dark again", "like": f"{name} again"}) if n in dark])
+                if not turns:
+                    break
         finally:
             await _bounded(world.call("putTextsBack"), _ANSWER_SECONDS)
+            await page.emulate_media(color_scheme="light")
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
                 await page.set_viewport_size(cast(Any, size))
+
+    async def _show(self, world: World, width: int, scheme: Literal["light", "dark"], *, whole: bool) -> None:
+        """The page at this width and in this scheme, from its top."""
+        # First to its top: a page that turns only where there is room would keep the background of the part it is at.
+        await world.call("settle", False)
+        await world.page.emulate_media(color_scheme=scheme)
+        if world.page.viewport_size != (size := {"width": width, "height": _height(width)}):
+            await world.page.set_viewport_size(cast(Any, size))
+        await world.call("settle", whole)
 
     async def _read_grounds(self, world: World, facts: PageFacts, coming: Coming | None = None, most: float = math.inf) -> None:
         """Judge the texts of ``facts`` whose ground only a picture shows. What is not read in time stays not judged.
