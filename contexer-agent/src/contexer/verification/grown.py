@@ -17,6 +17,8 @@ import re
 import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from contexer.verification.drawn import LONGEST_READ_MS, READ_MS, OutOfTime, Patience
+
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
 
@@ -45,19 +47,25 @@ class _Row(NamedTuple):
 _KNOWN: weakref.WeakKeyDictionary[Any, dict[str, _Row]] = weakref.WeakKeyDictionary()
 
 
-async def _read(row: PWLocator) -> _Row | None:
+async def _read(row: PWLocator, patience: Patience | None) -> _Row | None:
+    """What ``row`` says; None when that is not to be read. Raises when it got no answer in time and ``patience`` has a longer wait left."""
     try:
-        words, control = await row.evaluate(_SAYS, timeout=500)
+        words, control = await row.evaluate(_SAYS, timeout=patience.ms if patience else READ_MS)
+    except OutOfTime as exc:
+        if patience is not None and patience.ms < LONGEST_READ_MS:
+            raise
+        logger.debug("What a row says not answered: %s", exc)
+        return None
     except Exception as exc:  # noqa: BLE001 - it is being drawn anew: what was found is no less found, and the next look reads it
         logger.debug("What a row says not read: %s", exc)
         return None
     return _Row(words, control)
 
 
-async def know(page: Any, item: Locator, row: PWLocator, *, alone: bool) -> None:
+async def know(page: Any, item: Locator, row: PWLocator, *, alone: bool, patience: Patience | None = None) -> None:
     """Keep what ``row`` says, which was found for ``item``. ``alone``: no other item under the heading has the name in it."""
     known = _KNOWN.setdefault(page, {})
-    said = await _read(row) if alone else None
+    said = await _read(row, patience) if alone else None
     name = [word for word in re.findall(r"\w+", item.name or "") if not re.search(r"\d", word)]
     if said is not None and (said.control or len(said.words) > len(name)):
         known[item.describe()] = said
@@ -65,12 +73,12 @@ async def know(page: Any, item: Locator, row: PWLocator, *, alone: bool) -> None
         known.pop(item.describe(), None)
 
 
-async def is_known(page: Any, item: Locator, row: PWLocator) -> bool:
+async def is_known(page: Any, item: Locator, row: PWLocator, patience: Patience | None = None) -> bool:
     """Whether ``row``, the one item under the heading with the name in it, says all that the row found for ``item`` said."""
     was = _KNOWN.get(page, {}).get(item.describe())
     if was is None:
         return False
-    now = await _read(row)
+    now = await _read(row, patience)
     if now is None:
         return False
     left = iter(now.words)

@@ -92,6 +92,32 @@ _BY_THEIR_LABELS_JS = f"""(found) => {{
 }}"""
 
 
+# What the page has for the answer to one question about an element, in ms, at first and at most.
+READ_MS, LONGEST_READ_MS = 500, 4000
+
+
+class Patience:
+    """How long the page is waited for with one question about an element.
+
+    Short at first: one that is replaced under the look is looked for again at once. A page that needs longer for every
+    answer was never read, and a right app failed (#549, #556): after a question without an answer the next one waits
+    twice as long, up to ``LONGEST_READ_MS``, also when the time is over by then: one look at such a page can take all of it,
+    and three more are the most there can be.
+    """
+
+    def __init__(self) -> None:
+        self.ms: float = READ_MS
+
+    def grow(self) -> bool:
+        """After a question that got no answer; False when no longer wait is left."""
+        before, self.ms = self.ms, min(2 * self.ms, LONGEST_READ_MS)
+        return self.ms > before
+
+    def grows_after(self, problem: str) -> bool:
+        """Whether a look that ended with ``problem`` got no answer in time, and the next one waits longer."""
+        return problem.endswith("ms exceeded.") and self.grow()
+
+
 async def answered(asked: Awaitable[T], seconds: float) -> asyncio.Future[T]:
     """``asked``, a question about one element, after ``seconds`` at most; not ``done()`` when there was no answer.
 

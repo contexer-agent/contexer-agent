@@ -12,7 +12,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
 | `grown.py` | That item when it says more after a step |
-| `drawn.py` | Where a hidden box is clicked |
+| `drawn.py` | Clicks on hidden boxes; waits |
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The open form's fields |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
