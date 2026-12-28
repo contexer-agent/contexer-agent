@@ -21,7 +21,8 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   others, and is taken when that leaves fewer such findings, no more flags than before, no gap that the
   old check covered, and a check that reads no fewer elements of the page.
 - An order against the goal (``owndata.py``, #322) needs other steps, as above, and must still prove it: the same
-  order expectation, the same control pressed in one item, and another item left alone.
+  control pressed in one item, another item left alone, and the first expected before the second (#579), or the same
+  order expectation over the two.
 
 - A value of a row no step touches that is not what the page says (#404) may be corrected to the text the page has
   there, and to nothing else. Taken out, it would leave nothing that watches that row. That is asked only of a check that
@@ -160,7 +161,7 @@ class Note:
 
 def _others(drafts: Sequence[Drafted]) -> list[Locator]:
     found = [s.target for _id, _d, check in drafts for s in check.steps]
-    found += [t for _id, _d, check in drafts for e in check.expect for t in (e.target, e.within)]
+    found += [t for _id, _d, check in drafts for e in check.expect for t in (e.target, e.before, e.within)]
     found += [t.within for t in found if t is not None]
     return [t for t in found if t is not None and t.role and t.name]
 

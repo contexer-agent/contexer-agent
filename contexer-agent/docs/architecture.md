@@ -545,7 +545,7 @@ it cannot leave the app under test, and no `${NAME}`. No body or header can
 be set. A redirect is reported as the status it is, and not followed.
 
 **Expectations**: `visible`, `hidden` (with `exactly`, above), `checked`, `unchecked`, `count`
-(`min`/`max`, and `within`), `order` (`by`, `direction`), `text`, `value`,
+(`min`/`max`, and `within`), `order` (`by`, `direction`, or `before`), `text`, `value`,
 `attribute`, `css` (`property`), `url`,
 `title`, `no_errors`, and for the answer to the last `request` step
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
@@ -602,6 +602,41 @@ one item holds for any app, on an item with no number or date in it, and on
 the first pair out of order, which the evidence names: `out of order at item
 3 of 4: "Zeta Ltd" then "Beta Labs"`. It takes no comparator, `min` or `max`.
 
+With `before` an `order` names two items and says which comes first (#579):
+`{"kind": "order", "target": {"role": "listitem", "name": "q7 two"}, "before":
+{"role": "listitem", "name": "q7 one"}}`. Where they stand is all that is
+compared, so `by`, `direction` and `attribute` fail validation beside it, and
+so do `before` on another kind and a `before` that is the target itself. The
+line a person approves is `listitem "q7 two" before listitem "q7 one"`. Both
+may have a `within`; one written beside the target is the place of both. Each
+of the two has to be one element that a person can see, found as the element
+of a `within` is: one called exactly that is taken before one that holds the
+name, and several are refused. It retries like the others, and says what it
+saw: `listitem "q7 two" stands before listitem "q7 one"` (or `stands after`),
+`<no matching element>: no listitem "q7 one" on the page`, `present but not
+visible: text "q7 one" (it is not displayed (display: none))`, `listitem "q7
+two" matched 2 elements on the page; each side of "before" has to name one`,
+`... is inside ...: neither stands before the other`, and `... are the same
+element`.
+
+Before is what a person reads first on the screen (`verification/before.py`):
+the higher one, and of two on one line the one further left, or further right
+where the page is written that way. So an app that lifts a pinned item with
+css (`order: -1`) passes, and a list that is drawn upside down
+(`column-reverse`) with the pinned item first in the document does not; when
+the two orders differ, the evidence says so (`on the screen; in the document
+it comes before it`). Compared are the boxes of the two children of the
+nearest element that holds both. The document's order decides where the
+screen gives no one answer: one box lies over the other, or the one is higher
+and the other further left outside a grid or a flex box, as in a list set in
+columns. An `order` with `by` still reads the document's order, because
+approved contracts were written with that.
+
+"Pinned ones come first" is proved with three items: act on the one added
+second, and expect it before each of the other two. A list that nothing sorts
+has it before one of them and after the other, whichever end new items go to
+(`tests/test_one_item_before_another.py` runs it on an app that keeps its rows).
+
 A `count` of a `text` does not count a control (a button, a link, a switch, a tab, a menu item, a label)
 whose label only contains the text: "Applied" is not counted in a "Mark applied" button, and is in a button
 called exactly that and in text outside a control (#307).
@@ -622,7 +657,7 @@ name (#321); where that is the only reason it failed, the outcome also has
 `by_own_name` (section on checks no correct page can pass). A `within` with a name
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
-with the badge and without). `by` and `direction` on
+with the badge and without). `by`, `direction` and `before` on
 another kind than `order` fail validation; `within` on another kind than
 `count` is the target's own (above). Both retry like every other expectation, and what they saw is
 masked with the rest of the result.
@@ -1744,7 +1779,9 @@ and a drafted check that names data the project lacks is sent back once.
   created items get unique names that begin with a short neutral tag
   ("q7 alpha") and share no word with the goal (#321: the criterion id,
   asked for before, is made of the goal's words); "X comes first" is
-  proved by acting on the item that sorts first (#322); cover edge
+  proved by acting on the second of three items and expecting it before
+  each of the other two (#579; the rule it had before borrowed the
+  alphabet, and 8 of 8 drafts failed a right app with it); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
   Expectations are read after the last step, so a filter is proved by a
@@ -3177,7 +3214,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   control gives a place in the list (`first`, `before the others`, `to
   the top`), does not deny it ("last, not first"), and the goal speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
-  by name`, `A–Z`).
+  by name`, `A–Z`). An order that names two items is flagged by the same
+  rule when it wants the one left alone `before` the one acted on.
   An order the items may have before the press is flagged as well
   (`order_already_flags`): it passes with a control that does nothing.
   Seen live (#367): two entries, the second pinned, in a guestbook that
@@ -3191,14 +3229,20 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   and the sign-in differ in nothing but the names. And each has to order only
   the items it added, `{"role": "listitem", "name": "q8"}` with the tag no
   other check of the contract types: over every item, a right app that keeps
-  its rows fails the second check on the rows of the first. The drafting
-  model is not told to write the two yet: that wording needs a try with a
-  real model first. Over a test id or css, as in the check seen live, the
+  its rows fails the second check on the rows of the first. Over a test id
+  or css, as in the check seen live, the
   flag also says that it holds if what such an element reads begins with the
   item's name, because the check does not tell; no two such checks settle it.
-  Three items and the middle one do not do it: where the two
-  that are left alone stand is the app's own affair, so an order over all
-  three fails a right app in one kind of list. The flag does not go back
+  Three items settle it in one check (#579), and that is what the flag tells
+  a person to write: act on the one added in the middle and expect it
+  `before` each of the other two. An order by text over all three would not
+  do: where the two that are left alone stand is the app's own affair. An
+  order with `before` gets the flag when all such expectations of the check
+  hold before the press in one of the two kinds of list: with two items, or
+  when the one acted on was added first or last. Code reads that from the
+  steps that type the names, and an item no step types was there before them.
+  Nothing is said when neither of the two is typed, or when the second is no
+  item of that list (`before` a heading). The flag does not go back
   and does not count against what comes back (`sendback.py: _faults`),
   since every such check has it alone.
   The first is only flagged: the flag at approval says to start what the
@@ -3213,9 +3257,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   length. When it is approved as it is and a replay shows the name is the
   only reason it fails, the run stops after that coding turn
   (`crew/checkfacts.py`). The second goes back in that round and may come back
-  with other steps, but only with the same order expectation, the same
-  control pressed in one item, and another item it adds and leaves alone
-  (`keeps_the_order`). Limits: a text looked for anywhere on the page is
+  with other steps, but only with the same
+  control pressed in one item, another item it adds and leaves alone, and
+  the first expected `before` the second, or the same order expectation as
+  it had over the two (`keeps_the_order`). The model is asked for the three
+  items. Limits: a text looked for anywhere on the page is
   not compared with what the check typed; an order over a test id is not
   read; a goal that uses "order" for a purchase gets no order flag.
 - **A check that cannot fail is flagged.** Code reads every check
@@ -3276,7 +3322,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   is said as `unless the change makes it one for each item`. The flag
   names what to target: a test id or a role that each item has. An
   `order` over a role, or over a test id the page has several times or
-  not yet, gets no flag. And one flag is for a step that cannot run
+  not yet, gets no flag, and nor does one with `before`, which names one
+  element on each side. And one flag is for a step that cannot run
   (#287): its target is a placeholder, a label or a test id that is on
   no page the draft read and that the goal does not name. A placeholder
   or a label is looked for anywhere in what was read, as a part of a
@@ -3290,7 +3337,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   runner uses the element called exactly that first; on a page that has
   none, the longer one stands for it. Names the runner tells apart are
   no pair ("Save A" and "Unsave A": a name is never matched inside a
-  word), and neither is the target of a `count` or an `order`. Nor is a
+  word), and neither is the target of a `count` or of an `order` without
+  `before`. Nor is a
   name looked for within an item ("Delete" in the card of a note) where
   no check looks for the longer one within an item ("Delete note" in a
   dialog). The flag stands once for the contract, under the first check

@@ -515,11 +515,13 @@ name`), and when the only candidate holds the name inside a word the
 expectation fails and names it (`<no matching element>: only a button
 "Unsave A" contains that name`).
 
-Two forms are about lists. "Sorted by company name" is an `order`, and
+Three forms are about lists. "Sorted by company name" is an `order`, "this
+one comes before that one" is an `order` with `before`, and
 "each card shows its date once" is a `count` with `within`:
 
 ```json
 { "kind": "order", "target": { "test_id": "company" }, "by": "text", "direction": "ascending" }
+{ "kind": "order", "target": { "role": "listitem", "name": "q7 two" }, "before": { "role": "listitem", "name": "q7 one" } }
 { "kind": "count", "target": { "test_id": "posted" }, "within": { "role": "article" }, "min": 1, "max": 1 }
 ```
 
@@ -527,6 +529,12 @@ Two forms are about lists. "Sorted by company name" is an `order`, and
 and so does a count inside items the page does not have: neither would
 prove anything. A failure names the first pair out of order, or the items
 with the wrong count.
+
+`before` compares where two items stand on the screen, and nothing they say.
+Each side has to name one item. To check "pinned entries come first", add three
+entries, pin the one you added second, and expect it before each of the other
+two. With two entries the check can pass on an app that sorts nothing, because
+one of them is always on top already.
 
 `no_errors` fails on an uncaught exception, on an error the page's own script
 logs, and on a 5xx answer (or a request that failed outright) from the app's

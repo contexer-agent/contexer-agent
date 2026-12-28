@@ -21,8 +21,11 @@ from contexer.contract import Contract
 from contexer.contract.coverage import required_texts
 from contexer.contract.gaps import _said_by
 from contexer.contract.keys import unknown_keys
-from contexer.contract.lint import check_flags, named_targets
+from contexer.contract.lint import check_flags, contract_flags, named_targets
+from contexer.contract.owndata import ORDER_AGAINST_GOAL, ORDER_ALREADY
 from contexer.contract.plainrow import NOT_AN_ITEM, item_flags
+from contexer.contract.sendback import ask_text, notes, settle
+from contexer.crew.intent import intent_prompt
 from contexer.crew.review_check import refusal
 from contexer.gate.redraft import renames_only
 from contexer.graph.facts import sign_in_files
@@ -30,6 +33,7 @@ from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import DRAFTED, Check, CheckResult, Expectation, ExpectationOutcome
 from contexer.verification.runner import CheckRunner, same_missing_target
 from contexer.workflow.app_server import StaticAppServer
+from contexer.workflow.criteria import CHECK_DSL_GUIDE
 from tests.test_order_already_there import GOAL, SIGN, _keeps_its_rows, _press, _verdicts
 
 Raw = dict[str, Any]
@@ -277,6 +281,99 @@ async def test_the_middle_one_of_three_tells_a_right_app_from_one_that_does_not_
         assert await _verdicts(url, q8=_middle("q8")) == {"q8": False}
 
 
+# -- the flags at approval -----------------------------------------------------------------------------------------------
+
+
+def _said(check: Check, about: str, goal: str = GOAL) -> list[str]:
+    return [flag for flag in check_flags(check, goal=goal) if about in flag]
+
+
+def test_the_middle_one_of_three_has_no_flag() -> None:
+    criteria = [{"id": "first", "description": "Pinned entries come first", "check": _middle("q7").model_dump(exclude_none=True)}]
+    contract = Contract.model_validate({"id": "g", "goal": GOAL, "criteria": criteria})
+    assert contract_flags(contract) == {}
+    assert notes(GOAL, [("first", "Pinned entries come first", _middle("q7"))]) == []
+
+
+def test_two_items_or_one_added_at_an_end_are_flagged_for_the_list_that_has_them_so_already() -> None:
+    settles = "add a third item, act on the one added in the middle, and expect it before each of the other two"
+    [last] = _said(_pins("q7 one", "q7 two", pinned="q7 one", before=(("q7 one", "q7 two"),)), ORDER_ALREADY)
+    assert last.startswith('"listitem "q7 one" before listitem "q7 two"": ')
+    assert '"q7 one" is added before "q7 two", so where new items go last this passes even if "pin" moves nothing' in last and settles in last
+    [first] = _said(_pins("q7 one", "q7 two", pinned="q7 two", before=(("q7 two", "q7 one"),)), ORDER_ALREADY)
+    assert '"q7 two" is added after "q7 one", so where new items go first this passes even if "pin" moves nothing' in first and settles in first
+    # Three items, and the one acted on is not the one in the middle, or is expected before one of the two only.
+    three = ("q7 one", "q7 two", "q7 three")
+    [end] = _said(_pins(*three, pinned="q7 three", before=(("q7 three", "q7 one"), ("q7 three", "q7 two"))), ORDER_ALREADY)
+    assert "where new items go first" in end and settles in end
+    [half] = _said(_pins(*three, pinned="q7 two", before=(("q7 two", "q7 one"),)), ORDER_ALREADY)
+    assert "where new items go first" in half
+
+
+def test_two_acted_on_at_both_ends_of_one_left_alone_are_proof_too() -> None:
+    """No unsorted list has the first and the third before the second."""
+    three = ("q7 one", "q7 two", "q7 three")
+    both = _pins(*three, pinned=("q7 one", "q7 three"), before=(("q7 one", "q7 two"), ("q7 three", "q7 two")))
+    assert _said(both, ORDER_ALREADY) == []
+
+
+def test_an_item_that_was_there_before_the_check_is_older_than_those_it_adds() -> None:
+    [flag] = _said(_pins("q7 one", pinned="q7 one", before=(("q7 one", "Welcome"),)), ORDER_ALREADY)
+    assert '"q7 one" is added after "Welcome", so where new items go first' in flag
+    assert _said(_pins("q7 one", "q7 two", pinned="q7 one", before=(("q7 one", "Welcome"), ("q7 one", "q7 two"))), ORDER_ALREADY) == []
+
+
+def test_nothing_is_said_where_code_cannot_tell() -> None:
+    pinned = _pins("q7 one", "q7 two", pinned="q7 one", before=(("q7 one", "q7 two"),))
+    assert _said(pinned, ORDER_ALREADY, "Let me pin an entry.") == []  # the goal puts nothing first
+    assert _said(pinned, ORDER_ALREADY, "Pinned entries come first. The rest is sorted by name.") == []
+    assert _said(_pins("q7 one", "q7 two", before=(("q7 one", "q7 two"),)), "the goal puts") == []  # nothing is acted on
+    assert _said(_pins("q7 one", "q7 two", pinned=("q7 one", "q7 two"), before=(("q7 one", "q7 two"),)), ORDER_ALREADY) == []  # nothing is left alone
+    assert _said(_pins(pinned="Buy milk", before=(("Buy milk", "Welcome"),)), ORDER_ALREADY) == []  # it adds neither
+    heading = {"kind": "order", "target": _item("q7 one"), "before": {"role": "heading", "name": "The others"}}
+    said = Check.model_validate({"steps": pinned.steps, "expect": [heading, _before("q7 one", "q7 two")]})
+    assert _said(said, ORDER_ALREADY) == []  # above a heading is a place that no other item has by itself
+
+
+def test_the_one_left_alone_before_the_one_the_goal_puts_first_is_flagged_and_goes_back() -> None:
+    wrong = _pins("q7 one", "q7 two", pinned="q7 two", before=(("q7 one", "q7 two"),))
+    [flag] = _said(wrong, ORDER_AGAINST_GOAL)
+    assert 'wants "q7 one" before "q7 two", but the steps act on the second and leave the first alone' in flag
+    assert _said(wrong, ORDER_ALREADY) == [] and _said(wrong, ORDER_AGAINST_GOAL, "Pinned entries go last, not first.") == []
+
+    draft = [("first", "Pinned entries come first", wrong)]
+    [note] = [note for note in notes(GOAL, draft) if ORDER_AGAINST_GOAL in note.flag]
+    asked = " ".join(ask_text([note], draft, lambda text: text).split())
+    assert note.rewrite and "act on the one added second" in asked and '"before"' in asked and "alphabet" not in asked
+
+    def answers(check: Check) -> bool:
+        return settle(GOAL, draft, [("first", "Pinned entries come first", check)])[0][2] == check
+
+    assert answers(_middle("q7"))
+    three = ("q7 one", "q7 two", "q7 three")
+    assert not answers(_pins(*three, pinned="q7 two", before=()))  # nothing reads the order
+    assert not answers(_pins(*three, before=(("q7 two", "q7 one"), ("q7 two", "q7 three"))))  # nothing is pinned
+    assert not answers(_pins(*three, pinned="q7 two", before=(("q7 one", "q7 three"),)))  # of two that nothing was done to
+    assert not answers(_pins(*three, pinned="q7 two", before=(("q7 two", "q7 one"),), control="Delete"))
+    assert not answers(_pins(*three, pinned=three, before=(("q7 two", "q7 one"),)))  # nothing is left alone
+    assert not answers(_pins("q7 two", pinned="q7 two", before=(("q7 two", "q7 one"),)))  # the other one may not be on the page
+
+
+def test_an_alphabetical_order_against_the_goal_may_come_back_as_the_three_items() -> None:
+    steps = _pins("q7 alpha", "q7 beta", pinned="q7 beta").steps
+    wrong = Check.model_validate({"steps": steps, "expect": [{"kind": "order", "target": _item("q7")}, {"kind": "no_errors"}]})
+    draft = [("first", "Pinned entries come first", wrong)]
+    assert _said(wrong, ORDER_AGAINST_GOAL)
+    assert settle(GOAL, draft, [("first", "Pinned entries come first", _middle("q7"))])[0][2] == _middle("q7")
+
+
+def test_an_alphabetical_order_beside_the_three_items_is_not_called_unproven() -> None:
+    """The same check says it for both kinds of list, whatever its other order may hold by itself."""
+    first = _pins("q7 b", "q7 a", "q7 c", pinned="q7 a", before=(("q7 a", "q7 b"), ("q7 a", "q7 c")))
+    both = first.model_copy(update={"expect": [*first.expect, _made({"kind": "order", "target": _item("q7")})]})
+    assert _said(both, ORDER_ALREADY) == []
+
+
 # -- who else reads what an expectation names ---------------------------------------------------------------------------
 
 
@@ -349,3 +446,15 @@ def test_the_draft_bench_scores_the_one_of_the_two_that_was_not_found() -> None:
     outcome = ExpectationOutcome(description=check.expect[0].describe(), passed=False, actual=actual)
     after = CheckResult(criterion_id="c", passed=False, outcomes=[outcome], missing_target='[data-testid="rest"]')
     assert why_not(check, after, CheckResult(criterion_id="c", passed=False), GOAL)[0] == NEW_NAME
+
+
+# -- what the drafting model reads --------------------------------------------------------------------------------------
+
+
+def test_the_guide_teaches_one_item_before_another_and_the_middle_of_three() -> None:
+    """Help for an honest model. What code can read from a check is flagged above, whatever the model does."""
+    for told in (CHECK_DSL_GUIDE, intent_prompt()):
+        flat = " ".join(told.split())
+        assert '{"kind": "order", "target": L, "before": L2}' in flat
+        assert "add three items, act on the one added second" in flat and 'expect it "before" each of the other two' in flat
+        assert "sorts first in the alphabet" not in flat and "add two items" not in flat

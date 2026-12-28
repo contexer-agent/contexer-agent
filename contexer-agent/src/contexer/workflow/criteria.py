@@ -79,12 +79,12 @@ Expectations (all must hold):
                                              the count inside EVERY element L2 matches ("each card shows its date
                                              once": L2 is the card, L the date). It fails when L2 matches nothing.
   {"kind": "order", "target": L, "by": "text" | "number" | "date", "direction": "ascending" | "descending"}
-                                             every visible element L matches is in that order, top to bottom ("sorted by
-                                             company name": L is the company name in each row, not the whole row). Add
-                                             "attribute": "datetime" to compare an attribute instead of the text. It
-                                             fails on fewer than two elements. Use it when the goal states an order.
-                                             L matches every item of the list (a test id or a role that each item
-                                             has), never the text of one item: {"text": "Zeta Labs"} cannot pass.
+                                             the visible elements L matches, two or more, are sorted, top to bottom: for a goal
+                                             that states an order. L matches every item of the list (a test id or a role that each
+                                             item has; for "sorted by company name" the name in each row, not the row), never the
+                                             text of one item. "attribute": "datetime" compares that instead of the text.
+  {"kind": "order", "target": L, "before": L2}
+                                             the one item L names stands before the one L2 names, whatever they say
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}
@@ -103,8 +103,8 @@ Rules (a program flags a check that breaks many of these):
   or a total of saved records. Exact counts stay right for state kept in the page.
 - Begin those names with a neutral tag, a letter and a digit no other check uses, as in "q7 alpha". They share
   no word with the goal and are never the criterion id: a count of "Starred" in the task "starred-item" counts its name.
-- To prove "X comes first": add two items, act on the one that sorts first in the alphabet, not the other, expect
-  ascending order (which must not hold before).
+- To prove "X comes first": add three items, act on the one added second and expect it "before" each of the other two,
+  in two expectations, not a sorted list. No list has it there already, whichever end new items go to.
 - A check starts from the project's default data unless it names other starting data the project lists:
   {"data": "no-reports", "steps": [...], "expect": [...]}. Use only a name you were given, and only for a behaviour
   that needs that state. Never expect two states of one page (a filled list and its empty message) in one check.
