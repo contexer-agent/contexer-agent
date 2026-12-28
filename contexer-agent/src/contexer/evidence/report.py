@@ -686,7 +686,7 @@ def _look_notes(look: LookSummary) -> list[str]:
         notes.append(f"{look.allowed} left out: [look] allow in contexer.toml names {'its rule' if look.allowed == 1 else 'their rules'}.")
     if look.unknown_contrast:
         one = look.unknown_contrast == 1
-        notes.append(f"{look.unknown_contrast} text{' lies' if one else 's lie'} over an image, a gradient or another layer: contrast not judged.")
+        notes.append(f"{look.unknown_contrast} text{' lies' if one else 's lie'} over an image, a gradient, another layer or a background that changes: contrast not judged.")
     if look.frames_left_out:
         one = look.frames_left_out == 1
         notes.append(f"{look.frames_left_out} frame{' shows' if one else 's show'} a page of another site, and {'was' if one else 'were'} not looked at.")

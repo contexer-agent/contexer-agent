@@ -440,7 +440,7 @@ async def test_a_page_cannot_answer_more_than_it_is_asked_about_its_listeners(pa
     listens = "<script>document.querySelector('button').addEventListener('focus', () => {})</script>"
     seen = await facts(page, f"<button>Save</button><a href=/a>Terms</a>{listens}{lies}", BARE)
     assert [p.element.describe() for p in seen.problems] == ['link "Terms"'] and seen.tried == ALL
-    assert answers == [False, "10"]  # nothing listens to the size of the window; the button hears of the keyboard, the link does not
+    assert answers == ["00", "10"]  # nothing listens to the size of the window or to its scrolling; the button hears of the keyboard, the link does not
 
 
 @pytest.mark.parametrize("name", ["children", "parentNode", "shadowRoot", "host"])
