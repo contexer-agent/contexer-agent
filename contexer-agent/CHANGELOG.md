@@ -50,6 +50,11 @@
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
   Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
+- **A menu that stops showing which page is open is named (#563).** `aria-current` says it to a screen reader and to nobody who
+  looks at the page. So the open link or tab is compared with the others on the page itself: colour, weight, line, fill, border and
+  what is drawn in it or beside it. When it stood out before
+  the change because it was open, and does not now, it goes back to the coding agent. A button that is always filled, or a dot for
+  new mail, is no such mark.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
