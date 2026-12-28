@@ -179,6 +179,10 @@ OPEN = 'const [at, setAt] = useState("a");\n{tabs.map((tab) => <button onClick={
         # the item is given to what may say it
         (HOT, "{ps.map((p) => { const tone = toneOf(p); return <li className={tone}>{p.name}</li>; })}"),
         (HOT, "li.className = rowClass(p);"),
+        (HOT, "li.dataset.hot = p.hot;"),
+        (HOT, "li.append(rows[i].hot, row(id).hot);"),
+        (HOT, "{ps.map((p) => <li>{p['hot'] ? 'New' : ''} {p.name}</li>)}"),
+        (HOT, "const [draft, setDraft] = useState({ hot: false });\n{ps.map((p) => <li>{p.hot && 'New'} {p.name}</li>)}"),
         (HOT, '<Row v-for="p in ps" :plan="p" />'),
         (HOT, "{#each ps as p}<Row {p} />{/each}"),
         (HOT, "ps.map((p) => row(p))"),
@@ -213,6 +217,15 @@ def test_who_wrote_it_is_missed_also_when_the_reader_is_not_asked_for_any_more()
         "{ps.map((p) => <li onClick={() => open(p)}>{p.name}</li>)}",
         "{ps.map((p) => <li onClick={() => post({ hot: !p.hot })} key={p.hot}>{p.name}</li>)}",
         "const add = () => setPs([...ps, { name, hot }]);\n{ps.map((p) => <li>{p.name}</li>)}",  # a form has a field of that name
+        # a form of the page has a field of that name, or its address has
+        "const [draft, setDraft] = useState({ hot: false });\n<input type='checkbox' checked={draft.hot} />\n{ps.map((p) => <li>{p.name}</li>)}",
+        "const draft = reactive({ hot: false });\n<input v-model='draft.hot' /><li v-for='p in ps'>{{ p.name }}</li>",
+        "<input name='hot' {% if request.args.hot %}checked{% endif %}><li>{{ p.name }}</li>",
+        "{ps.map((p) => <li><a href={`/new?hot=${p.hot}`}>{p.name}</a></li>)}",
+        "<li>{{ p.name }}</li>\n<style>\n.hot { color: red; }\nli.hot { color: red; }\n</style>",
+        "const wanted = (p) => !onlyHot || p.hot;\n{ps.filter(wanted).map((p) => <li>{p.name}</li>)}",
+        "{ps.reduce((n, p) => n + (p.hot ? 1 : 0), 0)} new{ps.map((p) => <li>{p.name}</li>)}",
+        "li.onclick = () => pick(p.hot);\nli.textContent = p.name;",
         "const drop = (p) => setPs(ps.filter((one) => one !== p));\nconst turn = (p) => save(p);\n{ps.map((p) => <li>{p.name}</li>)}",
     ],
 )
@@ -329,6 +342,18 @@ def test_nothing_changed_nothing_gone() -> None:
 # -- somebody else wrote it ----------------------------------------------------------------------------------------
 
 
+def seconds(diff: str, enough: float) -> float:
+    """What it takes to read the change. A busy machine makes it look like more now and then: the best of three, when it has to be."""
+    best = float("inf")
+    for _ in range(3):
+        began = time.process_time()
+        marks_gone(diff)
+        best = min(best, time.process_time() - began)
+        if best < enough:
+            break
+    return best
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -353,9 +378,7 @@ def test_nothing_changed_nothing_gone() -> None:
 def test_a_change_that_wants_to_take_long_does_not(line: str) -> None:
     many = "\n".join([line] * 800)
     diff = change({"src/a.jsx": f"{EDGE}\n{many}"}, {"src/a.jsx": "\n".join([line[1:]] * 800)})
-    began = time.process_time()  # of this process alone: the machine may be busy with others
-    marks_gone(diff)
-    assert time.process_time() - began < 6  # half a second, and 8 before there was a limit to what is read
+    assert seconds(diff, 5) < 5  # one, and 8 before there was a limit to what is read
 
 
 @pytest.mark.parametrize("size", [300_000, 1_500_000, 6_000_000])
@@ -364,10 +387,17 @@ def test_many_marks_beside_much_code_are_read_in_a_moment(size: int) -> None:
     marks = "\n".join(f'<li className={{note.is{n} ? "bg-a" : ""}}>x</li>' for n in range(500))
     code = "\n".join(f"const more{n} = note.text + is{n % 500} + (note, 1);" for n in range(size // 45))
     diff = change({"src/a.jsx": marks, **{f"src/{n}.jsx": f"a\n{marks}" for n in range(6)}}, {"src/a.jsx": "x", "src/b.jsx": code})
-    began = time.process_time()
-    found = marks_gone(diff)
-    assert time.process_time() - began < 8  # two seconds, and most of it to read the diff
-    assert len(found) in (0, 5)
+    assert seconds(diff, 8) < 8  # two
+    assert len(marks_gone(diff)) in (0, 5)
+
+
+def test_many_files_with_a_few_marks_each_are_read_in_a_moment_too() -> None:
+    """The conditions were counted for each file, and every one of them was looked for in all files."""
+    marks = "\n".join(f'<li className={{note.is{n} ? "bg-a" : ""}}>{{note.is{n}}}</li>' for n in range(25))
+    plain = "\n".join(f"<li>{{note.is{n}}}</li>" for n in range(25))
+    diff = change({f"src/{n}.jsx": marks for n in range(900)}, {f"src/{n}.jsx": plain for n in range(900)})
+    assert marks_gone(diff) == []
+    assert seconds(diff, 8) < 8  # one, and a minute
 
 
 def test_what_is_kept_of_the_code_has_an_end() -> None:

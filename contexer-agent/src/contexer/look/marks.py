@@ -27,7 +27,7 @@ from contexer.look.change import FileLines, changed_lines, has_markup
 MOST_MARKS = 5
 _LONGEST = 80  # characters of the code that are kept of a condition, and of what it chose
 # Nobody wrote more for one goal. With more code than this nothing is said, and with more places the rest counts as there still.
-_MOST_READ, _MOST_CONDITIONS, _MOST_PLACES = 4_000_000, 500, 10_000
+_MOST_READ, _MOST_CONDITIONS, _MOST_PLACES = 4_000_000, 500, 10_000  # the conditions are those of all files together
 _LOOKED_BACK, _LOOKED_ON = 400, 240  # characters around a place
 
 _NAME = r"[A-Za-z_$][\w$]*+"
@@ -64,7 +64,7 @@ _PLACED = re.compile(
     r"|z|delay|duration|animate|transition|justify|items|self|place|aspect)-\S++|text-(?:left|right|center|start|end|justify)|grid|flex|block|hidden|relative|absolute)"
 )
 _ON_AN_EVENT = re.compile(
-    r"\bon[A-Z]\w*+=|\bon(?:click|change|input|submit|key\w++)=|@[a-z][\w.:-]*+=|\bv-on:[\w.:-]++=|\bon:[\w|]++=|\baddEventListener(?=\()"
+    r"\bon[A-Z]\w*+=|\bon(?:click|change|input|submit|key\w++)\s*+=(?!=)|@[a-z][\w.:-]*+=|\bv-on:[\w.:-]++=|\bon:[\w|]++=|\baddEventListener(?=\()"
 )
 # A value of the page itself, of what a hand or the network is doing, or how many there are: none of it tells one item from another.
 _NO_ITEM = frozenset(
@@ -79,6 +79,13 @@ _DECLARED = re.compile(
     rf"\b(?:const|let|var)\s++(?P<names>{_NAME}|[\[{{][^\[\]{{}}=]{{0,300}}+[\]}}])\s*+(?::[^=;\n]{{0,80}}+)?+=(?![=>])\s*+(?P<gives>[^\n;]{{0,40}}+)"
 )
 _OF_THE_PAGE = re.compile(r"use[A-Z]|create[A-Z]|(?:shallowR|r)(?:eactive|ef)\(|new\s|\$state|document\b|window\b")
+# A place of the value that is of the page and not of an item: a field of its form, or a part of its address.
+_ASKED_FOR = frozenset("request req query params route searchParams".split())
+_WHOSE = re.compile(rf"(?<![\w$.])(?P<head>{_NAME})(?:\??\.[\w$]++)*+$")
+_IN_AN_ADDRESS = re.compile(r"[?&][\w-]{1,60}=(?:\$\{|\{\{)[\s\w$.?]{0,80}+$")
+_A_RULE = re.compile(r"(?:[.:][\w-]++)*+\s*+\{")  # `li.urgent {` in a style sheet
+_ONLY_WHEN = re.compile(r"!\s*+[\w$.]{1,60}+\s*+\|\|\s*+[\w$]{1,60}+\??\.$")  # `!onlyUrgent || note.urgent` picks
+_ONE_MORE = re.compile(r"\s*+\?\s*+1\s*+:\s*+0\b")  # and this counts
 _NO_VARIABLE = frozenset("true false null undefined True False None none nil".split())
 
 _LISTS = re.compile(r"\.(filter|sort|toSorted|some|every|find|findIndex|findLast|reduce|map|flatMap|forEach)(?=\()")
@@ -88,6 +95,7 @@ _ONLY_THAT = re.compile(r"\(\s*+[\w$\s,:({})]{0,80}?=>\s*+!?+\s*+[\w$]++\??\.")
 _NO_MORE = re.compile(rf"\s*+(?:{_IS}\s*+[\w$.\"'-]++\s*+)?+\)(?!\s*+\.length\b)")
 _PICKED_BY_THE_PAGE = re.compile(r"(?:\?|:|&&|\|\||\breturn|\bset[A-Z]\w{0,40}\()\s*+[\w$.]{1,60}+$")
 _TAG = re.compile(r"<[A-Za-z][\w.:-]*+(?:\s[^<>]*+)?+$")
+_ARROW = re.compile(r"\s*+(?:async\s++)?+(?:[\w$]++|\([^()]*+\))\s*+=>\s*+")
 _A_KEY = re.compile(r"\bkey=(?:\{|\")[^{}\"]*+$")
 _SET = re.compile(r"\s*+=(?![=>])")
 _GIVEN_ON = re.compile(rf"(?P<new>\b(?:const|let|var)\s++)?+(?<![\w$])(?P<name>{_NAME})\s*+[:=]\s*+!?+!?+[\w$.?]{{1,80}}+$")  # `urgent: !note.urgent`
@@ -143,7 +151,12 @@ def marks_gone(diff: str) -> list[Mark]:
     files = [file for file in changed_lines(diff) if has_markup(file.path) or has_markup(file.old)]
     if sum(len(line) for file in files for lines in (file.context, file.added, file.removed) for line in lines) > _MOST_READ:
         return []
-    asked = [(file, found) for file in files if (found := _conditions(file))]
+    asked: list[tuple[FileLines, dict[_Condition, tuple[str, ...]]]] = []
+    left = _MOST_CONDITIONS
+    for file in files:
+        if left > 0 and (found := _conditions(file)):
+            asked.append((file, dict(islice(found.items(), left))))
+            left -= len(found)
     code = _Code(files, (condition for _, found in asked for condition in found))
     gone: dict[str, Mark] = {}
     for file, found in asked:
@@ -215,6 +228,10 @@ def _styles(before: str, condition: str, chose: Sequence[str]) -> bool:
 
 def _goes_on(value: str) -> bool:
     """Whether the value that begins at the start of ``value``, in quotes or brackets, is still open at its end."""
+    if (arrow := _ARROW.match(value)) is not None:  # `li.onclick = () => pick(note)`
+        value = value[arrow.end() :]
+        if not value.startswith("{"):
+            return re.search(r"[;\n]", value) is None
     value = value.lstrip()
     opens = value[:1]
     if opens and opens in "\"'`":
@@ -311,6 +328,10 @@ class _Text:
     def says_itself(self) -> bool:
         return _SAYS_ITSELF.search(self._text) is not None
 
+    @cached_property
+    def _of_the_page(self) -> set[str]:
+        return _names_of_the_page(self._text) | _ASKED_FOR
+
     def _before(self, start: int) -> str:
         return self._text[max(0, start - _LOOKED_BACK) : start]
 
@@ -326,11 +347,19 @@ class _Text:
         before = self._before(start)
         if not self.has_dot(start) and not before.endswith(('["', "['")):
             return self._taken_apart(before, end)
-        if _inside(_ON_AN_EVENT, before) or _A_KEY.search(before):
+        owner = before.rstrip("[\"'").rstrip(".?")  # `note`, `rows[i]`, `row(id)`; and nothing before a rule of a style sheet
+        whose = _WHOSE.search(owner)
+        if (whose is None and owner[-1:] not in (")", "]")) or (whose is not None and whose["head"] in self._of_the_page) or _A_RULE.match(self._text, end):
             return False
-        if _is_drawn(before):
+        if _inside(_ON_AN_EVENT, before) or _A_KEY.search(before) or _IN_AN_ADDRESS.search(before):
+            return False
+        if _is_drawn(before) or before.endswith(".dataset."):
             return True
+        if _ONLY_WHEN.search(before) or _ONE_MORE.match(self._text, end):
+            return False
         on = _GIVEN_ON.search(before)
+        if on is not None and before[: on.start("name")].endswith(".dataset."):  # `li.dataset.urgent = note.urgent`
+            return True
         if _SET.match(self._text, end) or (on is not None and not on["new"] and on["name"] == self._text[start:end]):
             return False  # `note.urgent = ...`, `urgent: !note.urgent`; and not `const urgent = note.urgent`
         return self._in_a_list(before, end)
@@ -349,7 +378,7 @@ class _Text:
         if before.rstrip()[-1:] not in ("{", ","):  # a word of a sentence
             return False
         opened = before[: len(before) - len(re.split(r"[{}()]", before)[-1])]
-        return opened.endswith("{") and (_EACH_AS.search(opened) or _TAKEN_APART.match(self._text, end, end + 2 * _LOOKED_ON)) is not None
+        return opened.endswith("{") and not opened.endswith("${") and (_EACH_AS.search(opened) or _TAKEN_APART.match(self._text, end, end + 2 * _LOOKED_ON)) is not None
 
     def given_at(self, start: int, end: int) -> bool:
         before, after = self._before(start), self._text[end : end + _LOOKED_ON]
