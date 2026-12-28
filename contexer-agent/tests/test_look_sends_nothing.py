@@ -42,10 +42,12 @@ SENDS = {
     "ways": "<script>if (window.SharedWorker || window.fetchLater || window.WebTransport || window.RTCPeerConnection) new Image().src = '/sent/ways'</script>",
     "framed": "<iframe></iframe><script>if (frames[0].SharedWorker || frames[0].RTCPeerConnection) new Image().src = '/sent/framed'</script>",
     "report": "<img src=/none.png>",  # its policy forbids the picture, and has the browser tell the server
+    # Only when it is scrolled once more for its pale words, and all that is said of it was measured before.
+    "scrolled": f"<p style='margin-top:2000px;color:#ccc'>Pale words</p><script>addEventListener('scroll', () => {POST % 'scrolled'})</script>",
     "deferred": "<script>window.fetchLater && fetchLater('/sent/deferred', {method: 'POST', body: 'x'})</script>",
 }
 # While these are open nothing was held back from them, so the look is one of the page as a visitor sees it.
-NOTHING_HELD = {"leaving", "kept", "deferred", "shared", "service", "ways", "framed"}
+NOTHING_HELD = {"leaving", "kept", "deferred", "shared", "service", "ways", "framed", "scrolled"}
 SCRIPTS = {
     "/shared.js": "fetch('/sent/shared', {method: 'POST'})",
     "/service.js": "self.addEventListener('install', () => { fetch('/sent/service', {method: 'POST'}) })",

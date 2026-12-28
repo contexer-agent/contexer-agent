@@ -44,6 +44,7 @@ def anyio_backend() -> str:
 @pytest.fixture(autouse=True)
 def a_slow_machine_has_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(measure, "GROUND_SECONDS", 20.0)
+    monkeypatch.setattr(measure, "TURN_SECONDS", 20.0, raising=False)
 
 
 @pytest.fixture(scope="module")
@@ -1042,6 +1043,11 @@ async def test_a_text_that_is_hard_to_read_on_what_lets_the_page_through_is_name
 
 
 # The words stand on the page itself, so the styles say what lies behind them: with the page at its top.
+def not_judged(seen: PageFacts) -> list[str]:
+    assert len(seen.unread) == seen.unknown_contrast
+    return [one.name for one in seen.unread]
+
+
 THE_PAGE = {"the body": "body", "the root": "html", "a box around all of it": ".all"}
 IN_A_PART = {"in the middle of a part": "300px 20px", "at the foot of a part": "790px 20px 0"}
 
@@ -1057,9 +1063,9 @@ def _turning(name: str, whole: str = "body", padding: str = "300px 20px", *, dar
 @pytest.mark.parametrize("padding", IN_A_PART.values(), ids=IN_A_PART)
 @pytest.mark.parametrize("whole", THE_PAGE.values(), ids=THE_PAGE)
 @pytest.mark.parametrize("name", WITH_THE_PART)
-async def test_words_on_a_page_that_turns_are_judged_where_a_person_reads_them(name: str, whole: str, padding: str, page: Any) -> None:
+async def test_words_on_a_page_that_turns_for_them_are_not_called_pale(name: str, whole: str, padding: str, page: Any) -> None:
     seen = await facts(page, *_turning(name, whole, padding))
-    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+    assert (pale(seen), not_judged(seen)) == ([], ["Second words"])
 
 
 async def test_so_they_are_at_every_width_and_in_the_dark(page: Any) -> None:
@@ -1067,15 +1073,8 @@ async def test_so_they_are_at_every_width_and_in_the_dark(page: Any) -> None:
     html = html.replace("l.style.background=dark()?'#112233':'#fafafa'", "l.classList.toggle('on',dark())")
     css += ".on{background:#112233}@media(prefers-color-scheme:dark){body{background:#101418}section{color:#eee}.on{background:#f4f4f4}.d{color:#111}}"
     seen = await looked(page, html, css, (375, 768, 1280))
-    assert [(one.width, one.scheme, pale(one)) for one in seen] == [(375, "light", []), (768, "light", []), (1280, "light", []), (1280, "dark", [])]
-
-
-@pytest.mark.parametrize("whole", THE_PAGE.values(), ids=THE_PAGE)
-@pytest.mark.parametrize("name", WITH_THE_PART)
-async def test_words_that_are_pale_there_too_are_still_named(name: str, whole: str, page: Any) -> None:
-    html, css = _turning(name, whole, dark="#787878")
-    seen = await facts(page, html, css + "h1{font:16px/1.5 sans-serif}")
-    assert pale(seen) == [("4.22:1", ["#787878", "#fafafa"])]
+    said = [(one.width, one.scheme, pale(one), not_judged(one)) for one in seen]
+    assert said == [(375, "light", [], ["Second words"]), (768, "light", [], ["Second words"]), (1280, "light", [], ["Second words"]), (1280, "dark", [], ["Second words"])]
 
 
 @pytest.mark.parametrize("name", WITH_THE_PART)
@@ -1122,11 +1121,11 @@ async def test_a_page_that_turns_only_where_there_is_room_keeps_its_pale_words_o
     assert [pale(one) for one in seen] == [[("1.04:1", ["#ffffff", "#fafafa"])], []]
 
 
-async def test_a_dark_layer_that_comes_behind_a_part_is_what_its_words_are_read_on(page: Any) -> None:
+async def test_a_dark_layer_that_comes_behind_a_part_is_another_background_too(page: Any) -> None:
     html, css = _turning("when it is scrolled", ".layer")
     html = "<i class=layer></i>" + html.replace("l.style.background=dark()?'#112233':'#fafafa'", "l.style.opacity=+dark()")
     seen = await facts(page, html, css + "body{background:#fafafa}.layer{position:fixed;z-index:-1;inset:0;opacity:0;background:#112233}")
-    assert (pale(seen), seen.unknown_contrast) == ([], 0)
+    assert (pale(seen), not_judged(seen)) == ([], ["Second words"])
 
 
 async def test_a_page_that_does_not_turn_keeps_its_findings_and_no_picture_is_taken(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1158,20 +1157,72 @@ async def test_a_page_is_not_scrolled_for_this_when(name: str, page: Any) -> Non
     assert (len(pale(seen)), await page.evaluate("far")) == (0 if name == "nothing is pale" else 1, 0)
 
 
-async def _hangs(*_: Any) -> str:
-    await asyncio.sleep(60)
-    return ""
+async def test_the_finding_stands_when_the_page_does_not_answer(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever goes wrong while the page is asked, what was measured counts."""
+    called = World.call
+
+    async def call(self: World, name: str, *args: Any, **more: Any) -> Any:
+        if name == "turned":
+            raise RuntimeError("the page went away")
+        return await called(self, name, *args, **more)
+
+    monkeypatch.setattr(World, "call", call)
+    seen = await facts(page, *_turning("when it is scrolled"))
+    assert (pale(seen), seen.unknown_contrast) == ([("1.04:1", ["#ffffff", "#fafafa"])], 0)
 
 
-async def _fails(*_: Any) -> str:
-    raise RuntimeError("no picture")
+async def test_when_the_time_is_over_the_texts_nobody_looked_at_are_not_judged(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page is known to turn, so nobody knows of them. A page that was not seen to turn keeps what was measured."""
+    monkeypatch.setattr(measure, "TURN_SECONDS", 0.6)
+    parts = "".join(f"<section class=d><h1>Part {i}</h1></section><section><h1 style='color:#ccc'>Light {i}</h1></section>" for i in range(20))
+    css = "body{background:#fafafa}section{height:900px;padding:300px 20px;box-sizing:border-box}.d{color:#fff}"
+    turns = "addEventListener('scroll',()=>{const m=innerHeight/2;document.body.style.background=[...document.querySelectorAll('.d')].some(e=>{const r=e.getBoundingClientRect();return r.top<=m&&r.bottom>m})?'#112233':'#fafafa'})"
+    began = time.monotonic()
+    seen = await facts(page, f"<section></section>{parts}<script>{turns}</script>", css)
+    took = time.monotonic() - began
+    assert not [one for one in pale(seen) if one[1][0] == "#ffffff"]
+    assert (len(pale(seen)) + seen.unknown_contrast, seen.unknown_contrast >= 20, took < 6) == (40, True, True)
 
 
-@pytest.mark.parametrize("picture", [_hangs, _fails], ids=["the time is over", "no picture can be taken"])
-async def test_the_finding_stands_when(picture: Any, page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ground, "picture", picture)
-    [seen] = await looked(page, *_turning("when it is scrolled"), limit=6)
-    assert (pale(seen), seen.unknown_contrast, seen.cut_short, seen.no_picture) == ([("1.04:1", ["#ffffff", "#fafafa"])], 0, False, False)
+async def test_when_the_time_is_over_before_the_page_was_seen_to_turn_the_findings_stand(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing is pale on the widest screen, so nobody has asked the page yet, and at 375 px there is no time to."""
+    monkeypatch.setattr(measure, "TURN_SECONDS", 0.0)
+    html, css = _turning("when it is scrolled")
+    seen = await looked(page, html, css + "@media(min-width:900px){.d{color:#111}}", (375, 1280))
+    assert [(pale(one), one.unknown_contrast) for one in seen] == [([("1.04:1", ["#ffffff", "#fafafa"])], 0), ([], 0)]
+
+
+# What a person does read as it was measured, found by somebody who wrote the pages without a look at the code.
+STAY = {
+    "it is on the first screen, and the page turns as soon as it is scrolled": ("<p style='position:absolute;top:640px;color:#ccc'>Scroll down</p>" + FAR, "#ccc"),
+    "it is several screens long, and the page turns for its middle only": (f"<div style='height:700px'></div><p style='color:#ccc;width:200px'>{'Words of a long text. ' * 250}</p>" + FAR, "#ccc"),
+}
+
+
+@pytest.mark.parametrize("name", STAY)
+async def test_pale_words_are_still_named_when(name: str, page: Any) -> None:
+    html, _ = STAY[name]
+    turns = "addEventListener('scroll',()=>{document.body.style.background=scrollY>80?'#112233':'#fafafa'})"
+    for seen in await looked(page, f"{html}<script>{turns}</script>", "body{background:#fafafa}", (375, 1280)):
+        assert (pale(seen), seen.unknown_contrast) == ([("1.53:1", ["#cccccc", "#fafafa"])], 0)
+
+
+async def test_words_that_have_a_dark_half_of_the_page_on_a_wide_screen_only_are_not_called_fine_on_a_phone(page: Any) -> None:
+    html, css = _turning("when it is scrolled")
+    half = "linear-gradient(90deg,#112233 50%,#fafafa 50%)"
+    html = html.replace("l.style.background=dark()?'#112233':'#fafafa'", f"l.style.background=dark()?'{half}':'#fafafa'")
+    seen = await looked(page, html, css, (375, 1280))
+    assert [(pale(one), not_judged(one)) for one in seen] == [([], ["Second words"])] * 2
+
+
+async def test_the_page_is_not_scrolled_for_it_before_all_else_is_read(page: Any) -> None:
+    """A box that opens when the page is scrolled covers what a picture would have told, also when the page has a look for the dark."""
+    html, css = _turning("when it is scrolled")
+    over = "<div style='height:200px;background:linear-gradient(#fff,#fdfdfd)'><p style='color:#ccc'>Over a gradient</p></div>"
+    box = "<div id=b hidden style='position:fixed;inset:0;background:#fff'>News</div><script>addEventListener('scroll',()=>{if(scrollY>500)b.hidden=false})</script>"
+    css += "@media(prefers-color-scheme:dark){body{background:#eee}}"
+    seen = await looked(page, over + html + box, css, (1280,))
+    assert "Over a gradient" not in not_judged(seen[0])
 
 
 # -- what the numbers mean -----------------------------------------------------------------------------------------

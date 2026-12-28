@@ -885,17 +885,13 @@ async (options) => {
   // (`ground.js`) is asked about later, under the same number, so one without a name never is. With it goes what it was now:
   // its `words`, and how well they are `seen`, 0 to 1.
   const asked = [];
-  const asItIs = (e) => {
-    const nodes = textNodesOf(e.el), words = nodes.map((node) => node.data).join("\n");
-    return { el: real(e.el), nodes, words, seen: paint(e.s.webkitTextFillColor || e.s.color)[3] * e.opacity, needed: neededFor(e.s) };
-  };
   // A page may take another background for each part of it, and here it has that of its top. So one that is pale on the page
-  // itself is looked at `again` where a person reads it, and until then it is pale. What is read with the page at its top, and
-  // what stays on the screen whatever is scrolled, is as it was measured.
+  // itself is brought to the middle of the screen `again` (`ground.js`: `turned`), and until then it is pale. As it was measured is
+  // what a person reads before the page is scrolled, what is longer than the screen, and what stays there whatever is scrolled.
   const again = [], pageScrolls = !options.framed && scroller.scrollHeight > height + 1;
   const mayTurn = (e, ground) => {
     const text = union(e.lines), stays = staysIn(e.el);
-    return pageScrolls && (!ground || isPage(ground) || boxOf(ground).h > height) && (text.t + text.b) / 2 > height / 2 && !(stays && styleOf(stays).position === "fixed");
+    return pageScrolls && (!ground || isPage(ground) || boxOf(ground).h > height) && text.b > height && text.h <= height && !(stays && styleOf(stays).position === "fixed");
   };
   for (const e of seen) {
     const read = contrastOf(e);
@@ -905,11 +901,12 @@ async (options) => {
       facts.unknown_contrast++;
       if (facts.unread.length === options.texts) continue;
       facts.unread.push(describe(e.el));
-      asked.push(what ? { ...asItIs(e), ...what } : null);
+      const nodes = textNodesOf(e.el), words = nodes.map((node) => node.data).join("\n");
+      asked.push(what ? { el: real(e.el), nodes, words, seen: paint(e.s.webkitTextFillColor || e.s.color)[3] * e.opacity, needed: neededFor(e.s), ...what } : null);
     } else if (read && read.low) {
       const turns = again.length < MOST_PER_RULE && mayTurn(e, read.ground);
       problem("low-contrast", e.el, read.found, read.needed, read.colours, turns ? { again: again.length } : {});
-      if (turns) again.push({ ...asItIs(e), ground: read.ground && real(read.ground), turns });
+      if (turns) again.push({ el: real(e.el), nodes: textNodesOf(e.el) });
     } else if (read) legible.add(e.el);
   }
   const through = seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el));

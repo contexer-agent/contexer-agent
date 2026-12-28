@@ -17,9 +17,9 @@ A wrong "hard to read" costs more than a missed one, so a text is judged only wh
 Any other text stays "not judged": it is counted and named (``PageFacts.unread``), so that nobody calls one new that may have
 been as pale before, or gone that may still be so.
 
-The other way round for a text that is pale by the styles and stands on the page itself, which may take another background for
-each part of it: that one stays pale. It is taken back only when it stands on another background where a person reads it, and
-the picture shows that it can be read there (:func:`read_where_it_turns`).
+So does a text that is pale on the page itself, when the page has another background for it once it is in the middle of the
+screen (:func:`where_it_turns`). No picture is taken of that one: a page that turns may be on its way, or turn back a moment later,
+and a text that was called readable by mistake is one nobody hears of.
 """
 
 from __future__ import annotations
@@ -46,7 +46,6 @@ ONE_SHADE, NO_LETTERS = 8, 4  # as in ground.js, of 255
 NEARLY = 0.95  # of the contrast that is needed: with more than this and less than all of it, nobody can tell
 VERY_PALE = 2.0  # nobody writes a text like that, so its page may turn later than others do, which takes longer to find out
 MOST_TRIED, MOST_OF_A_KIND = 12, 4  # texts to find out whether a page turns at all, and of those in one colour on one ground
-MOST_STEPS = 20  # a page that changes its background step by step is looked at so often, 0.1 s from one to the next
 
 Channel = Annotated[int, Field(ge=0, le=255)]
 Colour = tuple[Channel, Channel, Channel]
@@ -299,48 +298,37 @@ async def read_grounds(world: World, page: str, into: Grounds, seconds: float, c
 
 @dataclass
 class Turned:
-    """What was found so far about the texts that are pale on the page itself: it counts, also when time runs out."""
+    """What was found so far of the texts that are pale on the page itself: it counts, also when the time runs out."""
 
-    fine: set[int] = field(default_factory=set)  # those that can be read where a person reads them, by their number
-    read: set[int] = field(default_factory=set)  # those that could be read when they were looked at
-    others: set[int] = field(default_factory=set)  # those that stand on another background there
+    others: set[int] = field(default_factory=set)  # those that stand on another background where a person reads them
+    left: set[int] = field(default_factory=set)  # those of a page that turns that nobody looked at
     late: bool = False  # the page changes its background only when the scrolling has stopped
-    smooth: bool = False  # it goes through the backgrounds of other parts on its way, so nobody knows what a text was read on
 
 
-async def read_where_it_turns(world: World, page: str, pale: dict[int, Problem], into: Turned, *, listens: bool) -> None:
-    """Bring each text that is pale on the page itself to the middle of the screen, and read it there if it stands on something else.
+async def where_it_turns(world: World, page: str, pale: dict[int, Problem], into: Turned, seconds: float, *, listens: bool) -> None:
+    """Which of the texts in ``pale``, by the number ``facts.js`` gave each, stand on another background in the middle of the screen.
 
-    ``pale``: the problem of each, by its number in ``facts.js``. No picture is taken of one that stands on what it stood on, and a
-    page that does not turn is not scrolled to all of them. ``listens``: a script of the page hears that it is scrolled. Whether
-    the page is late is tried with the palest text, and only when that is one nobody would write. The lowest comes first: the way
-    to it says of all above it whether the page goes straight to the background of a part.
+    A few are tried first, and the others only on a page that turned for one of them. ``listens``: a script of the page hears that
+    it is scrolled. Whether it answers late is tried with the palest text, and only when that is one nobody would write.
     """
+    until = time.monotonic() + seconds
 
-    async def look(some: list[int], *, more: bool = False) -> None:
-        ask: dict[str, Any] | None = {"page": f"{page} again", "some": some[::-1], "late": into.late}
-        while not into.smooth and (part := await world.call("nextOnAnother", ask)):
-            ask = None
-            await _read_on_another(world, part, into)
-            if not more:
-                await _keep(world, into)
-        if not more:
-            await _keep(world, into)
-            await known_already(world, into)
+    async def look(some: list[int]) -> set[int]:
+        ms = max(0, round((until - time.monotonic()) * 1000))
+        answer = await world.call("turned", {"page": f"{page} again", "some": some, "late": into.late, "ms": ms})
+        into.others |= set(answer["other"])
+        return set(answer["left"])
 
-    if not into.late:
-        await look(few := _a_few(pale))
-        if into.others and not into.smooth:
-            await look([n for n in pale if n not in few])
-    left = {n: _contrast(problem) for n, problem in pale.items() if n not in into.others}
-    if into.smooth:
-        return
-    if not into.late and left and min(left.values()) < VERY_PALE and (listens or into.others):
+    few = _a_few(pale)
+    left = await look(few)
+    palest = min(pale, key=lambda n: (_contrast(pale[n]), n))
+    if not into.others and not into.late and listens and _contrast(pale[palest]) < VERY_PALE:
         into.late = True
-        await look([palest := min(left, key=lambda n: (left[n], -n))], more=True)
-        into.late = palest in into.others
-    if into.late:
-        await look([n for n in pale if n not in into.others])
+        await look([palest])
+        into.late, left = bool(into.others), set(few)
+    if into.others:
+        into.left = (pale.keys() - set(few) | left) - into.others
+        into.left = await look(sorted(into.left))
 
 
 def _contrast(problem: Problem) -> float:
@@ -354,45 +342,6 @@ def _a_few(pale: dict[int, Problem]) -> list[int]:
         kinds.setdefault(tuple(pale[n].colours), []).append(n)
     each = max(1, min(MOST_OF_A_KIND, MOST_TRIED // len(kinds)))
     return sorted({kind[i * (len(kind) - 1) // max(1, each - 1)] for kind in list(kinds.values())[:MOST_TRIED] for i in range(each)})
-
-
-async def _keep(world: World, into: Turned) -> None:
-    """Those that could be read count when the page goes straight to what it has behind them."""
-    if not into.smooth and (read := into.read - into.fine):
-        into.smooth = not await world.call("goesStraight", sorted(read))
-        if not into.smooth:
-            into.fine |= read
-
-
-async def known_already(world: World, into: Turned) -> None:
-    """Those that were read at another width, and stand on the same here."""
-    known = set(await world.call("alsoKnown"))
-    into.others |= known
-    if not into.smooth:
-        into.fine |= known
-
-
-async def _read_on_another(world: World, part: dict[str, float] | None, into: Turned) -> None:
-    """Read the texts on the screen until the page stays as it is. One can be read when it stays so, or when it gets clearer still.
-
-    One that gets paler stands on what the page had for the part before.
-    """
-    before: dict[int, Told] = {}
-    for _ in range(MOST_STEPS):
-        if not part:
-            return
-        answer = await world.call("readTexts", await picture(world, part))
-        now = {read.n: told(read) for read in map(Read.model_validate, answer["found"])}
-        into.others |= now.keys()
-        stays = await world.call("stay")
-        was_fine = {n for n, one in before.items() if one.fine}
-        clearer = {n for n in now.keys() & was_fine if now[n].contrast > before[n].contrast}
-        fine = {n for n, one in now.items() if one.fine and (stays or n in clearer)}
-        into.read |= fine
-        await world.call("canBeRead", sorted(fine))
-        if stays or was_fine - clearer or into.read >= now.keys():
-            return
-        before, part = now, await world.call("onceMore")
 
 
 def low_contrast(element: Element, verdict: Told) -> Problem:
