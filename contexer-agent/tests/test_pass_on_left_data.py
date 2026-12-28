@@ -561,8 +561,8 @@ async def test_a_pass_after_a_turn_that_changed_nothing_does_not_count_on_what_w
 
 @pytest.mark.parametrize(
     ("stores", "extra"),
-    [(set(), ""), ({"adds"}, "reset = 'exit 0'\n")],
-    ids=["nothing was stored", "a reset"],
+    [(set(), ""), ({"adds:2"}, ""), ({"adds"}, "reset = 'exit 0'\n")],
+    ids=["nothing was stored", "stored only after it had passed", "a reset"],
 )
 async def test_it_is_flaky_as_before_when_no_data_can_have_made_it_pass(tmp_path: Path, stores: set[str], extra: str) -> None:
     ran = await _go(tmp_path, NOTHING_CHANGED, stores=stores, failing=FAILS_FIRST, extra=extra)
@@ -637,6 +637,33 @@ async def test_a_button_that_was_missing_once_is_flaky_when_no_data_can_have_bro
     assert _result(ran.outcome, 2).decision.flaky == [GREETS]
 
 
+@pytest.mark.parametrize("stores", ["adds", "adds:2"], ids=["in both attempts", "in attempt 2, before that replay"])
+async def test_a_429_in_between_does_not_hide_that_the_check_had_failed(tmp_path: Path, stores: str) -> None:
+    """Attempt 2 meets the app's rate limit, and the check passes when it is replayed after the others."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={stores}, failing=FAILS_FIRST, limited={"greets:3"})
+
+    second = _check(_result(ran.outcome, 2), GREETS)
+    assert ran.outcome.terminal == "needs_human" and "set [app] reset in contexer.toml" in ran.outcome.reason, ran.outcome.reason
+    assert not second.passed and second.passed_on_left_data
+    assert not [m for m in ran.said if "now passing" in m]
+
+
+async def test_a_429_in_between_leaves_it_flaky_when_nobody_saved(tmp_path: Path) -> None:
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"greets"}, failing=FAILS_FIRST, limited={"greets:3"})
+    assert ran.outcome.terminal == "succeeded" and _result(ran.outcome, 2).decision.flaky == [GREETS], ran.outcome.reason
+
+
+async def test_a_429_of_a_check_that_never_failed_is_no_failure(tmp_path: Path) -> None:
+    """Another check failed in attempt 1. This one passed there, so what the replay after its 429 shows is all there is."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:2"}, failing={"adds:1", "adds:2"})
+    assert ran.outcome.terminal == "succeeded" and _result(ran.outcome, 2).decision.flaky == [f"{NEW}/adds"], ran.outcome.reason
+
+
+async def test_what_a_check_stores_when_it_is_replayed_after_a_429_is_no_doubt_of_a_pass_before_it(tmp_path: Path) -> None:
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds:3"}, failing=FAILS_FIRST, limited={"adds:2"})
+    assert ran.outcome.terminal == "succeeded" and _result(ran.outcome, 2).decision.flaky == [GREETS], ran.outcome.reason
+
+
 async def test_a_check_the_app_stopped_in_both_attempts_did_not_fail(tmp_path: Path) -> None:
     ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:1", "greets:2"}, failing={"adds:1", "adds:2"})
     assert ran.outcome.terminal == "succeeded" and _check(_result(ran.outcome, 2), GREETS).passed, ran.outcome.reason
@@ -702,7 +729,7 @@ async def test_a_second_coding_model_that_was_set_has_its_turn_first(tmp_path: P
     assert "[app] reset" not in json.dumps([*ran.prompts, *ran.second])
 
 
-@pytest.mark.parametrize("limited", [set()], ids=["passed at once"])
+@pytest.mark.parametrize("limited", [set(), {"greets:3"}], ids=["passed at once", "passed after a 429"])
 async def test_a_run_the_second_coding_model_passes_names_the_check_that_was_held(tmp_path: Path, limited: set[str]) -> None:
     second: list[dict[str, str | None]] = [{"greets.txt": "new\n"}]
     ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, failing=FAILS_FIRST, limited=limited, rounds=3, second=second)

@@ -4952,7 +4952,9 @@ flowchart LR
   when nothing puts the data back and another check stored something since it failed: it is then
   put back as it had failed (`_that_count`), also when it passed only on a second try. It had failed too when
   a step did not find its target, which is how a page that crashed often looks (its verdict is `unverified`); not
-  when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`).
+  when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`). A check the app stopped
+  in this attempt is asked about once more when it was replayed after the others (`_replay_not_checked`): a 429
+  in between hid the failure. That looks one attempt back, so a 429 for the whole of an attempt still hides it.
   When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
   nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is

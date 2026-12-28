@@ -587,9 +587,10 @@ def _others_stored(
     again: Mapping[str, CriterionResult] | None = None,
     *,
     more: bool = False,
+    last: bool = False,
 ) -> bool:
     """Whether another check stored something between a failure of ``label`` and its pass, in ``result`` or in ``again``, the
-    replays made after it (``more``: they are not the first of this attempt).
+    replays made after it (``more``: they are not the first of this attempt). ``last``: it passed after all the others had run.
 
     The failure is that of the attempt this one began from when the turn changed no file, one attempt back and no further
     (``_failed_there``); or, with ``again``, that of this attempt.
@@ -602,6 +603,8 @@ def _others_stored(
         between = [ctx.result(attempt.n) for attempt in checked(_attempts(state)) if base[0] < attempt.n < state["n"]]
         whole = [rows for ran in between if ran is not None for rows in (_verdicts(ran),)]
         if _stored(then, label, after=True) or _stored(now, label, after=False) or any(_stored(rows, "", after=False) for rows in whole):
+            return True
+        if last and _stored(now, label, after=True):
             return True
     if again is None:
         return False
@@ -634,8 +637,8 @@ def began_on_left_data(ctx: RunContext, attempts: list[Attempt], best: int | Non
     )
 
 
-def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: list[str], base: int) -> list[str]:
-    """The checks of ``passed`` whose pass counts. Each failed in attempt ``base`` on these same files.
+def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: list[str], base: int, *, last: bool = False) -> list[str]:
+    """The checks of ``passed`` whose pass counts. Each failed in attempt ``base`` on these same files (``last``: ``_others_stored``).
 
     Where nothing puts the data back and another check has stored something since, the pass may be the work of that data.
     The check then stays failed in ``result`` as it was in ``base`` (#366).
@@ -644,7 +647,7 @@ def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: li
     then = _verdicts(earlier) if earlier is not None else {}
     rows: dict[str, CriterionResult] = {}
     for label in passed:
-        if not _others_stored(ctx, state, result, label) or _data_put_back(ctx, label):
+        if not _others_stored(ctx, state, result, label, last=last) or _data_put_back(ctx, label):
             continue
         rows[label] = was = then[label].model_copy(deep=True)
         if was.check_result is not None:
@@ -669,14 +672,14 @@ def only_such_passes(state: LoopState, result: RunResult) -> str:
     return f"{', '.join(failing)} failed first and passed later, on data that other checks may have changed, and the last turn changed no file. {PUT_IT_BACK}"
 
 
-def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult) -> None:
+def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult, later: Collection[str] | None = None) -> None:
     """A check that failed on these files in an earlier attempt and passes now, after a turn that changed no file, is flaky.
 
     A pass there says the check passes sometimes, not that anything was fixed (REL-20, ``_began_from``). When a local database
     changed since, the check is flaky as well, and the person is told of the database, since a migration can be a real fix.
 
     Nor does it say even that when it rests on what other checks stored in between (``_that_count``), whether it passed at once
-    or on a second try.
+    or on a second try. ``later``: only these, which the app had stopped and which were replayed after the others.
     """
     began = _began_from(state)
     if began is None:
@@ -689,8 +692,8 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         return
     failed_then = {label: r for label, r in _verdicts(earlier).items() if r.verdict != "verified"}
     now = _verdicts(result)
-    passed = sorted(label for label, r in now.items() if label in failed_then and r.verdict == "verified")
-    passed = _that_count(ctx, state, result, passed, base)
+    passed = sorted(label for label, r in now.items() if label in failed_then and r.verdict == "verified" and (later is None or label in later))
+    passed = _that_count(ctx, state, result, passed, base, last=later is not None)
     flaky = [label for label in passed if (seen := now[label].check_result) is None or not seen.flaky]
     for label in flaky:
         _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
@@ -789,7 +792,7 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
 
     The verdicts go into ``result``, which the gate decides again: a check that passes now was run and is
     proven, one the app stopped again stays "could not be checked", and one that fails now is a failure
-    like any other. Nothing is taken from an earlier attempt.
+    like any other. Only a failure of the same check on the same files is taken from an earlier attempt.
     """
     n = state["n"]
     labels = [label for label, _r in result.not_checked()]
@@ -809,12 +812,17 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     if not again:
         return ""
     _put_rows(ctx, state, result, again)
+    # The attempt before may have failed one that passes now: a 429 in between does not make that pass its first (#366).
+    _flaky_on_the_same_files(ctx, state, result, again)
     ctx.save_result(n, result)
-    passing = [label for label in labels if label in again and again[label].verdict == "verified"]
-    stopped = [label for label in labels if label in again and again[label].limited]
-    failing = [label for label in labels if label in again and label not in passing and label not in stopped]
+    now = {label: r for label, r in _verdicts(result).items() if label in again}
+    passing = [label for label in labels if label in now and now[label].verdict == "verified"]
+    stopped = [label for label in labels if label in now and now[label].limited]
+    on_left = [label for label in labels if label in now and (seen := now[label].check_result) is not None and seen.passed_on_left_data]
+    failing = [label for label in labels if label in now and label not in {*passing, *stopped, *on_left}]
     parts = [
         f"now passing: {', '.join(passing)}" if passing else "",
+        f"passing, but not counted, since other checks saved something after it had failed: {', '.join(on_left)}" if on_left else "",
         f"could not be checked again: {', '.join(stopped)}" if stopped else "",
         f"failing: {', '.join(failing)}" if failing else "",
     ]

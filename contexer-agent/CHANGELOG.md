@@ -158,7 +158,7 @@
   it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another
   check saved something does not count: the check stays failed, says so, and the result names `[app] reset`. The same holds in
   `contexer run` for a check that passes after a turn that changed no file, also when the crash showed as a button that was
-  not there; when nothing else still fails, the run ends there and names the check and
+  not there, or a 429 came in between; when nothing else still fails, the run ends there and names the check and
   `[app] reset`, with no further paid turn but that of a second coding model you set. A run that succeeds after a repair says
   when its checks began with what earlier attempts had saved. A GraphQL query does not count as something saved.
 - **What this changes for a right page that is slow once, in a project with no `[app] reset` (#366).** An answer your server

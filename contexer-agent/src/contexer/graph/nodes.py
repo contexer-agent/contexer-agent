@@ -1078,10 +1078,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         assert result is not None
         # All that keeps this attempt from a pass is what the app stopped: before the run ends on that, those
         # checks are replayed once more. What that replay shows is what is scored below (#292).
-        replayed, replays = "", state.get("not_checked_replays", 0)
+        replayed, replays, held = "", state.get("not_checked_replays", 0), {}
         replay_began = time.monotonic()
         if replays < NOT_CHECKED_REPLAYS and only_not_checked(result):
             replayed = await _replay_not_checked(ctx, state, result)
+            if so_far := state.get("replayed"):
+                held = {"replayed": _with_what_was_left(ctx, result, so_far)}
         attempts = _attempts(state)
         attempt = attempts[-1]
         if ctx.app is not None:
@@ -1122,7 +1124,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             total=result.decision.total,  # what `verified` is out of, as the report and `runs show` count it
             no_check_ran=no_check_ran(result),  # why, beside "0 of 0 checks proven" (#286)
         )
-        updates: dict[str, Any] = {"elapsed": ctx.elapsed(), **asked}
+        updates: dict[str, Any] = {"elapsed": ctx.elapsed(), **asked, **held}
         if replayed:
             updates["not_checked_replays"] = replays + 1
         if replayed or asked:
