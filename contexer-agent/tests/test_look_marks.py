@@ -15,7 +15,15 @@ from contexer.look.marks import Mark, marks_gone
 
 LIST = """\
 const KEY = "notes";
-const first = [{ id: 1, text: "Drip runs out", urgent: true }];
+const first = [
+  { id: 1, text: "Drip runs out", urgent: true },
+  { id: 2, text: "One list, sorted by what is urgent." , urgent: false },
+];
+const say = [
+  { text: "One list for the ward, sorted by what is urgent" },
+];
+
+const read = () => load(KEY);
 
 export default function Notes({ here }) {
   const [notes, setNotes] = useState(first);
@@ -99,7 +107,131 @@ def test_a_row_whose_file_was_deleted_lost_it_too() -> None:
     assert (mark.file, mark.says) == ("src/Row.jsx", "note.urgent")
 
 
+def one(was: str, now: str, ext: str = "tsx") -> list[str]:
+    return [mark.says for mark in marks_gone(change({f"src/a.{ext}": was}, {f"src/a.{ext}": now}))]
+
+
+@pytest.mark.parametrize(
+    ("was", "says"),
+    [
+        ('<li className={msg.from === user.id ? "bg-indigo-600 text-white" : "bg-gray-100"}>{msg.text}{msg.from}{user.id}</li>', "msg.from"),
+        ('<li className={cn("tab", { active: tab.id === at })}>{tab.name}{at}</li>', "tab.id"),
+        ('<li class:active={tab.id === at}>{tab.name}{at}</li>', "tab.id"),
+        ('<a className={item.current ? "bg-gray-900 text-white" : "text-gray-300"}>{item.name}</a>', "item.current"),
+        ('<Badge variant={job.failed ? "destructive" : "secondary"}>{job.name}</Badge>', "job.failed"),
+        ('li.classList.toggle("late", task.late);', "task.late"),
+        ('if (task.late) {\n  li.classList.add("late");\n}', "task.late"),
+        ('<li class="{% if not mail.read %}font-bold{% endif %}">{{ mail.subject }}</li>', "mail.read"),
+        ("<li class=\"{{ 'late' if note.urgent else 'row' }}\">{{ note.text }}</li>", "note.urgent"),
+        ('<li class="<% if (task.done) { %>done<% } %>"><%= task.text %></li>', "task.done"),
+    ],
+)
+def test_more_ways_to_write_it(was: str, says: str) -> None:
+    assert one(was, "<li>{user.id}{at}</li>") == [says]
+
+
 # -- it is still told ----------------------------------------------------------------------------------------------
+
+
+# What only changes a class beside it, or the class it chooses. Each was a false alarm of the first version.
+@pytest.mark.parametrize(
+    "was",
+    [
+        '<b onClick={go} className={t.late ? "bg-a" : ""}>x</b>',
+        '<b onClick={() => go(t.id)} className={t.id === on ? "bg-a" : ""}>x</b>',
+        '<b @click="go(t)" :class="{ late: t.late }" class="bg-a">x</b>',
+        '<input onChange={() => turn(t)} checked={t.done} className={t.done ? "bg-a" : ""} />',
+        '<li class="bg-a" :class="{ urgent: note.urgent }">x</li>',
+        '<li className={cn("bg-a", { late: t.late })}>x</li>',
+        '<li className={row({ urgent: note.urgent, className: "bg-a" })}>x</li>',
+        '<li className={s.id <= at ? "bg-a" : ""}>x</li>',
+        '<li className={item.stock < min ? "bg-a" : ""}>x</li>',
+        '<li className={s.id <= 3 ? "bg-a" : ""}>x</li>',
+        '<a className={here.startsWith(link.href) && link.on ? "bg-a" : ""}>x</a>',
+        '<li className={m.from === user.id ? "bg-a" : ""}>x</li>',
+        'li.classList.toggle("bg-a", task.late);',
+    ],
+)
+def test_another_class_is_no_loss(was: str) -> None:
+    assert one(was, was.replace("bg-a", "bg-b")) == []
+
+
+HOT = '{ps.map((p) => <li className={p.hot ? "bg-a" : ""}>{p.name}</li>)}'
+OPEN = 'const [at, setAt] = useState("a");\n{tabs.map((tab) => <button onClick={() => setAt(tab.id)} className={tab.id === at ? "bg-a" : ""}>{tab.name}</button>)}'
+
+
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        # taken apart where the item comes from
+        (HOT, '{ps.map(({ name, hot }, i) => <li key={i}>{hot && "New"} {name}</li>)}'),
+        (HOT, 'const Row = ({ name, hot }: Plan) => <li>{hot && "New"} {name}</li>;'),
+        (HOT, 'const Row = ({ name, hot = false }: { name: string; hot?: boolean }) => <li>{hot && "New"} {name}</li>;'),
+        (HOT, 'function Row({ plan: { name, hot } }: Props) {\n  return <li>{hot && "New"} {name}</li>;\n}'),
+        (HOT, 'for (const { name, hot } of ps) out += `<li>${hot ? "New" : ""} ${name}</li>`;'),
+        (HOT, "{#each ps as { name, hot }}<li>{hot ? 'New' : ''} {name}</li>{/each}"),
+        (HOT, '<li v-for="{ name, hot } in ps">{{ hot ? "New" : "" }} {{ name }}</li>'),
+        (HOT, '{ps.map((p) => { const hot = p.hot; return <li>{hot && "New"} {p.name}</li>; })}'),
+        # a list of their own
+        (HOT, "<h2>New</h2>{ps.filter((p) => p.hot).map(row)}<h2>All</h2>{ps.filter((p) => !p.hot).map(row)}"),
+        (HOT, "const byKind = ps.reduce((all, p) => ({ ...all, [p.hot]: [...(all[p.hot] ?? []), p] }), {});"),
+        ('<li className={t.status === "done" ? "bg-a" : ""}>x</li>', "{ts.filter((t) => t.status === column.id).map(row)}"),
+        # the item is given to what may say it
+        (HOT, "{ps.map((p) => { const tone = toneOf(p); return <li className={tone}>{p.name}</li>; })}"),
+        (HOT, "li.className = rowClass(p);"),
+        (HOT, '<Row v-for="p in ps" :plan="p" />'),
+        (HOT, "{#each ps as p}<Row {p} />{/each}"),
+        (HOT, "ps.map((p) => row(p))"),
+        # which one is open, asked in another way
+        (OPEN, 'const [at, setAt] = useState("a");\nconst isOn = (id) => id === at;\n<button className={isOn(tab.id) ? "u" : ""}>x</button>'),
+        (OPEN, 'const [at, setAt] = useState("a");\n<Tabs value={at} onChange={setAt} tabs={tabs} />'),
+        (OPEN, 'const [open, setOpen] = useState("a");\n<button className={tab.id === open ? "u" : ""}>x</button>'),
+        (OPEN, "{tabs.map((tab) => <details key={tab.id}><summary>{tab.name}</summary></details>)}"),
+        (OPEN, 'const [at, setAt] = useState("a");\n<button aria-pressed={at === "a"}>A</button>'),
+        # the word is there
+        ('<b className={o.status === Status.Paid ? "bg-a" : "bg-c"}>{o.status}</b>', "<b>{o.status}</b>"),
+        ("const Li = styled.li`color: ${(p) => (p.$late ? \"#f00\" : \"#000\")};`;", "const Li = styled.li`&[data-late] { color: red; }`;\n<Li data-late={t.late} />"),
+    ],
+)
+def test_other_ways_to_tell_it(was: str, now: str) -> None:
+    assert one(was, now) == []
+
+
+def test_who_wrote_it_is_missed_also_when_the_reader_is_not_asked_for_any_more() -> None:
+    """And which tab is open is not: the page may be built in a way that shows it by itself."""
+    assert one('<li className={msg.from === me.id ? "bg-indigo-600" : "bg-gray-100"}>{msg.text}</li>', "<li>{msg.text}</li>") == ["msg.from"]
+    assert one('<li className={msg.from === me ? "bg-indigo-600" : "bg-gray-100"}>{msg.text}</li>', "<li>{msg.text}</li>") == ["msg.from"]
+    assert one(OPEN, "{tabs.map((tab) => <li key={tab.id}>{tab.name}</li>)}") == []
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "{ps.filter((p) => p.hot).length} new{ps.map((p) => <li>{p.name}</li>)}",  # how many there are, and not which
+        "const shown = onlyHot ? ps.filter((p) => p.hot) : ps;\n{shown.map((p) => <li>{p.name}</li>)}",  # a switch of the page
+        'if (kind === "hot") return ps.filter((p) => p.hot);\n{ps.map((p) => <li>{p.name}</li>)}',
+        "{ps.map((p) => <li onClick={() => open(p)}>{p.name}</li>)}",
+        "{ps.map((p) => <li onClick={() => post({ hot: !p.hot })} key={p.hot}>{p.name}</li>)}",
+        "const add = () => setPs([...ps, { name, hot }]);\n{ps.map((p) => <li>{p.name}</li>)}",  # a form has a field of that name
+        "const drop = (p) => setPs(ps.filter((one) => one !== p));\nconst turn = (p) => save(p);\n{ps.map((p) => <li>{p.name}</li>)}",
+    ],
+)
+def test_what_nobody_sees_does_not_tell_it(now: str) -> None:
+    assert one(HOT, now) == ["p.hot"]
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "{tabs.map((tab) => <button onClick={() => setAt(tab.id)}>{tab.name}</button>)}{panels[at]}",
+        '{tabs.map((tab) => <button onClick={() => setAt(tab.id)}>{tab.name}</button>)}{at === "a" && <A />}',
+        "{tabs.map((tab) => <button onClick={() => setAt(tab.id)}>{tab.name}</button>)}{rows.filter((row) => row.kind === at).map(line)}",
+        "{tabs.map((tab) => <button key={tab.id} onClick={() => setAt(tab.id)}>{tab.name}</button>)}{tabs.find((tab) => tab.id === at).text}",
+    ],
+)
+def test_which_tab_is_open_is_not_told_by_what_is_under_it(now: str) -> None:
+    assert one(OPEN, f'const [at, setAt] = useState("a");\n{now}') == ["tab.id"]
+
 
 
 @pytest.mark.parametrize(
@@ -156,6 +288,13 @@ def test_a_line_that_only_moved_is_no_change() -> None:
         '<li className={note.wide ? "md:col-span-2" : "w-full"}>{note.text}</li>',  # where it stands, and not what it is
         '<li className={cn("row", note.odd && "translate-y-4 rotate-1")}>{note.text}</li>',
         '<li className="row">{note.tag === "x" && render()}{note.text}</li>',
+        '<li className="row" title={note.urgent ? "Now" : "Later"}>{note.text}</li>',  # not the class, which ended before it
+        '<li className={snapshot.isDragging ? "shadow-2xl" : "shadow"}>{note.text}</li>',  # what a hand is doing
+        '<li style={{ background: theme.palette.mode === "dark" ? "#111827" : "#ffffff" }}>{note.text}</li>',
+        '<li style={{ background: color.page, color: color.text }}>{note.text}</li>',  # a colour by its name, and no condition
+        '<li :style="{ width: note.share, color: tones.muted }">{note.text}</li>',
+        '<li sx={{ color: palette.muted }}>{note.text}</li>',
+        '<th className={column.numeric ? "text-right" : "text-left"}>{note.text}</th>',
     ],
 )
 def test_what_told_no_item_from_another_is_not_missed(was: str) -> None:
@@ -174,6 +313,13 @@ def test_a_class_of_python_and_its_type_hints_are_no_marks() -> None:
 
 def test_a_deleted_test_is_not_the_app_s_own_source_either() -> None:
     assert marks_gone(change({"tests/Notes.test.jsx": EDGE}, {})) == []
+
+
+@pytest.mark.parametrize("hook", ["const look = useInView();", "const { look } = useLook(note);", "const look = reactive({ seen: false });"])
+def test_what_a_hook_of_the_page_says_is_of_no_item(hook: str) -> None:
+    row = '<section className={look.seen ? "opacity-100" : "opacity-0"}>x</section>'
+    assert one(f"{hook}\n{row}", f"{hook}\n<section>x</section>") == []
+    assert one(f"const look = looks[i];\n{row}", "<section>x</section>") == ["look.seen"]
 
 
 def test_nothing_changed_nothing_gone() -> None:
@@ -197,8 +343,12 @@ def test_nothing_changed_nothing_gone() -> None:
         "urgent " * 270,
         "note.urgent && f(note), " * 80,
         "notes.filter((" * 130,
+        "-a" * 990,
+        "a.b?.c.d" * 240,
+        "{ " * 990,
+        "onClick={" * 220,
     ],
-    ids=range(11),
+    ids=range(15),
 )
 def test_a_change_that_wants_to_take_long_does_not(line: str) -> None:
     many = "\n".join([line] * 800)
@@ -206,6 +356,18 @@ def test_a_change_that_wants_to_take_long_does_not(line: str) -> None:
     began = time.process_time()  # of this process alone: the machine may be busy with others
     marks_gone(diff)
     assert time.process_time() - began < 6  # half a second, and 8 before there was a limit to what is read
+
+
+@pytest.mark.parametrize("size", [300_000, 1_500_000, 6_000_000])
+def test_many_marks_beside_much_code_are_read_in_a_moment(size: int) -> None:
+    """Every one of them was looked for in all of the code, one after the other: over a minute."""
+    marks = "\n".join(f'<li className={{note.is{n} ? "bg-a" : ""}}>x</li>' for n in range(500))
+    code = "\n".join(f"const more{n} = note.text + is{n % 500} + (note, 1);" for n in range(size // 45))
+    diff = change({"src/a.jsx": marks, **{f"src/{n}.jsx": f"a\n{marks}" for n in range(6)}}, {"src/a.jsx": "x", "src/b.jsx": code})
+    began = time.process_time()
+    found = marks_gone(diff)
+    assert time.process_time() - began < 8  # two seconds, and most of it to read the diff
+    assert len(found) in (0, 5)
 
 
 def test_what_is_kept_of_the_code_has_an_end() -> None:
