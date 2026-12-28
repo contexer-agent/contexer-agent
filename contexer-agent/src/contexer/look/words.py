@@ -50,6 +50,7 @@ _NEEDED = {
     "covered-control": "A click there goes to the other element: give each of them its own room.",
     "clipped-text": "Let the box grow or the text wrap, or end the line with an ellipsis.",
     "sticks-out": "Let the row wrap, the word break or the card grow until all of it is inside. Do not cut it off.",
+    "touching-text": "Give them room: a gap in their row, or a margin between the two.",
     "broken-image": "Correct its address or add the file.",
     "low-contrast": "Text needs 4.5:1, or 3:1 when it is large. The colours named are those on the screen: where the style sheet gives the text "
     "another, a stronger rule wins.",
@@ -212,6 +213,8 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     if rule == "sticks-out":
         what = f"{n} controls or texts stick out of their cards" if many else "a control or a text sticks out of its card"
         return f"{what}, {'up to ' if many else ''}{amount} px past the edge" if amount else what
+    if rule == "touching-text":
+        return f"{n} buttons stand right against the text beside them" if many else "a button stands right against the text beside it"
     if rule == "broken-image":
         return f"{n} images did not load" if many else "an image did not load"
     if rule == "low-contrast":

@@ -1480,7 +1480,7 @@ the terminal and the pull request then name what is new:
 
 | Kind | What is reported |
 | --- | --- |
-| Broken at a width | The page scrolls sideways; a control is cut off or covered; a control or a text sticks out of its card; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; a control or a text sticks out of its card; a button stands right against the text beside it; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it |
 | Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards, indigo or violet buttons, rows of feature cards, a pill over the headline, cards that lift under the pointer |
 | New to this app | A colour, font, text size, corner or shadow the app did not use before |
 

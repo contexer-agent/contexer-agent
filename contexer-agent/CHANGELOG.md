@@ -50,6 +50,9 @@
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
   Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
+- **A button right against the text beside it is named (#564).** A filled or edged button with less than 3 px between it and the
+  letters of a text in the same line. What is joined on purpose is left alone: a chip with its button, a field with its button, a
+  unit in a box of its own, a button in a sentence.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
