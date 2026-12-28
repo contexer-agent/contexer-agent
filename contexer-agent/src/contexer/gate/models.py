@@ -422,6 +422,9 @@ class AgentRunSummary(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     # The sentence of the goal the review of a run that succeeded disputes; '' when none, and in an older record.
     disputed: str = ""
+    # The flagged checks a run that did not succeed was approved with, in one line, and every flag (contract/kinds.py, #317).
+    flagged: str = ""
+    approved_flags: list[str] = Field(default_factory=list)
     # The readings of the goal nobody was asked about, the ones a person approved, and the other choices of the draft
     # (contract/reading.py).
     narrowed: list[Narrowed] = Field(default_factory=list)
@@ -490,12 +493,17 @@ class RunResult(BaseModel):
     browser: BrowserUsed | None = None
     # The app ran though its install failed (`RunningApp.install_problem`), as a sentence; '' when it did not.
     install_problem: str = ""
+    # The checks may have run signed out: `expect` of [auth] cannot tell a refusal from a sign-in (#359), as a sentence; '' when it can.
+    sign_in_doubt: str = ""
 
     def told(self, decision: GateDecision) -> GateDecision:
-        """``decision`` with what this result knows and no verdict says, as a caveat: an install that failed (#360).
+        """``decision`` with what this result knows and no verdict says, as a caveat: a sign-in that may have been refused, which
+        comes first, as a long list is cut, and an install that failed (#360).
 
         Every decision made from a result's verdicts goes through here, the ones made again later too.
         """
+        if self.sign_in_doubt and self.sign_in_doubt not in decision.caveats:
+            decision = decision.model_copy(update={"caveats": [self.sign_in_doubt, *decision.caveats]})
         if not self.install_problem or self.install_problem in decision.caveats:
             return decision
         return decision.model_copy(update={"caveats": [*decision.caveats, self.install_problem], "install_unfinished": True})

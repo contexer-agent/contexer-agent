@@ -479,11 +479,11 @@ def test_the_drafting_models_are_told_when_expectations_are_read_and_what_proves
         assert "never act inside an item the filter hides" in plain
 
 
-# -- a run approved with --yes keeps what was flagged -------------------------------------------------------------
+# -- a run approved with --yes --approve-anyway keeps what was flagged --------------------------------------------
 
 
 def test_a_run_approved_with_yes_records_the_flags_it_was_approved_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``--yes`` reads no flag. What was flagged is in ``run.json``, so a later reader sees what the run was built against."""
+    """What was flagged is in ``run.json``, so a later reader sees what the run was built against. ``--yes`` alone stops on it (#317)."""
     project = copy_todo(tmp_path)
     (project / ".contexer" / "contracts" / f"{CONTRACT_ID}.json").unlink()
     turns = tmp_path / "turns.json"
@@ -494,7 +494,7 @@ def test_a_run_approved_with_yes_records_the_flags_it_was_approved_with(tmp_path
     monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: None)
     monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: model)
 
-    args = ["run", "--dir", str(project), "--agent", "scripted", GOAL, "--model", str(turns), "--yes", "--attempts", "1", "--no-review", "--no-plan"]
+    args = ["run", "--dir", str(project), "--agent", "scripted", GOAL, "--model", str(turns), "--yes", "--approve-anyway", "--attempts", "1", "--no-review", "--no-plan"]
     result = CliRunner().invoke(cli, args, env={"COLUMNS": "400"})
     out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
 

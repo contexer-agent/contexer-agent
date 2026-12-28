@@ -61,7 +61,7 @@ Three flags are for a check no correct app can pass: a step inside an item while
 hides it (#312, ``filters.py``), a word of the check's own data counted as the mark it looks for (#321), and an
 order that puts what the goal lists first after the rest (#322; both ``owndata.py``). So is a value of a row that no
 step touches, where the page the draft read says another one (#404, ``contract/untouched.py``). What all the checks of a goal leave out together, and two checks that cannot
-both pass, are read in ``gaps.py`` and listed here after the last check.
+both pass, are read in ``gaps.py`` and listed here after the last check. Which of all these stop ``--yes`` is in ``kinds.py`` (#317).
 """
 
 from __future__ import annotations
@@ -98,11 +98,11 @@ READS_BACK_ONE = "only reads back what a step of this check typed or selected, s
 NO_PAGE_HAS = "on no page the draft read"
 WRITES_IT = "and the value is a verdict, so a coding agent passes this by writing the attribute, whatever the page shows"
 MAY_BE_WRITTEN = "the value is a verdict, so unless the app already sets it from what it shows, a coding agent passes this by writing the attribute"
-OPTION_CANNOT_PASS = "an option of a select is not visible until the list is open, so this cannot pass; count the option instead"
-ORDER_OVER_ONE_TEXT = "a text names one item and an order of fewer than two items fails, so this cannot pass; target every item of the list instead: a test id or a role that each item has"
+OPTION_CANNOT_PASS = "an option of a select is not visible until the list is open, so this cannot pass unless the change shows that text elsewhere too; count the option instead"
+ORDER_OVER_ONE_TEXT = "a text names one item and an order of fewer than two items fails, so this cannot pass unless every item holds that text; target every item of the list instead: a test id or a role that each item has"
 ORDER_OVER_ONE_SEEN = "the draft read one such element, and an order of fewer than two fails; unless the change makes it one for each item, target every item of the list: a test id or a role that each item has"
-STEP_NOT_ON_PAGE = "on no page the draft read and the goal does not name it, so this step cannot run"
-STEP_MAY_NOT_BE_THERE = "on no page the draft read and the goal does not name it; unless an earlier step of this check opens it, this step cannot run"
+STEP_NOT_ON_PAGE = "on no page the draft read and the goal does not name it, so this step cannot run unless the change adds it"
+STEP_MAY_NOT_BE_THERE = "on no page the draft read and the goal does not name it; unless the change adds it or an earlier step of this check opens it, this step cannot run"
 NAME_IN_ANOTHER = "which these checks name too: on a page where nothing is called exactly the shorter name, the longer one is used in its place"
 HELD_BEFORE = "needs that on the page and its name holds this text, so this held before the steps ran: it passes unless the steps take the text away"
 ADDS_NOTHING = "which this check also expects, holds this text in its name: this passes whenever that one does"
@@ -590,9 +590,15 @@ def approval_flags(contract: Contract, seen: str | None = None) -> list[str]:
     return found + contract_gaps(contract, seen)
 
 
-def flag_summary(count: int) -> str:
-    """What is said where the decision is made, when ``count`` checks are flagged; '' for none."""
-    if count <= 0:
-        return ""
-    which = "1 check is flagged" if count == 1 else f"{count} checks are flagged"
-    return f"{which} above: it may prove less than it says. Approving approves the checks as they are; e edits them."
+def flag_summary(count: int, together: int = 0) -> str:
+    """What is said where the decision is made, when ``count`` checks are flagged and ``together`` flags are about several of them; '' for none.
+
+    Not of a check no correct app can pass: that is said by itself (``kinds.py``).
+    """
+    said: list[str] = []
+    if count > 0:
+        which, it = ("1 check is flagged", "it may prove less than it says") if count == 1 else (f"{count} checks are flagged", "they may prove less than they say")
+        said.append(f"{which} above: {it}. Where a flag says so, an app that is right may fail.")
+    if together > 0:
+        said.append(f"{together} {'more ' if said else ''}flag{'' if together == 1 else 's'} above {'is' if together == 1 else 'are'} about the checks together.")
+    return f"{' '.join(said)} Approving approves the checks as they are; e edits them." if said else ""

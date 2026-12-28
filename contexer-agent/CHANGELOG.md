@@ -153,6 +153,24 @@
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
+- **A refused sign-in no longer counts as signed in because its `expect` already held (#359).** Where the form sends the
+  password with `fetch`, a text that every page has was there before the answer, and the checks then ran signed out. When
+  something in `expect` holds before the click that sends the password, the app's answer to the request that carries it is
+  waited for now, 20 s at most, also when a challenge or a token is asked for first. Without that answer the sign-in failed. An
+  app that polls or a tracker that hangs fails nothing. When all of `expect` held before, the result and the
+  end of a run say that it cannot tell a refusal from a sign-in and what to expect instead. An `expect` that names something
+  only a signed-in page has is as fast as before.
+- **`--yes` no longer pays for a coding turn on two checks that no correct app can pass both (#317).** Contexer said "[a]
+  and [b] cannot both pass" and approved them all the same. When such a pair is left after the model's one correction,
+  `contexer run --yes` now ends before the coding agent starts, with exit code 2 instead of going on: it names the checks
+  and the reason, keeps them as a draft and gives the commands to edit and approve them. So it does with `--contract` when
+  only an earlier `--yes` had approved them; without `--yes` that run goes on and says it before the agent starts. The new
+  `--approve-anyway` approves them as they are. Only a pair about what its own steps made, an element with the name they typed,
+  stops `--yes`: one about a "Stop" button, "Copied" or a message that goes away by itself, and every flag about one check, do
+  not. At the prompt these checks have a line of
+  their own, also when nothing else is flagged, and so does the comment on an issue. A run that does not succeed names the
+  flagged checks it was approved with and did not prove, in the summary and the report, and the last `--json` event has
+  every flag. Some flags that said "cannot pass" now say on what that depends, because an app that is right can pass.
 - **An app whose port was taken just before its start gets another one (#504).** Contexer picks a free port, then installs
   and starts the services, and only then the app. When another program took the port in those minutes, `run`, `verify`, the
   merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first

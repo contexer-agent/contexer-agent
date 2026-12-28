@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import logging
 import math
 import os
@@ -25,6 +26,7 @@ from contexer.browser.stuck import PageStuck, answering
 from contexer.observer.browser import did_not_start
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
+    AnswerTo,
     NetworkErrors,
     RateLimits,
     RequestLog,
@@ -66,6 +68,7 @@ from contexer.verification.checks import (
     only_by_name,
     order_problem,
     rate_limit_total,
+    redact,
     request_parts,
     secret_allowed,
     show_item,
@@ -148,6 +151,11 @@ SIGN_IN_EXPECT_SECONDS = 20.0
 # A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
+# What a sign-in is told whose every expectation held before the step that sends it (#359). Never a failure: it may have worked.
+CANNOT_TELL = (
+    "every `expect` of [auth] already held before the sign-in was sent, so it cannot tell a refusal from a sign-in: "
+    "expect something only a signed-in page shows, such as its \"Sign out\" button or its address"
+)
 # Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
 _FIRST_PAGE_POLL = 0.2
 # A page is quiet when no request was under way for this long, as Playwright's "networkidle" counts it.
@@ -527,6 +535,8 @@ class CheckRunner:
         # What the check on each page expects to come with its last press, from that step on (sight.py, #508).
         self._awaited: weakref.WeakKeyDictionary[Any, sight.Awaited] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
+        # ``CANNOT_TELL`` when that is so of the last sign-in, else "".
+        self.sign_in_doubt = ""
         # The `[auth]` address, and what signs the replay in again: set by the session that signed in. With no
         # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
         self.sign_in_page = ""
@@ -901,6 +911,7 @@ class CheckRunner:
                 patient.expect_timeout *= timeout_scale
                 patient.first_text_timeout *= timeout_scale
                 patient.cold = first_load > 0
+                patient.sign_in_doubt = self.sign_in_doubt = ""
                 result, page = await patient._exercise_until_stuck(
                     context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
                 )
@@ -920,6 +931,7 @@ class CheckRunner:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
                     with masking(self.secrets), masking(credential_values(base_url)), masking(_typed_values(flow)):
                         raise SignInError(_without_queries(masked_first("; ".join(problem))))
+                self.sign_in_doubt = patient.sign_in_doubt
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
                 return cast(dict[str, Any], await context.storage_state())
@@ -1201,6 +1213,10 @@ class CheckRunner:
             watch_answers(page, asked)
             open_requests = Unanswered(page, clock=lambda: time.monotonic())
             self._asked[page] = asked
+            told = None if stay_on_app else AnswerTo(page)  # a sign-in: whether the step that sends it has its answer (#359)
+            sends = 0 if stay_on_app else _sends(check, self.secrets)
+            held: list[bool] = []  # which expectations held before that step
+            there = True  # whether what the later steps act on was there before it: then they say nothing of the answer either
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
@@ -1288,6 +1304,14 @@ class CheckRunner:
                 if self.before_step is not None:
                     with contextlib.suppress(Exception):  # a look, which is no part of the check
                         await asyncio.wait_for(self.before_step(n, page), _BEFORE_STEP_SECONDS)
+                if told is not None and n == sends:
+                    before = [replace(firsts.get(i, _First()), at_home=(at_home.get(i), home)) for i in range(len(check.expect))]
+                    held = [(await self._probe(page, exp, was))[0] for exp, was in zip(check.expect, before, strict=True) if exp.kind != "no_errors"]
+                    later = [Expectation(kind="visible", target=s.target) for s in check.steps[n:] if s.target is not None]
+                    there = all([(await self._probe(page, exp, _First()))[0] for exp in later])
+                    from contexer.browser.tools import credential_secrets  # it imports this module
+
+                    told.begin(_has_one_of(credential_secrets(check)))
                 self._begun[page] = False
                 try:
                     await self.perform(page, step, url, came=came, leaves=leaves, before_instead=read_again)
@@ -1352,6 +1376,15 @@ class CheckRunner:
             await page.wait_for_timeout(self.settle_ms)
             if late := await self._page_is_here(page, open_requests):
                 return finish(False, failed_step=f"{did} ({late})"), page
+            # What held before that step says nothing of the answer. A later step that acted on what was not there says that it came.
+            if told is not None and sends and there and (any(held) or not held):
+                told.sent()
+                silent = await self._let_it_answer(page, told, open_requests, max(time.monotonic() + self.expect_timeout, started + first_load))
+                self.sign_in_doubt = CANNOT_TELL if all(held) else ""
+                if silent and all(held):
+                    return finish(False, failed_step=f"{did} ({silent}; {CANNOT_TELL})"), page
+                if late := await self._page_is_here(page, open_requests):
+                    return finish(False, failed_step=f"{did} ({late})"), page
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
                 never = ExpectationOutcome(
@@ -1457,6 +1490,33 @@ class CheckRunner:
             done = done + 1 if timers == 0 and not waits else 0
             await asyncio.sleep(0.1)
         return sent.writes(acted_at[0], mask_here())
+
+    async def _let_it_answer(self, page: Page, told: AnswerTo, sent: Unanswered, ends: float) -> str:
+        """Wait until the app has answered the step that sends a sign-in (#359); '' then, else what had no answer at ``ends``.
+
+        The request with the password in it is waited for, and until one that writes has its answer what else the step sent, which can
+        be a moment after it. What follows gets ``QUIET_TIMEOUT_MS`` from there: it can be who is signed in, or of a poll or a tracker.
+        Over when another page is on its way or there. Only a request with the password in it fails a sign-in: another may be a tracker's.
+        """
+        began = last = since = time.monotonic()  # when it was last waited for, and when anything was last open
+        while not (told.left or sent.coming() or page.is_closed()):
+            drawn = False
+            with contextlib.suppress(Exception):  # another page is being opened, or this one is busy with the answer
+                drawn = await asyncio.wait_for(page.evaluate("true"), 2.0)
+            now, waits = time.monotonic(), told.waits()
+            if waits:
+                last = now
+            if waits or not drawn or (told.answered and told.then()):
+                since = now
+            if now - since >= (_STILL_SECONDS if told.answered else _SENT_WITHIN_MS / 1000):
+                break
+            if waits and now >= ends:
+                silent = told.silent(mask_here())
+                return f"{', '.join(silent[:3])} had no answer after {now - began:.0f} s" if silent else ""
+            if not waits and now >= (last + QUIET_TIMEOUT_MS / 1000 if told.answered else ends):
+                break
+            await asyncio.sleep(0.05)
+        return ""
 
     async def _until_drawn(self, page: Page, sent: Unanswered) -> str:
         """Wait until the page is done, so that what is not on it is not only missing yet; why it was not in ``drawn_timeout``.
@@ -3378,6 +3438,22 @@ def _put_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
 def _without_queries(text: str) -> str:
     """``text`` with the query and the fragment taken off each address: a form sent as GET puts what was typed there."""
     return re.sub(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", r"\1", text)
+
+
+def _has_one_of(typed: Sequence[str]) -> Callable[[str], bool]:
+    """What tells whether a request's body has one of ``typed`` in it: as it is, as an address writes it, or as JSON does."""
+    forms = [form for value in typed for form in (value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1])]
+    return lambda body: redact(body, forms) != body
+
+
+def _sends(flow: Check, secrets: Sequence[str]) -> int:
+    """The step of a sign-in that sends it: the first click or press after the last password or code that is typed (``secrets``),
+    and after the last text when none is one. The last step that acts when nothing is pressed then; 0 when none does."""
+    typed = {n: step.value for n, step in enumerate(flow.steps, 1) if step.action == "fill" and step.value}
+    hidden = [n for n, value in typed.items() if expand_secrets(value) in secrets]
+    last = max(hidden or typed or [0])
+    acting = [n for n, step in enumerate(flow.steps, 1) if step.action not in ("goto", "wait", *DIALOG_ACTIONS)]
+    return next((n for n in acting if n > last and flow.steps[n - 1].action in ("click", "press")), max(acting, default=0))
 
 
 def _typed_values(flow: Check) -> list[str]:

@@ -35,6 +35,7 @@ from pydantic import ValidationError
 
 from contexer.contract import Contract
 from contexer.contract.keys import unknown_keys
+from contexer.contract.kinds import cannot_pass, none_can_pass, why_none
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING
 from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, smaller_choices
 from contexer.contract.store import not_read
@@ -285,6 +286,11 @@ def draft_comment(
         lines += ["", CLOSED_HEADING, "", *[f"- {_md(line)}" for line in closed]]
     for line in contract.unused_lines():  # the page's words: GitHub shows them and does nothing with them
         lines += ["", f"ℹ️ {_inert_line(line)}"]
+    never = cannot_pass(contract)
+    if never:  # the table above shows no flag, and here a person approves (#317)
+        said = none_can_pass(never)
+        lines += ["", f"⚠️ {_inert_line(f'{said[0].upper()}{said[1:]}. {why_none(never)}')}"]
+        lines.append("Change them before you approve: a build of checks that cannot pass costs money and fails. If the rule is wrong, approve them as they are.")
     left_out = contract.unchecked_lines()
     if left_out:  # what approving these checks leaves out of the goal
         lines += ["", UNCHECKED_HEADING, "", *[f"- {_md(line)}" for line in left_out]]
