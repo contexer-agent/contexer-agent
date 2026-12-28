@@ -51,7 +51,7 @@ from contexer.cli.run_cli import (
 from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
-from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
+from contexer.contract.models import FITS_EVERY_GOAL, INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
 from contexer.contract.reading import Narrowed, left_open_lines, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
@@ -217,7 +217,8 @@ def draft(
             note = ""
             if contract.source == "rules":
                 reason = f" ({analyzer.last_error})" if analyzer.last_error else ""
-                note = f"The model returned no usable checks{reason}, so these come from simple rules. Edit them, or reply `/contexer draft` later."
+                refused = " and show only that the page loads: a build of them is refused" if contract.fits_every_goal() else ""
+                note = f"The model returned no usable checks{reason}, so these come from simple rules{refused}. Edit them, or reply `/contexer draft` later."
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
@@ -298,6 +299,9 @@ def build(
                     f"The checks changed after @{by} approved them, so that approval does not cover what is here now. "
                     "Read the current draft, then reply `/contexer approve` again."
                 )
+            if contract.fits_every_goal():  # as `contexer contract approve` refuses it
+                then = "Add a check for what the issue asks to the checks in that comment, or reply `/contexer draft` when a model can be reached."
+                _stop(console, client, number, f"{FITS_EVERY_GOAL[0].upper()}{FITS_EVERY_GOAL[1:]}. Nothing was built. {then}", 2, hand_over)
             plan = plan_handoff(project)
             for warning in plan.warnings:
                 console.print(f"[yellow]{escape(warning)}[/]")

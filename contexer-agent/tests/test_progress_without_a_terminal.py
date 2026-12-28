@@ -9,7 +9,8 @@ import io
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from rich.console import Console
@@ -19,6 +20,7 @@ from contexer.cli import gate_cli, run_cli, term
 from contexer.contract import Contract
 from contexer.verification.checks import Check
 from contexer.verification.models import AcceptanceCriterion
+from contexer.workflow.criteria import GoalAnalyzer
 from tests.test_redirected_page import DRAFT, _Browser, _invoke, _plain, browser, project  # noqa: F401  (two are fixtures)
 
 GOAL = "On /pricing there are 3 plans"
@@ -83,11 +85,17 @@ def test_the_model_is_asked_after_it_is_said(project: Path, browser: _Browser, m
     assert asked and "Asking the model for the checks" in asked[0][-1]
 
 
-def test_no_model_is_named_where_there_is_none(project: Path, browser: _Browser, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_: None)
+def test_no_sign_in_is_named_where_there_is_none(project: Path, browser: _Browser, monkeypatch: pytest.MonkeyPatch, fake_llm: Any) -> None:  # noqa: F811
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_: fake_llm(DRAFT))
     (project / "contexer.toml").unlink()
     out = _plain(_invoke("contract", "draft", GOAL, "--dir", str(project)).output)
-    assert "Asking the model" not in out and "Signing in" not in out and "Reading the first page" in out
+    assert "Signing in" not in out and "Reading the first page" in out
+
+
+def test_no_model_is_named_where_there_is_none() -> None:
+    """`contexer issue draft` still drafts without one, and says so on the issue."""
+    signed_out = cast(Any, SimpleNamespace(auth=None))
+    assert gate_cli.draft_steps(GoalAnalyzer(llm_provider=None), signed_out)[-1] == "Drafting the checks without a model"
 
 
 @pytest.mark.parametrize("command", [gate_cli, run_cli], ids=["contract draft", "run"])

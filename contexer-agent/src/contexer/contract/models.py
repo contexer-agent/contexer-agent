@@ -217,6 +217,10 @@ class Contract(BaseModel):
         """True when all that is replayed is that the page loads without errors. That can be the whole goal: code cannot tell."""
         return observes_nothing([c.check for c in self.criteria])
 
+    def fits_every_goal(self) -> bool:
+        """True when fixed rules wrote the page load that is its only check: they write it for whatever goal (#538)."""
+        return self.source == "rules" and self.only_loads_the_page()
+
     def describe_lines(self) -> list[str]:
         """Human-readable checklist, one criterion per line plus its check."""
         lines: list[str] = []
@@ -250,6 +254,10 @@ def unobservable_line(count: int) -> str:
 
 # What a person can do when no check tests their goal: the "Next:" of every command that refuses it.
 INSTEAD_OF_A_RUN = "state the goal as something visible in the app (a page, a message, what a button does), or do this work without Contexer."
+
+
+# Why a contract that ``fits_every_goal`` is approved by nobody.
+FITS_EVERY_GOAL = "no check of it tests the goal. Fixed rules wrote it and not a model, and it shows only that the page loads without errors"
 
 
 def unobservable_parts(parts: Sequence[str]) -> str:

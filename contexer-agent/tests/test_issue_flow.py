@@ -202,6 +202,29 @@ def test_drafting_posts_the_checks_on_the_issue(github, monkeypatch) -> None:
     _, contract, edited = find_draft(fake.comments)
     assert contract.id.startswith("issue-7-") and not edited
     assert "Remaining count ignores done tasks" in contract.goal
+    assert "a build of them is refused" in body
+
+
+def test_an_approval_of_what_simple_rules_wrote_builds_nothing(github, tmp_path: Path, monkeypatch) -> None:
+    """All it replays is that the page loads: the pull request said "proven" and closed the issue (#538)."""
+    fake, root = github
+    monkeypatch.setattr("contexer.cli.issue_cli.compiler_llm", lambda _project: None)
+    assert CliRunner().invoke(app, ["issue", "draft", "7", "--dir", str(root)]).exit_code == 0
+    git(root, "checkout", "--quiet", ".")  # a build has a checkout of its own
+    git(root, "clean", "-fdxq")
+    fake.comments.append({"id": 51, "body": "/contexer approve", "user": {"login": "alice", "type": "User"}})
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app, ["issue", "build", "7", "--by", "alice", "--dir", str(root), "--agent", "scripted", "--model", str(turns)]
+    )
+
+    assert result.exit_code == 2, result.output
+    said = fake.comments[-1]["body"]
+    assert "o check of it tests the goal" in said and "Nothing was built" in said and "/contexer draft" in said
+    assert fake.pulls == [] and (root / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS
+    assert all(contract.status == "draft" for contract in ContractStore(root).list())
 
 
 def test_the_event_command_plans_and_dispatches(github, tmp_path: Path, monkeypatch) -> None:

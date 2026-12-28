@@ -1731,11 +1731,12 @@ and a drafted check that names data the project lacks is sent back once.
   that tests the goal (`Contract.nothing_tests_the_goal`); that draft is not
   saved. With no model configured, `contract draft` and `run "GOAL"` stop before
   the app starts and save nothing. Where a draft of fixed rules is there all the
-  same, because the model could not be reached, it is not approved while all it
-  replays is a page load, by `contract approve` as little as by a yes in `run`
-  (`cli/gate_cli.py: refuse_what_tests_no_goal`). A person adds a check for the
-  goal, or drafts again. A page load that a model or a person wrote is approved
-  with a line that says it is all that is tested: it can be the goal.
+  same, because the model could not be reached, nobody approves it while all it
+  replays is a page load (`Contract.fits_every_goal`): not `contract approve`,
+  not a yes in `run` (`cli/gate_cli.py: refuse_what_tests_no_goal`), and not
+  `/contexer approve` on an issue. A person adds a check for the goal, or drafts
+  again. A page load that a model or a person wrote is approved with a line that
+  says it is all that is tested: it can be the goal.
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.

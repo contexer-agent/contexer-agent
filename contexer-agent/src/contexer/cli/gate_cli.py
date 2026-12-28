@@ -32,6 +32,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit, contracts_at
 from contexer.contract.lint import FLAG_LABEL, contract_flags, contract_gaps
 from contexer.contract.models import (
+    FITS_EVERY_GOAL,
     INSTEAD_OF_A_RUN,
     UNCHECKED_HEADING,
     UNOBSERVABLE_HEADING,
@@ -798,20 +799,19 @@ def refuse_what_tests_no_goal(console: Console, contract: Contract, path: Path) 
     if contract.nothing_tests_the_goal():
         term.error(console, "Not approved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
         raise typer.Exit(code=2)
-    if not contract.only_loads_the_page():
-        return
-    if contract.source == "rules":
+    if contract.fits_every_goal():
         from contexer.cli.test_cli import CHECKS_BY_HAND
 
         term.error(
             console,
             "Not approved",
-            "no check of it tests the goal. Fixed rules wrote it and not a model, and it shows only that the page loads without errors",
+            FITS_EVERY_GOAL,
             f"add a check for the goal to {path} ({CHECKS_BY_HAND}), or run `contexer setup` to choose a model and draft it again.",
             2,
         )
         raise typer.Exit(code=2)
-    term.note(console, "warn", "These checks show only that the page loads without errors. If the goal is more than that, nothing tests it.")
+    if contract.only_loads_the_page():
+        term.note(console, "warn", "These checks show only that the page loads without errors. If the goal is more than that, nothing tests it.")
 
 
 def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
