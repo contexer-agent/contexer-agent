@@ -631,11 +631,12 @@ def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: li
     then = _verdicts(earlier) if earlier is not None else {}
     rows: dict[str, CriterionResult] = {}
     for label in passed:
-        was = then[label].model_copy(deep=True)
-        if was.check_result is not None and not _data_put_back(ctx, label) and _others_stored(ctx, state, result, label):
+        if then[label].check_result is None or not _others_stored(ctx, state, result, label) or _data_put_back(ctx, label):
+            continue
+        rows[label] = was = then[label].model_copy(deep=True)
+        if was.check_result is not None:
             was.check_result.wrote = False  # what it stored then is no part of this attempt
-            _say_beside(was, _LEFT)
-            rows[label] = was
+        _say_beside(was, _LEFT)
     if rows:
         _put_rows(ctx, state, result, rows)
     return [label for label in passed if label not in rows]
