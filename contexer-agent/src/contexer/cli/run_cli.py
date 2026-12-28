@@ -58,7 +58,9 @@ from contexer.cli.run_approval import (
     _not_at_a_terminal,
     _numbered,
     approve_unseen,
+    flagged_in,
     no_app_passes,
+    only_yes_approved,
     say_flagged,
 )
 from contexer.cli.run_resources import (
@@ -100,7 +102,7 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
-from contexer.contract.kinds import InShort, cannot_pass, in_short
+from contexer.contract.kinds import cannot_pass, in_short
 from contexer.contract.lint import flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.reading import Narrowed, between_two, left_open_lines
@@ -352,11 +354,14 @@ def run(
         # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     say_quota(console, ready, yes, drafts=contract is None and not resume)
-    by_yes = yes and contract is not None and contract.approval is not None and approved_automatically(contract.approval.by)
-    if contract is not None and (contract.status != "approved" or (by_yes and cannot_pass(contract))):  # nobody read the last (#317)
+    # Of a contract that only an earlier --yes approved: nobody read it (#317).
+    unread_pairs = cannot_pass(contract) if contract is not None and contract.approval is not None and approved_automatically(contract.approval.by) else []
+    if contract is not None and (contract.status != "approved" or (yes and unread_pairs)):
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(ready.agent, ready.agent_note))])
         contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding, anyway=approve_anyway)
+    elif contract is not None and unread_pairs:
+        term.note(console, "warn", escape(only_yes_approved(store, contract.id, unread_pairs)))
     drive(
         console, ready, contract, url=url, yes=yes, goal=goal, draft_id=draft_id, resume=resume, correct=correct, issue=issue, pr=pr,
         json_output=json_output, verbose=verbose, headed=headed, open_report=open_report, screenshots=screenshots, draft_anyway=draft_anyway,
@@ -802,8 +807,7 @@ def _asker(
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
-        found = request.get("flagged")  # a number in a question an older version left open
-        flagged = InShort.model_validate(found) if isinstance(found, dict) else InShort()
+        flagged = flagged_in(request, store)
         say_flagged(console, flagged)
         contract_id = str(request.get("contract_id") or "")
         if held and (yes or not is_interactive()):

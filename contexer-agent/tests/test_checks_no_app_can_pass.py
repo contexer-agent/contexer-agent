@@ -229,6 +229,22 @@ def test_a_contract_that_only_yes_approved_is_stopped_before_the_run_too(project
     assert len(_record_of(_run(project, "--contract", "drafted", "--yes", "--approve-anyway"), project)["attempts"]) == 1
 
 
+@pytest.mark.parametrize(("approved_by", "warned"), [(AUTOMATIC_APPROVAL, True), ("ada", False)], ids=["only --yes had", "a person had"])
+def test_a_run_without_yes_says_what_only_yes_approved_before_it_pays(project: Path, monkeypatch: pytest.MonkeyPatch, approved_by: str, warned: bool) -> None:
+    """It is asked for by name, so it goes on; nobody was told of these checks."""
+    store = ContractStore(project)
+    store.save(_contract(CONTRADICT))
+    store.approve("drafted", by=approved_by)
+    Replays(monkeypatch).nothing_works = True
+    result = _run(project, "--contract", "drafted")
+    out = _plain(result.output)
+    assert len(_record_of(result, project)["attempts"]) == 1, out
+    before = out.partition("Attempt 1")[0]
+    assert before != out, out
+    assert ("no correct app can pass [not-listed] and [deletes]" in before) is warned, out
+    assert (_plain(str(store.path_for("drafted"))) in before) is warned, out
+
+
 def test_the_last_event_of_a_run_has_the_flags_and_the_checks_that_cannot_both_pass(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ContractStore(project).save(_contract({**CONTRADICT, "reads-back": READS_BACK}))
     Replays(monkeypatch).nothing_works = True
@@ -330,6 +346,25 @@ def test_a_resume_that_asks_again_stops_only_where_no_person_approved(tmp_path: 
     assert ("Not approved" in out.getvalue()) is not approved
     if not approved:  # what the run says of it: it was built, and is not handed off
         assert "[not-listed] and [deletes]" in answer["why"] and "--approve-anyway" in answer["why"] and "nothing was built" not in answer["why"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "stored", "approved"),
+    [(CONTRADICT, True, False), ({"reads-back": READS_BACK}, True, True), (CONTRADICT, False, True)],
+    ids=["two that contradict", "a flag of the other kind", "no contract of that name"],
+)
+def test_a_question_that_an_older_version_left_open_is_read_from_its_contract(tmp_path: Path, raw: dict[str, dict[str, Any]], stored: bool, approved: bool) -> None:
+    """``--resume RUN --yes`` answers it. It said how many are flagged, and not which kind."""
+    contract, store = _contract(raw), ContractStore(tmp_path)
+    if stored:
+        store.save(contract)
+    out = io.StringIO()
+    activity = type("Activity", (), {"stop": lambda self: None})()
+    request = {"kind": "approve", "contract_id": contract.id, "checks": flagged_lines(contract), "flagged": 1}
+    answer = run_cli._asker(Console(file=out, width=400, color_system=None), activity, True, store)(request)
+    assert answer["approve"] is approved, out.getvalue()
+    if not approved:
+        assert "[not-listed] and [deletes]" in answer["why"] and "nothing was built" in answer["why"]
 
 
 def test_the_override_without_yes_is_refused(project: Path) -> None:

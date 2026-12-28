@@ -453,7 +453,9 @@ keeps them as a draft. Edit the file, then `contexer contract approve <id>` and
 themselves made stop it, such as the item with the name they typed. A rule can
 be wrong all the same, for example about an item that is taken back when the
 server refuses it: `--yes --approve-anyway` approves them as they are. Any other
-`flag:` line does not stop `--yes`. A run that does not succeed names the flagged checks it was
+`flag:` line does not stop `--yes`. A `--contract` run without `--yes` goes on
+when only an earlier `--yes` had approved such checks, and says so before the
+coding agent starts. A run that does not succeed names the flagged checks it was
 approved with and did not prove.
 
 When your goal can be read two ways and the checks would cover only the
@@ -709,7 +711,9 @@ than this check has no such note and is not resumed; start it again.
 `--resume <run> --pr` shows the checks and asks you to approve them again
 before anything runs; when only `--yes` had approved them, your yes is recorded
 as your approval. That question takes only `y` or `n`, because the run was built
-against these checks: to change them, use `--correct`. A run that has finished is
+against these checks: to change them, use `--correct`. A plain `--resume <run>`
+of a run whose checks were approved already does not ask again, also when only
+`--yes` had approved them. A run that has finished is
 not resumed: there is nothing to continue, and its `run.json` is not handed off
 as a pull request.
 

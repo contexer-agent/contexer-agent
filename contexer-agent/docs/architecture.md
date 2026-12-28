@@ -2724,8 +2724,12 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   at once and taken away when the server refuses it passes both of two
   opposites, and code cannot tell that pair from a real contradiction. It
   holds for a drafted contract, for `--contract` on a draft and on one that
-  only `--yes` approved, for `--resume --pr`, and for a leftover that only
-  `--yes` approved, which is drafted again. What a person
+  only `--yes` approved, for `--resume` where the checks are asked about
+  (`--pr`, or a question that was left open; one that an older version left has
+  only a number of flags, and is read from its contract), and for a leftover that
+  only `--yes` approved, which is drafted again. `--contract` without `--yes`
+  on one that only `--yes` approved goes on, and says it before the coding
+  agent starts. What a person
   approved is not asked about again. At the prompt that kind has a line of
   its own ("No correct app can pass [a] and [b] ..."), and flags about the
   checks together are counted too. The comment on an issue says it above the

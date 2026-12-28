@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -19,7 +20,7 @@ from rich.console import Console
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.kinds import CannotPass, InShort, named, none_can_pass, why_none
+from contexer.contract.kinds import CannotPass, InShort, in_short, named, none_can_pass, why_none
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 from contexer.contract.store import not_read
 from contexer.look.directions import wrong_with
@@ -98,10 +99,31 @@ def no_app_passes(store: ContractStore, contract_id: str, found: list[CannotPass
     return (
         f"--yes does not approve checks that cannot pass, and {none_can_pass(found)}. {why_none(found)}",
         f"edit {store.path_for(contract_id)}, then `contexer contract approve {contract_id}` and `contexer run --contract {contract_id}`. "
-        "A rule can be wrong, for example about something that is shown only for a moment: when you have read "
+        "A rule can be wrong, for example about an item that is taken back when the server refuses it: when you have read "
         f"{named([check_id for one in found for check_id in one.checks])} and want "
         "them as they are, run again with --yes --approve-anyway.",
     )
+
+
+def only_yes_approved(store: ContractStore, contract_id: str, found: list[CannotPass]) -> str:
+    """What a run without ``--yes`` says of such checks before it pays for a coding turn. It was asked for them by name, so it goes on."""
+    return (
+        f"Only --yes approved these checks, and {none_can_pass(found)}. {why_none(found)} The run goes on with them. To change them, stop it "
+        f"and edit {store.path_for(contract_id)}, then `contexer contract approve {contract_id}`."
+    )
+
+
+def flagged_in(request: dict[str, Any], store: ContractStore | None) -> InShort:
+    """What is flagged in the checks a run asks about. A question that an older version left open has a number: its contract says which."""
+    found = request.get("flagged")
+    if isinstance(found, dict):
+        return InShort.model_validate(found)
+    if not found or store is None:
+        return InShort()
+    try:
+        return in_short(store.load(str(request.get("contract_id") or "")))
+    except ContractError:  # what is asked about is shown all the same, and approving it says what is wrong with the file
+        return InShort()
 
 
 def _not_at_a_terminal(contract_id: str) -> tuple[str, str]:
