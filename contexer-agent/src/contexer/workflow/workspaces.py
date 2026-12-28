@@ -7,6 +7,7 @@ yarn and bun. What cannot be read here is no list, and then the folder is not a 
 
 from __future__ import annotations
 
+import json
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -17,6 +18,25 @@ _NOT_READ = re.compile(r"[{}()\[\]\\]|^/|^!|\.\.")
 # One string of a YAML list: quoted, or plain with nothing in it that YAML gives a meaning.
 _YAML_STRING = re.compile(r"""\s*(?:'([^']*)'|"([^"\\]*)"|([A-Za-z0-9_./][\w./*@+-]*))\s*(?:\s#.*)?""")
 _YAML_PACKAGES = re.compile(r"""(['"]?)packages\1\s*:(?=\s|$)(.*)""")
+
+
+def listed_above(project: Path) -> Path | None:
+    """The folder above ``project`` whose workspace lists it, for whichever package manager; None when there is none."""
+    for folder in folders_above(project):
+        try:
+            package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            package = None
+        if any(lists_folder(folder, package if isinstance(package, dict) else None, manager, project) for manager in ("pnpm", "npm")):
+            return folder
+    return None
+
+
+def folders_above(project: Path) -> list[Path]:
+    """The folders above ``project`` up to the one that holds ``.git``; none when no folder does."""
+    folders = [project, *project.parents]
+    top = next((n for n, folder in enumerate(folders) if (folder / ".git").exists()), 0)
+    return folders[1 : top + 1]
 
 
 def lists_folder(top: Path, package_json: dict | None, manager: str, folder: Path) -> bool:

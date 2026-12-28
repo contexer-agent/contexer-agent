@@ -52,12 +52,13 @@ def service_log_name(name: str) -> str:
 
 class ServiceError(Exception):
     """A service did not start or did not get ready. ``service`` is its name; ``log_tail`` what it printed, masked;
-    ``quick`` as in ``DevServerError``: it ended, or its port was held, and no wait ran out."""
+    ``quick`` and ``printed`` as in ``DevServerError``: it ended, or its port was held, and no wait ran out."""
 
-    def __init__(self, message: str, service: str, log_tail: str = "", quick: bool = False) -> None:
+    def __init__(self, message: str, service: str, log_tail: str = "", quick: bool = False, printed: str = "") -> None:
         super().__init__(message)
         self.service = service
         self.log_tail = log_tail
+        self.printed = printed
         self.quick = quick
 
 
@@ -140,6 +141,7 @@ class Service:
         self._masker = Masker(secrets)
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
+        self._printed: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)  # since it was started last
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self._log_file: IO[str] | None = None
@@ -172,6 +174,8 @@ class Service:
         self.started.kept.discard(self.name)
         self.on_status(f"Starting the service \"{self.name}\" (`{self.display}`)")
         self._record(f"$ {self.display}")
+        with self._lock:
+            self._printed.clear()
         env = child_env({**self.given, **({"PORT": str(self.settings.port)} if self.settings.port is not None else {}), **self.settings.env})
         env.setdefault("FORCE_COLOR", "0")
         env.setdefault("CI", "1")  # no interactive prompts from dev tooling
@@ -210,6 +214,11 @@ class Service:
         with self._lock:
             return "\n".join(list(self._lines)[-lines:])
 
+    def printed(self) -> str:
+        """What it has printed since it was started last."""
+        with self._lock:
+            return "\n".join(self._printed)
+
     def _port(self) -> int | None:
         """The port that must be free before the service starts: its own, or the one ``ready_url`` names."""
         if self.settings.port is not None:
@@ -229,6 +238,7 @@ class Service:
         line = self._masker.text(line)  # a service may print a key or a password when it starts
         with self._lock:
             self._lines.append(line)
+            self._printed.append(line)
             if self._log_file is not None:
                 self._log_file.write(line + "\n")
                 self._log_file.flush()
@@ -256,6 +266,7 @@ class Service:
                         self.name,
                         self.log_tail(),
                         quick=True,
+                        printed=self.printed(),
                     )
                 if self._ready(client):
                     return
@@ -266,6 +277,7 @@ class Service:
                         f"{where} within {self.settings.ready_timeout:.0f}s.",
                         self.name,
                         self.log_tail(),
+                        printed=self.printed(),
                     )
                 time.sleep(0.25)
 

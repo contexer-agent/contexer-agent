@@ -214,7 +214,7 @@ def test_a_run_with_no_flaky_check_prints_what_it_printed_before(monkeypatch: py
         "The home page greets and counts",
         "home · approved",
         "  ✓ Shows a greeting · greets · proven",
-        "  ✗ Counts what is left · counts · proven",
+        "  ✗ Counts what is left · counts · seen to fail",
         '      expected: text of [data-testid="count"] equals "2 left"',
         '      actual:   "1 left"',
         "  ✓ Looks tidy · tidy · LLM-judged",

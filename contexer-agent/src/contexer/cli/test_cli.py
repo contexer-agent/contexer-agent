@@ -18,7 +18,6 @@ what the person meant and tests again.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import shutil
 import subprocess
@@ -40,7 +39,9 @@ from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, fre
 from contexer.browser.tools import BrowserSession, sign_in_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
-from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.ctrl_c import at_a_question, ends_at_ctrl_c
+from contexer.cli.gate_cli import DirOption, UrlOption, start_log
+from contexer.cli.lastwords import say_why
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.live_site import is_local_target, refuse_two_hosts
 from contexer.cli.term import escape
@@ -105,6 +106,8 @@ class NoModelError(LLMError):
 
 
 # How to get one: the same words wherever a command stops for want of a model (`contexer test`, `contexer run`).
+# For whoever has no model: an address and not a path, as an installed Contexer has no docs folder.
+CHECKS_BY_HAND = "https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/docs/usage.md#write-the-checks-yourself"
 GET_A_MODEL = "`contexer setup` to use your OpenCode or Claude Code login or bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
 
 
@@ -160,7 +163,8 @@ def ask_user(question: str) -> str:
     The question can be a model's words, and the prompt is not printed through Rich: its control characters
     are shown here (``term.inert``).
     """
-    return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
+    with at_a_question():
+        return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
 
 
 def ask_reading(reading: Narrowed) -> str:
@@ -216,7 +220,13 @@ def test(
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
 ) -> None:
-    """Test the running app like a user; exit 0 no confirmed bugs, 1 confirmed bugs, 2 could not test, 3 error."""
+    """Test the running app like a user; exit 0 no confirmed bugs, 1 confirmed bugs, 2 could not test, 3 error.
+
+    \b
+    Examples:
+      contexer test "Users can add, complete and delete tasks"
+      contexer test --again
+    """
     from contexer.config.project import load_project_env
 
     console = Console(stderr=json_output)
@@ -307,8 +317,8 @@ def test(
 
     try:
         # The tester starts the app and may reset it; a run doing the same in this folder would trip over it.
-        with run_lock(project, "contexer test"):
-            result = asyncio.run(
+        with run_lock(project, "contexer test"), ends_at_ctrl_c(console, project, url) as stop:
+            result = stop.run(
                 run_test(
                     project,
                     goal,
@@ -330,11 +340,6 @@ def test(
     except RunLocked as exc:
         term.note(console, "fail", f"[red]Not started:[/] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
-    except KeyboardInterrupt:
-        _quiet_interrupted_shutdown()
-        console.print()
-        term.note(console, "warn", "Stopped. The browser and the app were closed; nothing in the project was changed.")
-        raise typer.Exit(code=130) from None
 
     render_test_result(console, result, cost_estimated=budget.estimated)
     if copy and result.fix_prompt:
@@ -347,17 +352,6 @@ def test(
     if open_report and result.run_dir:
         webbrowser.open(Path(result.run_dir, "report.html").resolve().as_uri())
     raise typer.Exit(code=result.exit_code)
-
-
-def _quiet_interrupted_shutdown() -> None:
-    """After Ctrl+C, Playwright's cancelled tasks and closed pipes complain as the interpreter exits.
-
-    The browser is already gone by then; the complaints would only bury the one line that matters.
-    """
-    import logging
-
-    logging.getLogger("asyncio").setLevel(logging.CRITICAL)
-    sys.unraisablehook = lambda _unraisable: None
 
 
 async def run_test(
@@ -422,7 +416,7 @@ async def run_test(
                 with masking(job.credentials):  # what is cut outside an agent's own work: a page, a diff
                     await job.run(goal, model_factory, save=save, mode=mode, correction=correction, assume=assume, stored=stored)
     except AppStartError as exc:
-        result.error = str(exc)
+        result.error, result.start_log, result.start_log_file, result.start_advice = str(exc), exc.printed, start_log(exc, run.path), exc.advice
     result.duration_seconds = time.monotonic() - started
     write_test_evidence(result, run)
     return result
@@ -906,6 +900,7 @@ def render_test_result(console: Console, result: ExplorationResult, *, cost_esti
     if result.outcome == "error":
         console.print()
         term.note(console, "fail", f"[red]Error:[/] {escape(result.error or 'the app could not be tested')}")
+        say_why(console, Path(result.project_dir), result.start_log, result.start_advice, result.start_log_file, indent=2)
         _footer(console, result)
         return
 

@@ -98,12 +98,18 @@ def file_values(content: bytes, environment: Mapping[str, str] | None = None) ->
     return FileValues(values, left_out)
 
 
-def env_files(folder: Path, before_env: Sequence[str] = BEFORE_ENV) -> Iterator[Path]:
-    """The environment files an app reads by itself, in ``folder`` and the folders below it. In development, if not said."""
+def is_env_file(name: str) -> bool:
+    """Whether a file with this ``name`` holds the values of an environment, whichever; an example of one does not."""
+    return name == ".env" or (name.startswith(".env.") and not name.endswith((".example", ".sample", ".template")))
+
+
+def env_files(folder: Path, before_env: Sequence[str] | None = BEFORE_ENV) -> Iterator[Path]:
+    """The environment files an app reads by itself, in ``folder`` and the folders below it. In development, if not said;
+    ``None``: those of every environment."""
     for here, below, files in os.walk(folder):
         deep = len(Path(here).relative_to(folder).parts)
         below[:] = sorted(name for name in below if deep < _FOLDERS_DOWN and not name.startswith(".") and name not in _NOT_LOOKED_IN)
-        for name in (".env", *before_env):
+        for name in (".env", *before_env) if before_env is not None else sorted(filter(is_env_file, files)):
             if name in files and (Path(here) / name).is_file():
                 yield Path(here) / name
 

@@ -35,7 +35,7 @@ from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
+_ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0):(\d{2,5})")
 # What the words in front of an address say when the address is not the app's: it is where something points
 # (`/api -> http://...`, an arrow with text before it; Vite's own `➜  Local:` is another character), or it is
 # the address of a tool started beside the app. Cheap and not complete: a line this does not know is still
@@ -153,11 +153,15 @@ def still_held(port: int, while_waiting: Callable[[], None] = leave_if_stopping)
 class DevServerError(Exception):
     """The dev server did not start. ``quick``: a process ended or the port was held, which a second try may
     find otherwise. A wait that ran out is not that: it would run out again. ``stops``: an install that must not be
-    gone on without. ``taken``: another program has the port the app was given, so it may start on another one."""
+    gone on without. ``taken``: another program has the port the app was given, so it may start on another one.
+    ``printed``: what the command that failed printed itself, out of the ``log_tail`` that may hold others."""
 
-    def __init__(self, message: str, log_tail: str = "", quick: bool = False, stops: bool = False, taken: bool = False) -> None:
+    def __init__(
+        self, message: str, log_tail: str = "", quick: bool = False, stops: bool = False, taken: bool = False, printed: str = ""
+    ) -> None:
         super().__init__(message)
         self.log_tail = log_tail
+        self.printed = printed
         self.quick = quick
         self.stops = stops
         self.taken = taken
@@ -184,6 +188,7 @@ class DevServer:
         self._found: tuple[int, str] | None = None
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
+        self._printed: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)  # by the command that was started last
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self._log_file: IO[str] | None = None
@@ -291,7 +296,7 @@ class DevServer:
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
         again = ": the last install here did not finish" if unfinished(self.plan.cwd) else ""
         self.on_status(f"Installing dependencies (`{display}`){again}")
-        self._record(f"$ {display}")
+        self._record_command(display)
         nothing = not has_packages(self.plan.cwd)
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
@@ -301,7 +306,12 @@ class DevServer:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
             # Half of a first install can start an app that is not the project's.
-            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail(), stops=nothing and has_packages(self.plan.cwd) and self.install_due()) from exc
+            raise DevServerError(
+                f"Dependency install failed: {exc}",
+                self.log_tail(),
+                stops=nothing and has_packages(self.plan.cwd) and self.install_due(),
+                printed=self.printed(),
+            ) from exc
         except OSError as exc:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
         lines = [line for line in proc.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
@@ -312,10 +322,11 @@ class DevServer:
         if proc.returncode != 0:
             why = install_error_code(lines)
             said = f"`{display}` exited with code {proc.returncode}" + (f": {why}" if why else "")
-            raise DevServerError(said + (f"; {self.log_path.name} says why" if self.log_path is not None else ""), self.log_tail(), quick=True)
+            said += f"; {self.log_path.name} says why" if self.log_path is not None else ""
+            raise DevServerError(said, self.log_tail(), quick=True, printed=self.printed())
 
     def _spawn(self) -> None:
-        self._record(f"$ {self.plan.display}")
+        self._record_command(self.plan.display)
         try:
             self._proc = spawn_tree(self.plan.argv, self.plan.cwd, self._env())
         except OSError as exc:
@@ -328,10 +339,21 @@ class DevServer:
         for raw in iter(proc.stdout.readline, b""):
             self._record(_ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip())
 
+    def printed(self) -> str:
+        """What the command that was started last has printed. A line of its own that begins like ``$ npm run dev`` is no command."""
+        with self._lock:
+            return "\n".join(self._printed)
+
+    def _record_command(self, command: str) -> None:
+        self._record(f"$ {command}")
+        with self._lock:
+            self._printed.clear()
+
     def _record(self, line: str) -> None:
         line = self._masker.text(line)  # an app may print a key or a password when it starts
         with self._lock:
             self._lines.append(line)
+            self._printed.append(line)
             if self._log_file is not None:
                 self._log_file.write(line + "\n")
                 self._log_file.flush()
@@ -378,7 +400,11 @@ class DevServer:
                     if self._reader is not None:
                         self._reader.join(timeout=2)  # let the last log lines land
                     raise DevServerError(
-                        f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail(), quick=True, taken=self._says_its_port_is_taken()
+                        f"`{self.plan.display}` exited with code {code} before it was ready",
+                        self.log_tail(),
+                        quick=True,
+                        taken=self._says_its_port_is_taken(),
+                        printed=self.printed(),
                     )
                 base, port_says = self._answering(client, self.plan.port, path)
                 if base is not None:
@@ -408,19 +434,16 @@ class DevServer:
             f"`{self.plan.display}` did not answer on port {self.plan.port} within {self.plan.ready_timeout:.0f}s"
             + (f" ({self.plan.port_hint})" if self.plan.port_hint else ""),
             self.log_tail(),
+            printed=self.printed(),
         )
 
     def _says_its_port_is_taken(self) -> bool:
         """Whether the log of this start says that the port it was given is in use. Not when it names another port: the app
         opened that one by itself, and it would be in use again."""
-        lines = [line for line in self._said_since_it_started() if _IN_USE.search(line)]
+        lines = [line for line in self.printed().splitlines() if _IN_USE.search(line)]
         # All lines together: node says `code: 'EADDRINUSE'` on a line of its own, after the one that names the port.
         named = {port for line in lines for port in _NAMED_PORT.findall(line)}
         return bool(lines) and (not named or str(self.plan.port) in named)
-
-    def _said_since_it_started(self) -> list[str]:
-        """The log of this start, without what an install or an earlier start printed."""
-        return self.log_tail(_LOG_LINES).rpartition(self._masker.text(f"$ {self.plan.display}"))[2].splitlines()
 
     def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, str]:
         """The address on ``port`` that answers as ready, if one does, and else what the port says.
@@ -501,7 +524,7 @@ class DevServer:
         """
         ports: list[int] = []
         set_aside: list[int] = []
-        for line in self._said_since_it_started()[-200:]:
+        for line in self.printed().splitlines()[-200:]:
             label_from = 0
             for match in _ANNOUNCED_URL.finditer(line):
                 label, label_from = line[label_from : match.start()], match.end()
@@ -546,4 +569,5 @@ class DevServer:
         env = child_env(self.plan.env)
         env.setdefault("FORCE_COLOR", "0")
         env.setdefault("CI", "1")  # no interactive prompts from dev tooling
+        env.setdefault("PYTHONUNBUFFERED", "1")  # what Python prints into a pipe waits else, its address too
         return env

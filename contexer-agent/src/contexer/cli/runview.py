@@ -74,6 +74,7 @@ from rich.table import Table
 from rich.text import Text
 
 from contexer.cli import runblock, term
+from contexer.cli.lastwords import say_why
 from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK
 from contexer.cli.term import escape
 from contexer.cli.usage import count, usage_of, usage_words
@@ -146,6 +147,9 @@ class RunView:
         # The ceilings said before the run: the coding agent's turns, and its budget when one is set.
         self.max_attempts = max_attempts
         self.budget_usd = budget_usd
+        # What an app that did not start had printed, and the advice with it, as they were last shown.
+        self.no_start = ("", "")
+        self.project = project
         # Paths in tool calls are shown from here: `Edit src/app.js`, not the whole way from the drive.
         self._roots = _roots(project)
         self.checks: list[dict[str, Any]] = []
@@ -182,7 +186,7 @@ class RunView:
     def _handle(self, event: RunEvent) -> None:
         # Page text, the agent's words and the app's log are in events: their control characters are shown,
         # never sent to the terminal. The block is made of Text, which does not go through ``escape``.
-        event = RunEvent(event.kind, term.inert(event.message), _inert(event.data), event.at)
+        event = RunEvent(event.kind, term.inert(event.message), _inert(event.data), event.at, event.log)
         self._ahead = max(self._ahead, event.at - (time.monotonic() - self._started))
         data = event.data
         kind = event.kind
@@ -269,6 +273,10 @@ class RunView:
             self._line(f"{term.mark('pass')} {escape(event.message)}")
         elif kind == "app" and event.message:
             self._line(f"  [dim]{escape(event.message)}[/]")
+            advice = str(event.data.get("advice", ""))
+            if (event.log or advice) and (event.log, advice) != self.no_start:  # the same start is tried again at each attempt
+                self.no_start = event.log, advice
+                say_why(self.console, self.project, event.log, advice)
         elif kind == "end":
             self.step = "hand off"
             # Nothing is happening from here on, so the block does not come back: with the last step still
