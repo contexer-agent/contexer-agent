@@ -85,13 +85,7 @@
       if (n === undefined) return null;
       waiting.delete(n); // it is looked at now or never
       if (!standing(n)) continue;
-      const { el } = texts[n];
-      for (let one = up(el); one; one = up(one)) if (!places.has(one)) places.set(one, [dom.left(one), dom.top(one)]);
-      // To where the middle of the screen begins (`inMiddle`): there it is read, and with room for what comes after it.
-      dom.show(el, { block: "start", inline: "nearest", behavior: "instant" });
-      const midst = middle && texts[n].turns && standing(n);
-      scrollBy({ top: midst && midst.lines.length ? (heightOf(midst.lines) - 0.5) * innerHeight : dom.box(el).top - innerHeight / 4, behavior: "instant" });
-      scrolled = performance.now();
+      bring(n, middle && texts[n].turns);
       await frames();
       stirred();
       if (now !== turn) return null;
@@ -105,6 +99,125 @@
     const width = Math.min(innerWidth, Math.ceil(Math.max(...lines.map((r) => r.r)))) - x, height = Math.min(innerHeight, Math.ceil(Math.max(...lines.map((r) => r.b)))) - y;
     return (part = { x, y, width, height });
   };
+  const bring = (n, midst) => {
+    const { el } = asked.texts[n];
+    for (let one = up(el); one; one = up(one)) if (!places.has(one)) places.set(one, [dom.left(one), dom.top(one)]);
+    // To where the middle of the screen begins (`inMiddle`): there it is read, and with room for what comes after it.
+    dom.show(el, { block: "start", inline: "nearest", behavior: "instant" });
+    const own = midst && standing(n);
+    scrollBy({ top: own && own.lines.length ? (heightOf(own.lines) - 0.5) * innerHeight : dom.box(el).top - innerHeight / 4, behavior: "instant" });
+    scrolled = performance.now();
+  };
+
+  // -- the texts that are pale on the page itself ---------------------------------------------------------------------
+
+  // Such a page may take another background for each part of it. So each of these texts is brought to the middle of the screen, and
+  // it is asked what it stands on there, and whether it can be read on that.
+  const QUIET = 60, STOPPED = 500, AT_MOST = 1000; // ms: how long nothing changes, also on a page that waits until the scrolling has stopped
+  const contrastOf = (one, other) => {
+    const [low, high] = [asked.light(one), asked.light(other)].sort((a, b) => a - b);
+    return (high + 0.05) / (low + 0.05);
+  };
+  // What the browser says lies under `el` at this point, from the top down, `el` first; null when `el` is not there.
+  const under = (el, x, y) => {
+    const found = new Set();
+    for (let inner = el, root = dom.root(el); ; inner = root.host, root = dom.root(inner)) { // out of each shadow root it stands in
+      const from = root instanceof ShadowRoot ? ShadowRoot : Document;
+      const hits = from.prototype.elementsFromPoint.call(root, x, y), at = hits.findIndex((hit) => within(hit, inner));
+      if (at < 0) return null;
+      for (const hit of hits.slice(at)) found.add(hit);
+      if (from === Document) return found;
+    }
+  };
+  const COLOURS = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)/g; // those of a gradient, as the browser writes them
+  const MOST_GROUNDS = 16;
+  const isWide = (el) => dom.box(el).left <= 1 && dom.box(el).right >= innerWidth - 1;
+  // What a text stands on now by the styles: the backgrounds under its middle one over the other, down to one that hides the rest.
+  // It is one colour, or several when a gradient is among them, for it may be any of its own there. "picture" when a photo is: one as
+  // wide as the screen, for a drawing or a marker behind some words is not what the page turns into. null when the text is not there.
+  const groundNow = (n) => {
+    const own = standing(n), { el } = asked.texts[n], html = document.documentElement;
+    const line = own && own.lines[Math.floor(own.lines.length / 2)];
+    const ask = () => under(el, (line.l + line.r) / 2, (line.t + line.b) / 2);
+    const hits = line && (asked.sieve ? withAll(ask) : ask());
+    if (!hits) return null;
+    const page = fills(getComputedStyle(html)) ? html : document.body; // whose background is that of the whole screen, behind all
+    let grounds = [[0, 0, 0, 0]];
+    for (const hit of [...[...hits].filter((one) => one !== html && one !== page), page]) {
+      const s = getComputedStyle(hit), opacity = hit === page ? 1 : opacityOf(hit);
+      if (opacity <= UNSEEN) continue;
+      const seen = ([r, g, b, a]) => [r, g, b, a * opacity], isPhoto = asked.photo(s);
+      if ((isPhoto || (PICTURES.test(dom.tag(hit)) && !within(hit, el))) && (hit === page || isWide(hit))) return "picture";
+      const shades = (!isPhoto && s.backgroundImage.match(COLOURS)) || ["transparent"], below = seen(paint(s.backgroundColor));
+      const all = grounds.flatMap((ground) => shades.map((shade) => asked.over(asked.over(ground, seen(paint(shade))), below)));
+      grounds = [...new Map(all.map((one) => [one.map(Math.round).join() + one[3], one])).values()].slice(0, MOST_GROUNDS);
+      if (grounds.every((ground) => ground[3] > 0.99)) break;
+    }
+    return grounds.map((ground) => asked.over(ground, [255, 255, 255, 1]).map(Math.round));
+  };
+  // Whether a text stands on something else than it was pale on, and may be read there.
+  const mayBeRead = (n, grounds) => {
+    const { on, needed } = asked.texts[n];
+    if (!grounds || grounds === "picture") return !!grounds;
+    const { ink } = standing(n), isOther = (ground) => on.some((part, i) => i < 3 && Math.abs(part - ground[i]) > ONE_SHADE);
+    return grounds.some((ground) => isOther(ground) && contrastOf(asked.over(ink, ground), ground) >= needed);
+  };
+  let turners = new WeakMap(), waited = false; // whether a text did, by its element, at the width it was last asked at
+  let prompt = false; // the page was seen to answer at once, and to leave it at that
+  let rested = true; // nothing had changed for a while when the page was scrolled
+  let stood = ""; // what the last text stood on
+  let shown = ""; // under which width and scheme that was
+  // Which of `some` may be read there and which `stay` pale: as many as there is time for in `ms`, in this order. `late`: the page
+  // answers only a while after the scrolling. When that is seen here, it is said, and nobody is asked any more.
+  // A page may follow the scrolling smoothly. Then it shows for a moment what belongs to a part it only comes past. So the first
+  // text that may be read has to stay so for a while.
+  const turned = async ({ page, some, late, ms }) => {
+    const began = performance.now(), now = ++turn, left = new Set(some), other = [], stay = [];
+    asked = globalThis.contexer.unread.get(page);
+    if (late && !waited) turners = new WeakMap(); // what they stood on before the page had answered says nothing
+    waited = late;
+    if (shown !== page) [shown, rested, stood] = [page, true, ""];
+    const isThere = (n) => !!(standing(n) || { lines: [] }).lines.length;
+    while (left.size && now === turn && performance.now() - began < ms) {
+      const [n] = left;
+      left.delete(n);
+      if (!isThere(n)) {
+        stay.push(n);
+        continue;
+      }
+      stood ||= JSON.stringify([[...asked.texts[n].on.slice(0, 3).map(Math.round), 1]]);
+      bring(n, true);
+      const calm = rested;
+      let at = scrolled, since = scrolled, may = 0, answered = "", looks = 0, isDone = false;
+      while (!isDone && now === turn && at - scrolled < AT_MOST) {
+        await frames();
+        stirred();
+        looks++;
+        at = performance.now();
+        const ground = groundNow(n), next = JSON.stringify(ground);
+        if (next !== stood) {
+          [stood, since] = [next, at];
+          answered ||= looks > 2 && at - scrolled > QUIET ? "late" : "at once";
+        }
+        may = mayBeRead(n, ground) ? may || at : 0;
+        isDone = late ? at - since >= STOPPED : may && !prompt ? at - may >= STOPPED : at - since >= QUIET;
+      }
+      const stayed = may && at - may >= STOPPED;
+      rested = stayed || at - since >= STOPPED;
+      if (!late && calm && answered === "late") return { other, stay: [], late: true };
+      prompt ||= calm && answered === "at once" && stayed;
+      for (const one of [n, ...[...left].filter((one) => isThere(one) && inMidst(standing(one).lines))]) {
+        left.delete(one);
+        const can = mayBeRead(one, groundNow(one));
+        (can ? other : stay).push(one);
+        turners.set(asked.texts[one].el, can);
+      }
+    }
+    return { other, stay, late };
+  };
+  // What is known of the same texts from another width, or from the light page: the number of each, and whether it may be read.
+  const turnedElsewhere = (page) => globalThis.contexer.unread.get(page).texts.flatMap(({ el }, n) => (turners.has(el) ? [[n, turners.get(el)]] : []));
+
   const putTextsBack = () => {
     turn++;
     here = [];
@@ -323,5 +436,5 @@
     }));
     return { found, calm: before === after ? after : "", ms };
   };
-  return { nextTexts, readTexts, putTextsBack };
+  return { nextTexts, readTexts, putTextsBack, turned, turnedElsewhere };
 }

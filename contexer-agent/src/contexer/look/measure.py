@@ -12,8 +12,8 @@ What keeps it honest and cheap:
 - The script runs in an isolated world through CDP (``world.py``): it sees the page's elements and not the page's
   JavaScript, so a page that replaces ``getComputedStyle`` cannot fool it, and a content policy does not stop it.
 - What a page shows only when it is scrolled to is scrolled to first (``page.js``: ``reveal``).
-- The page is scrolled for the texts that only a picture tells of (``ground.py``) when all else is measured: that loads pictures and
-  sets off scripts, and nothing it did is said of the page.
+- The page is scrolled for the texts that only a picture tells of, and after that for those that are pale on the page itself
+  (``ground.py``), when all else is measured: that loads pictures and sets off scripts, and nothing it did is said of the page.
 - A page that is still moving is no finding. A page in which nothing happened since it was resized is measured once, and
   is asked afterwards whether it is still the same. Any other gets time to settle, and a problem of it counts only when a
   second look, a moment later, sees it too. A page in the same state as one measured before is not measured again.
@@ -35,12 +35,12 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin
 from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
-from contexer.look.ground import Coming, Grounds, low_contrast, read_grounds
+from contexer.look.ground import Coming, Grounds, Turned, low_contrast, read_grounds, where_it_turns
 from contexer.look.models import DEFAULT_WIDTHS, MOST_PER_RULE, MOST_TEXTS, Decor, Look, Looks, PageFacts, Problem
 from contexer.look.pages import LEFT_THE_APP, SENDS
 from contexer.look.paths import followed, page_of
@@ -67,6 +67,8 @@ PAGE_SECONDS = 12.0  # for one page, all of it together: a usual one takes 0.4 s
 # measured, so it takes no time from that. A tenth of it is to put the page back.
 GROUND_SECONDS, READING = 3.0, 0.9
 DARK_SECONDS = 5.0  # of those, for the page in the dark: one width of a page with very many elements
+# For the texts that are pale on a page that may turn, at all widths together: a run opens no more pages after a slow one.
+TURN_SECONDS, _RESIZE_SECONDS, _ANSWER_SECONDS = 3.0, 0.4, 1.0
 VIEWPORT = (1280, 800)  # what a check runs at (verification/runner.py), so a page is opened as a check opens it
 _HEIGHTS = {375: 812, 768: 1024}  # of a usual phone and tablet; for any other width that of VIEWPORT
 # How much of a text the script returns: five times what is kept of a name, so that a secret which starts in that part is
@@ -100,8 +102,14 @@ _NO_SOCKETS_JS = """() => {
   window.open = () => null;
 }"""
 
-# Whether a script waits for a new size, in the page's own world: only there are its listeners. It may answer late.
-_LISTENS_JS = """(() => { try { const all = getEventListeners(window); return !!(all.resize || all.orientationchange); } catch { return true; } })()"""
+# Whether a script waits for a new size, and for the page to be scrolled, in the page's own world: only there are its listeners.
+# It may answer late.
+_LISTENS_JS = """(() => {
+  try {
+    const all = getEventListeners(window), own = getEventListeners(document);
+    return (all.resize || all.orientationchange ? "1" : "0") + (all.scroll || all.scrollend || own.scroll || own.scrollend ? "1" : "0");
+  } catch { return "11"; }
+})()"""
 
 
 @dataclass
@@ -119,8 +127,18 @@ class _Seen:
     dark: PageFacts | None = None
     dark_shot: str = ""
     late: bool = False  # a script of it waits for a new size
+    listens: bool = False  # and one for the page to be scrolled
+    # The problems of the texts that are pale on the page itself, by the number `facts.js` gave each, by width and scheme.
+    on_the_page: dict[str, dict[int, Problem]] = field(default_factory=dict)
     began: float = field(default_factory=time.monotonic)
     coming: Coming = field(default_factory=Coming)  # what it asks for and has not got
+
+    def add(self, facts: dict[str, Any], clean: Callable[[dict[str, Any]], dict[str, Any]]) -> PageFacts:
+        """``facts`` as they are kept, with the texts that are pale on the page itself remembered."""
+        again = [problem.pop("again", None) for problem in facts["problems"]]
+        kept = PageFacts.model_validate(clean(facts))
+        self.on_the_page[f"{kept.width} {kept.scheme}"] = {n: problem for n, problem in zip(again, kept.problems) if n is not None}
+        return kept
 
 
 class LookMeter:
@@ -132,6 +150,7 @@ class LookMeter:
         self.widths = list(widths)
         self.shots = shots
         self.limit = limit  # seconds for one page, all of it together
+        self.measured = False  # the page is only scrolled once more, for what is said of it already
         self._pictures = 0
         self._until = 0.0  # when the time for the page that is being measured is over
         self._states: dict[str, str] = {}  # the state each look with a name was found in, by its `after`
@@ -166,7 +185,7 @@ class LookMeter:
 
     async def _look(self, page: Page, *, after: str, as_opened: bool, missing: bool) -> Look:
         path = page_of(page.url)
-        seen = _Seen()
+        seen, self.measured = _Seen(), False
         self._until = time.monotonic() + self.limit
         worlds: list[World] = []
         stop = _listen(page, seen.coming)
@@ -187,6 +206,10 @@ class LookMeter:
                     await _bounded(_all_of([release(worlds[0]), page.emulate_media(color_scheme="light")]), 1.0)
             if why := await _bounded(self._behind_texts(worlds[0], seen), self._left()):
                 logger.debug("Not every ground was read: %s", why)
+            if any(seen.on_the_page.values()):
+                self.measured = True
+                if why := await _bounded(self._where_it_turns(worlds[0], seen), self._left()):
+                    logger.debug("Not every pale text was looked at again: %s", why)
         stop()
         if worlds:
             await _bounded(worlds[0].close(), 1.0)
@@ -273,7 +296,7 @@ class LookMeter:
             world.send("Runtime.evaluate", expression=_LISTENS_JS, includeCommandLineAPI=True, returnByValue=True), world.call("links")
         )
         seen.links = followed(links, page.url)
-        seen.late = listens["result"].get("value") is not False
+        seen.late, seen.listens = (one == "1" for one in listens["result"].get("value") or "11")
         widths = sorted(set(self.widths))
         for width in widths:
             size: ViewportSize = {"width": width, "height": _height(width)}
@@ -284,7 +307,7 @@ class LookMeter:
                 seen.coming.scrolled(seen.began)
             seen.unfinished |= facts.pop("unfinished", False)
             seen.plan = facts.pop("states", {})
-            seen.pages[width] = PageFacts.model_validate(clean(facts))
+            seen.pages[width] = seen.add(facts, clean)
             if shot:
                 seen.shots[width] = shot
 
@@ -335,7 +358,7 @@ class LookMeter:
         try:
             if await answers_dark(world):
                 facts, seen.dark_shot = await self._settled(world, _options(width, scheme="dark"), f"{width}-dark", late=False, whole=True)
-                seen.dark = PageFacts.model_validate({**_cleaner()(facts), "scheme": "dark"})
+                seen.dark = seen.add({**facts, "scheme": "dark"}, _cleaner())
                 # What was measured counts, however long the grounds take.
                 await self._read_grounds(world, seen.dark, seen.coming, DARK_SECONDS * READING - (time.monotonic() - began))
             seen.states.tried.append("dark")
@@ -363,6 +386,47 @@ class LookMeter:
         finally:
             if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
                 await page.set_viewport_size(cast(Any, size))
+
+    async def _where_it_turns(self, world: World, seen: _Seen) -> None:
+        """Take back what is pale only on the background the page has at its top: it is not judged.
+
+        The widest page is asked first, with half of the time, then the same in the dark, then the others. A page that does not turn
+        for a text of the first of them is one that does not turn, and the others are not asked.
+        """
+        page, widest = world.page, max(seen.pages)
+        ends, late, turns = time.monotonic() + min(TURN_SECONDS, self._left() * READING), False, False
+        dark = [(widest, seen.dark)] if seen.dark is not None else []
+        every = [(widest, seen.pages[widest]), *dark, *((width, seen.pages[width]) for width in sorted(seen.pages, reverse=True)[1:])]
+        todo = [(width, facts, pale) for width, facts in every if (pale := seen.on_the_page.get(f"{width} {facts.scheme}"))]
+        try:
+            for place, (width, facts, pale) in enumerate(todo):
+                name, found, left = f"{width} {facts.scheme}", Turned(late=late), ends - time.monotonic()
+                if (width, facts.scheme) != (widest, "light"):
+                    left -= _RESIZE_SECONDS
+                    if left > 0:
+                        await self._show(world, width, facts.scheme, whole=seen.late)
+                        left = ends - time.monotonic()
+                if (seconds := left / (1 if place == len(todo) - 1 else 2 if not place else len(todo) - place)) > 0:
+                    await _bounded(where_it_turns(world, name, pale, found, seconds, listens=seen.listens, turns=turns), seconds + _ANSWER_SECONDS)
+                elsewhere = {n: may for n, may in await world.call("turnedElsewhere", f"{name} again")} if turns else {}
+                _not_judged(facts, [pale[n] for n in sorted(found.not_judged(pale, elsewhere))])
+                late, turns = late or found.late, turns or bool(found.others)
+                if not turns:
+                    break
+        finally:
+            await _bounded(world.call("putTextsBack"), _ANSWER_SECONDS)
+            await page.emulate_media(color_scheme="light")
+            if page.viewport_size != (size := {"width": widest, "height": _height(widest)}):
+                await page.set_viewport_size(cast(Any, size))
+
+    async def _show(self, world: World, width: int, scheme: Literal["light", "dark"], *, whole: bool) -> None:
+        """The page at this width and in this scheme, from its top."""
+        # First to its top: a page that turns only where there is room would keep the background of the part it is at.
+        await world.call("settle", False)
+        await world.page.emulate_media(color_scheme=scheme)
+        if world.page.viewport_size != (size := {"width": width, "height": _height(width)}):
+            await world.page.set_viewport_size(cast(Any, size))
+        await world.call("settle", whole)
 
     async def _read_grounds(self, world: World, facts: PageFacts, coming: Coming | None = None, most: float = math.inf) -> None:
         """Judge the texts of ``facts`` whose ground only a picture shows. What is not read in time stays not judged.
@@ -411,6 +475,14 @@ class LookMeter:
             logger.debug("The picture %s was skipped: %s", name, type(exc).__name__)
             return ""
         return name
+
+
+def _not_judged(facts: PageFacts, pale: list[Problem]) -> None:
+    """Nobody says that these texts are pale, and nobody says that they are not."""
+    these = {id(problem) for problem in pale}
+    facts.problems = [problem for problem in facts.problems if id(problem) not in these]
+    facts.unknown_contrast += len(pale)
+    facts.unread += [problem.element for problem in pale][: max(0, MOST_TEXTS - len(facts.unread))]
 
 
 def _said(told: dict[str, Any]) -> dict[str, bool]:
@@ -579,7 +651,8 @@ async def _open_and_measure(context: BrowserContext, base_url: str, path: str, m
         problem = f"the page did not open ({type(exc).__name__})"
     if page is not None and not problem and not held:
         if held is not None:  # while it is measured the page itself holds what it sends (`_hold_requests`), and the context hears nothing
-            page.on("request", lambda asked: None if asked.method in _READS else held.append(asked.method))
+            # Nor does one count that comes when all is measured and the page is scrolled once more: nothing it changes is said.
+            page.on("request", lambda asked: None if asked.method in _READS or meter.measured else held.append(asked.method))
         await meter.measure(page, missing=status in _NO_PAGE)
         if not held:
             return

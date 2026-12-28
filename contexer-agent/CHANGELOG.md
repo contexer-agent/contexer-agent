@@ -646,6 +646,12 @@
   often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
   screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
   texts that pass under it.
+- **White words are no longer called unreadable on a page that changes its own background with each part (#547).** Such a
+  page is light at its top and dark once a dark part is in the middle of the screen. `contexer look` judged the words of
+  that part on the background of the top, 1.04:1. A text that is pale on the page itself is now brought to the middle of
+  the screen, and when it stands on another background there, one it could be read on, its contrast is "not judged". Nobody
+  says that it can be read either. What is on the first screen is judged as before. All of it takes 3 seconds at most for a
+  page.
 
 ## 0.11.1 — 2026-12-25
 
