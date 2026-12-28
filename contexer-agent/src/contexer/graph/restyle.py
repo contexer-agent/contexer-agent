@@ -24,6 +24,9 @@ decides. This module holds what is different (docs/decisions/0008):
   there, the app as it was found is opened at that width too (``found_code.py``): what it did not have is still there, and what
   it had and nobody was asked about is one line. Where it could not be asked, or a page not be measured, a person decides. So
   they do where it does not show again what was approved to go: a build folder that no snapshot holds has the change in it still.
+* What told one item of a list from another may go with the old look: every text is there, and nobody sees any more which of
+  them is urgent. That is read from the change (``look/marks.py``), because a coding agent restyles pages nobody opens, and it is
+  a note like a text that is gone. The linked pages that were not opened are named at the end.
 * A page that was read only after the checks had changed the app's data (``Look.after_checks``) may miss a text for that, and
   show another. Neither starts a turn.
 
@@ -33,6 +36,7 @@ The sentences here are Contexer's. What a page says (its address, its elements, 
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -40,10 +44,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+from contexer.checkpoint.shadow import SnapshotError
 from contexer.contract import Contract
 from contexer.contract.restyle import Direction, Item, Restyle
 from contexer.contract.store import approved_automatically
 from contexer.crew.reviewer import ReviewNote
+from contexer.crew.transcript import Masker
 from contexer.gate.models import LookSummary, RestyledItem, RestyleSummary
 from contexer.graph.context import RunContext
 from contexer.graph.found_code import on_the_found_code
@@ -67,13 +73,17 @@ from contexer.look.arrived import Arrived, Part, arrived, first_font
 from contexer.look.compare import not_measured_again, only_unread, seen_whole, still_there
 from contexer.look.directions import as_a_look, font_stack
 from contexer.look.keep import newly_said, no_longer_said, worded
+from contexer.look.marks import Mark, marks_gone
 from contexer.look.measure import PAGE_SECONDS, VIEWPORT, LookMeter, measure_pages
 from contexer.look.models import Finding, Look, Looks, Parts
+from contexer.look.pages import not_opened
 from contexer.look.parts import Change, changed
 from contexer.look.paths import page_of
 from contexer.look.said import SaidMeter
 from contexer.look.words import explain, seen, widths_said
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, masking
+
+logger = logging.getLogger(__name__)
 
 AGAIN_DIR = "again"  # in an attempt's folder: the pictures of the pages that were opened once more
 AGAIN_SECONDS = 40.0  # for all of those together
@@ -189,6 +199,8 @@ class _Compared:
     uncompared: list[_Uncompared] = field(default_factory=list)
     one_way: list[str] = field(default_factory=list)  # pages that were seen at the usual widths only
     widths: list[int] = field(default_factory=list)  # those
+    marks: list[Mark] = field(default_factory=list)  # what told items of a list apart in the code, and does not any more
+    not_opened: list[str] = field(default_factory=list)  # pages that others link to and nobody looked at
 
     @property
     def items(self) -> list[Item]:
@@ -268,7 +280,20 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
         uncompared=_uncompared(before, after, pages) if own else [],
         one_way=[path for path in pages if between and (_missed(there_too, path) or not there_too.widths)],
         widths=after.widths,
+        marks=_marks(ctx, n),
+        not_opened=not_opened([*before.looks, *after.looks], [*before.opened, *after.opened]),
     )
+
+
+def _marks(ctx: RunContext, n: int) -> list[Mark]:
+    """What told items of a list apart before attempt ``n`` and does not after it. Read once, and never fails a run."""
+    snapshots = ctx.mirror.get("snapshots") or {}
+    if n not in ctx.marks_gone and {"0", str(n)} <= snapshots.keys():
+        try:
+            ctx.marks_gone[n] = marks_gone(Masker(ctx.secrets()).text(ctx.shadow.diff(snapshots["0"], snapshots[str(n)], max_chars=None, whole=True)))
+        except SnapshotError as exc:
+            logger.debug("What told items of a list apart was not looked for: %s", type(exc).__name__)
+    return ctx.marks_gone.get(n, [])
 
 
 def _pages_of(restyle: Restyle, before: Looks) -> list[str]:
@@ -411,7 +436,7 @@ async def still_open(ctx: RunContext, state: LoopState, run_it: RunIt) -> list[R
     await _open_at_other_widths(ctx, n, restyle, why)
     await _ask_the_untouched(ctx, state, restyle, run_it, why)
     found = _compared(ctx, restyle, n)
-    left = found.open + len(found.lost) + len(found.changes) + len(found.missing) + len(found.uncompared)
+    left = found.open + len(found.lost) + len(found.changes) + len(found.missing) + len(found.uncompared) + len(found.marks)
     ctx.event("strategy", " ".join(part for part in (f"After attempt {n}:", _line(found), _caveat(found)) if part), left=left)
     return _notes(found)
 
@@ -454,6 +479,18 @@ def _notes(found: _Compared) -> list[ReviewNote]:
             notes.append(note(f"{gone} The checks had changed the app's data by then and nothing put it back, so that may be why.", quoted, for_person=True))
         else:
             notes.append(note(f"{gone} Show {'it' if many == 1 else 'them'} again, in the same words.", quoted, severity="high"))
+    notes += [
+        note(
+            "Items of a list were told apart by how they look, and are not any more: the code chose a class or a style by this condition, and nothing shows it "
+            "now. Show it again on every item it is true for, in the look the pages have now: a short word, or a colour of that look for its text. What was "
+            "approved to go stays gone.",
+            f"{mark.says}{f' chose {_chose(mark)}' if any(mark.chose) else ''}",
+            file=mark.file,
+            source="scan",  # read from the change, and not in the browser
+            severity="high",
+        )
+        for mark in found.marks
+    ]
     for one in found.changes:
         if one.unsure or (one.kind == "picture" and found.other_data.issuperset(one.paths)):
             notes.append(note(f"This was not on the list: {one.said}", one.seen, for_person=True))
@@ -483,6 +520,10 @@ def _notes(found: _Compared) -> list[ReviewNote]:
         read = f"Read {'it' if one else 'them'}: only a person can say whether {'it is' if one else 'they are'} true."
         notes.append(note(f"{new} {read}", _quoted(path, texts), severity="low", for_person=True))
     return notes
+
+
+def _chose(mark: Mark) -> str:
+    return " or ".join(f'"{one}"' for one in mark.chose if one)
 
 
 def _quoted(path: str, texts: Sequence[str]) -> str:
@@ -752,7 +793,8 @@ class ForTheRepair(TypedDict):
 def for_the_repair(ctx: RunContext, n: int) -> ForTheRepair:
     now, restyle = what_became_of_it(ctx, n), restyle_of(ctx.contract)
     gone = [item.said for item in now.items if item.state == "gone"] if now is not None else []
-    put_back = restyle is not None and any(not one.unsure for one in _compared(ctx, restyle, n).changes)
+    found = _compared(ctx, restyle, n) if restyle is not None else _Compared()
+    put_back = bool(found.marks) or any(not one.unsure for one in found.changes)
     return ForTheRepair(gone=gone, own=keeps_its_look(ctx), put_back=put_back)
 
 
@@ -803,6 +845,9 @@ def _caveat(found: _Compared) -> str:
             f"{many} text{'' if many == 1 else 's'} that could be read before the change cannot be read on the same page any more; "
             f"{_names_them(many, found.lost)}."
         )
+    if marks := len(found.marks):
+        is_, it = (" that told items of a list apart is", "it") if marks == 1 else ("s that told items of a list apart are", "them")
+        said.append(f"{marks} mark{is_} gone ({', '.join(mark.says for mark in found.marks)}); the review names {it}.")
     if new := {worded(text) for texts in found.added.values() for text in texts}:  # one of a shared header is one
         said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; {_names_them(len(new), found.added)}.")
     if others := [one for one in found.changes if not one.decides]:
@@ -821,6 +866,12 @@ def _caveat(found: _Compared) -> str:
         said.append(f"This is {_at(one)} with the files from before the change too, so it counts as your app's own: {_lower(one.said)}.")
     elif found.own:
         said.append(f"These are there with the files from before the change too, so they count as your app's own: {_at_their_widths(found.own)}.")
+    if many := len(found.not_opened):
+        was, it = ("page that others link to was", "it") if many == 1 else ("pages that others link to were", "them")
+        which = f" ({named})" if (named := _plain(found.not_opened)) else ""
+        said.append(
+            f"{many} {was} not opened{which}, so nobody saw what the change did to {it}: open {it} yourself, or name {it} the next time."
+        )
     return " ".join(said)
 
 
