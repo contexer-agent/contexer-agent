@@ -109,7 +109,7 @@ def _graph(project: Path, agent: Any, said: Said | None = None, rounds: int = 2,
 
 
 def _outside_the_block(prompt: str) -> str:
-    return re.sub(r'<untrusted source="page">.*?</untrusted>', "", prompt, flags=re.DOTALL)
+    return re.sub(r'<untrusted source="(?:page|code)">.*?</untrusted>', "", prompt, flags=re.DOTALL)
 
 
 def _css(project: Path) -> str:
@@ -251,7 +251,7 @@ async def test_a_page_that_is_linked_to_and_was_not_opened_is_said_at_the_end(pr
     outcome = await _graph(project, ScriptedAgent([RESTYLED])).run(_contract(project))
     assert outcome.terminal == "succeeded", outcome.reason
     [caveat] = outcome.caveats
-    assert caveat.startswith("1 page that others link to was not opened") and "--linked" in caveat
+    assert caveat.startswith("1 page that others link to was not opened (/notes.html), so nobody saw")
 
 
 async def test_a_gradient_that_moved_to_another_element_is_not_gone(project: Path) -> None:

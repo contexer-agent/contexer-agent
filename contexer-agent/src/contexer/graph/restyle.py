@@ -26,7 +26,7 @@ decides. This module holds what is different (docs/decisions/0008):
   they do where it does not show again what was approved to go: a build folder that no snapshot holds has the change in it still.
 * What told one item of a list from another may go with the old look: every text is there, and nobody sees any more which of
   them is urgent. That is read from the change (``look/marks.py``), because a coding agent restyles pages nobody opens, and it is
-  a note like a text that is gone. How many pages are linked to and were not opened is said at the end.
+  a note like a text that is gone. The linked pages that were not opened are named at the end.
 * A page that was read only after the checks had changed the app's data (``Look.after_checks``) may miss a text for that, and
   show another. Neither starts a turn.
 
@@ -76,6 +76,7 @@ from contexer.look.keep import newly_said, no_longer_said, worded
 from contexer.look.marks import Mark, marks_gone
 from contexer.look.measure import PAGE_SECONDS, VIEWPORT, LookMeter, measure_pages
 from contexer.look.models import Finding, Look, Looks, Parts
+from contexer.look.pages import not_opened
 from contexer.look.parts import Change, changed
 from contexer.look.paths import page_of
 from contexer.look.said import SaidMeter
@@ -199,7 +200,7 @@ class _Compared:
     one_way: list[str] = field(default_factory=list)  # pages that were seen at the usual widths only
     widths: list[int] = field(default_factory=list)  # those
     marks: list[Mark] = field(default_factory=list)  # what told items of a list apart in the code, and does not any more
-    not_opened: int = 0  # pages that others link to and nobody looked at
+    not_opened: list[str] = field(default_factory=list)  # pages that others link to and nobody looked at
 
     @property
     def items(self) -> list[Item]:
@@ -280,7 +281,7 @@ def _compared(ctx: RunContext, restyle: Restyle, n: int, *, between: bool = True
         one_way=[path for path in pages if between and (_missed(there_too, path) or not there_too.widths)],
         widths=after.widths,
         marks=_marks(ctx, n),
-        not_opened=max(before.not_opened, after.not_opened),
+        not_opened=not_opened([*before.looks, *after.looks], [*before.opened, *after.opened]),
     )
 
 
@@ -845,8 +846,8 @@ def _caveat(found: _Compared) -> str:
             f"{_names_them(many, found.lost)}."
         )
     if marks := len(found.marks):
-        one = marks == 1
-        said.append(f"{marks} mark{' that told items of a list apart is' if one else 's that told items of a list apart are'} gone; the review names {'it' if one else 'them'}.")
+        is_, it = (" that told items of a list apart is", "it") if marks == 1 else ("s that told items of a list apart are", "them")
+        said.append(f"{marks} mark{is_} gone ({', '.join(mark.says for mark in found.marks)}); the review names {it}.")
     if new := {worded(text) for texts in found.added.values() for text in texts}:  # one of a shared header is one
         said.append(f"{len(new)} text{' is' if len(new) == 1 else 's are'} new on the pages; {_names_them(len(new), found.added)}.")
     if others := [one for one in found.changes if not one.decides]:
@@ -865,10 +866,11 @@ def _caveat(found: _Compared) -> str:
         said.append(f"This is {_at(one)} with the files from before the change too, so it counts as your app's own: {_lower(one.said)}.")
     elif found.own:
         said.append(f"These are there with the files from before the change too, so they count as your app's own: {_at_their_widths(found.own)}.")
-    if many := found.not_opened:
+    if many := len(found.not_opened):
         was, it = ("page that others link to was", "it") if many == 1 else ("pages that others link to were", "them")
+        which = f" ({named})" if (named := _plain(found.not_opened)) else ""
         said.append(
-            f"{many} {was} not opened, so nobody saw what the change did to {it}: open {it} yourself, or name {it} or add --linked the next time."
+            f"{many} {was} not opened{which}, so nobody saw what the change did to {it}: open {it} yourself, or name {it} the next time."
         )
     return " ".join(said)
 
