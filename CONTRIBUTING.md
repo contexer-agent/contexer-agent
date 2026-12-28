@@ -29,7 +29,7 @@ contexer bench --repeats 2
 The tests take about 40 minutes on four cores with
 `-n auto` (pytest-xdist, in the `dev` extra): they drive real Chromium, real
 Node process trees and real git. CI runs both commands on Linux for every push and pull
-request, the tests in two halves on two machines (`--part 1/2` and `--part 2/2`).
+request, the tests in three parts on three machines (`--part 1/3` to `--part 3/3`).
 
 ## How work is tracked
 

@@ -364,7 +364,7 @@ class LookSummary(BaseModel):
     more: int = 0  # found too, and not listed
     unclear: int = 0  # nothing says whether the change made these: counted, never held against it
     allowed: int = 0  # new, and left out because `[look] allow` names them
-    unknown_contrast: int = 0  # texts over an image, a gradient or another layer: contrast not judged
+    unknown_contrast: int = 0  # texts over an image, a gradient, another layer or a background that changes: contrast not judged
     rows: list[LookRow] = Field(default_factory=list)
     # Not in a run.json of a version that did not look at them: nothing is said of them then.
     rest: int = 0  # of `pages`, those no check ended on: opened by their address once every check had passed

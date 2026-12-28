@@ -177,7 +177,7 @@ class PageFacts(BaseModel):
     tried: list[Literal["hover", "focus", "dark"]] = Field(default_factory=list)
     elements: int = 0  # visible elements looked at
     truncated: bool = False  # the page has more elements than are looked at
-    unknown_contrast: int = 0  # texts over an image, a gradient or another layer: not judged, never failed
+    unknown_contrast: int = 0  # texts over an image, a gradient, another layer or a background that changes: not judged, never failed
     # Those texts, whatever the reason: a photo lies there, something covers them, a hair decides, or the time was over
     # (`cut_short`). Any of them may be as pale here as it is in another look. With fewer names than `unknown_contrast` it can be
     # any text of the page. Whoever compares two looks asks `compare.py: Contrast`.
