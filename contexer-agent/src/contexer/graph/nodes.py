@@ -459,6 +459,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if contract.nothing_tests_the_goal():
             # A contract written by hand, or approved before hollow checks were refused: the same rule, before any turn.
             return {"terminal": "needs_human", "reason": _no_check_tests_the_goal(ctx, contract.unobservable_lines(), state)}
+        if contract.status == "approved" and (fits := contract.why_it_fits_every_goal(ctx.settings.judged_policy)):
+            return {"terminal": "needs_human", "reason": _the_same_for_any_goal(ctx, contract, fits, state)}
         restate = state.get("restate") or ""
         if contract.status == "approved" and contract.content_hash() == state.get("approved_hash"):
             ctx.contract = contract
@@ -492,6 +494,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "unchecked": contract.unchecked_lines(),
                 # Parts of the goal that are not checks: a check drafted for each observed nothing of it.
                 "not_checked": contract.unobservable_lines(),
+                # All they show is that the page loads: it can be the whole goal, and only a person knows.
+                "only_loads": contract.only_loads_the_page(),
                 # Said when nothing could be started: these checks were drafted from the goal alone.
                 "no_app": _no_app_note(ctx),
                 # The pages the Intent agent was given; [] when it saw none; None when it drafted nothing here.
@@ -512,6 +516,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             why = str(answer.get("why") or "") or "The checks were not approved, so nothing was built against them."
             return {"terminal": "needs_human", "reason": why}
 
+        shown = _stored_contract(ctx, contract.id) or contract  # as the person left it: they may have edited it before the yes
+        if fits := shown.why_it_fits_every_goal(ctx.settings.judged_policy):
+            return {"guard": ctx.recapture_guard(), "terminal": "needs_human", "reason": _the_same_for_any_goal(ctx, shown, fits, state)}
         approved = ctx.store.approve(contract.id, by=str(answer.get("by") or "") or None)
         ctx.contract = approved
         ctx.event("approved", f"Approved {approved.id}")
@@ -2117,11 +2124,21 @@ def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState
     Where no app could be started either, it says so and how to start one: checks drafted from the goal
     alone for an app that does not start could not have been replayed.
     """
-    then = "Nothing was built and nothing was spent on the coding agent." if state.get("n", 0) == 0 else ""
+    then = _nothing_was_built(state)
     why = _why_no_app(ctx)
     if why:
         then = f"{then} No app could be started here either ({why}), so a check drafted from the goal alone could not have been replayed: {_HOW_TO_START}."
     return cannot_observe(parts, then)
+
+
+def _nothing_was_built(state: LoopState) -> str:
+    return "Nothing was built and nothing was spent on the coding agent." if state.get("n", 0) == 0 else ""
+
+
+def _the_same_for_any_goal(ctx: RunContext, contract: Contract, why: str, state: LoopState) -> str:
+    """The reason a run ends with when its one check is a page load that would be there for whatever goal (#538)."""
+    then = f"Add a check for the goal to {ctx.store.path_for(contract.id)}, or say in the goal what is to be seen on the page."
+    return " ".join(part for part in (f"{why[0].upper()}{why[1:]}.", _nothing_was_built(state), then) if part)
 
 
 async def _before_spending_problem(ctx: RunContext) -> str | None:

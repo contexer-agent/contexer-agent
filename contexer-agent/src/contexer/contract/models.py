@@ -213,6 +213,27 @@ class Contract(BaseModel):
         left = [c.check for c in self.criteria if c.id not in hollow]
         return bool(self.unobservable or hollow) and observes_nothing(left)
 
+    def only_loads_the_page(self) -> bool:
+        """True when all that is replayed is that the page loads without errors. That can be the whole goal: code cannot tell."""
+        checks = [c.check for c in self.criteria if c.check is not None]
+        return bool(checks) and observes_nothing(checks)
+
+    def why_it_fits_every_goal(self, judged: str = "advisory") -> str:
+        """Why the page load that is its only check says nothing of this goal, or '' (#538).
+
+        Fixed rules write that check for whatever goal, and add it to what a model returned. So it says nothing where rules
+        wrote the contract, and where a model wrote no check that can run for a part of the goal, unless a judge decides that
+        part (``judged`` is "block"). What a person wrote is theirs to weigh.
+        """
+        if not self.only_loads_the_page():
+            return ""
+        if self.source == "rules":
+            return RULES_WROTE_IT
+        without = [c.description for c in self.criteria if c.check is None]
+        if self.source != "llm" or not without or judged == "block":
+            return ""
+        return f"the model wrote no check that can run for {numbered(without)}. What runs shows {ONLY_THE_PAGE_LOAD}"
+
     def describe_lines(self) -> list[str]:
         """Human-readable checklist, one criterion per line plus its check."""
         lines: list[str] = []
@@ -248,9 +269,21 @@ def unobservable_line(count: int) -> str:
 INSTEAD_OF_A_RUN = "state the goal as something visible in the app (a page, a message, what a button does), or do this work without Contexer."
 
 
+ONLY_THE_PAGE_LOAD = "only that the page loads without errors"
+# Said beside checks that are no more than that, where it can be the whole goal.
+ONLY_LOADS = f"These checks show {ONLY_THE_PAGE_LOAD}. If the goal is more than that, nothing tests it."
+# Why a contract that fixed rules wrote (``Contract.why_it_fits_every_goal``) is approved by nobody.
+RULES_WROTE_IT = f"no check of it was written for the goal. Fixed rules wrote the one that runs, the same for every goal: it shows {ONLY_THE_PAGE_LOAD}"
+
+
+def numbered(parts: Sequence[str]) -> str:
+    """Parts of a goal in one line, each with its number."""
+    return "; ".join(f"({number}) {part.strip().rstrip('.')}" for number, part in enumerate(parts, 1))
+
+
 def unobservable_parts(parts: Sequence[str]) -> str:
     """Why nothing is run for a goal no check tests: what it is about, and its parts by name."""
-    named = "; ".join(f"({number}) {part.strip().rstrip('.')}" for number, part in enumerate(parts, 1))
+    named = numbered(parts)
     return (
         "this goal is about something a browser check cannot observe, so no check is left that tests it. "
         f"Not checked, because nothing in the app shows it: {named}"

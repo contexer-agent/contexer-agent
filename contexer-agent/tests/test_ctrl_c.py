@@ -78,9 +78,10 @@ def nothing_of_a_stop_is_left_behind(monkeypatch: pytest.MonkeyPatch) -> Iterato
 
 
 @pytest.fixture(autouse=True)
-def no_model_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_model_is_asked(monkeypatch: pytest.MonkeyPatch, fake_llm: Any) -> None:
     monkeypatch.setattr("contexer.cli.test_cli.build_model", lambda *_a, **_k: AgentScript())
-    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: None)
+    drafted = json.dumps({"summary": "hello", "acceptance_criteria": CONTRACT["criteria"]})
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: fake_llm(drafted))
 
 
 def _approve(folder: Path) -> Path:

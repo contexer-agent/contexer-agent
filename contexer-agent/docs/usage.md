@@ -407,7 +407,8 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 # 1. Describe what must be true. Contexer starts your app (static, Vite or Next.js),
 #    compiles the goal into checks grounded in the live UI, and tries each check on the
 #    app as it is: which already pass, which fail, which can't run yet.
-#    Uses the model from `contexer setup` (or any provider key in the environment).
+#    Uses the model from `contexer setup` (or any provider key in the environment). With none it
+#    stops and saves nothing: write the checks yourself then, as shown below.
 #    When a step names something the page does not have (a placeholder that is not there),
 #    the model gets one more turn with that line and what the page has instead; the draft
 #    with fewer steps that could not run is kept, and one line says so ("Redrafted once: ...").
@@ -423,7 +424,8 @@ contexer contract draft "Users can add a task and complete it, and the count upd
 #    no page has yet that just says "true" or "sorted". Or that it cannot pass or run: an
 #    order read from one item's text, a step on a placeholder no page the draft read has.
 #    Or that an empty page passes it: it says what is gone, and not what must still be there.
-#    It is still yours to approve or edit.
+#    It is still yours to approve or edit. Not approved is a contract in which no check tests
+#    the goal, only that the page loads, when the model could not be reached for example.
 contexer contract show <id>
 contexer contract approve <id>
 
