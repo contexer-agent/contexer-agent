@@ -12,10 +12,11 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
 | `grown.py` | That item when it says more after a step |
+| `drawn.py` | Where a hidden box is clicked |
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The open form's fields |
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
-| `instead.py` | "Edit Car loan" as the "Edit" in that row, for a step |
+| `instead.py` | "Edit Car loan" as the "Edit" in that row |
 | `says.py` | What an element says to a person |
 | `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
@@ -62,6 +63,6 @@ Replays checks in a browser and holds the check language. Group: Proof
 ## Tests
 
 `tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has a file named after what it
-settles, as `tests/test_near_target.py`, `tests/test_scope_drawn_anew.py` or `tests/test_what_an_element_says.py`;
+settles, as `tests/test_near_target.py` or `tests/test_what_an_element_says.py`;
 `grep -l CheckRunner tests/*.py` lists them.
 Reference: `docs/architecture.md`.

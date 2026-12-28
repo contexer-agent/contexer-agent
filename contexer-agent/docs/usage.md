@@ -1496,9 +1496,29 @@ At the widest width it also looks at what the pointer and the keyboard change, a
 the page's own dark mode, at the app's own frames, and at parts that show only when
 they are scrolled to.
 
+Whether a text is too pale is read from the styles. Where these do not tell what lies
+behind it, such as a coloured band under the words of a hero, it is read from the
+screen, when most of the text stands on one plain colour or on a faint gradient. The
+page is scrolled for that when all else is measured, to the places where such texts
+stand, so it may ask for a picture then that it would otherwise load later. It goes on
+until every such text was looked at, for up to three seconds at each width, and once more
+in the dark; when that was not enough, or no picture of the page could be read, it is
+said. A background that stays on the screen while the page is scrolled counts for the whole
+page. A pale text on it, or on something the page's own background shows through, is looked
+at in the very middle of the screen too, because such a background often changes with the
+part of the page that is there. Under a veil that fills the screen, such as one behind a
+question about cookies, nothing is scrolled to: all of it is covered.
+
 What it does not see: menus no check opened, frames of another site, what is loaded
-only on scrolling, and text over an image or a gradient (its contrast is counted
-as not judged, and that is said). It has no opinion on whether a layout is good.
+only on scrolling, and whether a text can be read over a photo or a strong gradient or
+where something lies over it. Where the styles do not tell what lies behind a text, one
+with a shadow or an outline around its letters is left out too, and so is one behind
+which a photo is still to come, or whose words changed or faded while the page was looked
+at. The data a page asks your server for gets no answer while it is measured. When it asks
+for some on being scrolled, nobody can say what the page would show then, and no text is
+read from the screen after that, at any width.
+All of these are counted as not judged, and that is said: such a text is neither
+called new nor gone. It has no opinion on whether a layout is good.
 While a page is measured, the data it asks your server for is held back: measuring a
 page that a check opened uses up no request limit and changes nothing. The pages
 opened before the first turn are requests of their own, at most ten and ten more for

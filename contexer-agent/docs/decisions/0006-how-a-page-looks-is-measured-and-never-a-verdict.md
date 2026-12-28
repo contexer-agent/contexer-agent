@@ -36,6 +36,25 @@ same app before the change (`look/`).
 - **What nobody can tell is said so.** A state that was never measured before
   the change is held against it only when the diff names the element. Otherwise
   the origin is `unclear`: counted, not held.
+- **What lies behind a text may be read from a picture.** Style sheets do not tell what a
+  text stands on when that is not around it, such as a band under a hero. The browser
+  has painted both, so the colour is read from the screen, by code and on this machine:
+  no picture is kept or sent for it. A text counts as pale only when at least half of it
+  stands on one colour, most of it is too pale on what it stands on, it is so in the
+  middle of the screen, where a person reads it, and it stays so. A layer that stays on
+  the screen lies behind the whole page, not behind the first screen alone. Such a layer, or
+  the page itself where it shows through, can turn with each part of the page: there a
+  second look puts the text in the very middle. Its
+  letters have to be in the picture; when they have the very colour of the ground, the
+  browser has to say that nothing covers them. Over a photo or a strong gradient nobody
+  can tell: counted as not judged, and named, so that a comparison calls such a text
+  neither new nor gone. The page is scrolled for this when all else is measured, because
+  scrolling loads pictures and sets off scripts, and a change is not to blame for that.
+  By then the page can be another one. So a text is not judged either when its words are
+  no longer those that were measured, when they are fainter than they were, or when a
+  photo is on its way to where they stand. Nor is it while anything is on its way that the
+  page asked its server for since it was scrolled: that can be the ground. Data gets no
+  answer while a page is measured, so after a request for it no more texts are read.
 - **It never decides.** No finding changes a verdict, an exit code, a pull
   request's draft state or the gate. `[look] mode = "report"`, the default, tells
   a person. `"repair"` also lets it start the one repair turn a review may start.

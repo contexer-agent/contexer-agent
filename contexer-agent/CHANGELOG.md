@@ -30,6 +30,19 @@
 - **A text that is too pale is named with its two colours (#479):** `link "Book now" (#2c4a4f on #0f6f74)`, in
   `contexer look`, the report, `--json` and the note to the coding agent, which had to guess them until now. They are the
   colours on the screen, also under the pointer. Of several pale texts, one of each pair of colours is named first.
+- **A text is also too pale on what only lies behind it (#490).** Dark words on a dark band that is drawn beside them in
+  the document, or by the `::before` of a card, were counted as "not judged", because the styles do not say what is on
+  top. The colour is now read from the screen, so such a text is named with both colours like any other, also one that
+  has the very colour of what it stands on. Some pages change their background with the part that is in the middle of the
+  screen, so where that shows through a pale text is looked at there too, and has to be as pale. Over a photo or a strong
+  gradient, or where something covers it, a text is not judged, as before; nor is one of these with a shadow or an outline
+  around its letters, with a photo that loads only when the page is scrolled to it, with words that change or fade while the
+  page is looked at, or read after the page, once it was scrolled, asked your server for data, which gets no answer while it
+  is measured. Each text that is not judged is kept by its name, so none is called new that may have been as pale before, and
+  none gone that may still be so. The screen is read when all else is measured. That usually takes less than a second for
+  each width that has such texts, and as long again for the page in the dark. The page is scrolled for it, so it may ask for
+  pictures that it would otherwise load later. It goes on for up to three seconds at one width. What was not read by then is
+  not judged, and that is said.
 - **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
@@ -122,6 +135,9 @@
 
 ### Fixed
 
+- **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
+  page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
+  page that was right and showed the text. The page is now looked at once more.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
@@ -140,6 +156,11 @@
   their own, also when nothing else is flagged, and so does the comment on an issue. A run that does not succeed names the
   flagged checks it was approved with and did not prove, in the summary and the report, and the last `--json` event has
   every flag. Some flags that said "cannot pass" now say on what that depends, because an app that is right can pass.
+- **An app whose port was taken just before its start gets another one (#504).** Contexer picks a free port, then installs
+  and starts the services, and only then the app. When another program took the port in those minutes, `run`, `verify`, the
+  merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
+  start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
+  that ends for a reason of its own is not started again.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
@@ -286,6 +307,11 @@
 - **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
   their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
   was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A checkbox that the app hides behind its own label can be ticked (#517).** Tailwind's toggle is the usual one, and coding
+  agents write it often: an input of one pixel, and the switch that everybody sees drawn beside it in the label. The step aimed
+  at the input, so a right app failed. It clicks the label now, where a person would, and never on a link in it. The switch
+  that W3Schools teaches, whose input has no size at all, counts as in sight by its label, for a step and for an expectation
+  about its tick: beside a visible "Paid in cash", a check on "Paid" used to tick and read that one.
 - **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
   radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
@@ -578,6 +604,12 @@
   14 lines. The whole reason is in the report, which is named there, and in `run.json`, `--json`, the commit message and
   the pull request, as before. A short reason, every success, a run that was stopped and one that replayed no check are
   printed as they were.
+- **A text on a background that stays on the screen is no longer called unreadable further down the page (#530).** Many
+  pages lay one dark or drawn layer behind everything (`position: fixed; inset: 0`). `contexer look` took it to lie behind the
+  first screen only, and called white words below that white on white. It lies behind the whole page now. Such a layer
+  often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
+  screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
+  texts that pass under it.
 
 ## 0.11.1 — 2026-12-25
 
