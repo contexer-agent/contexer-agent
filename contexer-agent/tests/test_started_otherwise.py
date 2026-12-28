@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,12 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+def _npm_install(project: Path, package: str) -> None:
+    (project / "node_modules" / package).mkdir(parents=True)
+    (project / "node_modules" / package / "index.js").write_text("1", encoding="utf-8")
+    (project / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+
+
 def _npm(project: Path) -> list[str]:
     log = project.parent / "npm.log"
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -142,6 +149,17 @@ def test_a_page_that_is_given_a_server_is_proven_on_the_server(before: str, proj
     out = _plain(result.output)
     assert result.exit_code == 0 and "Succeeded" in out, out
     assert _npm(project) == ["install", "run dev"]  # what it needs is installed before it starts
+
+
+def test_what_the_server_needs_is_installed_though_other_packages_are_there(project: Path) -> None:
+    """`node_modules` is there from the tools of the page. Nothing says that an install is due but that a server has come."""
+    _write(project, BECOMES_SERVED["a page and tools to work on it"])
+    _npm_install(project, "prettier")
+    with open_app(project) as app:
+        assert app.kind == "static" and _npm(project) == []
+        _changed(app, project, _served(OPEN))
+        app.restart()
+        assert _npm(project) == ["install", "run dev"] and OPEN in _said(app)
 
 
 def test_an_app_that_becomes_plain_files_is_proven_on_the_files(project: Path) -> None:
@@ -224,6 +242,26 @@ def test_the_files_take_the_place_of_the_server(project: Path) -> None:
         app.restart()
         assert app.url == was and OPEN in _said(app) and app.kind == "static" and not app.needs_install and not app.restartable
     assert not port_in_use(httpx.URL(was).port or 0)
+
+
+def test_the_files_are_served_on_another_port_when_somebody_took_the_one_of_the_server(project: Path) -> None:
+    _write(project, _served(SOON))
+    with open_app(project) as app, socket.socket() as other:
+        port, server = httpx.URL(app.url).port or 0, app.server
+        assert server is not None
+        stop = server.stop
+
+        def stop_and_lose_the_port() -> None:
+            stop()
+            if sys.platform != "win32":  # what the server's own connections left would hold it there
+                other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("127.0.0.1", port))
+            other.listen()
+
+        server.stop = stop_and_lose_the_port  # type: ignore[method-assign]
+        _changed(app, project, {"server.py": None, "package.json": None, "index.html": _page(OPEN)})
+        app.restart()
+        assert httpx.URL(app.url).port != port and OPEN in _said(app) and app.kind == "static"
 
 
 def test_an_app_that_changes_there_and_back_runs_the_files_there_are(project: Path) -> None:

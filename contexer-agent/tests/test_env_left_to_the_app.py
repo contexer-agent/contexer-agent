@@ -33,7 +33,7 @@ from contexer.crew.reviewer import CommandRun, ProjectCommand, failing_before_li
 from contexer.evidence import RunDir
 from contexer.gate.session import VerificationSession
 from contexer.github import handoff
-from contexer.graph import GraphController
+from contexer.graph import GraphController, nodes
 from contexer.integrations import replay as replaying
 from tests.loop_helpers import GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
 
@@ -304,6 +304,23 @@ async def test_a_run_stops_before_the_first_turn_when_the_app_lacks_a_name_of_en
     outcome = await _run(_served_todo(tmp_path / "todo-app", 'os.environ["DATABASE_URL"]'), agent)
     assert agent.prompts == [] and outcome.terminal == "needs_human"
     assert "pass_env = true" in outcome.reason and "nothing was spent" in outcome.reason and LIVE not in outcome.reason
+
+
+@pytest.mark.anyio
+async def test_a_page_is_not_started_to_find_that_out(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Files that are served as they are read no variable, whatever `.env` beside them holds."""
+    folder = copy_todo(tmp_path / "todo-app")
+    (folder / ".env").write_text(f"DATABASE_URL={LIVE}\n", encoding="utf-8")
+    load_project_env(folder)
+    agent, start, turns_before = RecordingAgent([{"app.js": GOOD_JS}]), nodes._start_app, list[int]()
+
+    def started(ctx: Any, changed: list[str]) -> str | None:
+        turns_before.append(len(agent.prompts))
+        return start(ctx, changed)
+
+    monkeypatch.setattr(nodes, "_start_app", started)
+    outcome = await _run(folder, agent)
+    assert outcome.terminal == "succeeded" and turns_before and 0 not in turns_before
 
 
 @pytest.mark.anyio
