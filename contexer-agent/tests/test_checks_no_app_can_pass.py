@@ -3,7 +3,8 @@
 Two kinds of finding were one: "no correct app passes this" and "this may prove too little" were both a flag, and
 ``--yes`` read neither. The first kind now stops ``--yes`` before any coding turn: two checks that say the opposite of
 the same steps. What a rule says of one check is not of that kind, because an app that is right was stopped by each of
-them, and neither are two checks that time can make true one after the other.
+them, and neither are two checks that time can make true one after the other: only what the steps made themselves, an
+element with the name that was typed, is there or it is not.
 """
 
 from __future__ import annotations
@@ -51,10 +52,10 @@ def _gone(target: dict[str, Any]) -> dict[str, Any]:
     return {"kind": "hidden", "target": target}
 
 
-# After the same steps one expects the button gone, and the other presses it. Neither has a flag of its own.
-NO_DELETE = {"steps": _add("Buy oat milk"), "expect": [_gone({"role": "button", "name": "Delete", "within": MILK}), _sees({"text": "1 left"})]}
+# After the same steps one expects the task gone, and the other presses a button in it. Neither has a flag of its own.
+NOT_LISTED = {"steps": _add("Buy oat milk"), "expect": [_gone(MILK), _sees({"text": "1 left"})]}
 DELETES = {"steps": [*_add("Buy oat milk"), _press("Delete", MILK)], "expect": [_sees({"text": "0 left"})]}
-CONTRADICT = {"no-delete": NO_DELETE, "deletes": DELETES}
+CONTRADICT = {"not-listed": NOT_LISTED, "deletes": DELETES}
 # It reads back what it typed: it proves nothing, and every app passes it.
 READS_BACK = {"steps": [{"action": "fill", "target": FIELD, "value": "Buy oat milk"}], "expect": [{"kind": "value", "target": FIELD, "equals": "Buy oat milk"}]}
 
@@ -140,9 +141,9 @@ def test_yes_stops_before_the_coding_turn_when_the_drafter_repeats_two_checks_th
     assert result.exit_code == 2, out
     assert not _coded(project)
     stored = _only(project)
-    assert stored.status == "draft" and [c.id for c in stored.criteria] == ["no-delete", "deletes"]
+    assert stored.status == "draft" and [c.id for c in stored.criteria] == ["not-listed", "deletes"]
     said = out[out.index("Not approved") :]
-    assert "[no-delete]" in said and "[deletes]" in said and "no correct app can pass" in said
+    assert "[not-listed]" in said and "[deletes]" in said and "no correct app can pass" in said
     path = _plain(str(ContractStore(project).path_for(stored.id)))
     assert path in said and f"contexer contract approve {stored.id}" in said and f"contexer run --contract {stored.id}" in said
     assert "--approve-anyway" in said
@@ -158,11 +159,11 @@ def test_the_override_goes_on_records_the_flags_and_the_end_names_the_checks(pro
     stored, run = _only(project), _record(project)
     assert len(run["attempts"]) == 1
     assert stored.approval is not None and stored.approval.by == AUTOMATIC_APPROVAL
-    assert any("[no-delete] and [deletes] cannot both pass" in flag for flag in run["approved_flags"])
+    assert any("[not-listed] and [deletes] cannot both pass" in flag for flag in run["approved_flags"])
     end = out[out.index("Failed checks") :]
-    assert "no correct app can pass [no-delete] and [deletes]" in end
+    assert "no correct app can pass [not-listed] and [deletes]" in end
     report = _plain((Path(run["run_dir"]) / "report.html").read_text(encoding="utf-8"))
-    assert "no correct app can pass [no-delete] and [deletes]" in report and "cannot both pass" in report
+    assert "no correct app can pass [not-listed] and [deletes]" in report and "cannot both pass" in report
 
 
 def test_a_flag_that_a_check_may_prove_too_little_does_not_stop_yes(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,7 +185,7 @@ def test_the_prompt_warns_when_all_there_is_to_say_is_that_two_checks_cannot_bot
     result = _run(project, GOAL, input="n\n")
     out = _plain(result.output)
     warned = out[out.rindex("cannot both pass") : out.index("Approve these checks as the definition of done?")]
-    assert "No correct app can pass [no-delete] and [deletes]" in warned and "may prove less" not in warned, out
+    assert "No correct app can pass [not-listed] and [deletes]" in warned and "may prove less" not in warned, out
     assert _only(project).status == "draft" and not _coded(project)
 
 
@@ -208,7 +209,7 @@ def test_a_contract_that_is_still_a_draft_is_stopped_before_the_run(project: Pat
     store.save(_contract(CONTRADICT))
     result = _run(project, "--contract", "drafted", "--yes")
     out = _plain(result.output)
-    assert result.exit_code == 2 and "[no-delete] and [deletes]" in out and "--approve-anyway" in out, out
+    assert result.exit_code == 2 and "[not-listed] and [deletes]" in out and "--approve-anyway" in out, out
     assert store.load("drafted").status == "draft" and not (project / ".contexer" / "runs").exists()
     # A person who approved it has read the flags: --yes has nothing to approve then.
     store.approve("drafted", by="ada")
@@ -222,7 +223,7 @@ def test_a_contract_that_only_yes_approved_is_stopped_before_the_run_too(project
     store.approve("drafted", by=AUTOMATIC_APPROVAL)
     result = _run(project, "--contract", "drafted", "--yes")
     out = _plain(result.output)
-    assert result.exit_code == 2 and "Not approved" in out and "[no-delete] and [deletes]" in out and "--approve-anyway" in out, out
+    assert result.exit_code == 2 and "Not approved" in out and "[not-listed] and [deletes]" in out and "--approve-anyway" in out, out
     assert not _coded(project) and not (project / ".contexer" / "runs").exists()
     Replays(monkeypatch).nothing_works = True
     assert len(_record_of(_run(project, "--contract", "drafted", "--yes", "--approve-anyway"), project)["attempts"]) == 1
@@ -233,7 +234,7 @@ def test_the_last_event_of_a_run_has_the_flags_and_the_checks_that_cannot_both_p
     Replays(monkeypatch).nothing_works = True
     result = _run(project, "--contract", "drafted", "--yes", "--approve-anyway", "--json")
     end = json.loads(result.output.strip().splitlines()[-1])
-    assert [one["checks"] for one in end["approved_cannot_pass"]] == [["no-delete", "deletes"]], end
+    assert [one["checks"] for one in end["approved_cannot_pass"]] == [["not-listed", "deletes"]], end
     assert any(flag.startswith("[reads-back] ") for flag in end["approved_flags"]) and end["approved_flags"] == _record(project)["approved_flags"]
 
 
@@ -242,14 +243,14 @@ def test_the_last_event_of_a_run_has_the_flags_and_the_checks_that_cannot_both_p
     [
         ({"reads-back"}, "[reads-back] was flagged when the checks were approved"),
         ({"deletes"}, "[deletes] was flagged when the checks were approved"),
-        ({"no-delete", "deletes"}, "no correct app can pass [no-delete] and [deletes] as they are written, as far as code can tell"),
+        ({"not-listed", "deletes"}, "no correct app can pass [not-listed] and [deletes] as they are written, as far as code can tell"),
         ({"plain"}, ""),
     ],
     ids=["another one failed", "one of the two passed", "both failed", "none that failed was flagged"],
 )
 def test_the_end_of_a_run_names_no_flagged_check_that_was_proven_in_it(project: Path, monkeypatch: pytest.MonkeyPatch, failing: set[str], said: str) -> None:
     """A rule can be wrong. A check that passed is no reason that the run did not succeed."""
-    plain = {"steps": _add("Buy oat milk"), "expect": [_sees(MILK), _sees({"text": "1 left"})]}
+    plain = {"steps": _add("Buy bread"), "expect": [_sees({"role": "listitem", "name": "Buy bread"}), _sees({"text": "1 left"})]}
     ContractStore(project).save(_contract({**CONTRADICT, "reads-back": READS_BACK, "plain": plain}))
     replays = Replays(monkeypatch)
     replays.failing = {f"drafted/{name}" for name in failing}
@@ -265,7 +266,7 @@ def test_a_tool_that_reads_events_gets_the_reason_and_the_checks(project: Path, 
     result = _run(project, GOAL, "--yes", "--json")
     end = json.loads(result.output.strip().splitlines()[-1])
     assert (end["event"], end["terminal"], end["exit_code"], end["attempts"]) == ("end", "needs_human", 2, 0)
-    assert "[no-delete]" in end["reason"] and "[deletes]" in end["reason"] and "--approve-anyway" in end["reason"]
+    assert "[not-listed]" in end["reason"] and "[deletes]" in end["reason"] and "--approve-anyway" in end["reason"]
 
 
 def test_checks_that_only_yes_approved_and_that_never_passed_are_drafted_again(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,7 +307,7 @@ def test_the_question_about_checks_of_an_earlier_run_says_that_no_app_passes_the
     Replays(monkeypatch).nothing_works = True
     result = _run(project, GOAL, input="y\n")
     out = _plain(result.output)
-    assert "No correct app can pass [no-delete] and [deletes]" in out.partition("Build against these checks?")[0] != out, out
+    assert "No correct app can pass [not-listed] and [deletes]" in out.partition("Build against these checks?")[0] != out, out
     assert _record_of(result, project)["contract_id"] == "drafted"  # a person said yes to that
 
 
@@ -328,7 +329,7 @@ def test_a_resume_that_asks_again_stops_only_where_no_person_approved(tmp_path: 
     assert answer["approve"] is approved
     assert ("Not approved" in out.getvalue()) is not approved
     if not approved:  # what the run says of it: it was built, and is not handed off
-        assert "[no-delete] and [deletes]" in answer["why"] and "--approve-anyway" in answer["why"] and "nothing was built" not in answer["why"]
+        assert "[not-listed] and [deletes]" in answer["why"] and "--approve-anyway" in answer["why"] and "nothing was built" not in answer["why"]
 
 
 def test_the_override_without_yes_is_refused(project: Path) -> None:
@@ -356,7 +357,13 @@ def _none(target: dict[str, Any]) -> dict[str, Any]:
 
 PAID = {"role": "checkbox", "name": "Paid"}
 STARRED_ONLY = [*_add("q7 alpha"), _press("Starred only", role="checkbox")]
-TICKED = [{"action": "click", "target": PAID}]
+
+
+def _tick(box: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"action": "click", "target": box}]
+
+
+TICKED = _tick(PAID)
 
 
 @pytest.mark.parametrize(
@@ -364,15 +371,13 @@ TICKED = [{"action": "click", "target": PAID}]
     [
         CONTRADICT,
         _pair(STARRED_ONLY, [*STARRED_ONLY, _press("Star", ALPHA)], _gone(ALPHA), _sees(ALPHA)),
-        _pair(STARRED_ONLY, [*STARRED_ONLY, _press("Star", ALPHA)], _none({"role": "listitem"}), _sees(ALPHA)),
-        _pair(SAVED, SAVED, _sees(PUBLISH), _gone(PUBLISH)),
-        _pair(SAVED, SAVED, _none(PUBLISH), _sees(PUBLISH)),
-        _pair(SAVED, SAVED, _sees({"role": "heading", "name": "Your loans"}), _gone({"role": "heading", "name": "Your loans"})),
-        _pair(SAVED, SAVED, {"kind": "checked", "target": PAID}, {"kind": "unchecked", "target": PAID}),
-        # A button can be away while the request of its press runs. A box that was just ticked is there, and ticked or not.
-        _pair(TICKED, TICKED, {"kind": "checked", "target": PAID}, {"kind": "unchecked", "target": PAID}),
+        _pair(STARRED_ONLY, [*STARRED_ONLY, _press("q7 alpha", role="listitem")], _gone(ALPHA), _sees(ALPHA)),
+        # An app that takes back what its server refuses passes both of these. Code cannot tell them from the pair above.
+        _pair(_add("q7 alpha"), _add("q7 alpha"), _sees(ALPHA), _gone(ALPHA)),
+        _pair(_add("q7 alpha"), _add("q7 alpha"), _none(ALPHA), _sees(ALPHA)),
+        _pair(_add("Q7 Alpha"), _add("Q7 Alpha"), _sees(ALPHA), _gone(ALPHA)),
     ],
-    ids=["presses what is gone", "acts in what is hidden", "acts in one of none", "there and gone", "none and one", "a heading", "ticked and not", "just ticked"],
+    ids=["acts in what is gone", "acts in what is hidden", "presses what is hidden", "there and gone", "none and one", "a capital letter"],
 )
 def test_no_correct_app_can_pass_both_of_these(raw: dict[str, Any]) -> None:
     contract = _contract(raw)
@@ -390,6 +395,7 @@ def test_the_two_checks_a_model_drafted_twice_stop_yes() -> None:
 
 DELETED = [*_add("q7 alpha"), _press("Delete", ALPHA)]
 UNDO = {"role": "button", "name": "Undo"}
+COPIED = {"role": "button", "name": "Copied", "within": ALPHA}
 SEARCH = {"label": "Search"}
 
 
@@ -411,8 +417,26 @@ def _search(words: str) -> dict[str, Any]:
         _pair(DELETED, [*DELETED, {"action": "click", "target": {"text": "Undo"}}], _gone({"text": "Undo"}), _sees(ALPHA)),
         # Away while the request of its own press runs.
         _pair(_add("q7 alpha"), [*_add("q7 alpha"), _press("Add")], _gone({"role": "button", "name": "Add"}), _sees(ALPHA)),
+        # What the steps did not make can be there, or be so, for a moment whatever it is.
+        _pair(SAVED, SAVED, _sees(PUBLISH), _gone(PUBLISH)),
+        _pair(SAVED, SAVED, _none(PUBLISH), _sees(PUBLISH)),
+        _pair(SAVED, SAVED, _sees({"role": "heading", "name": "Your loans"}), _gone({"role": "heading", "name": "Your loans"})),
+        _pair(STARRED_ONLY, [*STARRED_ONLY, _press("Star", ALPHA)], _none({"role": "listitem"}), _sees(ALPHA)),
+        _pair(TICKED, TICKED, {"kind": "checked", "target": PAID}, {"kind": "unchecked", "target": PAID}),
+        _pair(_add("Paid"), _add("Paid"), {"kind": "checked", "target": PAID}, {"kind": "unchecked", "target": PAID}),
+        # Nor is what is in the element that they made, or only names it.
+        _pair(_add("q7 alpha"), [*_add("q7 alpha"), _press("Delete", ALPHA)], _gone({"role": "button", "name": "Delete", "within": ALPHA}), _sees(ALPHA)),
+        _pair(_add("q7 alpha"), [*_add("q7 alpha"), _press("Undo", ALPHA)], _gone({**UNDO, "within": ALPHA}), _gone(ALPHA)),
+        _pair([*_add("q7 alpha"), _press("Copy", ALPHA)], [*_add("q7 alpha"), _press("Copy", ALPHA)], _sees(COPIED), _gone(COPIED)),
+        _pair(_add("q7 alpha"), _add("q7 alpha"), _sees({"text": "q7 alpha added"}), _gone({"text": "q7 alpha added"})),
+        _pair(_add("q7 alpha"), _add("q7 alpha"), _sees({"role": "status", "name": "q7 alpha added"}), _gone({"role": "status", "name": "q7 alpha added"})),
+        _pair(_add("q7 alpha"), _add("q7 alpha"), _sees({"text": "q7 alpha"}), _gone({"text": "q7 alpha"})),
     ],
-    ids=["a text", "a status", "a progress bar", "a test id", "a button that says what goes on", "in a message", "a dialog", "a text that is pressed", "the button that was pressed"],
+    ids=[
+        "a text", "a status", "a progress bar", "a test id", "a button that says what goes on", "in a message", "a dialog", "a text that is pressed", "the button that was pressed",
+        "a button", "none and one", "a heading", "none of any item", "ticked and not", "ticked and not, with the name that was typed",
+        "a button in the item", "undo in the item", "copied, in the item", "a message about the item", "a status about the item", "only its text",
+    ],
 )
 def test_what_is_shown_for_a_moment_is_no_contradiction_that_stops_yes(raw: dict[str, Any]) -> None:
     contract = _contract(raw)
@@ -420,19 +444,54 @@ def test_what_is_shown_for_a_moment_is_no_contradiction_that_stops_yes(raw: dict
     assert any(CANNOT_BOTH in flag or OPPOSITE in flag for flag in approval_flags(contract)), "still flagged for the person who approves"
 
 
-def _finds(first: str, second: str, target: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return _pair([_search(first)], [_search(second), _press("Open", target)], _gone(target), _sees({"role": "heading", "name": "Open"}))
+SEND = [{"action": "fill", "target": {"label": "Message"}, "value": "Hello"}, _press("Send")]
+COPY, CART, IMPORT, ORDER, LIKE = ([_press(name)] for name in ("Copy", "Add to cart", "Import contacts", "Order", "Like"))
+DROP = [_press("Delete", {"role": "listitem", "name": "Milk"})]
+DONE, MORE = {"role": "checkbox", "name": "Done"}, {"action": "click", "target": {"text": "More"}}
 
 
-REPORT = {"role": "row", "name": "Report 7"}
+def _button(name: str) -> dict[str, Any]:
+    return {"role": "button", "name": name}
+
+
+def _heading(name: str) -> dict[str, Any]:
+    return {"role": "heading", "name": name}
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        [(SEND, _sees(_button("Stop"))), (SEND, _gone(_button("Stop")), _sees({"text": "help you today"})), ([*SEND, _press("Stop")], _sees({"text": "(stopped)"}))],
+        [(COPY, _sees(_button("Copied"))), (COPY, _sees(_button("Copy")), _gone(_button("Copied")))],
+        [(CART, _sees(_button("Added")), _sees({"text": "Cart: 1"})), (CART, _gone(_button("Added")), _sees(_button("Add to cart")))],
+        [(IMPORT, _sees({"text": "12 contacts imported"}), _gone(_button("Cancel import"))), ([*IMPORT, _press("Cancel import")], _sees({"text": "Import cancelled"}))],
+        [(DROP, _gone(_button("Undo"))), ([*DROP, _press("Undo")], _sees({"role": "listitem", "name": "Milk"}))],
+        [(ORDER, _sees(_heading("Thank you"))), (ORDER, _sees(_heading("Shop")), _gone(_heading("Thank you")))],
+        [(LIKE, _sees(_button("Unlike"))), (LIKE, _gone(_button("Unlike")), _sees({"text": "Could not like"}))],
+        [(_tick(DONE), {"kind": "checked", "target": DONE}), (_tick(DONE), _sees({"text": "Could not save"}), {"kind": "unchecked", "target": DONE})],
+        [([MORE], _sees(_button("Archive"))), ([MORE, MORE], _gone(_button("Archive")))],
+    ],
+    ids=["stop while a reply is written", "copied", "added to the cart", "cancel an import", "undo", "a heading that goes", "a like rolled back", "a tick rolled back", "opens and closes"],
+)
+def test_two_checks_that_a_right_app_passed_do_not_stop_yes(checks: list[tuple[Any, ...]]) -> None:
+    """A reviewer replayed each of these on a small app that does what its goal says, and it passed all of them."""
+    assert cannot_pass(_contract({f"check-{at}": {"steps": steps, "expect": expect} for at, (steps, *expect) in enumerate(checks)})) == []
+
+
+def _finds(first: str, second: str, gone: dict[str, Any], opens: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return _pair([_search(first)], [_search(second), _press("Open", opens)], _gone(gone), _sees({"role": "heading", "name": "Open"}))
+
+
+def _row(name: str) -> dict[str, Any]:
+    return {"role": "row", "name": name}
 
 
 @pytest.mark.parametrize(
     "raw",
     [
-        _finds("MILK", "milk", {"role": "listitem", "name": "Buy milk"}),
+        _finds("MILK", "milk", _row("milk"), _row("milk")),
         _pair([_search("q1 report")], [_search("q3 report"), _press("q3 report", role="link")], _gone({"role": "link", "name": "q1 report"}), _sees({"text": "Q3"})),
-        dict(zip(("in-progress", "past-due"), _finds("in-progress", "past-due", REPORT).values(), strict=True)),
+        dict(zip(("in-progress", "past-due"), _finds("in-progress", "past-due", _row("in-progress"), _row("past-due")).values(), strict=True)),
     ],
     ids=["a capital letter", "a quarter", "a state that is the check's name too"],
 )
@@ -441,11 +500,10 @@ def test_steps_that_only_look_the_same_are_no_contradiction_that_stops_yes(raw: 
 
 
 def test_gone_is_one_of_exactly_that_name_and_the_step_may_press_a_longer_one() -> None:
-    """ "Exactly Delete" is gone while "Delete all" is there, and the step may press that (#346)."""
-    delete = {"role": "button", "name": "Delete"}
-    presses = [*_add("q7 alpha"), _press("Delete")]
-    assert len(cannot_pass(_contract(_pair(_add("q7 alpha"), presses, _gone(delete), _sees(ALPHA))))) == 1
-    assert cannot_pass(_contract(_pair(_add("q7 alpha"), presses, {**_gone(delete), "exactly": True}, _sees(ALPHA)))) == []
+    """ "Exactly q7 alpha" is gone while "q7 alpha, done" is there, and the step may press that (#346)."""
+    presses = [*_add("q7 alpha"), _press("q7 alpha", role="listitem")]
+    assert len(cannot_pass(_contract(_pair(_add("q7 alpha"), presses, _gone(ALPHA), _sees(BETA))))) == 1
+    assert cannot_pass(_contract(_pair(_add("q7 alpha"), presses, {**_gone(ALPHA), "exactly": True}, _sees(BETA)))) == []
 
 
 STARS = "Tasks can be starred, and 'Starred only' shows just the starred ones"
@@ -487,10 +545,10 @@ def test_a_flag_about_one_check_does_not_stop_yes(raw: dict[str, Any], goal: str
 
 
 def test_a_check_that_has_flags_of_both_kinds_is_counted_in_both() -> None:
-    both = {**CONTRADICT, "reads-back": READS_BACK, "no-delete": {**NO_DELETE, "expect": NO_DELETE["expect"][:1]}}
+    both = {**CONTRADICT, "reads-back": READS_BACK, "not-listed": {**NOT_LISTED, "expect": NOT_LISTED["expect"][:1]}}
     short = in_short(_contract(both))
-    assert [one.checks for one in short.cannot_pass] == [["no-delete", "deletes"]]
-    # Of the others: "no-delete" only says what is gone, and "reads-back" reads what it typed.
+    assert [one.checks for one in short.cannot_pass] == [["not-listed", "deletes"]]
+    # Of the others: "not-listed" only says what is gone, and "reads-back" reads what it typed.
     assert short.others == 2 and short.together == 0
 
 
@@ -501,12 +559,13 @@ def test_the_comment_on_an_issue_says_it_to_the_person_who_approves_there() -> N
     """In the issue flow a person approves with a comment, and no flag stood beside the checks."""
     comment = draft_comment(_contract(CONTRADICT), None)
     [line] = [line for line in comment.splitlines() if "No correct app can pass" in line]
-    assert "no-delete" in line and "deletes" in line and "cannot both pass" in line
+    assert "not-listed" in line and "deletes" in line and "cannot both pass" in line
     assert comment.index(line) < comment.index("**To build it,**")
     assert "No correct app can pass" not in draft_comment(_contract({"reads-back": READS_BACK}), None)
     # What a check names is a model's text: nobody is notified by it.
-    pinged = {"steps": _add("x"), "expect": [_gone({"role": "button", "name": "@octocat"})]}
-    presses = {"steps": [*_add("x"), _press("@octocat")], "expect": [_sees({"text": "0 left"})]}
+    item = {"role": "listitem", "name": "@octocat"}
+    pinged = {"steps": _add("@octocat"), "expect": [_gone(item)]}
+    presses = {"steps": [*_add("@octocat"), _press("Delete", item)], "expect": [_sees({"text": "0 left"})]}
     pings = draft_comment(_contract({"a": pinged, "b": presses}), None)
     assert "cannot both pass" in pings and "@octocat" not in pings.split("```")[0]
 
@@ -515,8 +574,9 @@ HOSTILE = "x\n\x1b[31mred\x1b[0m [bold]b[/bold] <img src=x onerror=1> \u202eabc 
 
 
 def _hostile() -> dict[str, dict[str, Any]]:
-    """The two, with a button and a check that a hostile page named."""
-    gone, presses = {"steps": _add("x"), "expect": [_gone({"role": "button", "name": HOSTILE})]}, {"steps": [*_add("x"), _press(HOSTILE)], "expect": [_sees({"text": "0 left"})]}
+    """The two, with an item and a check that a hostile page named."""
+    item = {"role": "listitem", "name": HOSTILE}
+    gone, presses = {"steps": _add(HOSTILE), "expect": [_gone(item)]}, {"steps": [*_add(HOSTILE), _press("Delete", item)], "expect": [_sees({"text": "0 left"})]}
     return {f"a {HOSTILE[:60]}": gone, "b": presses}
 
 
@@ -536,8 +596,8 @@ def test_the_text_of_a_check_is_one_line_of_the_refusal_the_event_and_the_commen
 
 
 def test_many_findings_are_not_all_in_the_refusal(tmp_path: Path) -> None:
-    raw = {f"no-{n}": {"steps": [*_add(f"task {n}")], "expect": [_gone(PUBLISH)]} for n in range(9)}
-    raw |= {f"has-{n}": {"steps": [*_add(f"task {n}"), _press("Publish")], "expect": [_sees({"text": "Sent"})]} for n in range(9)}
+    raw = {f"no-{n}": {"steps": [*_add(f"task {n}")], "expect": [_gone({"role": "listitem", "name": f"task {n}"})]} for n in range(9)}
+    raw |= {f"has-{n}": {"steps": [*_add(f"task {n}"), _press("Delete", {"role": "listitem", "name": f"task {n}"})], "expect": [_sees({"text": "Sent"})]} for n in range(9)}
     found = cannot_pass(_contract(raw))
     why, _next = no_app_passes(ContractStore(tmp_path), "drafted", found)
     assert len(found) == 9 and why.count("cannot both pass") == 3 and "6 more like it" in why

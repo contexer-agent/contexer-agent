@@ -2706,11 +2706,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
   checks that cannot both pass, and two that expect the opposite, where the
   steps they share are the same as they are written (each check's own id
-  taken out) and time cannot make both true. A message can be there for one
-  check and gone for the next, so a pair stops nothing when it is about a
-  bare text, a test id, something with the role of a message, a dialog or a
-  progress bar, or in one, a control whose name ends in "…" ("Saving…"), or
-  the button that was just pressed. *May prove too little, or fail an app
+  taken out) and the element is what these steps made: it has a role, and its
+  name is a text that they typed, letter case aside. Anything else can be
+  there for one check and gone for the next: "Stop" while a reply is written,
+  "Copied", an "Undo", also inside the item that was made, and a message that
+  names it. A review found eight such pairs that a right app passed, and a
+  list of what lasts a moment never ends. Whether a box is ticked is a flag
+  too, as a server can take a tick back. *May prove too little, or fail an app
   that is right*: every other flag. A step inside an item a filter hides and
   an order against the goal are among them, although their words say that no
   correct app passes: both read words of the goal, and a review found right
@@ -2718,8 +2720,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   that is left after the one round stops the run before any coding turn:
   exit code 2, the checks and the reasons named, the contract kept as a
   draft, and the commands to edit and approve it. `--approve-anyway`
-  approves it all the same, because a rule can be wrong: a "Stop" button that
-  is there only while an answer is written passes both of two opposites. It
+  approves it all the same, because a rule can be wrong: an item that is shown
+  at once and taken away when the server refuses it passes both of two
+  opposites, and code cannot tell that pair from a real contradiction. It
   holds for a drafted contract, for `--contract` on a draft and on one that
   only `--yes` approved, for `--resume --pr`, and for a leftover that only
   `--yes` approved, which is drafted again. What a person

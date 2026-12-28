@@ -159,8 +159,10 @@
   and [b] cannot both pass" and approved them all the same. When such a pair is left after the model's one correction,
   `contexer run --yes` now ends before the coding agent starts, with exit code 2 instead of going on: it names the checks
   and the reason, keeps them as a draft and gives the commands to edit and approve them. So it does with `--contract` when
-  only an earlier `--yes` had approved them. The new `--approve-anyway` approves them as they are. A pair about a message
-  that goes away by itself, and every flag about one check, do not stop `--yes`. At the prompt these checks have a line of
+  only an earlier `--yes` had approved them. The new
+  `--approve-anyway` approves them as they are. Only a pair about what its own steps made, an element with the name they typed,
+  stops `--yes`: one about a "Stop" button, "Copied" or a message that goes away by itself, and every flag about one check, do
+  not. At the prompt these checks have a line of
   their own, also when nothing else is flagged, and so does the comment on an issue. A run that does not succeed names the
   flagged checks it was approved with and did not prove, in the summary and the report, and the last `--json` event has
   every flag. Some flags that said "cannot pass" now say on what that depends, because an app that is right can pass.

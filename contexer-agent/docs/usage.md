@@ -449,10 +449,12 @@ approved; `--yes` approves without a reading and records that.
 example two that expect the opposite after the same steps. The run then stops before the
 coding agent starts, with exit code 2: it names the checks and says why, and
 keeps them as a draft. Edit the file, then `contexer contract approve <id>` and
-`contexer run --contract <id>`. A rule can be wrong, for example about a button
-that is there only for a moment: `--yes --approve-anyway` approves them as they
-are. Any other `flag:` line does not stop `--yes`. A run that does not succeed
-names the flagged checks it was approved with and did not prove.
+`contexer run --contract <id>`. Only two checks about something the steps
+themselves made stop it, such as the item with the name they typed. A rule can
+be wrong all the same, for example about an item that is taken back when the
+server refuses it: `--yes --approve-anyway` approves them as they are. Any other
+`flag:` line does not stop `--yes`. A run that does not succeed names the flagged checks it was
+approved with and did not prove.
 
 When your goal can be read two ways and the checks would cover only the
 smaller one, Contexer asks before it shows them: "Which values can be edited:

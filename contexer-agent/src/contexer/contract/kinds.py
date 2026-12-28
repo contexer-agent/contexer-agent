@@ -5,9 +5,10 @@ had said that two of its checks cannot both pass. Now the first kind stops ``--y
 the prompt is told of both, each in its own words, and decides.
 
 Two findings are of the first kind, both about two checks that start with the same steps (``filters.py``): one expects gone
-what the other's next step acts on (``contradictions``), or one expects the opposite of the other (``opposites``). They follow
-from the checks as they are written, and only where time cannot make both true: a message that goes away by itself passes both.
-They can be wrong all the same, for a control that is there only while something goes on, so the refusal names the way on.
+what the other's next step acts on (``contradictions``), or one expects the opposite of the other (``opposites``). And only about
+what these steps made: an element with the name that they typed. Anything else can be there for a moment, and an app that is right
+passed both. They can be wrong all the same, about an item that is taken back when the server refuses it, so the refusal names the
+way on.
 
 Every other flag is of the second kind, also one that says no app that is right passes. Those read words of the goal, or rest on
 what the page was before the change and on the app's own data, and each of them has flagged checks that an app does pass.

@@ -209,11 +209,11 @@ async def test_a_resume_that_must_ask_again_with_nobody_to_ask_is_refused(projec
 
 async def test_yes_hands_off_nothing_that_was_built_against_checks_no_correct_app_can_pass(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``--resume RUN --pr --yes`` of a run whose checks only ``--yes`` had approved (#317)."""
-    save = {"action": "click", "target": {"role": "button", "name": "Add"}}
-    publish = {"role": "button", "name": "Publish"}
+    milk = {"role": "listitem", "name": "Buy oat milk"}
+    add = [{"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "Buy oat milk"}, {"action": "click", "target": {"role": "button", "name": "Add"}}]
     two = {
-        "is-gone": {"steps": [save], "expect": [{"kind": "hidden", "target": publish}, {"kind": "visible", "target": {"text": "0 left"}}]},
-        "is-pressed": {"steps": [save, {"action": "click", "target": publish}], "expect": [{"kind": "visible", "target": {"text": "0 left"}}]},
+        "is-gone": {"steps": add, "expect": [{"kind": "hidden", "target": milk}, {"kind": "visible", "target": {"text": "1 left"}}]},
+        "is-pressed": {"steps": [*add, {"action": "click", "target": milk}], "expect": [{"kind": "visible", "target": {"text": "0 left"}}]},
     }
     store = ContractStore(project)
     data = json.loads(store.path_for(CONTRACT_ID).read_text(encoding="utf-8"))

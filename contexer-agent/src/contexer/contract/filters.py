@@ -354,25 +354,17 @@ def _acts_on(step: Step, expectation: Expectation, mine: Sequence[str], theirs: 
     return "inside" if inside else ""
 
 
-# What an app shows for a moment and takes away again by itself.
-_FOR_A_MOMENT = frozenset({"status", "alert", "alertdialog", "dialog", "log", "progressbar", "tooltip"})
+def _is_what_they_made(expectation: Expectation, steps: Sequence[Step]) -> bool:
+    """Whether the target is what ``steps`` made: it has a role, and its name is a text that they typed.
 
-
-def _comes_and_goes(expectation: Expectation, steps: Sequence[Step]) -> bool:
-    """Whether time can make it both true and not true after ``steps`` that the target is there, so that two checks can both be right.
-
-    So it is with a message and what is in one, and with a text or a test id, which say nothing of what kind of thing it is. Of the
-    controls, with one named for what goes on ("Saving…") and the one just pressed: it can be away while its request runs.
+    Only of that can two checks not say both that it is there and that it is not (#317). Anything else can be there for a moment,
+    whatever it is: a "Stop" while a reply is written, "Copied", an "Undo", also inside the item that was made. And a message says
+    more than the name ("Milk added"). A server can take a tick back, so whether a box is ticked is nothing of this kind either.
     """
     target = expectation.target
-    if target is None or expectation.kind in ("checked", "unchecked"):
+    if target is None or not target.name or expectation.kind in ("checked", "unchecked"):  # a name is only read with a role
         return False
-    return (
-        any(part is not None and part.role in _FOR_A_MOMENT for part in (target, target.within))
-        or bool(target.text or target.test_id or target.css)
-        or (target.name or "").endswith(("…", "..."))
-        or any(step.target == target for step in steps[-1:])
-    )
+    return _folded(target.name) in {_folded(step.value) for step in steps if step.action == "fill" and step.value}
 
 
 def _as_written(steps: Sequence[Step], own: str) -> list[str]:
@@ -405,11 +397,11 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 at = len(first.steps) + 1
                 # Steps that are alike are enough for a flag. "Exactly that one" is gone while a longer name is there, which the step may act on (#346).
                 same = _as_written(first.steps, _typed_id(first_id, first)) == _as_written(second.steps[: at - 1], _typed_id(second_id, second))
-                never = same and not expectation.exactly and not _comes_and_goes(expectation, first.steps)
+                never = same and not expectation.exactly and _is_what_they_made(expectation, first.steps)
                 gaps.append(
                     Gap(
                         f'{ACROSS}[{first_id}] and [{second_id}] {CANNOT_BOTH}: after the same steps [{first_id}] expects '
-                        f'"{expectation.describe()}", and step {at} of [{second_id}] acts {where} it',
+                        f'"{expectation.describe()}", and step {at} of [{second_id}] acts {where} it{"" if never else ". Both can pass where that is there for a moment"}',
                         f"no correct app can pass this and [{first_id}]: step {at} needs what [{first_id}] expects to be gone after "
                         "the same steps. Change the steps so that nothing acts on or inside an element another check expects "
                         "to be hidden at that point",
@@ -431,7 +423,7 @@ def opposites(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     for at, (first_id, first) in enumerate(checks):
         for second_id, second in checks[at + 1 :]:
             found = opposed(first_id, first, second_id, second)
-            never = [pair for pair in found if not _comes_and_goes(pair[0], first.steps)]
+            never = [pair for pair in found if _is_what_they_made(pair[0], first.steps)]
             for one, other in (never or found)[:1]:
                 flag = (
                     f'{ACROSS}[{first_id}] and [{second_id}] {OPPOSITE}: after the same steps [{first_id}] expects "{one.describe()}" and '
