@@ -88,7 +88,14 @@ from contexer.verification.drawn import (
 )
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
-from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
+from contexer.verification.near import (
+    FOR_A_SENTENCE_MS,
+    NOT_VISIBLE,
+    describe_missing,
+    places,
+    why_not_visible,
+    with_places_cut,
+)
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
@@ -3264,7 +3271,8 @@ def _expects_gone(exp: Expectation) -> bool:
 async def _called(el: PWLocator, loc: Locator) -> str:
     """What an element is called, as a check would name it: ``button "Unsave A"``. Text from the page: one short line."""
     try:
-        name = " ".join(masked_first(str(await el.evaluate(_NAME_SCRIPT, timeout=500))).split())
+        said = str(await el.evaluate(_NAME_SCRIPT, timeout=FOR_A_SENTENCE_MS)) if await el.count() else ""
+        name = " ".join(masked_first(said).split())
     except Exception:  # noqa: BLE001 - the element went away: its role still says what it was
         name = ""
     return f'{loc.role} "{name[:_NAME_CHARS]}"' if name else f"{loc.role} with another name"
