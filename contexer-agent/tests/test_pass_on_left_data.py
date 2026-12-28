@@ -780,6 +780,15 @@ async def test_a_run_the_second_coding_model_passes_names_the_check_that_was_hel
     assert GREETS in said and "earlier attempts had stored" not in said
 
 
+@pytest.mark.parametrize("limited", [set(), {"greets:3"}], ids=["passed at once", "passed after a 429"])
+async def test_a_pass_that_was_held_does_not_count_an_attempt_later_either(tmp_path: Path, limited: set[str]) -> None:
+    """The row was stored in attempt 1 alone, as by a page that fills an empty store at its first visit. The turn of the second
+    model changed nothing, and the pass after it was counted: no check had stored anything since the attempt before."""
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}, {}], stores={"adds:1"}, failing=FAILS_FIRST, limited=limited, rounds=3, second=[{}])
+    assert len(ran.second) == 1, ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and "[app] reset" in ran.outcome.reason, ran.outcome.reason
+
+
 async def test_a_second_coding_model_with_no_round_left_changes_nothing(tmp_path: Path) -> None:
     ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, failing=FAILS_FIRST, second=[{"greets.txt": "new\n"}])
     assert not ran.second and ran.outcome.terminal == "needs_human" and "set [app] reset in contexer.toml" in ran.outcome.reason

@@ -979,9 +979,11 @@ is in the request and holds no `mutation`; one that names a stored query does. A
 page that gives no answer at the end of its check counts as one that saved, since
 it may have. What a page sends over a socket or as a beacon
 (`navigator.sendBeacon`), a GET that changes data, and a request answered by
-`[checks.routes]` do not count. Two limits: what the check saved itself does not count, so a page that
-crashes until its own check has stored something still passes as flaky; nor does
-what an earlier check sent and a slow server stores only later. A reset shows both.
+`[checks.routes]` do not count: a page that crashes until another check has saved
+in one of these ways can still pass as flaky. Two more limits: what the check
+saved itself does not count, so a page that crashes until its own check has stored
+something still passes as flaky; nor does what an earlier check sent and a slow
+server stores only later. A reset shows all three.
 
 A check can fail both times for different reasons: once because the page
 shows the wrong thing, once because the app's server stalled and a click

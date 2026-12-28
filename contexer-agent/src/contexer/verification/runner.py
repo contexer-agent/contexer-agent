@@ -482,8 +482,8 @@ class CheckRunner:
     when every failure of the replay missed the same target (``_settle_held``).
     When the app stops that second replay (a 429, or signed out), it gets the wait
     or the new sign-in a stopped first replay gets and the check is replayed once
-    more: first, second and at most a third. Stopped again, the first replay's
-    failure stands and says it was seen once (``_replay``, #295).
+    more. Stopped again, the first replay's failure stands and says it was seen
+    once (``_replay``, #295).
 
     Where nothing puts the data back (``data_stays``), a pass on the second replay does not count when another check sent
     something in between that can have changed what is stored: the check stays failed and says so (#366). So a check that missed

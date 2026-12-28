@@ -600,6 +600,9 @@ def _others_stored(
     earlier = ctx.result(base[0]) if base is not None and not base[1] else None
     then = _verdicts(earlier) if earlier is not None else {}
     if base is not None and _failed_there(then.get(label)):
+        held = then[label].check_result
+        if held is not None and held.passed_on_left_data:  # it passed there already, and that was not counted: the data is still there
+            return True
         between = [ctx.result(attempt.n) for attempt in checked(_attempts(state)) if base[0] < attempt.n < state["n"]]
         whole = [rows for ran in between if ran is not None for rows in (_verdicts(ran),)]
         if _stored(then, label, after=True) or _stored(now, label, after=False) or any(_stored(rows, "", after=False) for rows in whole):
