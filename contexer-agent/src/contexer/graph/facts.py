@@ -978,7 +978,7 @@ def sign_in_files(changed: Sequence[str], diff: str, auth: AuthSettings) -> list
     """
     segments = {_squashed(part.rsplit(".", 1)[0]) for part in auth.url.split("?")[0].split("/")}
     segments = {part for part in segments if len(part) >= 3}
-    targets = [step.target for step in auth.steps] + [exp.target for exp in auth.expect]
+    targets = [step.target for step in auth.steps] + [target for exp in auth.expect for target in (exp.target, exp.before)]
     names = {
         value.strip().lower()
         for target in targets

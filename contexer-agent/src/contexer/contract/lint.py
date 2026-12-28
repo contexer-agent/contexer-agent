@@ -267,7 +267,7 @@ def named_targets(contract: Contract) -> list[Locator]:
 
 
 def _targets(check: Check) -> list[Locator]:
-    found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.within)]
+    found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.before, e.within)]
     found += [t.within for t in found if t is not None]  # the element a target is inside is named too (#308)
     return [t for t in found if t is not None]
 
@@ -278,10 +278,11 @@ def _names_in_another(check: Check, others: Sequence[Locator]) -> dict[tuple[str
     The longer names are of this check's own or of ``others``. A name is compared as the runner matches it
     (``whole_words``), so "Save A" beside "Unsave A" is no pair: the runner does not take one for the other.
     A ``count`` or an ``order`` is over every element that holds the name, on purpose: its target is never the
-    shorter name of a pair. Nor is a name looked for in an item, where no check looks for the longer one in an item (#478).
+    shorter name of a pair. With ``before`` an order names two items, one with each (#579). Nor is a name looked
+    for in an item, where no check looks for the longer one in an item (#478).
     """
     own = [t for t in _targets(check) if t.role and t.name]
-    one = [s.target for s in check.steps] + [e.target for e in check.expect if e.kind not in ("count", "order")]
+    one = [s.target for s in check.steps] + [e.target for e in check.expect if e.kind not in ("count", "order") or e.before] + [e.before for e in check.expect]
     found: dict[tuple[str, str], str] = {}
     for short in (t for t in one if t is not None and t.role and t.name):
         name, wanted = " ".join((short.name or "").split()).casefold(), whole_words(short.name or "")
@@ -342,8 +343,8 @@ def _order_over_one(expectation: Expectation, seen: str | None) -> str:
     words that claim less: the change may make it one for each item. A test id no page has is the goal's to add.
     """
     target = expectation.target
-    if expectation.kind != "order" or target is None:
-        return ""
+    if expectation.kind != "order" or target is None or expectation.before is not None:
+        return ""  # with `before` each of the two is one element, on purpose
     if target.text:
         return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
     pages = (seen or "").strip().lower()

@@ -15,12 +15,22 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from contexer.bench.draft_score import NEW_NAME, why_not
+from contexer.config.project import AuthSettings
 from contexer.contract import Contract
+from contexer.contract.coverage import required_texts
+from contexer.contract.gaps import _said_by
 from contexer.contract.keys import unknown_keys
-from contexer.verification.checks import DRAFTED, Check, CheckResult, Expectation
-from contexer.verification.runner import CheckRunner
+from contexer.contract.lint import check_flags, named_targets
+from contexer.contract.plainrow import NOT_AN_ITEM, item_flags
+from contexer.crew.review_check import refusal
+from contexer.gate.redraft import renames_only
+from contexer.graph.facts import sign_in_files
+from contexer.pagefacts import PageRow, fact_lines
+from contexer.verification.checks import DRAFTED, Check, CheckResult, Expectation, ExpectationOutcome
+from contexer.verification.runner import CheckRunner, same_missing_target
 from contexer.workflow.app_server import StaticAppServer
-from tests.test_order_already_there import SIGN, _keeps_its_rows, _press, _verdicts
+from tests.test_order_already_there import GOAL, SIGN, _keeps_its_rows, _press, _verdicts
 
 Raw = dict[str, Any]
 
@@ -265,3 +275,77 @@ async def test_the_middle_one_of_three_tells_a_right_app_from_one_that_does_not_
     with _keeps_its_rows(newest_first=newest_first, sorts=False) as url:
         assert await _verdicts(url, q7=_middle("q7")) == {"q7": False}
         assert await _verdicts(url, q8=_middle("q8")) == {"q8": False}
+
+
+# -- who else reads what an expectation names ---------------------------------------------------------------------------
+
+
+def test_both_items_are_what_the_check_needs_and_names() -> None:
+    check = Check.model_validate({"expect": [_before("q7 two", "q7 one", within={"role": "list", "name": "Entries"})]})
+    assert required_texts(check) == ["q7 two", "Entries", "q7 one", "Entries"]
+    assert _said_by(check.expect[0]) == ["q7 two", "q7 one"]
+    contract = Contract.model_validate({"id": "g", "goal": "g", "criteria": [{"id": "c", "description": "d", "check": check.model_dump(exclude_none=True)}]})
+    assert [target.name for target in named_targets(contract)] == ["q7 two", "q7 one", "Entries", "Entries"]
+
+
+def test_a_name_that_is_whole_words_of_another_is_flagged_on_either_side() -> None:
+    said = "whole words of"
+    for pair in (("q7 one", "q7 two"), ("q7 two", "q7 one")):
+        check = Check.model_validate({"expect": [_before(*pair), {"kind": "visible", "target": _item("q7 one more")}]})
+        assert [flag for flag in check_flags(check) if said in flag and flag.startswith('listitem "q7 one" ')], pair
+    # A list in order is over every item that holds the name, on purpose.
+    many = Check.model_validate({"expect": [{"kind": "order", "target": _item("q7")}, {"kind": "visible", "target": _item("q7 one more")}]})
+    assert not [flag for flag in check_flags(many) if said in flag]
+
+
+def test_an_item_named_by_its_text_is_no_order_over_one_element() -> None:
+    by_text = Check.model_validate({"expect": [{"kind": "order", "target": {"text": "q7 two"}, "before": {"text": "q7 one"}}]})
+    assert check_flags(by_text) == []
+
+
+def test_an_item_the_page_does_not_have_as_one_is_flagged_where_the_second_is_looked_for() -> None:
+    seen = "\n".join(fact_lines([PageRow(heading="Saved loans", name="Car loan", texts=["Car loan", "8000"])], [], ""))
+    raw = {"kind": "order", "target": {"text": "9000"}, "before": {"text": "8000", "within": _item("Car loan")}}
+    assert [flag for flag in item_flags(Check.model_validate({"expect": [raw]}), seen) if NOT_AN_ITEM in flag]
+
+
+def test_a_check_drafted_for_a_review_may_name_no_second_element_that_no_approved_check_names() -> None:
+    """The attack: an item no page of this app has, named where nobody looked, to make a good run fail."""
+    approved = [Check.model_validate({"expect": [{"kind": "visible", "target": _item(name)} for name in ("Card 1", "Card 2")]})]
+    texts = ["Pinned cards come first: Card 1, Card 2, Card 9"]
+    check, why = refusal({"expect": [_before("Card 2", "Card 1")]}, approved, texts)
+    assert check is not None and why == ""
+    check, why = refusal({"expect": [_before("Card 2", "Card 9")]}, approved, texts)
+    assert check is None and "Card 9" in why
+
+
+def test_a_redraft_may_rename_the_second_item_only_as_a_step_was_renamed() -> None:
+    def check(name: str, before: str) -> Check:
+        return Check.model_validate({"steps": [{"action": "click", "target": _item(name)}], "expect": [_before("q7 two", before)]})
+
+    assert renames_only(check("Row", "Row"), check("Entry", "Entry"))
+    assert not renames_only(check("Row", "Row"), check("Entry", "Row"))
+    assert not renames_only(check("Row", "q7 one"), check("Entry", "q7 three"))
+
+
+def test_a_sign_in_that_names_a_second_item_is_touched_by_a_change_of_it() -> None:
+    raw = {"url": "/enter", "steps": [{"action": "press", "value": "Enter"}], "expect": [{"kind": "order", "target": {"text": "Inbox"}, "before": {"text": "Archive box"}}]}
+    diff = "diff --git a/nav.tsx b/nav.tsx\n--- a/nav.tsx\n+++ b/nav.tsx\n@@ -1 +1 @@\n+<li>Archive box</li>\n"
+    assert sign_in_files(["nav.tsx"], diff, AuthSettings.model_validate(raw)) == ["nav.tsx"]
+
+
+def test_a_second_replay_is_owed_when_a_check_that_passed_saw_the_missing_item() -> None:
+    missed = 'listitem "q7 one"'
+    failed = Check.model_validate({"expect": [{"kind": "visible", "target": _item("q7 one")}]})
+    checks = [("a", failed), ("b", failed), ("c", Check.model_validate({"expect": [_before("q7 two", "q7 one")]}))]
+    results = [CheckResult(criterion_id=name, passed=name == "c", missing_target="" if name == "c" else missed) for name, _check in checks]
+    assert same_missing_target(checks, results) == ""
+    assert same_missing_target(checks[:2], results[:2]) == missed
+
+
+def test_the_draft_bench_scores_the_one_of_the_two_that_was_not_found() -> None:
+    check = Check.model_validate({"expect": [{"kind": "order", "target": {"text": "q7 two"}, "before": {"test_id": "rest"}}]})
+    actual = '<no matching element>: no [data-testid="rest"] on the page'
+    outcome = ExpectationOutcome(description=check.expect[0].describe(), passed=False, actual=actual)
+    after = CheckResult(criterion_id="c", passed=False, outcomes=[outcome], missing_target='[data-testid="rest"]')
+    assert why_not(check, after, CheckResult(criterion_id="c", passed=False), GOAL)[0] == NEW_NAME
