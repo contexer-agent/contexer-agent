@@ -38,6 +38,7 @@ from contexer.observer.network import (
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
 from contexer.verification import says, sight
+from contexer.verification.before import stands_before
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
@@ -349,6 +350,7 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
     [target] = missed
     for (_, check), result in zip(checks, results, strict=False):
         targets = [part.target for part in (*check.steps, *check.expect) if part.target is not None]
+        targets += [exp.before for exp in check.expect if exp.before is not None]
         looked_for = [t.describe() for t in targets] + [t.within.describe() for t in targets if t.within is not None]
         if result.passed and target in looked_for:
             return ""
@@ -1536,8 +1538,9 @@ class CheckRunner:
             async def judge(i: int, exp: Expectation) -> None:
                 before = replace(firsts.get(i, _First()), at_home=(at_home.get(i), home))
                 outcomes[i] = await self._evaluate(page, exp, before, typed, coming)
-                if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
-                    await self._note_names(page, names_of_all(_found(page, exp.target)))
+                for target in (exp.target, exp.before):
+                    if outcomes[i].passed and target is not None and exp.kind != "hidden":
+                        await self._note_names(page, names_of_all(_found(page, target)))
 
             # What must be there first: a message may go away. What a blank page satisfies only when the page is done.
             blank = {i: exp for i, exp in enumerate(check.expect) if exp.holds_on_a_blank_page()}
@@ -1985,7 +1988,7 @@ class CheckRunner:
                 if held:
                     actual = f"{actual.partition(':')[0]}: {held}"
                 scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
-                not_told = not passed and (actual.endswith(UNTOLD) or (scoped is not None and await _not_told(page, scoped)))
+                not_told = not passed and (actual.endswith(UNTOLD) or any([await _not_told(page, t) for t in (scoped, exp.before) if t is not None]))
                 return ExpectationOutcome(
                     description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name, held_before=bool(held), not_told=not_told
                 )
@@ -1996,6 +1999,8 @@ class CheckRunner:
         try:
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp, patience)
+            if exp.target is not None and exp.before is not None:
+                return await _one_before_another(page, exp.target, exp.before, patience)
             if exp.target is not None and exp.target.within is None:
                 exp = exp.model_copy(update={"target": await _as_read(page, exp.target)})  # as the page spells it (#313)
             # Where the target is looked for: the page, or the one element it is `within` (#308).
@@ -2163,6 +2168,25 @@ async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
             return False, f'item {position} of {len(values)} has no attribute "{exp.attribute}"'
     problem = order_problem([v for v in values if v is not None], exp.by, exp.direction)
     return not problem, problem or f"{len(values)} in order"
+
+
+async def _one_before_another(page: Page, first: Locator, second: Locator, patience: Patience) -> tuple[bool, str]:
+    """An ``order`` with ``before`` (#579): each of the two is ONE element in sight, looked up as the element of a ``within`` is."""
+    found: list[PWLocator] = []
+    for loc in (first, second):
+        scope, problem, missing = await _within(page, loc, patience)
+        if scope is None:
+            return False, f"{_MISSING}: {problem}" if missing else problem
+        matched = await _scopes(scope, loc)
+        if not matched:
+            return False, f"{_MISSING}: no {loc.describe()} on the page"
+        if not await matched[0].is_visible():
+            why = await why_not_visible(matched[0], loc)
+            return False, f"{NOT_VISIBLE}: {loc.describe()}{f' ({why})' if why else ''}"
+        if len(matched) > 1:
+            return False, f'{loc.describe()} matched {len(matched)} elements on the page; each side of "before" has to name one'
+        found.append(matched[0])
+    return await stands_before(first, found[0], second, found[1], patience.ms)
 
 
 # The controls whose label is their name: a text that is only part of one is that control's label, not a text
@@ -2414,7 +2438,7 @@ async def _within(page: Page, loc: Locator, patience: Patience | None = None) ->
     return None, f"no {said} on the page to look in", True
 
 
-async def _scopes(page: Page, within: Locator) -> list[PWLocator]:
+async def _scopes(page: Page | PWLocator, within: Locator) -> list[PWLocator]:
     """The elements ``within`` could mean: those :func:`_within` takes first, when there are any."""
     scope = await _as_read(page, within)
     found, exact = _locate(page, scope), _locate_exact(page, scope)
@@ -3482,14 +3506,15 @@ async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOut
     for exp, outcome in zip(check.expect, outcomes, strict=True):
         absent = outcome.actual == _MISSING or outcome.actual.startswith((_MISSING + _ONLY_INSIDE, _MISSING + ": no "))
         if not outcome.passed and absent and exp.target is not None:
-            return await _missing(page, exp.target)
+            second = exp.before is not None and await (await _found(page, exp.target)).count() > 0
+            return await _missing(page, exp.before if second and exp.before is not None else exp.target)
     return "", ""
 
 
 async def _first_several(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> str:
     """:func:`_several` of the first expectation that failed because its ``within`` is several elements."""
     for exp, outcome in zip(check.expect, outcomes, strict=True):
-        if not outcome.passed and (where := await _several(page, exp.target)):
+        if not outcome.passed and (where := await _several(page, exp.target) or await _several(page, exp.before)):
             return where
     return ""
 

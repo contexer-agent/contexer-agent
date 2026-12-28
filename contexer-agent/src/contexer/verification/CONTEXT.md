@@ -10,6 +10,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult` |
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
+| `before.py` | Which of two comes first |
 | `under.py` | The item under a heading |
 | `grown.py` | That item when it says more after a step |
 | `drawn.py` | Clicks on hidden boxes; waits |
@@ -63,6 +64,6 @@ Replays checks in a browser and holds the check language. Group: Proof
 ## Tests
 
 `tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has its own,
-as `tests/test_near_target.py` or `tests/test_pass_on_left_data.py`;
+as `tests/test_near_target.py`;
 `grep -l CheckRunner tests/*.py` lists them.
 Reference: `docs/architecture.md`.

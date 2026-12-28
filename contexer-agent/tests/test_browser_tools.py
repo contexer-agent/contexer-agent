@@ -386,3 +386,20 @@ async def test_expect_can_say_a_list_is_in_order_and_count_inside_each_item(todo
     assert todo.recorder.observations[2].expectation == Expectation.model_validate(
         {"kind": "count", "target": {"role": "checkbox"}, "within": {"role": "listitem"}, "min": 1, "max": 1}
     )
+
+
+async def test_expect_can_say_that_one_item_stands_before_another(todo: BrowserSession) -> None:
+    for task in ("Buy milk", "Walk dog"):
+        await call(todo, "fill", target={"placeholder": "What needs doing?"}, value=task)
+        await call(todo, "click", target={"role": "button", "name": "Add"})
+
+    milk, dog = ({"role": "listitem", "name": name} for name in ("Buy milk", "Walk dog"))
+    first = await call(todo, "expect", kind="order", target=milk, before=dog)
+    last = await call(todo, "expect", kind="order", target=dog, before=milk)
+    as_text = await call(todo, "expect", kind="order", target=milk, before="Walk dog")
+    sorted_too = await call(todo, "expect", kind="order", target=milk, before=dog, by="text")
+
+    assert first.startswith("e1 PASS") and 'listitem "Buy milk" stands before listitem "Walk dog"' in first
+    assert last.startswith("e2 FAIL") and 'listitem "Walk dog" stands after listitem "Buy milk"' in last
+    assert as_text.startswith("Error:") and "'before' puts one item before another" in sorted_too
+    assert todo.recorder.observations[0].expectation == Expectation.model_validate({"kind": "order", "target": milk, "before": dog})
