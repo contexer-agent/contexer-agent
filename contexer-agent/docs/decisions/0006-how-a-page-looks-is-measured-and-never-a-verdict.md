@@ -58,8 +58,8 @@ same app before the change (`look/`).
 - **It never decides.** No finding changes a verdict, an exit code, a pull
   request's draft state or the gate. `[look] mode = "repair"`, the default, tells a
   person and lets what is broken or looks generated start the one repair turn a review may start.
-  That turn is undone when a check breaks, when more is broken after it than
-  before, or when it changes a protected file, and the pass before it stands.
+  That turn is undone when a check breaks, when it changes a protected file, or, when it was
+  for the looks alone, when more is broken after it than before, and the pass before it stands.
   `"report"` only tells, and `"off"` measures nothing.
 - **The coding agent is told the look first.** Its instruction names the app's own
   colours, fonts, sizes and corners as measured. Preventing is cheaper than a repair.
@@ -114,5 +114,7 @@ same app before the change (`look/`).
   sites, measured twice with no change between, gave no finding that was called new. How often a
   true but unwanted finding (a row of cards that fits the goal) starts a turn is not counted;
   `[look] allow` turns a rule off.
+- A run has one such turn, for the looks and the review's notes together, and none with
+  `--no-review`. A look that is still broken after it is reported, and the run succeeds all the same.
 - A place that shows review notes has to show these as measured in the browser,
   not as an opinion.

@@ -1493,6 +1493,8 @@ so does the page of one thing (`/orders/7`) that was not there yet.
 What is broken or looks generated, and is new for certain, goes back to the coding agent once: a run
 repairs it unless you set `mode = "report"`. That is one more coding turn, with its time and cost, and only
 when something was found. New colours, fonts and sizes are only reported, because your goal may need them.
+It is the same turn that the review of the diff may ask for: a run has one for both, and none with
+`--no-review`. What is still there after it is reported, and the run's result stays what the checks say.
 
 "Looks generated" is a habit and not a mistake. A row of equal cards can be the right
 choice, for the services of a practice for example: `allow = ["feature-cards"]` turns
@@ -1501,7 +1503,8 @@ that rule off.
 ```toml
 [look]
 mode = "repair"            # the default: the coding agent gets one turn to fix what is broken or looks
-                           # generated, undone if a check breaks or more is broken after it than before.
+                           # generated, undone if a check breaks, or, when it was for the looks alone, if more is
+                           # broken after it than before.
                            # "report": only tell me; "off": measure nothing
 widths = [375, 768, 1280]  # screen widths in px
 linked_pages = 4           # also open pages no check opens, found through links. Default 0: none
