@@ -11,10 +11,12 @@ page: "Failed checks", where `contexer verify` on the same files passed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -255,7 +257,11 @@ def test_the_files_are_served_on_another_port_when_somebody_took_the_one_of_the_
             stop()
             if sys.platform != "win32":  # what the server's own connections left would hold it there
                 other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            other.bind(("127.0.0.1", port))
+            for _ in range(100):  # Windows can hold a port for a moment after the process that had it has ended
+                with contextlib.suppress(OSError):
+                    other.bind(("127.0.0.1", port))
+                    break
+                time.sleep(0.1)
             other.listen()
 
         server.stop = stop_and_lose_the_port  # type: ignore[method-assign]
