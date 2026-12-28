@@ -808,7 +808,7 @@ What real projects ran into:
   waits for the app's answer to the sign-in before it looks, 20 s at most. When
   the request that carries the password gets no answer, the sign-in failed. A
   tracker that hangs fails nothing, but when what it sends has the password's
-  text in it (`test`) the sign-in takes 20 s longer. A refusal in words `expect` does not know
+  text in it (`test`) the sign-in can take 20 s longer. A refusal in words `expect` does not know
   still passes, and the checks run signed out. So the result, and the end of a
   run, says "The sign-in may not have worked" when all of `expect` held before
   the click that sends the password. Name something only a signed-in page has:
