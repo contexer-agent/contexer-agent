@@ -206,7 +206,8 @@ values in `.env` and every `.env.*` of the project and of the folders above it
 in the repository (not in an `.example`, `.sample` or `.template`), also the
 password inside an address there when it is printed alone, those of
 `[app.env]` and of a service's `env`, those of the environment Contexer runs in
-whose name says that they are secret, a Stripe key, a JSON Web Token, and any
+whose name says that they are secret, the password inside any address there
+(`DATABASE_URL`), a Stripe key, a JSON Web Token, and any
 value beside a name like `password`, `token` or `secret`, in a header or in an
 address. A short or plain value (`true`, `3000`, `development`) stays, unless
 its name says that it is a secret; a number beside a name that counts

@@ -73,6 +73,7 @@ def _shown(printed: str, project: Path | None = None) -> list[str]:
         (f"two lines {TWO_LINES[0]}\\n{TWO_LINES[1]}", TWO_LINES[0]),  # as `repr` writes it
         (f"url-encoded {TOKEN.replace('-', '%2D')}", TOKEN.replace("-", "%2D")),
         (f"split {TOKEN[:9]}\u200b{TOKEN[9:]}", TOKEN[9:]),
+        (f"token: {'a1' * 3000}", "a1a1"),
         ("the password is sesame", "sesame"),
         ("the pin is q7", "q7"),
         (f"from [app.env] {IN_TOML}", IN_TOML),
@@ -168,6 +169,16 @@ def test_a_secret_of_the_environment_contexer_runs_in_counts(project_is_known: b
     monkeypatch.setenv("DEPLOY_REGION", "made-up-region")
     said = _shown("made-up-of-the-job in made-up-region\nDatabaseError: refused", tmp_path if project_is_known else None)
     assert said == [f"{MASK} in made-up-region", "DatabaseError: refused"]
+
+
+@pytest.mark.parametrize("project_is_known", [True, False])
+def test_a_password_in_an_address_of_that_environment_counts(project_is_known: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CI job gives the address of its database so, and the name says nothing of a secret. The app names the password alone."""
+    monkeypatch.setenv("DATABASE_URL", "postgres://shop:made%2Bup-9@db.test/shop")
+    monkeypatch.setenv("HOMEPAGE", "https://shop.test/about")
+    said = _shown("made+up-9 is wrong\npostgres://shop:made%2Bup-9@db.test/shop\nhttps://shop.test/about", tmp_path if project_is_known else None)
+    assert said[0] == f"{MASK} is wrong" and said[2] == "https://shop.test/about"
+    assert said[1].endswith("@db.test/shop") and "made" not in said[1]
 
 
 @pytest.mark.parametrize("name, content", [(".env", b"SERVICE_TOKEN=caf\xe9-made-up"), ("contexer.toml", b"[app\n")])
@@ -279,7 +290,7 @@ def test_a_cause_above_the_lines_that_are_shown_is_put_first() -> None:
     assert said[:3] == ["Error: DB is down", "...", "retry 42"] and said[-1] == "retry 59" and len(said) == 20
 
 
-@pytest.mark.parametrize("line", ["a" * 9000, "a.b-c_" * 1500, "token" * 300, "_a" * 4500], ids=["a word", "names", "token", "underscores"])
+@pytest.mark.parametrize("line", ["a" * 9000, "a.b-c_" * 1500, "token" * 300, "_a" * 4500, "token=>" * 12_000], ids=["a word", "names", "token", "underscores", "arrows"])
 def test_a_line_that_is_one_long_word_does_not_hold_the_command_up(line: str) -> None:
     """Node prints the line of the source an error comes from, and in minified code that is all of it."""
     began = time.process_time()  # of this program and not of the clock: a computer under load stands still at times

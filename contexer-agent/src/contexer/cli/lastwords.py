@@ -85,8 +85,10 @@ _HEADER = re.compile(r"(\b(?:[Bb]earer|BEARER)\s+|\b(?:[Bb]asic|BASIC)\s+(?=[\w+
 _KEY = re.compile(r"(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_|whsec_)[\w+/=]{4,}|(?<![\w-])eyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?")
 _NAME = re.compile(r"[\w.-]+")
 _SAYS_SECRET = re.compile(r"pass|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|session|signature|jwt|otp|pwd", re.IGNORECASE)
+# A long line can be one word with such a name again and again. So what follows one is looked at once, or 4,000 letters of it.
 _ITS_VALUE = re.compile(
-    r"=([^\s&;,\"'<>)\]}]+|\"[^\"]*\"|'[^']*')|\\*[\"']?\s*(?:=>|[:=])\s*\\*(\"[^\"]*\"|'[^']*'|(?=[^\s,;}\"']*\d)[^\s,;}\"']{6,}(?=\s*(?:[,;}]|$)))"
+    r"=([^\s&;,\"'<>)\]}]+|\"[^\"]*\"|'[^']*')|\\*[\"']?\s*(?:=>|[:=])\s*\\*(\"[^\"]*\"|'[^']*'|(?=[^\s,;}\"'\d]{0,4000}+\d)"
+    r"[^\s,;}\"']{6,4000}+(?:(?=\s*(?:[,;}]|$))|[^\s,;}\"']++))"
 )
 # Between the characters of a value these hide it from a search, and a terminal or a reader puts it together again.
 _UNSEEN = re.compile(r"[\x01-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
@@ -156,7 +158,8 @@ def _alone(values: list[str]) -> re.Pattern[str]:
 
 def _named_values(project: Path | None) -> list[tuple[str, str]] | None:
     """What the app of ``project`` may know that nobody else is to read, by name; None when a file of it cannot be read. Where
-    no project is known, what the environment has."""
+    no project is known, what the environment has. There a name has to say that it is a secret, or the value is an address with
+    a password in it: then that alone."""
     given: list[Mapping[str, str | None]] = [{name: value for name, value in os.environ.items() if len(value) > 5 and _SECRET_NAME.search(name.upper())}]
     try:
         if project is not None:
@@ -167,7 +170,7 @@ def _named_values(project: Path | None) -> list[tuple[str, str]] | None:
     except (OSError, ValueError, ProjectConfigError):
         return None
     named = [(name, value) for values in given for name, value in values.items() if value]
-    return named + [(f"{name}_PASSWORD", password) for name, value in named for password in _in_its_address(value)]
+    return named + [(f"{name}_PASSWORD", password) for name, value in [*named, *os.environ.items()] for password in _in_its_address(value)]
 
 
 def _in_its_address(value: str) -> set[str]:
