@@ -156,6 +156,8 @@ _ORDER_SCRIPT = """
 # first sign-in on a dev server waits for the server to compile the page it lands on. Seen on a real
 # project: the sign-in was judged failed on /login, and the screenshot saved a moment later showed the app.
 SIGN_IN_EXPECT_SECONDS = 20.0
+# How long the page is asked for its alerts once a sign-in has failed.
+ALERT_SECONDS = 2.0
 # A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
@@ -3598,12 +3600,11 @@ def _typed_values(flow: Check) -> list[str]:
 
 
 async def _alert_text(page: Page) -> str:
-    """Visible role="alert" messages, such as "Invalid email or password"."""
-    try:
-        texts = await page.get_by_role("alert").all_inner_texts()
-    except Exception:
+    """Visible role="alert" messages, such as "Invalid email or password". '' of a page that is being left: it does not answer (#575)."""
+    asking = await answered(page.get_by_role("alert").all_inner_texts(), ALERT_SECONDS)
+    if not asking.done() or asking.exception():
         return ""
-    return " / ".join(t.strip() for t in texts if t.strip())
+    return " / ".join(t.strip() for t in asking.result() if t.strip())
 
 
 # How much of an element's text a failed `text` expectation shows. A card's text starts with its badges, and at

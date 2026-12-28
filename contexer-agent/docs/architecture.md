@@ -1269,7 +1269,8 @@ into.
 `CheckRunner.sign_in` runs the `[auth]` steps once per verification and keeps
 `context.storage_state()` (cookies and local storage) in memory only. On
 failure it raises `SignInError` with what did not hold, the final URL, any
-`role=alert` text and a `sign-in.jpg`, with every typed value redacted; the
+`role=alert` text (when the page gives it within `ALERT_SECONDS`, 2 s, #575)
+and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
 The sign-in is tried once, except in a run where the same steps signed in

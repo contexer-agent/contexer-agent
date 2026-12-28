@@ -264,6 +264,9 @@
   that adds the entries the other way round, when each of the two orders only the entries it added. An app that does not sort
   fails one of them and a right app passes both, also one that keeps its rows. Such a pair gets no flag, and an order limited
   to a check's own tag (`listitem "q7"`) is no longer said to pass in no correct app.
+- **A sign-in that failed is said at once, also when your app's server hangs (#575).** After the step had failed, the page was
+  asked for what it says ("Invalid email or password"), without a limit, and a page that is being left answers only once the
+  next one comes. With a server that never answered the run stood still, with the reason already known.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
