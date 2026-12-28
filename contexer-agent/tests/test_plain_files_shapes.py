@@ -147,6 +147,7 @@ def test_every_shape_the_review_tried_is_here() -> None:
         ({"app.js": "fetch(`data/${name}.json`)", "data/one.json": "{}"}, STATIC),
         ({"app.js": "const BASE = 'https://api.example.com'; fetch(BASE + '/tasks', { method: 'POST' })"}, STATIC),
         ({"app.js": "fetch('https://api.example.com/tasks')"}, STATIC),
+        ({"app.js": "const BASE = 'https://api.example.com'; fetch(`${BASE}/tasks`, { method: 'POST' })"}, STATIC),
         ({"about.html": "<form action='https://forms.example.com/x' method=post></form><form id=add><button data-action='delete'>x</button></form>"}, STATIC),
         ({"app.js": "if (link.startsWith('http')) open(link); go('/about')"}, STATIC),
         # Imports.
@@ -170,6 +171,8 @@ def test_every_shape_the_review_tried_is_here() -> None:
         # A `.env` with the key of Contexer's own model says nothing of the app; any other name does.
         ({".env": "AZURE_OPENAI_API_KEY=made-up\n# a comment\nCONTEXER_TEST_PASSWORD=made-up\n"}, STATIC),
         ({".env": "DATABASE_URL=made-up\n"}, ASKED),
+        # Names of a server, each beside a page that would do without it.
+        *(({name: ""}, ASKED) for name in ("config.ru", "app.psgi", "app.wsgi", "shop.csproj", "Index.razor", "index.phtml", "justfile", "Procfile", "a.vb")),
     ],
 )
 def test_what_a_file_says_counts_and_not_only_its_name(files: dict[str, str], right: str, tmp_path: Path) -> None:
@@ -177,8 +180,18 @@ def test_what_a_file_says_counts_and_not_only_its_name(files: dict[str, str], ri
     assert _is_static(tmp_path) == (right == STATIC)
 
 
-def test_a_long_text_without_a_quote_does_not_hold_the_start_up(tmp_path: Path) -> None:
-    _write(tmp_path, {"index.html": PAGE, "app.js": "// " + "import x export y " * 8000, "package.json": PRETTIER})
+LONG = {
+    "imports": {"app.js": "// " + "import x export y " * 8000},
+    "tags left open": {"about.html": "".join(tag * 20_000 for tag in ("<script>", "<link ", "<form ", "<!-- "))},
+    "names of attributes": {"app.js": "fetch(x)", "about.html": "data-a-" * 40_000},
+    "calls": {"app.js": "fetch(" * 40_000},
+    "addresses": {"app.js": "fetch(x);" + "a + '/b/c';" * 30_000},
+}
+
+
+@pytest.mark.parametrize("files", LONG.values(), ids=LONG)
+def test_a_long_text_does_not_hold_the_start_up(files: dict[str, str], tmp_path: Path) -> None:
+    _write(tmp_path, {"index.html": PAGE, "app.js": "1", "package.json": PRETTIER, **files})
     began = time.process_time()
     assert _is_static(tmp_path)
     assert time.process_time() - began < 3

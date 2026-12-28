@@ -67,6 +67,7 @@ from contexer.intent.store import IntentStore
 from contexer.verification.checks import masking
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryInspector
+from contexer.workflow.static_site import servers_in
 
 
 class ResumeError(Exception):
@@ -166,7 +167,9 @@ class GraphController:
         ctx.shadow.begin()
         self._keep_start(ctx)
         lean = getattr(ctx.agent, "lean", None)
+        ctx.were_files = servers_in(self.project) if ctx.repo is not None and ctx.repo.is_static_site else None
         return LoopState(
+            were_files=ctx.were_files,
             lean=lean.as_json() if lean is not None else None,
             run_id=ctx.run.run_id,
             goal=goal,
@@ -278,6 +281,7 @@ class GraphController:
         except ContractError as exc:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {exc}") from exc
         take_up(ctx, values.get("baseline"))
+        ctx.were_files = values.get("were_files")  # the files are the turn's by now
         if contract is not None and contract.status == "approved" and contract.content_hash() == values.get("approved_hash"):
             ctx.contract = contract
         elif not waiting and values.get("n", 0) > 0 and not values.get("restate"):

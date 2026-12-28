@@ -10,6 +10,7 @@ page: "Failed checks", where `contexer verify` on the same files passed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -20,12 +21,15 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from contexer.agents.scripted import ScriptedAgent
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.appserver.devserver import port_in_use
 from contexer.cli import app as cli
 from contexer.config.project import AppSettings
 from contexer.contract import ContractStore
 from contexer.contract.models import Contract
+from contexer.controller import RunSettings
+from contexer.graph import GraphController
 
 NPM = """
 import json, os, pathlib, subprocess, sys
@@ -76,6 +80,7 @@ def _write(project: Path, files: dict[str, str | None]) -> None:
         if text is None:
             (project / name).unlink()
         else:
+            (project / name).parent.mkdir(exist_ok=True)
             (project / name).write_text(text, encoding="utf-8")
 
 
@@ -109,12 +114,17 @@ BECOMES_SERVED = {
 }
 
 
-def _run(project: Path, *turns: dict[str, str | None]) -> Any:
+def _approved(project: Path) -> ContractStore:
     check = {"steps": [{"action": "goto", "value": "/"}], "expect": [{"kind": "visible", "target": {"role": "heading", "name": OPEN}}]}
     criteria = [{"id": "open", "description": "The shop is open", "check": check}]
     store = ContractStore(project)
     store.save(Contract.model_validate({"id": "shop", "goal": "The shop is open", "criteria": criteria}))
     store.approve("shop", by="test")
+    return store
+
+
+def _run(project: Path, *turns: dict[str, str | None]) -> Any:
+    _approved(project)
     script = project.parent / "turns.json"
     script.write_text(json.dumps(list(turns)), encoding="utf-8")
     words = ["run", "--contract", "shop", "--rounds", str(len(turns) - 1), "--no-review", "--agent", "scripted", "--model", str(script)]
@@ -152,6 +162,29 @@ def test_a_repair_that_adds_the_server_is_proven_on_it_too(project: Path) -> Non
     result = _run(project, {"index.html": _page("Shop is closed")}, _served(OPEN))
     out = _plain(result.output)
     assert result.exit_code == 0 and "Succeeded" in out and "0 of 1 checks proven" in out, out
+
+
+def test_a_resumed_run_knows_that_the_page_was_served(project: Path) -> None:
+    """It inspects the project after the turn, when the files are no longer what they were."""
+    _write(project, BECOMES_SERVED["a page alone"])
+    store = _approved(project)
+
+    class Stopped(ScriptedAgent):
+        async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+            if self.prompts:
+                raise KeyboardInterrupt
+            return await super().run_turn(workdir, prompt, **kwargs)
+
+    first = GraphController(project, Stopped([{"index.html": _page("Shop is closed"), **TESTED, "tests/page.test.mjs": OWN_SERVER}]), RunSettings())
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(first.run(store.load("shop")))
+    assert first.last_outcome is not None
+    script = project.parent / "turns.json"
+    script.write_text(json.dumps([{"index.html": _page(OPEN)}]), encoding="utf-8")
+    words = ["run", "--resume", first.last_outcome.run_id, "--no-review", "--agent", "scripted", "--model", str(script)]
+    result = CliRunner().invoke(cli, [*words, "--dir", str(project)], env={"COLUMNS": "200"})
+    out = _plain(result.output)
+    assert result.exit_code == 0 and "Succeeded" in out and "tests/page.test.mjs starts a server" in out, out
 
 
 # -- the app that runs ---------------------------------------------------------------------------------------
@@ -268,14 +301,57 @@ def test_what_is_broken_beside_the_files_is_no_doubt_but_the_reason(files: dict[
             app.restart()
 
 
-@pytest.mark.parametrize("fields", [{"devDependencies": {"typescript": "5"}}, {"dependencies": {"express": "5"}}], ids=["a build", "a server"])
-def test_files_are_not_served_any_more_when_a_turn_adds_what_builds_or_serves_them(fields: dict[str, Any], project: Path) -> None:
+def test_files_are_not_served_any_more_when_a_turn_adds_what_serves_them(project: Path) -> None:
+    """What only builds them is a doubt; `test_served_after_a_turn.py` has the two lists."""
     _write(project, BECOMES_SERVED["a page alone"])
     with open_app(project) as app:
-        _changed(app, project, _package(**fields))
-        with pytest.raises(AppStartError, match="package.json has no dev/start/serve/preview script"):
+        _changed(app, project, _package(devDependencies={"typescript": "5"}))
+        assert not app.is_stale()
+        _changed(app, project, _package(dependencies={"express": "5"}))
+        with pytest.raises(AppStartError, match="package.json has no dev/start/serve/preview script.*`express`"):
             app.restart()
         assert app.is_stale()
+
+
+OWN_SERVER = "import { createServer } from 'node:http'\ncreateServer((q, r) => r.end('x')).listen(0)\n"
+TESTED = _package(scripts={"test": "node --test"})
+
+
+def test_work_that_comes_with_a_test_which_starts_a_server_of_its_own_is_kept(project: Path) -> None:
+    _write(project, BECOMES_SERVED["a page alone"])
+    result = _run(project, {"index.html": _page(OPEN), **TESTED, "tests/page.test.mjs": OWN_SERVER})
+    out = _plain(result.output)
+    assert result.exit_code == 0 and "Succeeded" in out and "tests/page.test.mjs starts a server" in out, out
+
+
+def test_the_same_server_beside_the_page_ends_the_attempt_with_the_reason(project: Path) -> None:
+    _write(project, BECOMES_SERVED["a page alone"])
+    result = _run(project, {"index.html": _page(OPEN), **TESTED, "server.mjs": OWN_SERVER})
+    out = _plain(result.output)
+    assert result.exit_code != 0 and "Succeeded" not in out and "server.mjs starts a server" in out, out
+
+
+def test_a_start_script_that_runs_a_file_of_the_tests_is_started(project: Path) -> None:
+    _write(project, BECOMES_SERVED["a page alone"])
+    script = {"dev": f'"{sys.executable}" tests/server.py'}
+    server = SERVER.replace(".parent /", ".parents[1] /") % OPEN
+    result = _run(project, {**_package(dependencies={"greet": "1"}, scripts=script), "tests/server.py": server})
+    out = _plain(result.output)
+    assert result.exit_code == 0 and "Succeeded" in out and _npm(project) == ["install", "run dev"], out
+
+
+def test_what_served_beside_the_page_before_the_run_is_no_reason_against_its_work(project: Path) -> None:
+    """With no package.json nobody looks what else is there, and the turn that adds one for its tests has not added the server."""
+    asks = "fetch('/api/visits').catch(() => {})"
+    _write(project, {"index.html": _page(SOON), "serve.py": "import http.server", "count.js": asks})
+    result = _run(project, {"index.html": _page(OPEN), **TESTED, "count.js": asks + "  // as it was"})
+    out = _plain(result.output)
+    assert result.exit_code == 0 and "Succeeded" in out, out
+    # What the turn adds beside it is one all the same.
+    _write(project, {"index.html": _page(SOON), "package.json": None})
+    result = _run(project, {"index.html": _page(OPEN), **TESTED, "server.mjs": OWN_SERVER})
+    out = _plain(result.output)
+    assert result.exit_code != 0 and "server.mjs starts a server" in out, out
 
 
 def test_a_server_that_was_taken_away_does_not_become_files_nobody_knows(project: Path) -> None:

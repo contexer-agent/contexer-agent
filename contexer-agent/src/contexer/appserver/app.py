@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -28,7 +28,6 @@ from contexer.config.project import (
 )
 from contexer.workflow.app_server import StaticAppServer
 from contexer.workflow.inspector import RepositoryContext, RepositoryInspector
-from contexer.workflow.static_site import more_than_files
 
 AppKind = Literal["external", "static", "dev"]
 _FILES_SERVED = "static file server"
@@ -78,32 +77,29 @@ class _Source:
     settings: AppSettings
     log_path: Path | None = None
     on_status: Callable[[str], None] | None = None
-    were_files: bool = False  # its files were served as they are before a turn of this run changed any
+    # What served in it before a turn of this run changed anything, when its files were served as they are all the same
+    # (``static_site.servers_in``); None when they were not served.
+    were_files: Collection[str] | None = None
 
     def inspect(self) -> tuple[RepositoryContext, bool]:
         """The project as it is now, and whether its files are served as they are."""
-        context = RepositoryInspector().inspect(self.project)
+        context = RepositoryInspector().inspect(self.project, self.were_files or ())
         return context, self.serves_files(context)
 
     def serves_files(self, context: RepositoryContext) -> bool:
-        return _is_files(context, self.settings) or self.doubt() != ""
+        return _is_files(context, self.settings) or self.doubt(context) != ""
 
-    def doubt(self) -> str:
-        """What a turn added to a page that is served as before, and that is on no list of what a page needs: a package, a file.
+    def doubt(self, context: RepositoryContext) -> str:
+        """What a turn added to a page that is served as before: a test, a tool, a build, a package that is on no list.
 
         Before a first start that is a question to the person. In a run it would fail right work on a page that still is
-        what it was: nothing starts it, and nothing says that it needs a server or a build. "" where there is no doubt, or more.
+        what it was, and one that does need a build fails its own checks. Only what starts, serves or is asked for ends the
+        attempt, and a page or a package.json that cannot be used. "" where there is no doubt, or more than one.
         """
-        if not self.were_files or self.settings.start or not (self.project / "index.html").is_file():
+        more = context.more_than_files
+        if self.were_files is None or self.settings.start or more is None or more.kind in ("server", "broken"):
             return ""
-        more = more_than_files(self.project)
-        if more is None or more.kind != "unknown":
-            return ""
-        try:
-            plan_start(self.project, self.settings)
-        except StartPlanError as exc:
-            return more.why if exc.advice else ""  # none for a package.json that cannot be read: that is an error to repair
-        return ""
+        return more.why
 
     def server(self, plan: StartPlan) -> DevServer:
         return DevServer(plan, log_path=self.log_path, on_status=self.on_status, secrets=_sign_in_secrets(self.project))
@@ -125,6 +121,7 @@ class RunningApp:
     site: StaticAppServer | None = None
     # How the app is started is decided from this, and again when files changed. None: a person runs the app.
     source: _Source | None = field(default=None, repr=False)
+    _doubt: str = field(default="", repr=False)  # as the last look at the project found it
     _told_doubt: bool = field(default=False, repr=False)
     # The `[[app.services]]` Contexer started for this app; None when it started none.
     services: Services | None = None
@@ -171,13 +168,17 @@ class RunningApp:
 
     def tell_doubt(self) -> None:
         """Say once what the files that are served as before have beside them now (``_Source.doubt``)."""
-        if self.site is None or self.source is None or self._told_doubt or not (doubt := self.source.doubt()):
+        if self.site is None or self.source is None or self._told_doubt or not self._doubt:
             return
         self._told_doubt = True
-        self.source.say(f"The project's files are served as before, though {doubt}. The next command will ask for `[app] start`")
+        self.source.say(f"The project's files are served as before, though {self._doubt}. The next command will ask for `[app] start`")
 
     def _is_another_kind(self) -> bool:
-        return self.source is not None and self.source.inspect()[1] != (self.kind == "static")
+        if self.source is None:
+            return False
+        context, files = self.source.inspect()
+        self._doubt = self.source.doubt(context)
+        return files != (self.kind == "static")
 
     def stop(self) -> None:
         """End all that Contexer started, the app before its services; the next use starts it again (``files_changed``).
@@ -259,6 +260,7 @@ class RunningApp:
         if self.source is None:
             return
         self.repo_context, files = self.source.inspect()
+        self._doubt = self.source.doubt(self.repo_context)
         if files:
             if self.site is None:
                 self._serve_the_files()
@@ -266,7 +268,7 @@ class RunningApp:
         was = self.server.plan if self.server is not None else None
         port = was.port if was is not None else urlsplit(self.url).port
         try:
-            plan = plan_start(self.source.project, self.source.settings, port)
+            plan = plan_start(self.source.project, self.source.settings, port, self.repo_context.more_than_files)
         except StartPlanError as exc:
             raise AppStartError(exc.why, advice=exc.advice) from exc
         if self.server is None or was is None:
@@ -444,19 +446,19 @@ def open_app(
     started: StartedServices | None = None,
     needs_install: bool = False,
     strict: bool = False,
-    were_files: bool = False,
+    were_files: Collection[str] | None = None,
 ) -> Iterator[RunningApp]:
     """Yield a running app; anything Contexer started is stopped on exit. ``needs_install``: a dependency changed, so
     install though ``node_modules`` is there. ``strict``: an install that fails is an error though the app runs without
     it, for a caller that measures (``contexer bench``). Any other reads ``RunningApp.install_problem``. ``were_files``:
-    the project was only files before a turn changed it (``_Source.doubt``).
+    the project was only files before a turn changed it, and what served in it then (``_Source.were_files``).
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
     site (served by Contexer), then the project's dev server. ``started``: for
     a caller that may open the app again (``services.py: StartedServices``).
     """
     project = Path(project_dir).resolve()
-    context = repo_context or RepositoryInspector().inspect(project)
+    context = repo_context or RepositoryInspector().inspect(project, were_files or ())
 
     # Read before --url is looked at: with a running app, a contexer.toml that could not be used was passed
     # over without a word, and the checks ran with no sign-in and no reset.
@@ -477,9 +479,12 @@ def open_app(
         return
 
     with ExitStack() as stack:
-        source = _Source(project, app_settings, log_path, on_status, were_files or _is_files(context, app_settings))
+        if were_files is None and _is_files(context, app_settings):
+            were_files = ()
+        source = _Source(project, app_settings, log_path, on_status, were_files)
         static = source.serves_files(context)
         app = RunningApp(url="", kind="static" if static else "dev", repo_context=context, needs_install=needs_install and not static, source=source)
+        app._doubt = source.doubt(context)
         if app_settings.services:
             app.services = services_of(
                 project,
@@ -497,7 +502,7 @@ def open_app(
             app.site, app.command = StaticAppServer(project), _FILES_SERVED
         else:
             try:
-                plan = plan_start(project, app_settings)
+                plan = plan_start(project, app_settings, more=context.more_than_files)
             except StartPlanError as exc:
                 no_plan = exc  # raised when the services run: one that does not start is said first (#264)
             else:

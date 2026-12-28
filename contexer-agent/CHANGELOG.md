@@ -176,8 +176,9 @@
 - **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
   the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
   "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
-  with an install when one is due. A package that Contexer does not know, added to a page that nothing starts, changes
-  nothing: the page is served as before, and the run says so.
+  with an install when one is due. A page that was served as it is goes on being served when a turn adds tests, tools, a
+  build or a package Contexer does not know, and the run says what it saw. Only a server ends the attempt, with the reason: a
+  package or a script of one, a file that serves, or a page that asks for something that is no file.
 - **Ctrl+C ends a command without a traceback (#539).** During `contexer verify` it ended in `ValueError: I/O operation on
   closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
   draft`, `doctor --start` and, while it opens the app, `deslop` now close the app and the browser, say "Stopped" with what

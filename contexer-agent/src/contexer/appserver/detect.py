@@ -19,7 +19,7 @@ from pathlib import Path
 
 from contexer.appserver.startline import example_start
 from contexer.config.project import AppSettings, given_to_the_app, say_the_start
-from contexer.workflow.static_site import SCRIPTS_THAT_START, more_than_files
+from contexer.workflow.static_site import SCRIPTS_THAT_START, MoreThanFiles, more_than_files
 from contexer.workflow.workspaces import PNPM_WORKSPACE, folders_above, lists_folder
 
 HOST = "127.0.0.1"
@@ -76,14 +76,17 @@ def start_port_hint(settings: AppSettings) -> str:
     )
 
 
-def start_advice(project: Path) -> str:
-    """What to write into this project's contexer.toml so that Contexer can start its app."""
-    example = example_start(project)
+def start_advice(project: Path, more: MoreThanFiles | None = None) -> str:
+    """What to write into this project's contexer.toml so that Contexer can start its app. ``more``: see ``example_start``."""
+    example = example_start(project, more)
     return say_the_start(project, example.lines, known=example.known)
 
 
-def plan_start(project_dir: str | Path, settings: AppSettings | None = None, was_on: int | None = None) -> StartPlan:
-    """How the project's app is started, as its files are now. ``was_on``: its port until now, kept when the project names none."""
+def plan_start(
+    project_dir: str | Path, settings: AppSettings | None = None, was_on: int | None = None, more: MoreThanFiles | None = None
+) -> StartPlan:
+    """How the project's app is started, as its files are now. ``was_on``: its port until now, kept when the project names none.
+    ``more``: why its files are not served as they are, for a caller that has looked; else it is looked up when it is said."""
     project = Path(project_dir).resolve()
     settings = settings or AppSettings()
     pkg = _read_package_json(project)
@@ -109,17 +112,18 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None, was
             picked=not settings.port,
         )
 
-    if pkg is None:
-        raise StartPlanError(
-            f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml.", start_advice(project)
-        )
-    scripts: dict[str, str] = {k: str(v) for k, v in (pkg.get("scripts") or {}).items()}
+    named = (pkg or {}).get("scripts")
+    scripts: dict[str, str] = {k: str(v) for k, v in named.items()} if isinstance(named, dict) else {}
     script = next((s for s in SCRIPTS_THAT_START if s in scripts), None)
-    if script is None:
-        why = f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script, and contexer.toml has no [app].start."
-        if (project / "index.html").is_file() and (more := more_than_files(project)) is not None:
-            why += f" Its index.html is not served as it is: {more.why}."
-        raise StartPlanError(why, start_advice(project))
+    if pkg is None or script is None:
+        if pkg is None:
+            why = f"Don't know how to start '{project.name}': no package.json and no [app].start in contexer.toml."
+        else:
+            why = f"package.json has no {'/'.join(SCRIPTS_THAT_START)} script, and contexer.toml has no [app].start."
+        if (project / "index.html").is_file():
+            more = more or more_than_files(project)
+            why += f" Its index.html is not served as it is: {more.why}." if more is not None else ""
+        raise StartPlanError(why, start_advice(project, more))
 
     body = scripts[script]
     framework = detect_framework(body, pkg)

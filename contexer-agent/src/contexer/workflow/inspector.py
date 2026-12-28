@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Collection
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from contexer.secretfiles import is_secret_file
-from contexer.workflow.static_site import IGNORED_FOLDERS, more_than_files
+from contexer.workflow.static_site import IGNORED_FOLDERS, MoreThanFiles, more_than_files
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,8 @@ class RepositoryContext(BaseModel):
     # True when the project has no server-side runtime (no Python project files, and no package.json but
     # one whose tools only look at the files) and can be served as plain files.
     is_static_site: bool = False
+    # Why it cannot be; None when it can, or when nobody looked.
+    more_than_files: MoreThanFiles | None = Field(default=None, exclude=True)
     # Bounded excerpt of front-end entry points, so acceptance checks can
     # locate elements an existing app creates dynamically.
     source_excerpt: str = ""
@@ -67,8 +70,8 @@ class RepositoryContext(BaseModel):
 class RepositoryInspector:
     """Inspects target workspace to understand framework, layout, and entrypoints."""
 
-    def inspect(self, project_path: str | Path) -> RepositoryContext:
-        """Analyze a project directory and return structured context."""
+    def inspect(self, project_path: str | Path, known: Collection[str] = ()) -> RepositoryContext:
+        """Analyze a project directory and return structured context. ``known``: see ``more_than_files``."""
         path = Path(project_path).resolve()
         name = path.name
 
@@ -118,7 +121,7 @@ class RepositoryInspector:
         reqs = path / "requirements.txt"
         # Served as plain files only when there is a page to serve: a folder with just a
         # main.py or a Go module is an app Contexer must be told how to start.
-        is_static_site = more_than_files(path) is None
+        more = more_than_files(path, known)
         if pyproject.exists() or reqs.exists():
             text = ""
             if pyproject.exists():
@@ -173,7 +176,8 @@ class RepositoryInspector:
             dependencies=dependencies,
             scripts=scripts,
             summary=summary,
-            is_static_site=is_static_site,
+            is_static_site=more is None,
+            more_than_files=more,
             source_excerpt=_source_excerpt(path, entry_points, key_files),
         )
 

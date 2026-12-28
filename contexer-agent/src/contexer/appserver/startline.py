@@ -12,7 +12,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from contexer.workflow.static_site import more_than_files
+from contexer.workflow.static_site import MoreThanFiles, more_than_files
 
 # The files that hold a small server, by the names people give them. The first that serves something wins.
 _PYTHON_FILES = ("server.py", "serve.py", "app.py", "main.py", "run.py")
@@ -50,8 +50,9 @@ class Example:
     known: bool = True
 
 
-def example_start(project: Path) -> Example:
-    """How this project's app may be started, as the lines that say it in contexer.toml."""
+def example_start(project: Path, more: MoreThanFiles | None = None) -> Example:
+    """How this project's app may be started, as the lines that say it in contexer.toml. ``more``: why its files are not
+    served as they are, where that is known; else it is looked up."""
     if (project / "manage.py").is_file():
         return _start(f"{_python()} manage.py runserver {{port}}")
     for name in _PYTHON_FILES:
@@ -68,7 +69,7 @@ def example_start(project: Path) -> Example:
         text = _text(project / name) if name else ""
         if _SERVES.search(text):
             return _with_port(f"node {name}", text)
-    if _only_a_page(project):
+    if _only_a_page(project, more):
         return _start(f"{_python()} -m http.server {{port}} --bind 127.0.0.1", known=False)
     for command, files in _IN_ITS_LANGUAGE:
         if any(any(project.glob(name)) for name in files):
@@ -85,13 +86,15 @@ def _main_of_the_package(project: Path) -> str:
     return main if isinstance(main, str) and re.fullmatch(r"(?!\.\.)[\w./-]+\.[cm]?js", main) and ".." not in main and not main.startswith("/") else ""
 
 
-def _only_a_page(project: Path) -> bool:
+def _only_a_page(project: Path, more: MoreThanFiles | None) -> bool:
     """A page, and nothing that serves, fills or builds it: not enough to serve it unasked, but the likely answer.
 
     The function that decides the first decides this too, or the advice would be to serve what it had just refused.
     """
-    more = more_than_files(project)
-    return (project / "index.html").is_file() and (more is None or more.kind == "unknown")
+    if not (project / "index.html").is_file():
+        return False
+    more = more or more_than_files(project)
+    return more is None or more.kind in ("unknown", "broken")
 
 
 def _with_port(command: str, text: str) -> Example:

@@ -1340,9 +1340,14 @@ use), and `result`.
    that imports CSS, or a package without an import map, needs a build, and
    one that asks its own address for something that is no file here
    (`fetch("/api/tasks")`, a form that is posted) needs a server, wherever
-   that is kept. So does a folder that a workspace above lists. Anything else
-   is a no, and the person is asked for `[app] start`: a wrong guess would
-   serve the wrong app, and every check would judge that.
+   that is kept. A folder that a workspace above lists
+   is a part of another app. Anything else is a no, and the person is asked
+   for `[app] start`: a wrong guess would serve the wrong app, and every check
+   would judge that. `package.json` is read first; when it names a server or a
+   script that starts one, no other file is opened. Else the names of all files
+   are looked at, and then what they say, the nearest to the top first, up to
+   2,000 files and 20 MB. A project that is not looked through to the end is a
+   no too.
 3. Otherwise → `dev`: a start plan and a `DevServer`.
 
 Which of 2 and 3 it is holds for the files as they are. When files changed,
@@ -1351,11 +1356,23 @@ that was given a `server.js` and a `dev` script stops being served as a file
 and is started, with its install, and an app that became plain files is
 served. It keeps the address, unless the project names a port now. A project
 that is neither after a turn fails its attempt with the reason, as
-`contexer verify` would. One case is judged milder than before a first start
-(`_Source.doubt`): a page that was served before the run's first turn goes on
-being served when nothing starts it and the only doubt is something on no
-list, such as a package Contexer does not know. It is the page it was, and the
-run says that the next command will ask.
+`contexer verify` would. A page that was served before the run's first turn is
+judged milder (`_Source.doubt`): it goes on being served, and the run says once
+what it saw and that the next command will ask. A test, a tool, a Dockerfile or
+a package Contexer does not know takes nothing away from it, and a page that
+does need a build fails its own checks. Only a server ends the attempt
+(`MoreThanFiles.kind`): a start script or a package of one, a script that
+listens, a file that imports or calls a web framework (`workflow/servers.py`,
+by language), a file only a server reads (`manage.py`, `Procfile`, `.php`), or a
+page that asks its own address for something that is no file. A name alone is
+none (`requirements.txt` with pytest, a helper in `tools/`), nor is a server
+that a test starts for itself, in a folder of tests or a test file, nor what a
+tool that no browser runs asks for. An address that only stands in quotes counts
+when a script hands it to `fetch` by its name or through a function; else it can
+be a route of the page. What served beside the page before the run is no reason
+either: with no `package.json` nobody had looked. That list is in the run's
+state (`LoopState.were_files`), so a resumed run, which inspects the project
+after the turn, judges as the first part did.
 
 Every start failure becomes `AppStartError` with the log tail; the server is
 always stopped on exit.

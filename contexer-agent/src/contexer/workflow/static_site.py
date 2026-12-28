@@ -4,6 +4,9 @@ A wrong yes serves the wrong app, and every check then judges that; a wrong no i
 line in contexer.toml. So the files, the scripts and the dependencies are lists of what is known to be harmless, and one
 that is on no list is a no. A page or a script of the site is read too: one that asks its own address for something that is
 no file here needs a server, wherever that is kept.
+
+In a run the page was served before, and there only a reason of the kind ``server`` counts (``appserver/app.py``): so that
+one is told from a name that only sounds like it, and from a server that a test starts for itself.
 """
 
 from __future__ import annotations
@@ -11,12 +14,15 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
+from functools import partial
+from itertools import chain
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, get_args
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.config.project import file_may_set
+from contexer.workflow.servers import may_serve, only_for_a_server, server_in
 from contexer.workflow.workspaces import listed_above
 
 # Closed folders are never entered: node_modules can hold 100,000 files, and .contexer/runs sorts first.
@@ -25,11 +31,14 @@ IGNORED_FOLDERS = frozenset({".git", ".venv", "venv", "node_modules", ".next", "
 # The scripts of package.json that start an app, the first one there wins (`appserver/detect.py: plan_start`).
 SCRIPTS_THAT_START = ("dev", "start", "serve", "preview")
 
-Kind = Literal["server", "build", "template", "unknown"]
+# In the order they are said in, when there are several reasons.
+Kind = Literal["broken", "server", "named", "build", "template", "unknown"]
 
 
 class MoreThanFiles(NamedTuple):
-    """Why a project is not served as it is. ``unknown``: nothing here says that it needs a server or a build, only that it may."""
+    """Why a project is not served as it is. ``broken``: its page or its package.json cannot be used. ``server``: something is
+    started, serves, or is asked for. ``named``: a name says so and nothing else, or it is a test's. ``unknown``: nothing here says
+    that it needs a server or a build, only that it may."""
 
     kind: Kind
     why: str
@@ -54,6 +63,7 @@ _BUILDERS = frozenset(
     "vite webpack parcel rollup esbuild typescript next nuxt astro react react-dom react-scripts preact vue svelte solid-js @angular/core "
     "@babel/core tailwindcss sass less postcss gulp grunt @11ty/eleventy".split()
 )
+_SERVERS_OF_NODE = frozenset({"http", "https", "http2", "net"})  # a script that looks at links has them too
 _OF_NODE = frozenset("assert buffer child_process cluster crypto dns events fs module os path process readline stream timers url util v8 vm worker_threads zlib".split())
 
 # -- the files -----------------------------------------------------------------------------------------------
@@ -81,18 +91,20 @@ _HARMLESS = re.compile(
 _OF_A_CHECKER = re.compile(
     r"(?:eslint|prettier|stylelint|commitlint|lint-staged|jest|vitest|playwright|cypress|cspell)\.config\.(?:[cm]?[jt]s|json)|.+\.(?:test|spec|cy)\.[cm]?[jt]s"
 )
+# The names Node, pytest, Go and others look for. What serves in such a file is the test's; beside a page the rest of it is looked at.
+_A_TEST = re.compile(r"(?:test|(?:test[-_]|.+[-_]test\b).*)\.[cm]?js|(?:test_.+|.+_test|conftest)\.py|.+_(?:test|spec)\.(?:go|rb|exs|dart)")
 _FOLDERS_OF_TESTS = frozenset({"__tests__", "cypress", "e2e", "spec", "test", "tests"})
 _HARMLESS_FOLDERS = frozenset({".github", ".vscode", ".idea", ".zed", ".husky", ".well-known", ".claude", ".cursor", ".codex", ".opencode", ".agents", ".windsurf"})
 
 # Names that say what they are for although what they end in would be harmless, or that is told of a file on no list.
 _NAMED: tuple[tuple[Kind, re.Pattern[str]], ...] = (
     (
-        "server",
+        "named",
         re.compile(
-            r"dockerfile.*|(?:docker-)?compose.*\.ya?ml|procfile|gemfile|go\.mod|cargo\.toml|composer\.json|pom\.xml|web\.xml|deno\.jsonc?|netlify\.toml"
+            r"dockerfile.*|(?:docker-)?compose.*\.ya?ml|gemfile|go\.mod|cargo\.toml|composer\.json|pom\.xml|web\.xml|deno\.jsonc?|netlify\.toml"
             r"|vercel\.json|now\.json|wrangler\..*|firebase\.json|fly\.toml|render\.yaml|app\.ya?ml|_worker\.js|_redirects|_headers|\.htaccess|web\.config"
-            r"|staticwebapp\.config\.json|serve\.json|nodemon\.json|nginx.*\.conf|caddyfile|.*\.(?:py|rb|php|go|rs|java|kts?|cs|fs|exs?|erl|pl|pm|cgi|lua|cljs?|clj"
-            r"|scala|sbt|dart|c|cc|cpp|h|hpp|swift|r|jl|hs|ml|nim|zig|cr|groovy|jsp|aspx?|cshtml|cfm|sql|db|sqlite3?|env)"
+            r"|staticwebapp\.config\.json|serve\.json|nodemon\.json|nginx.*\.conf|caddyfile|.*\.(?:py|rb|go|rs|java|kts?|cs|fs|vb|(?:cs|fs|vb)proj|exs?|erl|gleam|pl|pm|lua"
+            r"|cljs?|clj|scala|sbt|dart|c|cc|cpp|h|hpp|swift|r|jl|hs|ml|nim|zig|cr|groovy|sql|db|sqlite3?|env)"
         ),
     ),
     (
@@ -102,19 +114,21 @@ _NAMED: tuple[tuple[Kind, re.Pattern[str]], ...] = (
     (
         "build",
         re.compile(
-            r"makefile|build\.gradle.*|gulpfile\..*|gruntfile\..*|pnpm-workspace\.yaml|lerna\.json|nx\.json|turbo\.json|angular\.json|package\.json|\.babelrc.*|\.browserslistrc"
+            r"makefile|justfile|build\.gradle.*|gulpfile\..*|gruntfile\..*|pnpm-workspace\.yaml|lerna\.json|nx\.json|turbo\.json|angular\.json|package\.json|\.babelrc.*|\.browserslistrc"
             r"|.+\.config\.[cm]?[jt]s|.*\.(?:tsx?|mts|cts|jsx|cjs|vue|svelte|astro|mdx|coffee|elm|scss|sass|less|styl|sh|bash|bat|cmd|ps1)"
         ),
     ),
 )
 _SAID: dict[Kind, str] = {
     "server": "is for a server",
+    "named": "is for a server",
     "build": "is for a build, or for Node",
     "template": "is a template",
     "unknown": "is no file a page is known to need",
 }
 _SERVER_FOLDERS = frozenset({"backend", "functions", "netlify", "server"})
 _SERVER_FOLDERS_AT_THE_TOP = frozenset({"api"})  # `js/api/client.js` is for the browser as a rule
+_CODE = frozenset({".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"})  # what may start a server in Node
 _TEMPLATE_FOLDERS = frozenset({"_data", "_includes", "_layouts", "_posts", "_sass"})
 
 # -- what a page and a script say ----------------------------------------------------------------------------
@@ -122,11 +136,12 @@ _TEMPLATE_FOLDERS = frozenset({"_data", "_includes", "_layouts", "_posts", "_sas
 _SERVES = re.compile(r"\bcreate(?:Secure)?Server\s*\(|\.listen\s*\(|\bexpress\s*\(|\bBun\.serve\b|\bDeno\.serve\b|\bwebServer\b")
 _TEMPLATE = re.compile(r"\A\s*---\s*\n|<%|<\?(?:php|=)|\{%|%PUBLIC_URL%|%VITE_\w+%|<!--\s*#\s*(?:include|exec|echo|if|set)\b")
 _BRACES = re.compile(r"\{\{")
-_FILLS_BRACES = re.compile(r"""(?:src\s*=\s*["']?|import[^<>]*?["'])[^"'\s>]*\b(?:vue|petite-vue|angular|alpine|handlebars|mustache|ractive)\b""", re.IGNORECASE)
-_SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_FILLS_BRACES = re.compile(r"""(?:src\s*=\s*["']?|import[^<>]{0,300}?["'])[^"'\s>]{0,300}?\b(?:vue|petite-vue|angular|alpine|handlebars|mustache|ractive)\b""", re.IGNORECASE)
+# A tag ends before the next one begins, so that a long text with many that are left open is not read again from each.
+_SCRIPT, _SCRIPT_ENDS = re.compile(r"<script\b([^<>]*)>", re.IGNORECASE), re.compile(r"</script\b", re.IGNORECASE)
 _IMPORTMAP = re.compile(r"""\btype\s*=\s*["']?importmap\b""", re.IGNORECASE)
-_BUILT = re.compile(r"""<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["']?(?:\.?/)?((?:dist|build|out|bundle)/[^"'\s>]+)""", re.IGNORECASE)
-_FORM = re.compile(r"<form\b[^>]*>", re.IGNORECASE)
+_BUILT = re.compile(r"""<(?:script|link)\b[^<>]*?\b(?:src|href)\s*=\s*["']?(?:\.?/)?((?:dist|build|out|bundle)/[^"'\s>]+)""", re.IGNORECASE)
+_FORM = re.compile(r"<form\b[^<>]*>", re.IGNORECASE)
 _POSTS = re.compile(r"""\bmethod\s*=\s*["']?post\b""", re.IGNORECASE)
 _SENT_TO = re.compile(r"""(?<![\w-])(?:action|formaction|(?:data-)?hx-(?:get|post|put|patch|delete))\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 
@@ -141,36 +156,63 @@ _ASKS = re.compile(r"\bfetch\s*\(|\bXMLHttpRequest\b|\bEventSource\s*\(|\bWebSoc
 _ASKED = re.compile(
     r"""(?:\b(?:fetch|EventSource|WebSocket|sendBeacon)\s*\(|\baxios(?:\.\w+)?\s*\(|\$\.(?:get|post|getJSON)\s*\(|\.open\s*\(\s*["']\w+["']\s*,)\s*(["'`])(.*?)\1([^;]{0,200})"""
 )
+_ASKED_IN_BRACES = re.compile(r"""(?:\baxios(?:\.\w+)?|\$\.ajax)\s*\(\s*\{[^{}]{0,300}?\b(?:baseURL|url)\s*:\s*(["'`])(.*?)\1""")
+_NAMED_TO = r"""(?:\b(?:fetch|EventSource|WebSocket|sendBeacon|Request|axios(?:\.\w+)?)\s*\(|\$\.\w+\s*\(|\.open\s*\(\s*["']\w+["']\s*,)\s*"""
+_ASKED_BY_NAME = re.compile(_NAMED_TO + r"(?:`\$\{\s*)?((?:[A-Za-z_$][\w$]*\.){0,6}[A-Za-z_$][\w$]*)")
+# `function get(path) {`, or a method, and `get = async (path) =>`: the name, and the first thing it is given.
+_TAKES = re.compile(
+    r"(?<![\w$])(?!(?:if|for|while|switch|catch|with)\b)([\w$]{1,60})\s*\(\s*([\w$]{1,60})[^()]{0,200}\)\s*\{"
+    r"|(?<![\w$])([\w$]{1,60})\s*[:=]\s*(?:async\s*)?(?:\(\s*([\w$]{1,60})[^()]{0,200}\)|([\w$]{1,60}))\s*=>"
+)
 _CHANGES = re.compile(r"""\bmethod\s*:\s*["'](?:POST|PUT|PATCH|DELETE)["']""", re.IGNORECASE)
 _AN_ADDRESS_HERE = re.compile(r"""(["'`])(/[A-Za-z][^"'`\s<>\\]*|(?:\./)?api/[^"'`\s<>\\]*)\1""")
-_IN_AN_ATTRIBUTE = re.compile(r"""\bdata-[\w-]+\s*=\s*["']?(/[A-Za-z][^"'\s<>]*)""")
+_IN_AN_ATTRIBUTE = re.compile(r"""(?<![\w-])data-([\w-]+)\s*=\s*["']?(/[A-Za-z][^"'\s<>]*)""")
 _ITS_OWN_ADDRESS = re.compile(r"\blocation\.(?:origin|host|hostname|port)\b")
-_ON_THIS_COMPUTER = re.compile(r"""["'`=](?:https?|wss?)://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/"'`]|$)""", re.IGNORECASE)
+_ASKED_WHERE_IT_IS = re.compile(_NAMED_TO + r"[^;,]{0,200}?" + _ITS_OWN_ADDRESS.pattern)
+_HAS_WHERE_IT_IS = re.compile(r"(?<![\w$])([\w$]{1,60})\s*[:=][^;=]{0,200}?" + _ITS_OWN_ADDRESS.pattern)
+_ON_THIS_COMPUTER = re.compile(r"""["'`=](?:https?|wss?)://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:(:\d)|(?=[:/"'`]|$))""", re.IGNORECASE)
 _ELSEWHERE = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
 
-_MOST_FILES = 2000
+_MOST_FILES = 2000  # that are read; names are looked at to the end
 _MOST_READ = 2_000_000  # of one file; a library that is kept beside the page is one long file
 _MOST_READ_IN_ALL = 20_000_000
 
 
-def more_than_files(project: Path) -> MoreThanFiles | None:
+def more_than_files(project: Path, known: Collection[str] = ()) -> MoreThanFiles | None:
     """Why ``project`` cannot be served as it is; None when it can. A folder with no package.json is only its page, as ever.
 
-    Of several reasons the one that says the most: a server before a build, and what is only unknown last.
+    Of several reasons the one that says the most: a server before a build, and what is only unknown last. ``known``: what
+    ``servers_in`` found before a turn of a run, which is no reason now.
     """
     if not (project / "index.html").is_file():
-        return MoreThanFiles("unknown", "there is no index.html")
-    for name in ("pyproject.toml", "requirements.txt", "manage.py"):
-        if (project / name).exists():
-            return MoreThanFiles("server", f"{name} is for a server")
-    if not (project / "package.json").exists():
+        return MoreThanFiles("broken", "there is no index.html")
+    python = [name for name in ("manage.py", "pyproject.toml", "requirements.txt") if (project / name).exists()]
+    packaged = (project / "package.json").exists()
+    if not python and not packaged:
         return None
-    reasons: dict[Kind, MoreThanFiles | None] = {"server": None, "build": None, "template": None, "unknown": None}
-    for reason in (*_package_says(project), *_files_say(project)):
-        reasons[reason.kind] = reasons[reason.kind] or reason
-        if reason.kind == "server":
+    first: dict[Kind, MoreThanFiles] = {}
+    # package.json first: where it names a server or a script that starts one, no file is read.
+    for reason in chain(_package_says(project) if packaged else (), _python_says(project, python), _files_say(project)):
+        if reason.kind != "server" or reason.why not in known:
+            first.setdefault(reason.kind, reason)
+        if reason.kind == "broken" or "server" in first:
             break
-    return next((reason for reason in reasons.values() if reason is not None), None)
+    return next((first[kind] for kind in get_args(Kind) if kind in first), None)
+
+
+def servers_in(project: Path) -> list[str]:
+    """What serves in a project whose files are served all the same: one with no package.json, where nobody looked."""
+    if (project / "package.json").exists() or not (project / "index.html").is_file():
+        return []
+    return [reason.why for reason in _files_say(project) if reason.kind == "server"]
+
+
+def _python_says(project: Path, names: list[str]) -> Iterator[MoreThanFiles]:
+    for name in names:
+        if found := server_in(name, _text(project / name) or ""):
+            yield MoreThanFiles("server", f"{name} has `{found}`, which is for a server")
+        else:
+            yield MoreThanFiles("server" if only_for_a_server(name) else "named", f"{name} is for a server")
 
 
 def _package_says(project: Path) -> Iterator[MoreThanFiles]:
@@ -179,7 +221,7 @@ def _package_says(project: Path) -> Iterator[MoreThanFiles]:
     except (OSError, ValueError):
         package = None
     if not isinstance(package, Mapping):
-        yield MoreThanFiles("unknown", "package.json cannot be read")
+        yield MoreThanFiles("broken", "package.json cannot be read")
         return
     if package.get("workspaces"):
         yield MoreThanFiles("build", "package.json lists the packages of a workspace")
@@ -187,8 +229,8 @@ def _package_says(project: Path) -> Iterator[MoreThanFiles]:
         yield MoreThanFiles("build", f"it is a package of the workspace in {above.name}")
     scripts = package.get("scripts") or {}
     if not isinstance(scripts, Mapping):
-        yield MoreThanFiles("unknown", "`scripts` in package.json cannot be read")
-        scripts = {}
+        yield MoreThanFiles("broken", "`scripts` in package.json cannot be read")
+        return
     for name, command in scripts.items():
         if name in SCRIPTS_THAT_START:
             yield MoreThanFiles("server", f"package.json starts it with `{name}`")
@@ -226,66 +268,94 @@ def _only_checks(command: str, scripts: Mapping[str, object]) -> bool:
     return True
 
 
+class _File(NamedTuple):
+    path: str  # as it is said to a person
+    name: str  # in small letters
+    of_a_test: bool
+
+
 def _files_say(project: Path) -> Iterator[MoreThanFiles]:
-    seen = read = 0
-    pages: list[tuple[str, str]] = []
-    scripts: list[tuple[str, str]] = []
+    """Names first, all of them: they are cheap, and one of a server settles it. Then what the files say, up to a limit."""
+    to_read: list[_File] = []
     for here, folders, files in os.walk(project):
         folder = Path(here).relative_to(project)
         yield from _folders_say(folder, folders)
         folders[:] = [name for name in folders if name not in IGNORED_FOLDERS and name.lower() not in _HARMLESS_FOLDERS]
-        in_node = bool(_FOLDERS_OF_TESTS.intersection(part.lower() for part in folder.parts))
+        in_tests = bool(_FOLDERS_OF_TESTS.intersection(part.lower() for part in folder.parts))
         for name in files:
-            seen += 1
-            if seen > _MOST_FILES:
-                yield MoreThanFiles("unknown", f"it has more than {_MOST_FILES} files")
-                return
-            path, low = (folder / name).as_posix(), name.lower()
+            low = name.lower()
             if low == "package.json" and not folder.parts:
                 continue
-            kind = _kind_of(low, project / folder / name)
+            file = _File((folder / name).as_posix(), low, in_tests or _OF_A_CHECKER.fullmatch(low) is not None)
+            kind = _kind_of(file, project)
             if kind is not None:
-                yield MoreThanFiles(kind, f"{path} {_SAID[kind]}")
-                continue
-            suffix = Path(low).suffix
-            of_a_checker = in_node or _OF_A_CHECKER.fullmatch(low) is not None
-            if suffix not in _PAGES | _SCRIPTS and not (of_a_checker and suffix in {".ts", ".cjs"}) or _HARMLESS.fullmatch(low):
-                continue
-            text = _text(project / folder / name)
-            read += len(text or "")
-            if text is None or read > _MOST_READ_IN_ALL:
-                yield MoreThanFiles("unknown", f"{path} is too long to be looked through")
-                return
-            if suffix in _PAGES:
-                pages.append((path, text))
-            elif _SERVES.search(text):
-                yield MoreThanFiles("server", f"{path} starts a server")
-            elif not of_a_checker:
-                scripts.append((path, text))
+                yield MoreThanFiles(kind, f"{file.path} {_SAID[kind]}")
+            if Path(low).suffix in _PAGES | _CODE and not _HARMLESS.fullmatch(low) or may_serve(low):
+                to_read.append(file)
+    yield from _texts_say(project, sorted(to_read, key=lambda file: file.path.count("/")))  # a server is seldom far down
+
+
+def _texts_say(project: Path, files: list[_File]) -> Iterator[MoreThanFiles]:
+    read = 0
+    pages: list[tuple[str, str]] = []
+    scripts: list[tuple[str, str]] = []
+    for n, (path, name, of_a_test) in enumerate(files):
+        if n == _MOST_FILES or read > _MOST_READ_IN_ALL:
+            yield MoreThanFiles("unknown", "it has more in it than Contexer looks through")
+            break
+        text = _text(project / path)
+        if text is None:
+            yield MoreThanFiles("unknown", f"{path} is too long to be looked through")
+            continue
+        read += len(text)
+        suffix = Path(name).suffix
+        if suffix in _PAGES:
+            pages.append((path, text))
+        elif suffix not in _CODE:
+            if found := server_in(name, text):
+                yield MoreThanFiles("named" if of_a_test or _A_TEST.fullmatch(name) else "server", f"{path} has `{found}`, which is for a server")
+        elif _SERVES.search(text):
+            its_own = of_a_test or _A_TEST.fullmatch(name) or _FOR_BOTH.search(text)
+            yield MoreThanFiles("named" if its_own else "server", f"{path} starts a server")
+        elif not of_a_test and suffix in _SCRIPTS:
+            scripts.append((path, text))
+        elif not of_a_test:  # a browser does not run it, so nothing but a server in it matters here
+            names = [name for _, name, _ in _IMPORT.findall(text)] + _REQUIRE.findall(text)
+            yield from (reason for reason in map(partial(_of_node, path), names) if reason.kind == "server")
     yield from _pages_say(project, pages)
-    inline = [(path, body, attributes) for path, text in pages for attributes, body in _SCRIPT.findall(text)]
+    inline = [(path, body, attributes) for path, text in pages for attributes, body in _inline_scripts(text)]
     mapped = _mapped(body for _, body, attributes in inline if _IMPORTMAP.search(attributes))
     scripts += [(path, body) for path, body, attributes in inline if body.strip() and not _IMPORTMAP.search(attributes)]
     yield from _scripts_say(project, scripts, pages, mapped)
+
+
+def _inline_scripts(text: str) -> Iterator[tuple[str, str]]:
+    at = 0
+    while (opened := _SCRIPT.search(text, at)) and (ended := _SCRIPT_ENDS.search(text, opened.end())):
+        yield opened[1], text[opened.end() : ended.start()]
+        at = ended.end()
 
 
 def _folders_say(folder: Path, folders: list[str]) -> Iterator[MoreThanFiles]:
     for name in folders:
         low = name.lower()
         if low in _SERVER_FOLDERS or (low in _SERVER_FOLDERS_AT_THE_TOP and not folder.parts):
-            yield MoreThanFiles("server", f"{(folder / name).as_posix()}/ {_SAID['server']}")
+            yield MoreThanFiles("named", f"{(folder / name).as_posix()}/ {_SAID['named']}")
         elif low in _TEMPLATE_FOLDERS:
             yield MoreThanFiles("template", f"{(folder / name).as_posix()}/ holds templates")
         elif low.startswith(".") and name not in IGNORED_FOLDERS and low not in _HARMLESS_FOLDERS:
             yield MoreThanFiles("unknown", f"{(folder / name).as_posix()}/ is of a tool Contexer does not know")
 
 
-def _kind_of(name: str, file: Path) -> Kind | None:
-    """What a file with this ``name``, in small letters, is there for; None when a browser can use it, or nothing has to."""
-    if _HARMLESS.fullmatch(name) or _OF_A_CHECKER.fullmatch(name) or (name.startswith(".env") and _only_for_contexer(file)):
+def _kind_of(file: _File, project: Path) -> Kind | None:
+    """What ``file`` is there for by its name; None when a browser can use it, or nothing has to."""
+    name = file.name
+    if _HARMLESS.fullmatch(name) or _OF_A_CHECKER.fullmatch(name) or (name.startswith(".env") and _only_for_contexer(project / file.path)):
         return None
+    if only_for_a_server(name):
+        return "named" if file.of_a_test else "server"
     if name.startswith(".env"):
-        return "server"
+        return "named"
     for kind, names in _NAMED:
         if names.fullmatch(name):
             return kind
@@ -308,41 +378,90 @@ def _pages_say(project: Path, pages: list[tuple[str, str]]) -> Iterator[MoreThan
         for form in _FORM.findall(text):
             sent_to = _SENT_TO.search(form)
             if _POSTS.search(form) and (sent_to is None or not _ELSEWHERE.match("".join(sent_to.groups(default="")))):
-                yield MoreThanFiles("server", f"{path} sends a form to a server")
+                yield MoreThanFiles("named", f"{path} sends a form to a server")  # or a script takes it; one with an address is asked for below
         for groups in _SENT_TO.findall(text):
             yield from _asked_of_its_own(project, path, "".join(groups))
-        if _ON_THIS_COMPUTER.search(text):
-            yield MoreThanFiles("server", f"{path} asks another server on this computer")
+        yield from _asks_this_computer(path, text)
 
 
 def _scripts_say(project: Path, scripts: list[tuple[str, str]], pages: list[tuple[str, str]], mapped: list[str]) -> Iterator[MoreThanFiles]:
-    any_asks = any(_ASKS.search(text) for _, text in scripts)
-    for path, text in pages if any_asks else ():
-        for address in _IN_AN_ATTRIBUTE.findall(text):
-            yield from _asked_of_its_own(project, path, address)
+    asked = _Asked([text for _, text in scripts])
+    for path, text in pages if asked.anything else ():
+        for name, address in _IN_AN_ATTRIBUTE.findall(text):
+            yield from _asked_of_its_own(project, path, address, "server" if _in_a_script(name) in asked.names else "named")
     for path, text in scripts:
         if _SERVES.search(text):
             yield MoreThanFiles("server", f"{path} starts a server")
-        for _, name, rest in _IMPORT.findall(text):
-            if reason := _import_says(project, path, name, rest, mapped):
-                yield reason
-        if not _FOR_BOTH.search(text):
-            for name in _REQUIRE.findall(text):
-                yield _of_node(path, name)
-            if _NODE.search(text):
-                yield MoreThanFiles("build", f"{path} is run by Node")
-        for _, address, rest in _ASKED.findall(text):
-            yield from _asked_of_its_own(project, path, address)
-            if _CHANGES.search(rest) and not _ELSEWHERE.match(address):
-                yield MoreThanFiles("server", f"{path} sends something to a server")
-        if any_asks:  # the address may be put together from what another line, or another file, holds
-            for found in _AN_ADDRESS_HERE.finditer(text):
-                if not text[: found.start()].rstrip().endswith("+"):  # `BASE + "/tasks"`: what BASE holds is looked at by itself
-                    yield from _asked_of_its_own(project, path, found[2])
-            if _ASKS.search(text) and _ITS_OWN_ADDRESS.search(text):
-                yield MoreThanFiles("server", f"{path} asks the server it came from")
-        if _ON_THIS_COMPUTER.search(text):
-            yield MoreThanFiles("server", f"{path} asks another server on this computer")
+        no_browser_runs_it = list(_what_no_browser_runs(project, path, text, mapped))
+        yield from no_browser_runs_it
+        for reason in _script_asks(project, path, text, asked):  # and what a tool that Node runs asks for is not what the page does
+            yield reason._replace(kind="named") if no_browser_runs_it else reason
+
+
+def _what_no_browser_runs(project: Path, path: str, text: str, mapped: list[str]) -> Iterator[MoreThanFiles]:
+    for _, name, rest in _IMPORT.findall(text):
+        if reason := _import_says(project, path, name, rest, mapped):
+            yield reason
+    if not _FOR_BOTH.search(text):
+        for name in _REQUIRE.findall(text):
+            yield _of_node(path, name)
+        if _NODE.search(text):
+            yield MoreThanFiles("build", f"{path} is run by Node")
+
+
+def _script_asks(project: Path, path: str, text: str, asked: _Asked) -> Iterator[MoreThanFiles]:
+    for _, address, rest in _ASKED.findall(text):
+        yield from _asked_of_its_own(project, path, address)
+        if _CHANGES.search(rest) and not _ELSEWHERE.match(address) and not address.startswith("${"):
+            yield MoreThanFiles("server", f"{path} sends something to a server")
+    for _, address in _ASKED_IN_BRACES.findall(text):
+        yield from _asked_of_its_own(project, path, address)
+    if asked.anything:  # the address may be put together from what another line, or another file, holds
+        kinds: dict[tuple[str, Kind], None] = {}
+        for found in _AN_ADDRESS_HERE.finditer(text):
+            before = text[max(0, found.start() - 80) : found.start()].rstrip()
+            if not before.endswith("+"):  # `BASE + "/tasks"`: what BASE holds is looked at by itself
+                kinds[found[2], "server" if asked.for_what_follows(before) else "named"] = None
+        for address, kind in kinds:
+            yield from _asked_of_its_own(project, path, address, kind)
+    if _ASKS.search(text) and _ITS_OWN_ADDRESS.search(text):
+        yield MoreThanFiles("server" if asked.where_it_came_from(text) else "named", f"{path} asks the server it came from")
+    yield from _asks_this_computer(path, text)
+
+
+class _Asked:
+    """What the scripts of a site ask for by a name: `fetch(API + "/1")`, or `get("/tasks")` where `get` hands it to `fetch`.
+
+    Only then is an address that stands in quotes one that is asked for. It may as well be a route of the page, or a path of
+    another site: that is a question before a first start, and no reason to give up work that is right.
+    """
+
+    def __init__(self, texts: list[str]) -> None:
+        self.anything = any(_ASKS.search(text) for text in texts)
+        names = {name.rsplit(".", 1)[-1] for text in texts for name in _ASKED_BY_NAME.findall(text)}
+        takes = [(one or other, first or inside or only) for text in texts if names for one, first, other, inside, only in _TAKES.findall(text)]
+        self.functions = {function for function, first in takes if first in names}
+        # What a function is given is not what an object has under the same name: `{ path: "/about" }` is a route.
+        self.names = (names - {first for _, first in takes}) | {"baseURL"}
+
+    def for_what_follows(self, before: str) -> bool:
+        """Whether an address that stands behind ``before`` is asked for."""
+        named, called = re.search(r"([\w$]+)[\"']?\s*[:=]$", before), re.search(r"([\w$]+)\s*\($", before)
+        return bool(named and named[1] in self.names or called and called[1] in self.functions)
+
+    def where_it_came_from(self, text: str) -> bool:
+        return _ASKED_WHERE_IT_IS.search(text) is not None or any(name in self.names for name in _HAS_WHERE_IT_IS.findall(text))
+
+
+def _in_a_script(attribute: str) -> str:
+    """`data-list-url` as a script has it: `listUrl`."""
+    return re.sub(r"-(\w)", lambda found: found[1].upper(), attribute.lower())
+
+
+def _asks_this_computer(path: str, text: str) -> Iterator[MoreThanFiles]:
+    ports = _ON_THIS_COMPUTER.findall(text)
+    if ports:  # without a port it is as often what a library falls back to
+        yield MoreThanFiles("server" if any(ports) else "named", f"{path} asks another server on this computer")
 
 
 def _import_says(project: Path, path: str, name: str, rest: str, mapped: list[str]) -> MoreThanFiles | None:
@@ -354,36 +473,36 @@ def _import_says(project: Path, path: str, name: str, rest: str, mapped: list[st
     plain = re.split(r"[?#]", name, maxsplit=1)[0]
     if Path(plain).suffix.lower() not in _SCRIPTS and not re.match(r"\s*\)?\s*(?:with|assert)\s*\{", rest):
         return MoreThanFiles("build", f"{path} imports {name}, which only a build can")
-    return None if _is_here(project, path, plain) else MoreThanFiles("build", f"{path} imports {name}, which is no file here")
+    return None if _here(project, path, plain) else MoreThanFiles("build", f"{path} imports {name}, which is no file here")
 
 
 def _of_node(path: str, name: str) -> MoreThanFiles:
     package = "/".join(name.removeprefix("node:").split("/")[: 2 if name.startswith("@") else 1])
     if package in _SERVERS:
-        return MoreThanFiles("server", f"{path} uses `{name}`, which is for a server")
+        return MoreThanFiles("named" if package in _SERVERS_OF_NODE else "server", f"{path} uses `{name}`, which is for a server")
     if name.startswith("node:") or package in _OF_NODE:
         return MoreThanFiles("build", f"{path} is run by Node")
     return MoreThanFiles("build", f"{path} imports `{name}`, and no import map says where it is")
 
 
-def _asked_of_its_own(project: Path, path: str, address: str) -> Iterator[MoreThanFiles]:
+def _asked_of_its_own(project: Path, path: str, address: str, kind: Kind = "server") -> Iterator[MoreThanFiles]:
     """A reason when ``address``, asked by the page or script at ``path``, is one of the site itself and no file in it."""
     address = re.split(r"[?#]", address.strip(), maxsplit=1)[0]
-    if not address or _ELSEWHERE.match(address) or address in (".", "./", "/"):
-        return
     fixed = address.split("${", 1)[0]
-    there = _is_here(project, path, address) if fixed == address else "/" in fixed.lstrip("./") and _is_here(project, path, fixed.rsplit("/", 1)[0])
+    if not fixed or _ELSEWHERE.match(address) or address in (".", "./", "/"):  # one that begins with a name is where the name says
+        return
+    there = _here(project, path, address) if fixed == address else "/" in fixed.lstrip("./") and _here(project, path, fixed.rsplit("/", 1)[0])
     if not there:
-        yield MoreThanFiles("server", f"{path} asks for {address}, which is no file here")
+        yield MoreThanFiles(kind, f"{path} asks for {address}, which is no file here")
 
 
-def _is_here(project: Path, path: str, address: str) -> bool:
-    """Whether ``address`` is a file or a folder of the site. A script's address goes from the page, and an import from the script: either will do."""
+def _here(project: Path, path: str, address: str) -> Path | None:
+    """The file or folder of the site at ``address``. A script's address goes from the page, and an import from the script: either will do."""
     folders = [project] if address.startswith("/") else [project, (project / path).parent]
     try:
-        return any((folder / address.lstrip("/")).exists() for folder in folders)
+        return next((there for folder in folders if (there := folder / address.lstrip("/")).exists()), None)
     except (OSError, ValueError):
-        return False
+        return None
 
 
 def _mapped(maps: Iterator[str]) -> list[str]:

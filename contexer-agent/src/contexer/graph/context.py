@@ -133,6 +133,8 @@ class RunContext:
     # The same coding agent on a stronger model, for what `agent` could not fix. None: the run has one model.
     escalation: CodingAgentAdapter | None = None
     repo: RepositoryContext | None = None
+    # What served in the project as it was found, when its files were served as they are; None when they were not (state.py).
+    were_files: list[str] | None = None
     on_detail: DetailFn | None = None
     url: str | None = None
     model: BaseChatModel | None = None

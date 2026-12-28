@@ -1968,7 +1968,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     on_status=lambda m: ctx.event("app", m),
                     started=ctx.services_started,
                     needs_install=ctx.needs_install,
-                    were_files=ctx.repo is not None and ctx.repo.is_static_site,
+                    were_files=ctx.were_files,
                 )
             )
             ctx.needs_install = False

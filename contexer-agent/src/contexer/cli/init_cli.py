@@ -21,6 +21,7 @@ from contexer.config.project import CONFIG_FILE, AgentSettings, AppSettings, Pro
 from contexer.contract.history import git_root
 from contexer.contract.store import ensure_contexer_dir
 from contexer.workflow.inspector import RepositoryInspector
+from contexer.workflow.static_site import MoreThanFiles
 
 WORKFLOW_PATH = Path(".github") / "workflows" / "contexer.yml"
 ISSUES_WORKFLOW_PATH = Path(".github") / "workflows" / "contexer-issues.yml"
@@ -283,12 +284,12 @@ def init(
         console.print(f"{term.mark('pass')} Static site: Contexer will serve the files itself")
     else:
         try:
-            plan = plan_start(project, config.app)
+            plan = plan_start(project, config.app, more=context.more_than_files)
             console.print(f"{term.mark('pass')} Detected {escape(plan.framework)}: Contexer will run [bold]{escape(plan.display)}[/]")
         except StartPlanError as exc:
             startable = False
             term.note(console, "warn", escape(exc.why))
-            _write_config_template(project, console)
+            _write_config_template(project, console, context.more_than_files)
 
     settle_live_servers(console, project, None, ask=False)
 
@@ -331,7 +332,7 @@ def init(
         _set_up_agent(console, project, agent)
 
     console.print()
-    rows = [] if startable else [("First", escape(start_advice(project)))]
+    rows = [] if startable else [("First", escape(start_advice(project, context.more_than_files)))]
     rows += [("" if n else "Needs", escape(needed)) for n, needed in enumerate(_missing_for_a_run(project, config.agent))]
     rows += [
         ("Then", 'contexer run "<what must be true>" [dim]· draft checks, approve them, have your agent build it[/]'),
@@ -416,14 +417,14 @@ def _write_workflow(console: Console, path: Path, text: str) -> bool:
     return True
 
 
-def _write_config_template(project: Path, console: Console) -> None:
+def _write_config_template(project: Path, console: Console, more: MoreThanFiles | None) -> None:
     path = project / CONFIG_FILE
     if path.exists():
         return
     path.write_text(
         "[app]\n"
         '# How to start the app; {port} is replaced with a free port.\n'
-        + "".join(f"# {line.removeprefix('# ')}\n" for line in example_start(project).lines)
+        + "".join(f"# {line.removeprefix('# ')}\n" for line in example_start(project, more).lines)
         + 'ready_path = "/"\n'
         "ready_timeout = 120\n",
         encoding="utf-8",

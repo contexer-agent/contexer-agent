@@ -9,6 +9,7 @@ import re
 import socket
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -72,8 +73,8 @@ def _taken_after_the_plan(monkeypatch: pytest.MonkeyPatch, hold, answers: bool =
     """Another program takes the planned port before the app is started, the first ``times`` times. The planned ports."""
     planned: list[int] = []
 
-    def plan(project: Path, settings: AppSettings):
-        made = plan_start(project, settings)
+    def plan(project: Path, settings: AppSettings, **more: Any):
+        made = plan_start(project, settings, **more)
         planned.append(made.port)
         if len(planned) <= times:
             hold(made.port, answers)
@@ -223,10 +224,10 @@ def test_a_second_plan_that_cannot_be_made_leaves_the_error_of_the_first(tmp_pat
     planned = _taken_after_the_plan(monkeypatch, holds)
     first = app_module.plan_start
 
-    def plan(project: Path, settings: AppSettings) -> StartPlan:
+    def plan(project: Path, settings: AppSettings, **more: Any) -> StartPlan:
         if planned:
             raise StartPlanError("Unreadable package.json")
-        return first(project, settings)
+        return first(project, settings, **more)
 
     monkeypatch.setattr(app_module, "plan_start", plan)
     with pytest.raises(AppStartError, match="port .* is already in use"), open_app(project, settings=AppSettings(start=_command())):
