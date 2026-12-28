@@ -38,6 +38,7 @@ from contexer.verification.checks import Check, CheckResult
 from contexer.verification.routes import load_routes
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
+from tests.fakes import AgentScript, calls, submit
 from tests.test_stale_server import EARLIER, GREETS, NEW, _check, _contract, _HttpRunner, _project, _result
 
 pytestmark = pytest.mark.anyio
@@ -506,6 +507,8 @@ async def _go(
     missing: set[str] | None = None,
     refused: set[str] | None = None,
     second: list[dict[str, str | None]] | None = None,
+    model: Any = None,
+    order: tuple[str, ...] = ("greets", "adds"),
     extra: str = "",
     rounds: int = 1,
     keeps: str = "new",
@@ -516,7 +519,7 @@ async def _go(
     coding model, which is due after one repair that did not help."""
     project, _new, earlier = _project(root, extra)
     store = ContractStore(project)
-    contract: Contract = _contract(store, NEW, "greets") if adds_last else _contract(store, NEW, "greets", "adds")
+    contract: Contract = _contract(store, NEW, "greets") if adds_last else _contract(store, NEW, *order)
     others = [earlier, _contract(store, "later", "adds")] if adds_last else [earlier]
     if ignored:
         (project / ".gitignore").write_text(ignored, encoding="utf-8")
@@ -533,6 +536,7 @@ async def _go(
         agent,
         settings,
         runner=runner(),
+        model=model,
         on_event=lambda _kind, message: events.append(message),
         escalation=stronger if second is not None else None,
     )
@@ -669,6 +673,21 @@ async def test_a_check_the_app_stopped_in_both_attempts_did_not_fail(tmp_path: P
     assert ran.outcome.terminal == "succeeded" and _check(_result(ran.outcome, 2), GREETS).passed, ran.outcome.reason
 
 
+async def test_what_a_check_stored_in_the_attempt_before_is_not_said_of_this_one(tmp_path: Path) -> None:
+    """The row of a refused pass is that of the attempt it failed in. A check that fails now and passes later is not held for it."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds", "greets:2"}, failing=FAILS_FIRST)
+    assert _check(_result(ran.outcome, 1), GREETS).wrote and _check(_result(ran.outcome, 2), GREETS).passed_on_left_data
+    assert not _check(_result(ran.outcome, 2), GREETS).wrote
+
+
+async def test_what_a_check_stored_before_it_was_replayed_again_is_stored_still(tmp_path: Path) -> None:
+    """ "keeps" stores a row and fails, and passes when it is replayed: its new row is of a replay that stored nothing."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"keeps:3"}, failing={*FAILS_FIRST, *KEEPS_FAILS})
+
+    assert _check(_result(ran.outcome, 1), KEEPS).flaky
+    assert ran.outcome.terminal == "needs_human" and _check(_result(ran.outcome, 2), GREETS).passed_on_left_data, ran.outcome.reason
+
+
 async def test_a_pass_after_a_turn_that_changed_a_local_database_is_flaky_as_before(tmp_path: Path) -> None:
     """That may be a migration, and so a fix: the person is told of the database, and the check is not put back."""
     ran = await _go(tmp_path, [{"greets.txt": "new"}, {"dev.db": "a row"}], stores={"adds"}, failing=FAILS_FIRST, ignored="*.db\n")
@@ -693,6 +712,29 @@ async def test_an_earlier_check_that_failed_once_counts_when_no_other_stored_any
     assert bool([m for m in ran.said if BY_OTHERS in m]) is not counts
     if counts:
         assert ran.outcome.terminal == "succeeded" and len(ran.prompts) == 1, ran.outcome.reason
+
+
+async def test_a_check_before_it_that_was_replayed_twice_may_have_stored_something_after_it(tmp_path: Path) -> None:
+    """The second replay of a check that missed its target can come after every other check has run."""
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}], stores={"adds:2"}, failing={*KEEPS_FAILS, "adds:1"})
+
+    kept = _check(_result(ran.outcome, 1), KEEPS)
+    assert not kept.passed and kept.passed_on_left_data
+
+
+async def test_what_a_passing_check_stored_when_every_check_was_replayed_counts_as_well(tmp_path: Path) -> None:
+    """ "adds" is before "greets" and passed. It ran again to prove "keeps", which passes alone, and then the Diagnoser's reading has
+    "greets" replayed: on two rows, where it had failed on one."""
+    no_cause = submit(
+        evidence=[{"file": "greets.txt", "line": 1, "quote": "new"}], found="not_in_code", cause="None.", files=["greets.txt"], instruction="Nothing."
+    )
+    model = AgentScript(diagnoser=[calls(("read_file", {"path": "greets.txt"})), no_cause] * 3)
+    failing = {"greets:1", "greets:2", "greets:3", *KEEPS_FAILS}
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}], stores={"adds"}, failing=failing, model=model, order=("adds", "greets"))
+
+    first = _result(ran.outcome, 1)
+    assert _check(first, KEEPS).flaky and _check(first, GREETS).passed_on_left_data
+    assert not _check(first, GREETS).passed
 
 
 async def test_a_check_carried_from_before_the_first_turn_did_not_pass_on_what_was_left(tmp_path: Path) -> None:
