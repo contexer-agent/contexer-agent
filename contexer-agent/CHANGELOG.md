@@ -138,6 +138,12 @@
 
 ### Fixed
 
+- **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
+  item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
+  and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any
+  usual speed of the server, and the coding agent was asked to repair a right app. Before a step that types, chooses or ticks
+  something, the check now waits until the page has its answers, at most 3 s for what it reads and 10 s for what it saves.
+  Two presses in a row are played as fast as before.
 - **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
   page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
   page that was right and showed the text. The page is now looked at once more.

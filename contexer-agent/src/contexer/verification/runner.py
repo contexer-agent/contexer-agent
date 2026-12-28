@@ -415,6 +415,9 @@ QUIET_TIMEOUT_MS = 3000
 # How long a check waits for the answer to what its steps made the page send, before it opens a page again or asks the
 # server itself (#460). Longer than a step: an app that is still saving is not done, however slow its server.
 SAVE_TIMEOUT = 10.0
+# How long a step that sets a field waits for what the page only reads (#584). Shorter: a poll can stay open for minutes.
+READ_BEFORE_TYPING = 3.0
+_SETS_A_FIELD = ("fill", "select", "check", "uncheck")
 # A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
 _SENT_WITHIN_MS = 1000
 
@@ -576,6 +579,7 @@ class CheckRunner:
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         self.save_timeout = SAVE_TIMEOUT
+        self._silent: Counter[tuple[str, str]] = Counter()  # how often an address gave no answer in the time a field waits for it
         self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
@@ -1383,6 +1387,7 @@ class CheckRunner:
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             answers = sight.last_press(check) if stay_on_app else 0  # a sign-in ends on another page
+            given_up: set[Any] = set()  # the requests no field waits for any more
             did, again = "the opening of the page", 0  # what may have opened a page, and the step that is tried once more
             todo = deque(enumerate(check.steps, 1))
             while todo:
@@ -1391,6 +1396,8 @@ class CheckRunner:
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
+                if step.action in _SETS_A_FIELD:
+                    await self._let_it_set_fields(page, open_requests, given_up)
                 late, began = await self._page_is_here(page, open_requests), time.monotonic()
                 if late and step.action != "goto":
                     return finish(False, failed_step=f"{did} ({late})"), page
@@ -1585,6 +1592,35 @@ class CheckRunner:
         while sent.in_parts and time.monotonic() < min(ends, sent.came_at + self.navigation_timeout) and not page.is_closed():
             await asyncio.sleep(0.05)
         return ""
+
+    async def _let_it_set_fields(self, page: Page, sent: Unanswered, given_up: set[Any]) -> None:
+        """Wait until the page has the answers it asked for and has dealt with them, before a step sets a field (#584).
+
+        A page empties its field once an item is saved, and fills a form once its values are there: what a step set before
+        that is gone, and a right app failed every check that adds two items. A person is never that fast. A press is not held
+        back: two in a row are a check of an app that is busy. A request that gets no answer costs its time once, and an address
+        that gave none twice is not waited for in any later check: once it may only have been compiled.
+        """
+        began, done = time.monotonic(), 0
+        while done < 2 and not page.is_closed() and sent.coming() is None:
+            spent, waits = time.monotonic() - began, False
+            for request, address in sent.asked().items():
+                if request in given_up or self._silent[address] > 1:
+                    continue
+                if spent < (READ_BEFORE_TYPING if request.method == "GET" else self.save_timeout):
+                    waits = True
+                else:
+                    given_up.add(request)
+                    self._silent[address] += 1
+            if waits:
+                done = 0
+                await asyncio.sleep(0.02)
+                continue
+            try:  # the page's own script goes on after an answer: it may set the field now, or ask for the next thing
+                await asyncio.wait_for(page.evaluate("() => new Promise((done) => setTimeout(done, 0))"), 1.0)
+            except Exception:  # noqa: BLE001 - it is busy, or another page takes its place: the step says so in its own time
+                return
+            done += 1
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
         """Wait until what the steps at ``acted_at`` made the page save has its answer; what has none in ``save_timeout``.

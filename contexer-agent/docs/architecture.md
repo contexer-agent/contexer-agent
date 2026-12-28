@@ -938,6 +938,15 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- Before a step that sets a field (`fill`, `select`, `check`, `uncheck`) the check
+  waits until the page has the answers it asked for and has dealt with them
+  (`_let_it_set_fields`, #584). A page empties its field once an item is saved
+  and fills a form once its values are there, and took away what was typed
+  before that: a right app failed every check that adds two items. The time is
+  3 s for what only reads and 10 s for what writes. A request that used it up
+  costs it once in a check, and an address that did so twice is not waited for in
+  the later ones, so a long poll does not slow a run down. A press is not held
+  back: a check of two presses in a row is about an app that is busy.
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
   step and before what is expected, and it is there when all of its HTML is: a
