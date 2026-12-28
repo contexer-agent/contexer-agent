@@ -81,7 +81,7 @@ def _main_of_the_package(project: Path) -> str:
     """The file `main` of package.json names, when it is one in this project and can stand in a command as it is; else ''."""
     try:
         main = json.loads(_text(project / "package.json") or "{}").get("main")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return ""
     return main if isinstance(main, str) and re.fullmatch(r"(?!\.\.)[\w./-]+\.[cm]?js", main) and ".." not in main and not main.startswith("/") else ""
 

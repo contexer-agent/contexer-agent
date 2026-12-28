@@ -25,7 +25,7 @@ def listed_above(project: Path) -> Path | None:
     for folder in folders_above(project):
         try:
             package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             package = None
         if any(lists_folder(folder, package if isinstance(package, dict) else None, manager, project) for manager in ("pnpm", "npm")):
             return folder

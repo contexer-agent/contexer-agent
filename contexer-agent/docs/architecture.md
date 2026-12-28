@@ -1364,7 +1364,8 @@ what it saw and that the next command will ask. A test, a tool, a Dockerfile or
 a package Contexer does not know takes nothing away from it, and a page that
 does need a build fails its own checks. Only a server ends the attempt
 (`MoreThanFiles.kind`): a start script or a package of one, a script that
-listens, a file that imports or calls a web framework (`workflow/servers.py`,
+listens or exports an object whose `fetch` answers (Bun, Deno, a worker), a
+file that imports or calls a web framework (`workflow/servers.py`,
 by language), a file only a server reads (`manage.py`, `Procfile`, `.php`), or a
 page that asks its own address for something that is no file. A name alone is
 none (`requirements.txt` with pytest, a helper in `tools/`), nor is a server
@@ -1410,8 +1411,9 @@ always stopped on exit.
 
 - Installs when `node_modules` is missing or empty, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
-  spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
-  and `CI=1`.
+  spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
+  `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
+  on a port of its own would stay in its buffer.
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).

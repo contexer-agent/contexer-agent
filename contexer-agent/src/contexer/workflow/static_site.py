@@ -135,6 +135,9 @@ _TEMPLATE_FOLDERS = frozenset({"_data", "_includes", "_layouts", "_posts", "_sas
 # -- what a page and a script say ----------------------------------------------------------------------------
 
 _SERVES = re.compile(r"\bcreate(?:Secure)?Server\s*\(|\.listen\s*\(|\bexpress\s*\(|\bBun\.serve\b|\bDeno\.serve\b|\bwebServer\b")
+# A server of Bun, Deno or a worker is an object that whoever runs the file is given: it has a `fetch`, and that answers.
+_ITS_FETCH = re.compile(r"(?<![.\w$])fetch\s*(?:\(\s*[\w$\s,:<>{}]{0,200}\)\s*(?::[^{};]{0,80})?\{|:\s*(?:async\b|function\b|\())")
+_RESPONDS = re.compile(r"\bnew\s+Response\s*\(|\bResponse\.json\s*\(")
 _TEMPLATE = re.compile(r"\A\s*---\s*\n|<%|<\?(?:php|=)|\{%|%PUBLIC_URL%|%VITE_\w+%|<!--\s*#\s*(?:include|exec|echo|if|set)\b")
 _BRACES = re.compile(r"\{\{")
 _FILLS_BRACES = re.compile(r"""(?:src\s*=\s*["']?|import[^<>]{0,300}?["'])[^"'\s>]{0,300}?\b(?:vue|petite-vue|angular|alpine|handlebars|mustache|ractive)\b""", re.IGNORECASE)
@@ -223,7 +226,7 @@ def _python_says(project: Path, names: list[str]) -> Iterator[MoreThanFiles]:
 def _package_says(project: Path) -> Iterator[MoreThanFiles]:
     try:
         package: Any = json.loads((project / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # the last: nested without end
         package = None
     if not isinstance(package, Mapping):
         yield MoreThanFiles("broken", "package.json cannot be read")
@@ -321,8 +324,8 @@ def _texts_say(project: Path, files: list[_File]) -> Iterator[MoreThanFiles]:
         elif suffix not in _CODE:
             if found := server_in(name, text):
                 yield MoreThanFiles("named" if of_a_test or _A_TEST.fullmatch(name) else "server", f"{path} has `{found}`, which is for a server")
-        elif _SERVES.search(text):
-            its_own = of_a_test or _A_TEST.fullmatch(name) or _FOR_BOTH.search(text)
+        elif _serves(text):
+            its_own = of_a_test or _A_TEST.fullmatch(name) or (_FOR_BOTH.search(text) and not _loads_a_server(text))
             yield MoreThanFiles("named" if its_own else "server", f"{path} starts a server")
         elif not of_a_test and suffix in _SCRIPTS:
             scripts.append((path, text))
@@ -421,12 +424,23 @@ def _scripts_say(project: Path, scripts: list[tuple[str, str]], pages: list[tupl
         for name, address in _IN_AN_ATTRIBUTE.findall(text):
             yield from _asked_of_its_own(project, path, address, "server" if _in_a_script(name) in asked.names else "named")
     for path, text in scripts:
-        if _SERVES.search(text):
+        if _serves(text):
             yield MoreThanFiles("server", f"{path} starts a server")
         no_browser_runs_it = list(_what_no_browser_runs(project, path, text, mapped))
         yield from no_browser_runs_it
         for reason in _script_asks(project, path, text, asked):  # and what a tool that Node runs asks for is not what the page does
             yield reason._replace(kind="named") if no_browser_runs_it else reason
+
+
+def _serves(text: str) -> bool:
+    if _SERVES.search(text):
+        return True
+    return "export default" in text and _RESPONDS.search(text) is not None and _ITS_FETCH.search(text) is not None
+
+
+def _loads_a_server(text: str) -> bool:
+    """Whether a script loads what a server is made with, by the names of its packages."""
+    return any(_package_of(name) in _SERVERS for name in chain((name for _, name, _ in _IMPORT.findall(text)), _REQUIRE.findall(text)))
 
 
 def _what_no_browser_runs(project: Path, path: str, text: str, mapped: list[str]) -> Iterator[MoreThanFiles]:
@@ -509,8 +523,13 @@ def _import_says(project: Path, path: str, name: str, rest: str, mapped: list[st
     return None if _here(project, path, plain) else MoreThanFiles("build", f"{path} imports {name}, which is no file here")
 
 
+def _package_of(name: str) -> str:
+    """The package an import names: `@hono/node-server` of `@hono/node-server/serve-static`."""
+    return "/".join(name.removeprefix("node:").split("/")[: 2 if name.startswith("@") else 1])
+
+
 def _of_node(path: str, name: str) -> MoreThanFiles:
-    package = "/".join(name.removeprefix("node:").split("/")[: 2 if name.startswith("@") else 1])
+    package = _package_of(name)
     if package in _SERVERS:
         return MoreThanFiles("named" if package in _SERVERS_OF_NODE else "server", f"{path} uses `{name}`, which is for a server")
     if name.startswith("node:") or package in _OF_NODE:
@@ -544,7 +563,7 @@ def _mapped(maps: Iterator[str]) -> list[str]:
     for text in maps:
         try:
             imports = json.loads(text).get("imports")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             continue
         names += [str(name) for name in imports] if isinstance(imports, dict) else []
     return names

@@ -96,6 +96,16 @@ SERVERS: dict[str, tuple[dict[str, str], str]] = {
     "a package": (_package(dependencies={"express": "5"}), "`express`"),
     "a package beside one nobody knows": (_package(dependencies={"left-pad": "1", "express": "5"}), "`express`"),
     "a server in typescript": ({**TOOLS, "src/server.ts": "import express from 'express'\nexport const app = make(express)"}, "src/server.ts"),
+    "one that a test can load as well": (
+        {**TOOLS, "server.js": "const app = require('express')()\napp.listen(3000)\nif (typeof module !== 'undefined') module.exports = app"},
+        "server.js starts a server",
+    ),
+    "one of node that asks where it is": (
+        {**TOOLS, "server.mjs": "import http from 'node:http'\nif (typeof process !== 'undefined') http.createServer(f).listen(1)"},
+        "server.mjs starts a server",
+    ),
+    "bun": ({**TOOLS, "server.js": "export default { port: 3000, fetch(req) { return new Response('hi') } }"}, "server.js starts a server"),
+    "a worker in typescript": ({**TOOLS, "src/index.ts": "export default {\n  async fetch(request: Request) { return Response.json({}) },\n}"}, "src/index.ts starts a server"),
     "node in typescript": ({**TOOLS, "server.ts": NODE}, "server.ts starts a server"),
     "flask": ({"requirements.txt": "flask==3.1\n"}, "requirements.txt"),
     "flask in its file": ({"requirements.txt": "pytest\n", "app.py": "from flask import Flask\napp = Flask(__name__)"}, "app.py"),

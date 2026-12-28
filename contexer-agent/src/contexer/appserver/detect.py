@@ -279,7 +279,7 @@ def _read_package_json(project: Path) -> dict | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:  # not JSON, or not UTF-8
+    except (OSError, ValueError, RecursionError) as exc:  # not JSON, not UTF-8, or nested without end
         raise StartPlanError(f"Unreadable package.json: {exc}") from exc
     return data if isinstance(data, dict) else None
 

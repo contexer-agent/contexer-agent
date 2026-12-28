@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.workflow.inspector import RepositoryInspector
 
 STATIC, ASKED = "its files are served", "the person is asked"
@@ -172,6 +173,13 @@ def test_every_shape_the_review_tried_is_here() -> None:
         ({"about.html": "<script src='dist/app.js'></script>"}, ASKED),
         ({"tests/page.spec.ts": "import { test } from '@playwright/test'; test('x', async ({ page }) => page.goto('/'))"}, STATIC),
         ({"tests/page.test.js": "import { createServer } from 'node:http'; createServer(f).listen(0)"}, ASKED),
+        # A server of Bun, Deno or a worker is an object with a `fetch` that answers. The page's own may have one that asks.
+        ({"server.js": "export default { port: 3000, fetch(req) { return new Response('hi') } }"}, ASKED),
+        ({"src/worker.js": "export default {\n  async fetch(request, env, ctx) {\n    return Response.json({ a: 1 })\n  },\n}"}, ASKED),
+        ({"server.mjs": "const app = { hostname: '0.0.0.0', fetch: (req) => new Response('hi') }\nexport default app"}, ASKED),
+        ({"store.js": "export default { items: [], fetch(id) { return this.items.find(item => item.id === id) } }"}, STATIC),
+        ({"stand-in.js": "export default (url) => new Response('made up')"}, STATIC),
+        ({"sw.js": "self.addEventListener('fetch', (event) => event.respondWith(new Response('offline')))"}, STATIC),
         # Braces are a template's, unless the page loads what fills them in.
         ({"about.html": "<h1>{{ title }}</h1>"}, ASKED),
         ({"about.html": "<script src='https://unpkg.com/vue@3'></script><div id=app>{{ title }}</div>"}, STATIC),
@@ -199,6 +207,18 @@ LONG = {
     "calls": {"app.js": "fetch(" * 40_000},
     "addresses": {"app.js": "fetch(x);" + "a + '/b/c';" * 30_000},
 }
+
+
+@pytest.mark.parametrize("above", [False, True], ids=["of the project", "of the folder above"])
+def test_a_package_json_that_is_nested_without_end_is_one_that_cannot_be_read(above: bool, tmp_path: Path) -> None:
+    """Python gives up on it with another error than on a text that is no JSON, and that one ended the command."""
+    project = tmp_path / "web"
+    _write(tmp_path, {".git/HEAD": "", "web/index.html": PAGE, "web/app.js": "1", "web/package.json": PRETTIER})
+    ((tmp_path if above else project) / "package.json").write_text("[" * 100_000, encoding="utf-8")
+    assert _is_static(project) == above
+    if not above:
+        with pytest.raises(StartPlanError, match="package.json"):
+            plan_start(project)
 
 
 @pytest.mark.parametrize("files", LONG.values(), ids=LONG)
