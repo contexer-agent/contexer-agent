@@ -634,12 +634,12 @@ async def test_a_page_that_is_never_quiet_is_still_looked_at(runner: CheckRunner
 
     within, looks = runner_module._within, 0
 
-    async def look(page: Any, loc: Any) -> Any:
+    async def look(page: Any, loc: Any, *patience: Any) -> Any:
         nonlocal looks
         looks += loc.name == "Milk"
         if looks == 3:
             await page.evaluate("draw()")
-        return await within(page, loc)
+        return await within(page, loc, *patience)
 
     monkeypatch.setattr(Page, "wait_for_load_state", never)
     monkeypatch.setattr(runner_module, "_within", look)

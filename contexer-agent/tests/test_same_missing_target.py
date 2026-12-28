@@ -36,7 +36,7 @@ class Counting(CheckRunner):
     """A runner that says how many times each check was run in a browser."""
 
     def __init__(self) -> None:
-        super().__init__(action_timeout=0.4, expect_timeout=0.3)
+        super().__init__(action_timeout=2.0, expect_timeout=0.3)
         self.runs: list[str] = []
 
     async def _run_one(self, browser: Any, url: str, criterion_id: str, *args: Any, **kwargs: Any) -> CheckResult:

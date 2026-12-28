@@ -75,7 +75,16 @@ from contexer.verification.checks import (
     whole_words,
     word_edges,
 )
-from contexer.verification.drawn import answered, by_their_labels, label_to_click, wait_until_drawn
+from contexer.verification.drawn import (
+    LONGEST_READ_MS,
+    READ_MS,
+    OutOfTime,
+    Patience,
+    answered,
+    by_their_labels,
+    label_to_click,
+    wait_until_drawn,
+)
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
@@ -149,11 +158,6 @@ CANNOT_TELL = (
 )
 # Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
 _FIRST_PAGE_POLL = 0.2
-# What a look waits for the answer to one question about an element. Short at first: one that is replaced under the look is
-# looked for again at once. A page that needs longer for every answer was never read, and a right app failed (#549): after
-# a look without an answer the next one waits twice as long, up to the second of these, also when the time is over by then:
-# one look at such a page can take all of it, and three more are the most there can be.
-_READ_MS, _LONGEST_READ_MS = 500, 4000
 # A page is quiet when no request was under way for this long, as Playwright's "networkidle" counts it.
 _SILENT = 0.5
 # An answer that takes longer than this is one a dev server is compiling, not one of a page that polls.
@@ -1837,12 +1841,11 @@ class CheckRunner:
         its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
-        gone, waits = 0, _READ_MS
+        gone, patience = 0, Patience()
         while True:
             looked_at = time.monotonic()
-            passed, actual = await self._probe(page, exp, before, waits)
-            unanswered = actual.startswith("error:") and _too_slow(actual, waits)
-            waits = min(2 * waits, _LONGEST_READ_MS) if unanswered else waits
+            passed, actual = await self._probe(page, exp, before, patience)
+            unanswered = actual.startswith("error:") and patience.grows_after(actual)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
             gone = gone + 1 if passed and actual.startswith(_MISSING) else 0
@@ -1866,16 +1869,17 @@ class CheckRunner:
                 )
             await asyncio.sleep(0.1)
 
-    async def _probe(self, page: Page, exp: Expectation, before: _First, waits: float = _READ_MS) -> tuple[bool, str]:
+    async def _probe(self, page: Page, exp: Expectation, before: _First, patience: Patience | None = None) -> tuple[bool, str]:
+        patience = patience or Patience()
         try:
             if exp.kind == "count" and exp.within is not None:
-                return await _count_within(page, exp)
+                return await _count_within(page, exp, patience)
             if exp.target is not None and exp.target.within is None:
                 exp = exp.model_copy(update={"target": await _as_read(page, exp.target)})  # as the page spells it (#313)
             # Where the target is looked for: the page, or the one element it is `within` (#308).
             scope: Page | PWLocator = page
             if exp.target is not None and exp.target.within is not None:
-                inside, problem, missing = await _within(page, exp.target)
+                inside, problem, missing = await _within(page, exp.target, patience)
                 if exp.target.within.under and (inside is None or (exp.changed is not None and before.text is None)):
                     # An item that is not there proves nothing, not even that a text is gone from it (#350).
                     return False, f"{_MISSING}: {problem or NOTHING_BEFORE}"
@@ -1892,7 +1896,7 @@ class CheckRunner:
                 assert exp.target is not None
                 if await _locate(scope, exp.target).count() == 0:
                     return False, _MISSING
-                checked = await (await _expected(scope, exp.target, box=True)).is_checked(timeout=waits)
+                checked = await (await _expected(scope, exp.target, box=True)).is_checked(timeout=patience.ms)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
             if exp.kind == "order":
@@ -1916,7 +1920,7 @@ class CheckRunner:
             if exp.target is not None and await _locate(scope, exp.target).count() == 0:
                 passed, untold = _compare(exp, None, before)
                 return passed, _MISSING + untold
-            value = await self._read(page, exp, scope, waits)
+            value = await self._read(page, exp, scope, patience.ms)
             said, home = before.at_home
             if value is not None and value == said and re.split("[?#]", page.url)[0] == re.split("[?#]", home)[0]:
                 # A Save that stores nothing leads back to the list too. With another query it may be a search's answer.
@@ -1927,7 +1931,7 @@ class CheckRunner:
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
-    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None, timeout: float = _READ_MS) -> str | None:
+    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None, timeout: float = READ_MS) -> str | None:
         if exp.kind == "url":
             return without_credentials(page.url)
         if exp.kind == "title":
@@ -1998,31 +2002,25 @@ class CheckRunner:
     async def _read_or_none(self, page: Page, exp: Expectation, ends: float | None = None) -> str | None:
         """What ``exp`` reads now, looked up as ``_probe`` does; None when it is not there until ``ends``. Raises why it cannot be told."""
         ends = time.monotonic() + self.first_text_timeout if ends is None else ends
-        waits = _READ_MS
+        patience = Patience()
         while True:
             try:
                 if exp.target is None:
                     return await self._read(page, exp)
-                scope, problem, missing = await _within(page, exp.target)
+                scope, problem, missing = await _within(page, exp.target, patience)
                 if scope is None and not missing:
                     raise ScopeNotOne(problem, missing=False)
                 target = await _as_read(scope, exp.target) if scope is not None else exp.target
                 if scope is not None and await _locate(scope, target).count():
-                    return await self._read(page, exp.model_copy(update={"target": target}), scope, waits)
+                    return await self._read(page, exp.model_copy(update={"target": target}), scope, patience.ms)
             except Exception as exc:
-                if _too_slow(_short(exc), waits):
-                    waits = min(2 * waits, _LONGEST_READ_MS)
+                if patience.grows_after(_short(exc)):
                     continue
                 if time.monotonic() >= ends:
                     raise
             if time.monotonic() >= ends:
                 return None
             await asyncio.sleep(0.05)
-
-
-def _too_slow(problem: str, waits: float) -> bool:
-    """Whether a look that ended with ``problem`` got no answer within ``waits``, and one that waits longer may (#549)."""
-    return problem.endswith("ms exceeded.") and waits < _LONGEST_READ_MS
 
 
 async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
@@ -2185,11 +2183,11 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
         return False
 
 
-async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
+async def _count_within(page: Page, exp: Expectation, patience: Patience | None = None) -> tuple[bool, str]:
     """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
     assert exp.target is not None and exp.within is not None
     if exp.within.under:  # one item, and nothing is counted when it is not there (#350)
-        one, problem, _gone = await _under(page, exp.target.model_copy(update={"within": exp.within}))
+        one, problem, _gone = await _under(page, exp.target.model_copy(update={"within": exp.within}), patience)
         if one is None:
             return False, f"{_MISSING}: {problem}"
         items = one
@@ -2273,18 +2271,19 @@ class ScopeNotOne(Exception):
         self.missing = missing
 
 
-async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, str, bool]:
+async def _within(page: Page, loc: Locator, patience: Patience | None = None) -> tuple[Page | PWLocator | None, str, bool]:
     """Where ``loc`` is looked for: the page, or the ONE element its ``within`` names (#308).
 
     ``(None, why, missing)`` when that is not one element. As for a step's own target (#298), an element
     called exactly what the check says is taken before one that only holds the name, and what a person can
     see before what is in the page unseen. Several are never chosen among: a scope is there to say which
-    element is meant, so "the first" of them would be the guess it was written to avoid.
+    element is meant, so "the first" of them would be the guess it was written to avoid. With ``patience`` it raises
+    when the page did not answer in time and may after a longer wait: the caller asks again.
     """
     if loc.within is None:
         return page, "", False
     if loc.within.under:
-        return await _under(page, loc)
+        return await _under(page, loc, patience)
     said, matched = loc.within.alone(), await _scopes(page, loc.within)
     if len(matched) == 1:
         return matched[0], "", False
@@ -2322,7 +2321,7 @@ async def _told_under(items: PWLocator, heading: str) -> tuple[list[PWLocator], 
     return told, [one for one in told if not await one.evaluate_all(OTHER_ABOVE, heading_xpath(heading))]
 
 
-async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]:
+async def _under(page: Page, loc: Locator, patience: Patience | None = None) -> tuple[PWLocator | None, str, bool]:
     """``_within`` for an item named with the heading it is ``under`` (#350): that one item, seen, or why there is none.
 
     When something on the page is called exactly what the check says, or has an element that says exactly that, only
@@ -2353,10 +2352,10 @@ async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]
     with_hidden = _locate(page, await _as_read(page, loc.within, hidden=True), hidden=True)
     if seen:
         others = with_hidden.filter(has_not=with_hidden).locator(f"xpath={item_xpath(heading)}")
-        await know(page, loc.within, seen[0], alone=await others.count() == 1)
+        await know(page, loc.within, seen[0], alone=await others.count() == 1, patience=patience)
     elif found is not holds:
         _, longer = await _told_under(holds.filter(has_not=holds), heading)
-        if len(longer) == 1 and await is_known(page, loc.within, longer[0]):
+        if len(longer) == 1 and await is_known(page, loc.within, longer[0], patience):
             seen = longer
     if not seen:
         here = with_hidden.locator(f"xpath={item_xpath(heading)}")
@@ -2620,6 +2619,7 @@ class _Looks:
         self.came = False  # what the target is `within` was there
         self.exactly = False  # the target was in sight, called exactly what the check says
         self.others: dict[str, int] = {}  # kept for `_within_again`
+        self.patience = Patience()
         self.several: ScopeNotOne | None = None
         self.several_from: float | None = None
         self.several_at = 0.0
@@ -2637,6 +2637,8 @@ class _Looks:
             try:
                 return await self.look(page)
             except Exception as exc:  # not there yet, or the page was replaced under the look
+                if isinstance(exc, OutOfTime):  # of a question; that the step's own time is over is another one
+                    self.patience.grows_after(_short(exc))
                 now = time.monotonic()
                 lasting = self.several_from is not None and now - self.several_from >= self.timeout / 1000 * _SEVERAL_PART
                 if lasting or now >= self.ends or page.is_closed():
@@ -2646,7 +2648,7 @@ class _Looks:
     async def look(self, page: Page, *, to_act: bool = True) -> tuple[PWLocator, list[PWLocator]]:
         """The target and the elements of that name a person sees; raises why there is nothing to act on."""
         matched: list[PWLocator] = []
-        scope, problem, missing = await _within_again(page, self.target, self.others)
+        scope, problem, missing = await _within_again(page, self.target, self.others, self.patience)
         now = time.monotonic()
         if scope is None and not missing:
             self.several, self.several_at = ScopeNotOne(problem, missing=False), now
@@ -2672,21 +2674,21 @@ class _Looks:
         """Whether the driver would act on ``target`` now, as far as a look can tell. What covers it, it finds out itself."""
         if self.action in ("press", "upload"):
             return True
-        if self.action in ("check", "uncheck") and await _ticked(target) == (self.action == "check"):
+        if self.action in ("check", "uncheck") and await _ticked(target, self.patience) == (self.action == "check"):
             return True  # nothing to click, so it may be locked, or drawn by its label
         # Asked of the locator: the driver asks an element that a new page took away without a time limit.
-        return bool(matched) and (self.action == "hover" or await target.is_enabled(timeout=500))
+        return bool(matched) and (self.action == "hover" or await target.is_enabled(timeout=min(self.patience.ms, self.left())))
 
     async def tick(self, page: Page, el: ElementHandle, *, clicked: bool) -> None:
         """Tick or untick a box with one click at most (``_click_box``); one drawn anew is read in the row as it is now."""
 
         async def drawn_now() -> bool | None:
             try:
-                return await _ticked((await self.look(page, to_act=False))[0])
+                return await _ticked((await self.look(page, to_act=False))[0], self.patience)
             except Exception:  # not there, or replaced under the look
                 return None
 
-        await _click_box(el, self.action, self.ends, str(self._timed_out()), drawn_now, clicked=clicked)
+        await _click_box(el, self.action, self.ends, str(self._timed_out()), drawn_now, self.patience, clicked=clicked)
 
     def told(self, exc: Exception) -> Exception:
         """``exc``; for a time that ran out with the whole of it, not with what the last look had left."""
@@ -2703,11 +2705,11 @@ async def _tick(box: PWLocator, action: str, timeout: float, *, of: float, click
 
     ``timeout`` is what is left ``of`` the time of the step, in ms. A time that ran out is said with all of it.
     """
-    ends, ran_out = time.monotonic() + timeout / 1000, f"Locator.{action}: Timeout {of:.0f}ms exceeded."
+    ends, ran_out, patience = time.monotonic() + timeout / 1000, f"Locator.{action}: Timeout {of:.0f}ms exceeded.", Patience()
     while True:
         try:
             el = await box.element_handle(timeout=max(1.0, (ends - time.monotonic()) * 1000))
-            return await _click_box(el, action, ends, ran_out, lambda: _ticked(box), clicked=clicked)
+            return await _click_box(el, action, ends, ran_out, lambda: _ticked(box, patience), patience, clicked=clicked)
         except _NotDone:
             raise
         except Exception as exc:
@@ -2718,7 +2720,7 @@ async def _tick(box: PWLocator, action: str, timeout: float, *, of: float, click
 
 
 async def _click_box(
-    box: ElementHandle, action: str, ends: float, ran_out: str, drawn_anew: Callable[[], Awaitable[bool | None]], *, clicked: bool
+    box: ElementHandle, action: str, ends: float, ran_out: str, drawn_anew: Callable[[], Awaitable[bool | None]], patience: Patience, *, clicked: bool
 ) -> None:
     """Click a box that is not as ``action`` wants it, once, and read it until it is or the step's time is over (#372, #387).
 
@@ -2729,7 +2731,8 @@ async def _click_box(
 
     That element is read as long as it is on the page: its name may say what the next click does ("Unselect row"), and
     another box may have the old name now. ``drawn_anew`` reads the one that came in its place. ``clicked``: the box had
-    its click already, on the page that this one came in place of.
+    its click already, on the page that this one came in place of. A page that gives no answer in time is asked again, and
+    waited for longer, also when the time is over by then: the click was made, and only what came of it is not read yet.
     """
     if not clicked:
         try:
@@ -2744,20 +2747,26 @@ async def _click_box(
                 raise
     on: bool | None = None
     while True:
-        on = await _ticked(box, on)
+        waited = patience.ms
+        on = await _ticked(box, patience, on)
         if on is None:
             on = await drawn_anew()
         if on == (action == "check"):
             return
-        if time.monotonic() >= ends:
+        if time.monotonic() >= ends and patience.ms == waited:
             raise _Unticked(ran_out if on is None else f"Locator.{action}: Clicking the checkbox did not change its state", read=on is not None)
         await asyncio.sleep(0.1)
 
 
-async def _ticked(box: PWLocator | ElementHandle, said: bool | None = None) -> bool | None:
-    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second."""
-    asking = await answered(box.is_checked(), 0.5)
+async def _ticked(box: PWLocator | ElementHandle, patience: Patience, said: bool | None = None) -> bool | None:
+    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in time."""
+
+    async def read() -> bool | None:  # the driver waits for a name that is not on the page: that is no slow answer
+        return None if hasattr(box, "count") and not await cast("PWLocator", box).count() else await box.is_checked()
+
+    asking = await answered(read(), patience.ms / 1000)
     if not asking.done():
+        patience.grow()
         return said
     return asking.result() if not asking.exception() else None
 
@@ -2791,7 +2800,7 @@ async def _click(on: PWLocator | ElementHandle, timeout: float, *, cold: bool, b
                 raise
 
 
-async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tuple[Page | PWLocator | None, str, bool]:
+async def _within_again(page: Page, loc: Locator, others: dict[str, int], patience: Patience) -> tuple[Page | PWLocator | None, str, bool]:
     """``_within`` for a step that looks more than once, with ``others`` for its memory, empty at the first look (#372).
 
     What is alone now need not be what is meant. An element that is called just what the check says may go away while
@@ -2801,10 +2810,10 @@ async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tup
     """
     if loc.within is not None:
         others |= await _others(page, loc.within)
-    scope, problem, missing = await _within(page, loc)
+    scope, problem, missing = await _within(page, loc, patience)
     if loc.within is None or scope is None or not others:
         return scope, problem, missing
-    rows = others.get(await cast("PWLocator", scope).evaluate(_SAYS_JS, timeout=500))
+    rows = others.get(await cast("PWLocator", scope).evaluate(_SAYS_JS, timeout=patience.ms))
     said = loc.within.alone()
     if rows is None:
         return scope, problem, missing
@@ -3380,7 +3389,7 @@ async def _describe_failed_action(target: PWLocator, step: Step, exc: BaseExcept
         return f"clicked it, {stayed if exc.read else 'and after that it could not be read'}"
     element = await _first_visible(target)
     try:
-        if not await element.is_enabled(timeout=500):
+        if await element.count() and not await element.is_enabled(timeout=LONGEST_READ_MS):
             return "the element is disabled"
     except Exception:
         pass
