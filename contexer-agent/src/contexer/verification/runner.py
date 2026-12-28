@@ -2700,7 +2700,11 @@ async def _click_box(
 
 async def _ticked(box: PWLocator | ElementHandle, patience: Patience, said: bool | None = None) -> bool | None:
     """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in time."""
-    asking = await answered(box.is_checked(), patience.ms / 1000)
+
+    async def read() -> bool | None:  # the driver waits for a name that is not on the page: that is no slow answer
+        return None if hasattr(box, "count") and not await cast("PWLocator", box).count() else await box.is_checked()
+
+    asking = await answered(read(), patience.ms / 1000)
     if not asking.done():
         patience.grow()
         return said
