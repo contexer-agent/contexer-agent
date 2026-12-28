@@ -13,9 +13,11 @@ import http.server
 import json
 import socketserver
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import anyio
 import pytest
@@ -25,6 +27,7 @@ from contexer.config.project import AuthSettings
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import GateDecision
 from contexer.gate.session import VerificationSession
+from contexer.observer.network import AnswerTo
 from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check
 from contexer.verification.runner import CheckRunner, SignInError
@@ -79,6 +82,12 @@ PICTURE_HANGS = 'new Image().src = "/api/hang"'
 GOES_ELSEWHERE = """
 document.getElementById("go").onclick = async () => { await post("/api/login"); location.href = "/refused"; };
 """
+GOES_HOME = """
+document.getElementById("go").onclick = async () => {
+  await (await post("/api/login", { password: "right" })).text();  // all of the answer is there when the next page is asked for
+  location.href = "/home";
+};
+"""
 READS_THE_ANSWER = """
 document.getElementById("go").onclick = async () => {
   const answer = await post("/api/in-parts", { password: document.getElementById("password").value });
@@ -113,6 +122,7 @@ class Shop:
 
     def __init__(self) -> None:
         self.more, self.late = "", 0.0
+        self.home, self.home_was_let_go = threading.Event(), False  # the page that the answer opens is held until this is set
         self.over = threading.Event()
         shop = self
 
@@ -134,6 +144,9 @@ class Shop:
                 if self.path in ("/api/slow-who", "/refused"):
                     shop.over.wait(shop.late)
                     return self.answer(403, "{}") if self.path != "/refused" else self.answer(200, REFUSED, "text/html")
+                if self.path == "/home":
+                    shop.home_was_let_go = shop.home.wait(45)
+                    return self.answer(200, "<!doctype html><title>Shop</title><h1>Shop</h1>", "text/html", cookie="home=1; path=/")
                 return self.answer(200, "{}")
 
             def do_POST(self) -> None:
@@ -237,6 +250,22 @@ async def test_a_sign_in_that_works_is_accepted_with_its_session(shop: Shop, exp
     assert cookies(state) == ["session"]
 
 
+async def test_the_page_that_the_answer_opens_is_waited_for_as_a_page(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not as an answer, whose limit is ten minutes here. The page comes once it is waited for so, and what it was left for is not judged."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 600.0)
+    page_is_here = CheckRunner._page_is_here
+
+    async def waited_for(self: CheckRunner, page: Any, sent: Any) -> str:
+        if sent.coming() is not None:
+            shop.home.set()
+        return await page_is_here(self, page, sent)
+
+    monkeypatch.setattr(CheckRunner, "_page_is_here", waited_for)
+    shop.late, shop.more = 0.7, GOES_HOME
+    state = await CheckRunner().sign_in(shop.url, "/", flow(SHOP))
+    assert sorted(cookies(state)) == ["home", "session"] and shop.home_was_let_go
+
+
 NEVER_ENDS = {
     "polls often": POLLS_OFTEN,
     "polls by a timer": POLLS_BY_TIMER,
@@ -289,6 +318,90 @@ async def test_no_answer_in_time_is_no_sign_in(shop: Shop, more: str, monkeypatc
     said = str(failed.value)
     assert "POST /api/login had no answer" in said
     assert "cannot tell a refusal from a sign-in" in said and "only a signed-in page shows" in said
+
+
+def test_the_answer_says_nothing_of_the_page_that_came_after_it() -> None:
+    page = Reports()
+    told = AnswerTo(cast(Any, page))
+    page.tell("domcontentloaded", page)  # the sign-in page itself
+    told.begin()
+    login = Sent("POST", "/api/login")
+    page.tell("request", login)
+    page.tell("response", SimpleNamespace(request=login))
+    assert told.answered and not told.done  # it may still say how it went
+    page.tell("requestfinished", login)
+    assert told.done
+    page.tell("domcontentloaded", page)
+    assert not told.done
+
+
+async def test_a_flow_that_expects_no_errors_only_cannot_tell_and_waits(shop: Shop) -> None:
+    """There is nothing that held before, and nothing that says the answer came."""
+    shop.late = 1.5
+    runner = CheckRunner()
+    assert cookies(await runner.sign_in(shop.url, "/", flow({"kind": "no_errors"}))) == ["session"]
+    assert "cannot tell a refusal" in runner.sign_in_doubt
+
+
+@dataclass(frozen=True, eq=False)
+class Sent:
+    method: str
+    url: str
+    resource_type: str = "fetch"
+
+
+class Reports:
+    """A page that only reports what it sends, in an order that a real one does not keep on a busy computer."""
+
+    def __init__(self) -> None:
+        self.heard: dict[str, list[Callable[[Any], object]]] = {}
+
+    def on(self, event: str, does: Callable[[Any], object]) -> None:
+        self.heard.setdefault(event, []).append(does)
+
+    def tell(self, event: str, what: Any) -> None:
+        for does in self.heard[event]:
+            does(what)
+
+
+@pytest.mark.parametrize(
+    ("before", "with_it", "after_it", "is_its_own"),
+    [
+        ([], [Sent("GET", "/api/token")], [], True),
+        ([], [], [Sent("POST", "/api/login")], True),
+        ([], [], [Sent("GET", "/api/news")], False),
+        ([Sent("GET", "/api/news?since=1")], [Sent("GET", "/api/news?since=2")], [], False),
+        ([Sent("POST", "/graphql")], [Sent("POST", "/graphql")], [], True),
+        ([Sent("POST", "/graphql")], [], [Sent("POST", "/graphql")], False),
+        ([], [Sent("GET", "/ada.png", "image")], [], False),
+        ([], [Sent("POST", "/seen", "ping")], [], False),
+        ([], [Sent("POST", "/login", "document")], [], False),
+    ],
+    ids=["a read", "a write a moment later", "a read a moment later", "a poll", "a write to the address of others", "one of those later", "a picture", "a beacon", "a form"],
+)
+def test_what_a_step_itself_sent(before: list[Sent], with_it: list[Sent], after_it: list[Sent], is_its_own: bool) -> None:
+    page = Reports()
+    told = AnswerTo(cast(Any, page))
+    for sent in before:
+        page.tell("request", sent)
+    told.begin()
+    for sent in with_it:
+        page.tell("request", sent)
+    told.sent()
+    for sent in after_it:
+        page.tell("request", sent)
+    assert told.first() is is_its_own and not told.answered
+    assert [line.split()[0] for line in told.silent()] == [sent.method for sent in (*with_it, *after_it) if is_its_own]
+
+
+def test_a_request_that_failed_is_no_answer_and_not_waited_for() -> None:
+    page = Reports()
+    told = AnswerTo(cast(Any, page))
+    told.begin()
+    tracker = Sent("POST", "/seen")
+    page.tell("request", tracker)
+    page.tell("requestfailed", tracker)
+    assert not told.first() and not told.answered and not told.done
 
 
 async def test_a_first_sign_in_has_the_time_of_its_pages(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -621,10 +621,7 @@ class AnswerTo:
             self._first.remove(request)  # it failed: that is no answer, and one to a tracker often does
 
     def _leaves(self) -> None:
-        if self._begun:
-            self._first.clear()
-            self._then.clear()
-            self.left = True
+        self.left = self._begun
 
     def first(self) -> bool:
         return bool(self._first)
