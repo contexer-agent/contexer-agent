@@ -4955,7 +4955,8 @@ flowchart LR
   when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`).
   When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
-  nothing to repair. The first turn does not end it, since the coding agent was not told yet what
+  nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is
+  in the code. The first turn does not end it, since the coding agent was not told yet what
   failed. And a run that succeeds in attempt 2 or later
   says in a caveat that its checks began with what earlier attempts stored
   (`began_on_left_data`); it decides nothing, because the repair may well be right.

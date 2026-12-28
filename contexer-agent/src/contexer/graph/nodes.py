@@ -1213,6 +1213,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         )
         limited = only_not_checked(result, {a.n: r for a in attempts[:-1] if (r := ctx.result(a.n)) is not None}, replayed=replayed)
         no_sign_in = could_not_sign_in(result, signed_in_before=bool(state.get("signed_in_before")))
+        # A second coding model that was set, that has not had a turn, and for which there is a round left.
+        second_waits = ctx.escalation is not None and state.get("escalated_at") is None and n - hung_turns(attempts) <= ctx.settings.max_repair_rounds
         if limited:
             # All that is left is what the app's rate limit, or a lost session, stopped: nothing to repair (#283, #290).
             ctx.event("strategy", limited)
@@ -1230,9 +1232,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
             ctx.event("strategy", f"No further coding turn: {doubt}")
             updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {doubt}")
-        elif usable and (such := only_such_passes(state, result)):
+        elif usable and not second_waits and (such := only_such_passes(state, result)):
             # The turn found nothing to change in the code, and what is left is for a person to set (#366). Said of this
-            # attempt, also when the one before it is kept: they have the same files.
+            # attempt, also when the one before it is kept: they have the same files. The crash is real, so a second coding
+            # model that was set has its turn first, as below.
             ctx.event("strategy", f"No further coding turn: {such}")
             updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {such}")
         elif n - hung_turns(attempts) > ctx.settings.max_repair_rounds:

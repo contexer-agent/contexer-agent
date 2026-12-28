@@ -505,13 +505,15 @@ async def _go(
     left: set[str] | None = None,
     missing: set[str] | None = None,
     refused: set[str] | None = None,
+    second: list[dict[str, str | None]] | None = None,
     extra: str = "",
     rounds: int = 1,
     keeps: str = "new",
     ignored: str = "",
     adds_last: bool = False,
 ) -> SimpleNamespace:
-    """``adds_last``: the check that adds is one of an earlier contract, and runs after "keeps"."""
+    """``adds_last``: the check that adds is one of an earlier contract, and runs after "keeps". ``second``: the turns of a second
+    coding model, which is due after one repair that did not help."""
     project, _new, earlier = _project(root, extra)
     store = ContractStore(project)
     contract: Contract = _contract(store, NEW, "greets") if adds_last else _contract(store, NEW, "greets", "adds")
@@ -524,17 +526,18 @@ async def _go(
     named = {"asked": [], "stores": stores, **{what: which or set() for what, which in asks.items()}}
     runner = type("_Runner", (_Storing,), named)
     events: list[str] = []
-    agent = ScriptedAgent(turns)
-    settings = RunSettings(max_repair_rounds=rounds, review=False)
+    agent, stronger = ScriptedAgent(turns), ScriptedAgent(second or [])
+    settings = RunSettings(max_repair_rounds=rounds, review=False, **({"escalate_after": 1} if second is not None else {}))
     controller = GraphController(
         project,
         agent,
         settings,
         runner=runner(),
         on_event=lambda _kind, message: events.append(message),
+        escalation=stronger if second is not None else None,
     )
     outcome = await controller.run(contract, others)
-    return SimpleNamespace(outcome=outcome, said=events, prompts=agent.prompts)
+    return SimpleNamespace(outcome=outcome, said=events, prompts=agent.prompts, second=stronger.prompts)
 
 
 # Both replays of the check in attempt 1 fail, whatever the app says; it passes in attempt 2.
@@ -686,6 +689,31 @@ async def test_a_run_whose_files_did_not_change_ends_when_only_such_a_pass_is_le
     for said in (GREETS, "failed first and passed later", "on data that other checks may have changed", "set [app] reset in contexer.toml"):
         assert said in ran.outcome.reason, ran.outcome.reason
     assert "[app] reset" not in json.dumps(ran.prompts)
+
+
+@pytest.mark.parametrize("mends", [True, False], ids=["it mends the page", "it finds nothing either"])
+async def test_a_second_coding_model_that_was_set_has_its_turn_first(tmp_path: Path, mends: bool) -> None:
+    """The crash is in the code, and the first model found nothing to change. A stronger one may."""
+    second: list[dict[str, str | None]] = [{"greets.txt": "new\n"} if mends else {}, {}]
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}, {}], stores={"adds"}, failing=FAILS_FIRST, rounds=3, second=second)
+
+    assert len(ran.second) == 1, ran.outcome.reason
+    assert ran.outcome.terminal == ("succeeded" if mends else "needs_human")
+    assert "[app] reset" not in json.dumps([*ran.prompts, *ran.second])
+
+
+@pytest.mark.parametrize("limited", [set()], ids=["passed at once"])
+async def test_a_run_the_second_coding_model_passes_names_the_check_that_was_held(tmp_path: Path, limited: set[str]) -> None:
+    second: list[dict[str, str | None]] = [{"greets.txt": "new\n"}]
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, failing=FAILS_FIRST, limited=limited, rounds=3, second=second)
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    [said] = [c for c in ran.outcome.caveats if "[app] reset" in c]
+    assert GREETS in said and "earlier attempts had stored" not in said
+
+
+async def test_a_second_coding_model_with_no_round_left_changes_nothing(tmp_path: Path) -> None:
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, failing=FAILS_FIRST, second=[{"greets.txt": "new\n"}])
+    assert not ran.second and ran.outcome.terminal == "needs_human" and "set [app] reset in contexer.toml" in ran.outcome.reason
 
 
 @pytest.mark.parametrize(
