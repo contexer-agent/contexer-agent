@@ -50,6 +50,11 @@ ADD_PAGE = """<!doctype html><link rel="icon" href="data:,"><h1>Add</h1><p id="s
 STALE_PAGE = """<!doctype html><link rel="icon" href="data:,"><h1>Notes</h1><p id="count">%d notes</p>
 <button onclick="fetch('/rows', {method: 'POST'})">Add</button>
 """
+# Reads its notes over GraphQL, which is sent as a POST; `%s` is the operation.
+GRAPH_PAGE = """<!doctype html><link rel="icon" href="data:,"><h1>Loading</h1><script>
+fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "%s" }) })
+  .then(() => { document.querySelector("h1").textContent = "Ready"; });
+</script>"""
 SLOW_PAGE = '<!doctype html><link rel="icon" href="data:,"><h1>%s</h1>%s'
 
 
@@ -74,6 +79,8 @@ def notes() -> Iterator[SimpleNamespace]:
             elif self.path == "/slow":
                 kept.loads += 1
                 self._answer(SLOW_PAGE % (("Loading", "") if kept.loads <= 1 else ("Ready", "<button>Open</button>")))
+            elif self.path.startswith("/graph-"):
+                self._answer(GRAPH_PAGE % {"/graph-reads": "query { notes { id } }", "/graph-saves": "mutation { add { id } }"}[self.path])
             else:
                 self._answer(STALE_PAGE % kept.rows if self.path == "/stale" else ADD_PAGE)
 
@@ -339,6 +346,12 @@ async def test_checks_that_miss_the_same_target_still_cost_one_extra_replay(note
     assert not any(r.passed for r in results) and len(runner.runs) == 5
 
 
+@pytest.mark.parametrize("stores", [False, True], ids=["a query", "a mutation"])
+async def test_a_page_that_reads_over_graphql_stores_nothing(notes: SimpleNamespace, stores: bool) -> None:
+    [seen] = await _Counting().run(notes.url, [("graph", _of("/graph-saves" if stores else "/graph-reads", expect=_heading("Ready")))])
+    assert seen.passed and seen.wrote is stores
+
+
 async def test_a_request_step_that_stores_a_row_counts_as_one(notes: SimpleNamespace) -> None:
     posts = Check.model_validate({"steps": [{"action": "request", "value": "POST /rows"}], "expect": [{"kind": "status", "equals": "200"}]})
     [posted] = await _Counting().run(notes.url, [("posts", posts)])
@@ -363,6 +376,37 @@ def test_what_can_have_stored_something(method: str, url: str, kind: str, stores
     from contexer.observer.network import may_store
 
     assert may_store(method, url, kind) is stores
+
+
+@pytest.mark.parametrize(
+    ("body", "stores"),
+    [
+        (json.dumps({"query": "query Notes { notes { id } }", "variables": {}}), False),
+        (json.dumps({"query": "{ notes { id } }"}), False),
+        (json.dumps({"query": "# what the list shows\n\n  fragment Row on Note { id }\nquery { notes { ...Row } }"}), False),
+        (json.dumps([{"query": "{ notes { id } }"}, {"query": "query { me { id } }"}]), False),
+        (json.dumps({"query": "mutation { add(text: \"x\") { id } }"}), True),
+        (json.dumps({"query": "query A { notes { id } }\nmutation B { add { id } }", "operationName": "A"}), True),
+        (json.dumps({"query": 'query { find(text: "#") { id } } mutation { add { id } }'}), True),
+        (json.dumps([{"query": "{ notes { id } }"}, {"query": "mutation { add { id } }"}]), True),
+        (json.dumps({"operationName": "Notes", "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ab"}}}), True),
+        (json.dumps({"query": None, "operationName": "Notes"}), True),
+        (json.dumps({"query": "shoes"}), True),  # a search that is kept, or anything else: nothing says it only reads
+        (json.dumps({"query": "INSERT INTO notes VALUES ('{}')"}), True),
+        (json.dumps({"query": "query shoes"}), True),
+        ("query { notes { id } }", True),
+        (json.dumps([]), True),
+        pytest.param("[" * 100_000, True, id="nested without end"),
+        pytest.param(b"\xff\xfe{", True, id="not text"),
+        ("", True),
+        (None, True),
+    ],
+)
+def test_a_graphql_query_only_reads_when_its_text_says_so(body: str | bytes | None, stores: bool) -> None:
+    from contexer.observer.network import may_store
+
+    sent = body.encode() if isinstance(body, str) else body
+    assert may_store("POST", "http://localhost/graphql", "fetch", sent) is stores
 
 
 # -- which projects the rule is for ------------------------------------------------------------------------------------

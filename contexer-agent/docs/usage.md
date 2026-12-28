@@ -966,10 +966,12 @@ left", and the result says to set `[app] reset`. A page that was slow once is
 flaky as before, and so is every check of a static site, of a project with a
 reset, or with `data` of its own. What counts as saving is the request: a POST,
 PUT, PATCH or DELETE, to your server or to a hosted database, also one that only
-reads, as a GraphQL query does. A page that gives no answer at the end of its
-check counts as one that saved, since it may have. What a page sends over a
-socket, a GET that changes data, and a request answered by `[checks.routes]` do
-not count. Two limits: what the check saved itself does not count, so a page that
+reads, such as a search or a login. A GraphQL query does not count when its text
+is in the request and holds no `mutation`; one that names a stored query does. A
+page that gives no answer at the end of its check counts as one that saved, since
+it may have. What a page sends over a socket or as a beacon
+(`navigator.sendBeacon`), a GET that changes data, and a request answered by
+`[checks.routes]` do not count. Two limits: what the check saved itself does not count, so a page that
 crashes until its own check has stored something still passes as flaky; nor does
 what an earlier check sent and a slow server stores only later. A reset shows both.
 

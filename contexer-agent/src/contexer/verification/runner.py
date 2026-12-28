@@ -1016,7 +1016,7 @@ class CheckRunner:
 
         def note(request: Request) -> None:
             stubbed = any(route.matches(request.url, url) for route in self.routes)
-            sent.append(may_store(request.method, request.url, request.resource_type) and not stubbed)
+            sent.append(may_store(request.method, request.url, request.resource_type, request.post_data_buffer) and not stubbed)
 
         context.on("request", lambda request: None if looked_at else note(request))
         # `on_judged` holds back what the page would store while it is looked at (look/measure.py), and that never ends.

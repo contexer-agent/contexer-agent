@@ -1158,7 +1158,8 @@ into.
   not a static site alone. `VerificationSession.verify` sets it on the runner; a runner that nobody told
   works as before. Under it a pass counts only when no other check stored anything between the two
   replays, by a count (`_stored`) that goes up with every replay that sent something which can store
-  (`observer/network.py: may_store`, by the method, to any host: many apps save in a hosted database) and
+  (`observer/network.py: may_store`, by the method, to any host: many apps save in a hosted database; a
+  POST whose body is a GraphQL query with its text and no `mutation` in it only reads) and
   with every `[app.data]` command, also the one before a second replay. The browser tells of a request from the page's own thread: a page that
   sent a save and was busy after it had stored a row that no event ever named, also not at the close. So
   each open page is asked one question at the end of its check (`_all_told`, at most the action timeout),
@@ -1168,7 +1169,7 @@ into.
   `other_replay` says it, and the first replay's files are put back. A check with `data` of its own begins
   from that and is judged as before. Two smaller costs were not taken. No pass without a reset at all: a
   page that is late once in an app that stores nothing would fail. And what the check itself stored in its
-  first replay: a right app that is late once in a check that sends any POST (a login, a GraphQL query)
+  first replay: a right app that is late once in a check that sends any POST (a login, a search)
   would fail and pay for a repair. So a page that crashes until its own check has stored something still
   passes as flaky. To keep a row out of the way in the first place, a check that missed its target is
   replayed at once under this rule, unless one before it failed on the same target: each failing check
