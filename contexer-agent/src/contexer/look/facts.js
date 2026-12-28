@@ -1369,6 +1369,69 @@ async (options) => {
     }
   }
 
+  // -- touching-text ----------------------------------------------------------------------------------------------
+
+  // A button a person sees the edge of, and beside it in the same line the letters of a text that is not its own. What is
+  // joined on purpose is no fault: a chip with its button, a unit in a box of its own, a button in a sentence.
+  {
+    const ROOM = 3; // px: less than the blank between two words of the smallest text there is
+    const FAINT = 8; // of 255: a shade nobody sees
+    const NO_BLANKS = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\p{scx=Khmr}\p{scx=Laoo}\p{scx=Mymr}]$/u; // scripts that write none between words
+    const BUTTON_ROW = 24; // px that a chip is higher than the button in it, at most
+    const differs = (colour, below) => colour[3] > UNSEEN && (!below || over(colour, below).some((part, i) => i < 3 && Math.abs(part - below[i]) >= FAINT));
+    const endsAt = (el, side) => {
+      const s = styleOf(el), own = fillOf(s), behind = ground(el);
+      const below = behind && over(behind, WHITE), edge = borderOf(el)[side];
+      return !own || differs(own, below) || (edge.width > 0 && differs(edge.colour, below));
+    };
+    // Without an edge that nobody sees and that is not filled either.
+    const paintedBox = (el) => {
+      const s = styleOf(el), { l, t, r, b } = boxOf(el);
+      if (listed(s.backgroundClip).includes("border-box")) return boxOf(el);
+      const [top, right, bottom, left] = SIDES.map((side, i) => (borderOf(el)[i].width ? 0 : px(s[`border${side}Width`])));
+      return { l: l + left, t: t + top, r: r - right, b: b - bottom, w: r - l - left - right, h: b - t - top - bottom };
+    };
+    const placed = (s) => laidOver(s) || s.transform !== "none" || s.translate !== "none";
+    // The name of a picture in a font of pictures is no word.
+    const pictured = (e) => /icon|symbol|awesome/i.test(`${e.s.fontFamily} ${e.el.getAttribute("class")}`);
+    const texts = seen.filter((e) => e.lines.length && readable(e.text) && !e.hidden && !closest(e.el, CONTROL) && !typedInto(e.el) && !pictured(e));
+    const lines = texts.flatMap((e) => e.lines.map((line) => ({ e, line })));
+
+    // Whether one of the boxes between the two, or a chip around both, says that they belong together.
+    const joined = (button, text, side) => {
+      let around = up(button);
+      while (around && !within(around, text)) around = up(around);
+      if (!around) return true;
+      for (let n = button; n !== around; n = up(n)) if (placed(styleOf(n))) return true;
+      for (let n = text; n !== around; n = up(n)) if (placed(styleOf(n)) || (styleOf(n).display !== "contents" && (fills(styleOf(n)) || hasShadow(n) || borderOf(n)[(side + 2) % 4].width))) return true;
+      if (boxOf(around).h > boxOf(button).h + BUTTON_ROW) return false;
+      return hasShadow(around) || borderOf(around).filter((one) => one.width).length === 4 || (cornerOf(around) >= 4 && fills(styleOf(around)));
+    };
+    const buttons = controls.filter((e) => {
+      const { w, h } = boxOf(e.el);
+      return /^(?:button|link)$/.test(roleOf(e.el)) && w >= 24 && h >= 20 && h <= 80 && !/^(?:inline|contents)$/.test(e.s.display) && /\p{L}{2}/u.test(wordsIn(e.el));
+    });
+    for (const { el, s } of buttons.slice(0, MOST_PER_RULE * 2)) {
+      const box = paintedBox(el), flows = /^inline/.test(s.display) && lineBox(up(el));
+      let least = ROOM;
+      for (const { e, line } of lines) {
+        if (Math.min(line.b, box.b) - Math.max(line.t, box.t) < line.h / 2) continue;
+        const after = line.l - box.r, before = box.l - line.r;
+        const gap = Math.max(after, before), side = after > before ? 1 : 3;
+        if (gap <= -1 || gap >= least || !endsAt(el, side)) continue;
+        const said = line.node.data.trim();
+        // In a sentence there is a blank before it or a sign, "(" or "/", or neither: "your <button>file</button>s", and
+        // Chinese and Japanese have none. There it stands among the very words of the sentence.
+        if (flows && flows === lineBox(e.el) && (gap > 1 || (within(e.el, el) && (side === 1 || NO_BLANKS.test(said))))) continue;
+        if (side === 1 ? !/^[\p{L}\p{N}]/u.test(said) : flows && /[^\p{L}\p{N}]$/u.test(said)) continue;
+        const shown = drawn(line, cutAround(e.el));
+        if (Math.abs(shown.l - line.l) > 1 || Math.abs(shown.r - line.r) > 1 || joined(el, e.el, side)) continue;
+        least = gap;
+      }
+      if (least < ROOM) problem("touching-text", el, `${Math.max(0, Math.round(least))} px from the text beside it`);
+    }
+  }
+
   // -- decoration -------------------------------------------------------------------------------------------------
   {
     const kinds = {};
