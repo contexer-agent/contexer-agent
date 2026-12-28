@@ -1228,6 +1228,12 @@ NEVER_TURNS = {
     "a dark picture of the hero fades behind a white page": ("<div class=l></div>", ".l{position:fixed;inset:0;z-index:-1;background:#112233;opacity:0}.on .l{opacity:1}main{background:#fafafa}"),
     "only the margins beside a white page turn": ("", "main{background:#fafafa;max-width:300px;margin:auto}.on{background:#112233}"),
     "the page takes another light colour": ("", ".on{background:#f1f5f9}"),
+    "the page takes a faint gradient": ("", ".on{background:linear-gradient(#fff,#f4f4f4)}"),
+    "a marker is drawn under the words": ("", ".on p{background:linear-gradient(transparent 60%,#fde68a 60%)}"),
+    "a small drawing stays in the middle of the screen": (
+        "<svg class=l viewBox='0 0 9 9'><circle cx=4 cy=4 r=4 fill=none stroke='#eee'/></svg>",
+        ".l{position:fixed;left:0;top:calc(50vh - 150px);width:300px;height:300px;z-index:-1}",
+    ),
 }
 
 
@@ -1237,6 +1243,25 @@ async def test_pale_words_stay_pale_when(name: str, page: Any) -> None:
     html = f"{layer}<main><div style='height:1500px'></div><p style='color:#ccc'>Pale words</p>{FAR}</main><script>{ON}</script>"
     for seen in await looked(page, html, "body{background:#fafafa}" + css, (375, 1280)):
         assert (pale(seen), seen.unknown_contrast) == ([("1.53:1", ["#cccccc", "#fafafa"])], 0)
+
+
+WIDE = "position:fixed;inset:0;width:100%;height:100%;z-index:-1;opacity:0"
+DRAWN = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect width='9' height='9'/%3E%3C/svg%3E"
+TURNS_INTO = {
+    "a dark gradient": ("", ".on{background:linear-gradient(#112233,#223344)}"),
+    "a gradient that is dark at one end": ("", ".on{background:linear-gradient(#fafafa,#112233)}"),
+    "a photo": ("", f'.on{{background:url("{DRAWN}")}}'),
+    "a photo on a layer of its own": (f'<img class=l src="{DRAWN}">', f".l{{{WIDE}}}.on .l{{opacity:1}}"),
+    "a dark layer the pointer goes through": ("<div class=l></div>", f".l{{{WIDE};background:#112233;pointer-events:none}}.on .l{{opacity:1}}"),
+}
+
+
+@pytest.mark.parametrize("name", TURNS_INTO)
+async def test_white_words_are_not_called_pale_when_the_page_turns_into(name: str, page: Any) -> None:
+    layer, css = TURNS_INTO[name]
+    html = f"{layer}<main><div style='height:1500px'></div><p style='color:#fff'>White words</p>{FAR}</main><script>{ON}</script>"
+    for seen in await looked(page, html, "body{background:none}html{background:#fafafa}" + css, (375, 1280)):
+        assert (pale(seen), not_judged(seen)) == ([], ["White words"])
 
 
 async def test_when_the_time_is_over_a_text_between_two_that_stay_pale_is_pale(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:

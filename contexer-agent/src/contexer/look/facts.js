@@ -234,6 +234,7 @@ async (options) => {
   };
 
   const seen = []; // in the order of the document
+  let sieve = false; // the pointer goes through something, seen or not
   const entryOf = new Map();
   {
     let visited = 0;
@@ -247,6 +248,7 @@ async (options) => {
       const tag = tagOf(el);
       if (NOTHING_TO_SEE.has(tag) || el.matches(FOREIGN)) continue;
       const s = styleOf(el);
+      sieve ||= s.pointerEvents === "none";
       // Not laid out at all: `display: none`, or the inside of a closed <details>.
       if (s.display === "none" || (s.display !== "contents" && !el.checkVisibility())) continue;
       if (clippedAway(el, s)) continue;
@@ -910,7 +912,7 @@ async (options) => {
   const through = seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el));
   const key = `${facts.width} ${options.scheme}`;
   globalThis.contexer.unread.set(key, { texts: asked, paint, photo, through });
-  globalThis.contexer.unread.set(`${key} again`, { texts: again, paint, photo, through, over, light });
+  globalThis.contexer.unread.set(`${key} again`, { texts: again, paint, photo, through, sieve, over, light });
   facts.cut_short = asked.some(Boolean); // until somebody has looked
 
   // -- small-target -----------------------------------------------------------------------------------------------

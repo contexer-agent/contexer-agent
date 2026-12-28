@@ -129,31 +129,38 @@
       if (from === Document) return found;
     }
   };
-  // The colour a text stands on now by the styles: the backgrounds under its middle one over the other, down to one that hides the
-  // rest. "picture" when an image or a gradient is among them; null when the text is not there.
+  const COLOURS = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)/g; // those of a gradient, as the browser writes them
+  const MOST_GROUNDS = 16;
+  const isWide = (el) => dom.box(el).left <= 1 && dom.box(el).right >= innerWidth - 1;
+  // What a text stands on now by the styles: the backgrounds under its middle one over the other, down to one that hides the rest.
+  // It is one colour, or several when a gradient is among them, for it may be any of its own there. "picture" when a photo is: one as
+  // wide as the screen, for a drawing or a marker behind some words is not what the page turns into. null when the text is not there.
   const groundNow = (n) => {
     const own = standing(n), { el } = asked.texts[n], html = document.documentElement;
     const line = own && own.lines[Math.floor(own.lines.length / 2)];
     const ask = () => under(el, (line.l + line.r) / 2, (line.t + line.b) / 2);
-    const hits = line && (asked.through.length ? withAll(ask) : ask());
+    const hits = line && (asked.sieve ? withAll(ask) : ask());
     if (!hits) return null;
     const page = fills(getComputedStyle(html)) ? html : document.body; // whose background is that of the whole screen, behind all
-    let ground = [0, 0, 0, 0];
+    let grounds = [[0, 0, 0, 0]];
     for (const hit of [...[...hits].filter((one) => one !== html && one !== page), page]) {
       const s = getComputedStyle(hit), opacity = hit === page ? 1 : opacityOf(hit);
       if (opacity <= UNSEEN) continue;
-      if (s.backgroundImage !== "none" || (PICTURES.test(dom.tag(hit)) && !within(hit, el))) return "picture";
-      const [r, g, b, a] = paint(s.backgroundColor);
-      ground = asked.over(ground, [r, g, b, a * opacity]);
-      if (ground[3] > 0.99) break;
+      const seen = ([r, g, b, a]) => [r, g, b, a * opacity], isPhoto = asked.photo(s);
+      if ((isPhoto || (PICTURES.test(dom.tag(hit)) && !within(hit, el))) && (hit === page || isWide(hit))) return "picture";
+      const shades = (!isPhoto && s.backgroundImage.match(COLOURS)) || ["transparent"], below = seen(paint(s.backgroundColor));
+      const all = grounds.flatMap((ground) => shades.map((shade) => asked.over(asked.over(ground, seen(paint(shade))), below)));
+      grounds = [...new Map(all.map((one) => [one.map(Math.round).join() + one[3], one])).values()].slice(0, MOST_GROUNDS);
+      if (grounds.every((ground) => ground[3] > 0.99)) break;
     }
-    return asked.over(ground, [255, 255, 255, 1]).map(Math.round);
+    return grounds.map((ground) => asked.over(ground, [255, 255, 255, 1]).map(Math.round));
   };
   // Whether a text stands on something else than it was pale on, and may be read there.
-  const mayBeRead = (n, ground) => {
+  const mayBeRead = (n, grounds) => {
     const { on, needed } = asked.texts[n];
-    if (!ground || ground === "picture") return !!ground;
-    return on.some((part, i) => i < 3 && Math.abs(part - ground[i]) > ONE_SHADE) && contrastOf(asked.over(standing(n).ink, ground), ground) >= needed;
+    if (!grounds || grounds === "picture") return !!grounds;
+    const { ink } = standing(n), isOther = (ground) => on.some((part, i) => i < 3 && Math.abs(part - ground[i]) > ONE_SHADE);
+    return grounds.some((ground) => isOther(ground) && contrastOf(asked.over(ink, ground), ground) >= needed);
   };
   let turners = new WeakMap(), waited = false; // whether a text did, by its element, at the width it was last asked at
   let prompt = false; // the page was seen to answer at once, and to leave it at that
@@ -178,7 +185,7 @@
         stay.push(n);
         continue;
       }
-      stood ||= JSON.stringify([...asked.texts[n].on.slice(0, 3).map(Math.round), 1]);
+      stood ||= JSON.stringify([[...asked.texts[n].on.slice(0, 3).map(Math.round), 1]]);
       bring(n, true);
       const calm = rested;
       let at = scrolled, since = scrolled, may = 0, answered = "", looks = 0, isDone = false;
