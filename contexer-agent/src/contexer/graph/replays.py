@@ -166,10 +166,16 @@ def _decided(ctx: RunContext, state: LoopState, result: RunResult, n: int | None
 
 
 def _put_rows(ctx: RunContext, state: LoopState, result: RunResult, rows: dict[str, CriterionResult], n: int | None = None) -> None:
-    """Put the verdicts of ``rows`` (by ``contract/check``) into ``result``, and let the gate decide it again."""
+    """Put the verdicts of ``rows`` (by ``contract/check``) into ``result``, and let the gate decide it again.
+
+    What a check stored before it was replayed is stored still, so its new row says it too (``_others_stored``).
+    """
     for outcome in result.contracts:
         held = outcome.verification.criteria_results if outcome.verification else []
         mine = {r.criterion_id: rows[label] for r in held if (label := f"{outcome.contract.id}/{r.criterion_id}") in rows}
+        for r in held:
+            if (now := mine.get(r.criterion_id)) is not None and now.check_result is not None and r.check_result is not None:
+                now.check_result.wrote = now.check_result.wrote or r.check_result.wrote
         if mine and outcome.verification is not None:
             put_verdicts(outcome.verification, mine)
     _decide_again(ctx, state, result, n)
@@ -434,7 +440,8 @@ async def _replay_failing(
     done only when nothing else is left to repair: a coding turn is due then, and it stays failed and says that it
     passed alone. No turn is due for a check a rule doubts (``doubt.py``), so that one does not keep it from being proven.
     An earlier check that fails is held against the attempt, which may be undone for it. One that passed on data nobody
-    put back (``_data_put_back``) stays failed too: it may fail only on the data it first ran on.
+    put back (``_data_put_back``) stays failed too when another check stored something since: it may fail only on the data it
+    first ran on. With nothing stored by another, that data is what it passed on.
 
     Answers ``so_far`` with these replays in it. A restart that fails replays nothing, and the failures stand.
     """
@@ -456,20 +463,22 @@ async def _replay_failing(
     ctx.event("phase-quiet", f"{why}: replaying {count} alone{after}", actor="chromium")
 
     came: dict[str, str] = {}
-    on_left: set[str] = set()  # they fail otherwise now, and nobody had put their data back
+    on_left: set[str] = set()  # they fail otherwise now, on data another check may have changed
     rows: dict[str, CriterionResult] = {}
     again = await _replay_only(ctx, n, set(failed))
+    more = bool(so_far["checks"])
+    changed = {label for label in again if not _data_put_back(ctx, label) and _others_stored(ctx, state, result, label, again, more=more)}
     for label, was in failed.items():
         now = again.get(label)
         if now is None or now.limited:
             came[label] = _STOPPED
         elif now.verdict == "verified":
-            came[label] = _ALONE if _data_put_back(ctx, label) else _LEFT
+            came[label] = _LEFT if label in changed else _ALONE
         else:
             same = was.check_result is not None and now.check_result is not None and was.check_result.failed_on() == now.check_result.failed_on()
             rows[label] = stands = _later_failure(was, now)
             quoted = now.check_result is not None and bool(now.check_result.other_replay)
-            rests = stands is now and not _data_put_back(ctx, label)
+            rests = stands is now and label in changed
             came[label] = _SAME if same else _OTHERWISE if rests and quoted else _OTHER
             # Quoted or not: a stall is not told to the agent, and the person still hears what a later pass may rest on.
             # One that fails the same way quotes what went away: the page says the same, and its 500 is gone.
@@ -528,25 +537,62 @@ async def _replay_failing(
     }
 
 
-def _wrote(result: RunResult | None) -> list[tuple[str, bool]]:
-    """The checks of ``result`` in the order they ran, each with whether it stored something, as far as a request says so."""
-    rows = _verdicts(result) if result is not None else {}
-    return [(label, r.check_result is not None and r.check_result.wrote) for label, r in rows.items()]
+def _began_from(state: LoopState) -> tuple[int, list[str]] | None:
+    """The attempt whose files this one replayed again, and the local databases that changed since; None when a turn changed what runs.
 
-
-def _others_stored(ctx: RunContext, state: LoopState, result: RunResult, base: int, label: str) -> bool:
-    """Whether another check stored something after ``label`` failed in attempt ``base`` and before it passed in this one.
-
-    What ``label`` stored itself does not count, as in the runner (``CheckRunner._replay``).
+    The turn began from the files of the attempt before it, or of the one they were put back to; with no file changed those are
+    the files this attempt replayed. A turn that changed only what no snapshot holds (a name in ``.env``, a package) changed what
+    the app runs. A local database is not a sign of that: the running app writes it by itself, also while the coding agent works.
     """
-    since: list[tuple[str, bool]] = []
-    for n in sorted({attempt.n for attempt in checked(_attempts(state)) if base <= attempt.n < state["n"]}):
-        ran = _wrote(ctx.result(n))
-        at = [name for name, _ in ran].index(label) if n == base else 0
-        since += ran[at:]
-    now = _wrote(result)
-    since += now[: [name for name, _ in now].index(label)]
-    return any(wrote for name, wrote in since if name != label)
+    every = _attempts(state)
+    attempts = checked(every)
+    since_then = [attempt for attempt in every if len(attempts) > 1 and attempt.n > attempts[-2].n]
+    outside = sorted({name for attempt in since_then for name in attempt.outside_changes})
+    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
+        return None
+    before = attempts[-2]
+    return before.reverted_to if before.reverted_to is not None else before.n, outside
+
+
+def _stored(rows: Mapping[str, CriterionResult], label: str, *, after: bool) -> bool:
+    """Whether another check of ``rows``, which are in the order they ran, stored something after ``label`` had its turn, or before.
+
+    One that was replayed twice may have had its second replay after every other check (``CheckRunner._settle_held``). What
+    ``label`` stored itself does not count, as in the runner (``CheckRunner._replay``).
+    """
+    had_its_turn = False
+    for name, r in rows.items():
+        seen = r.check_result
+        if name == label:
+            had_its_turn = True
+        elif seen is not None and seen.wrote:
+            twice = seen.flaky or seen.failed_twice or seen.passed_on_left_data
+            if had_its_turn is after or (after and twice):
+                return True
+    return False
+
+
+def _others_stored(
+    ctx: RunContext, state: LoopState, result: RunResult, label: str, again: Mapping[str, CriterionResult] | None = None, *, more: bool = False
+) -> bool:
+    """Whether another check stored something between a failure of ``label`` and its pass, in ``result`` or in ``again``, the
+    replays made after it (``more``: they are not the first of this attempt).
+
+    The failure is that of the attempt this one began from when the turn changed no file, one attempt back and no further; or,
+    with ``again``, that of this attempt. A check the app stopped there (429, signed out) did not fail: its pass is the first.
+    """
+    now, base = _verdicts(result), _began_from(state)
+    # A local database that changed since may be a fix: the check stays flaky, and the database is named (``_flaky_on_the_same_files``).
+    earlier = ctx.result(base[0]) if base is not None and not base[1] else None
+    then = _verdicts(earlier) if earlier is not None else {}
+    if base is not None and label in then and then[label].verdict == "refuted":
+        between = [ctx.result(attempt.n) for attempt in checked(_attempts(state)) if base[0] < attempt.n < state["n"]]
+        whole = [rows for ran in between if ran is not None for rows in (_verdicts(ran),)]
+        if _stored(then, label, after=True) or _stored(now, label, after=False) or any(_stored(rows, "", after=False) for rows in whole):
+            return True
+    if again is None:
+        return False
+    return _stored(now, label, after=True) or _stored(again, label, after=False) or (more and _stored(now, label, after=False))
 
 
 def _with_what_was_left(ctx: RunContext, result: RunResult, replayed: dict[str, Any]) -> dict[str, Any]:
@@ -566,7 +612,8 @@ def began_on_left_data(ctx: RunContext, attempts: list[Attempt], best: int | Non
     config = ctx.config()
     if best is None or not data_stays(ctx.app, config.app.reset if config is not None else None):
         return ""
-    if not any(wrote for attempt in attempts if attempt.n < best for _label, wrote in _wrote(ctx.result(attempt.n))):
+    before = [ran for attempt in attempts if attempt.n < best and (ran := ctx.result(attempt.n)) is not None]
+    if not any(_stored(_verdicts(ran), "", after=False) for ran in before):
         return ""
     return (
         f"The project has no [app] reset, so the checks of attempt {best} began with whatever the checks of earlier attempts had stored: "
@@ -578,61 +625,45 @@ def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: li
     """The checks of ``passed`` whose pass counts. Each failed in attempt ``base`` on these same files.
 
     Where nothing puts the data back and another check has stored something since, the pass may be the work of that data.
-    The check then stays failed in ``result`` as it was in ``base``, with the log it failed with (#366).
+    The check then stays failed in ``result`` as it was in ``base`` (#366).
     """
     earlier = ctx.result(base)
     then = _verdicts(earlier) if earlier is not None else {}
-    rows = {
-        label: then[label].model_copy(deep=True)
-        for label in passed
-        if (seen := then[label].check_result) is not None
-        and not seen.limited
-        and not _data_put_back(ctx, label)
-        and _others_stored(ctx, state, result, base, label)
-    }
-    if rows and earlier is not None:
-        for r in rows.values():
-            _say_beside(r, _LEFT)
+    rows: dict[str, CriterionResult] = {}
+    for label in passed:
+        was = then[label].model_copy(deep=True)
+        if was.check_result is not None and not _data_put_back(ctx, label) and _others_stored(ctx, state, result, label):
+            was.check_result.wrote = False  # what it stored then is no part of this attempt
+            _say_beside(was, _LEFT)
+            rows[label] = was
+    if rows:
         _put_rows(ctx, state, result, rows)
-        if set(_failing_now(ctx, state, result)) <= set(rows):
-            result.server_log_tail = earlier.server_log_tail
     return [label for label in passed if label not in rows]
 
 
 def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult) -> None:
     """A check that failed on these files in an earlier attempt and passes now, after a turn that changed no file, is flaky.
 
-    The turn began from the files of the attempt before it, or of the one they were put back to; with no file
-    changed those are the files this attempt replayed. A pass there says the check passes sometimes, not that
-    anything was fixed (REL-20). A turn that changed only what no snapshot holds (a name in ``.env``, a package)
-    changed what the app runs, so its pass is a fix. A local database is not a sign of that: the running app writes
-    it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
-    since a migration can be a real fix.
+    A pass there says the check passes sometimes, not that anything was fixed (REL-20, ``_began_from``). When a local database
+    changed since, the check is flaky as well, and the person is told of the database, since a migration can be a real fix.
 
-    Nor does it say even that when it rests on what other checks stored in between (``_that_count``).
+    Nor does it say even that when it rests on what other checks stored in between (``_that_count``), whether it passed at once
+    or on a second try.
     """
-    every = _attempts(state)
-    attempts = checked(every)
-    since_then = [attempt for attempt in every if len(attempts) > 1 and attempt.n > attempts[-2].n]
-    outside = sorted({name for attempt in since_then for name in attempt.outside_changes})
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
+    began = _began_from(state)
+    if began is None:
         return
+    base, outside = began
     names = ", ".join(outside)
     since = f", with a local database that changed since ({names})" if outside else ""
-    before = attempts[-2]
-    base = before.reverted_to if before.reverted_to is not None else before.n
     earlier = ctx.result(base)
     if earlier is None:
         return
     failed_then = {label: r for label, r in _verdicts(earlier).items() if r.verdict != "verified"}
     now = _verdicts(result)
-    flaky = sorted(
-        label
-        for label, r in now.items()
-        if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
-    )
-    if not outside:  # a database that changed may be a fix: it is named below, and the check stays flaky
-        flaky = _that_count(ctx, state, result, flaky, base)
+    passed = sorted(label for label, r in now.items() if label in failed_then and r.verdict == "verified")
+    passed = _that_count(ctx, state, result, passed, base)
+    flaky = [label for label in passed if (seen := now[label].check_result) is None or not seen.flaky]
     for label in flaky:
         _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
     if flaky:
@@ -673,8 +704,8 @@ def _carried_from_baseline(ctx: RunContext, stale: set[str]) -> dict[str, Criter
         if label in stale and r.verdict != "verified":
             copied = r.model_copy(deep=True)
             copied.evidence = f"{_NOT_REPLAYED} Then: {r.evidence}"
-            if copied.check_result is not None:
-                copied.check_result.wrote = False  # it stored nothing in this attempt
+            if copied.check_result is not None:  # in this attempt it stored nothing, and did not pass on what was left
+                copied.check_result.wrote = copied.check_result.passed_on_left_data = False
             carried[label] = copied
     return carried
 

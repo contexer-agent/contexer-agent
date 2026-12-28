@@ -1334,7 +1334,6 @@ class CheckResult(BaseModel):
         """
         held = "" if was.other_stalled else was.other_replay
         self.failed_twice = True
-        self.passed_on_left_data = self.passed_on_left_data or was.passed_on_left_data
         if not was.only_stalled():
             self.beside(was)
         if held:

@@ -150,10 +150,13 @@
   `[app] reset`, a list page that crashes while nothing is stored was replayed after a later check had added a row, passed on
   it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another
   check saved something does not count: the check stays failed, says so, and the result names `[app] reset`. The same holds in
-  `contexer run` for a check that passes after a turn that changed no file, and a run that succeeds after a repair says when
-  its checks began with what earlier attempts had saved. A page that was only slow once is flaky as before, as is every check
-  of a static site or of a project with a reset: when your server still owes the page an answer, it is waited for before the
-  second replay, at most 20 s in one check and 60 s in a run. A GraphQL query does not count as something saved.
+  `contexer run` for a check that passes after a turn that changed no file. A run that succeeds after a repair says when its checks
+  began with what earlier attempts had saved. A page that was only slow once is flaky as before, as is every check of a static
+  site or of a project with a reset: an answer your server still owes the page is waited for before the second replay, at most
+  20 s in one check and 60 s in a run. A GraphQL query does not count as something saved.
+- **An earlier check that stalled once is no failure of the attempt when nothing was saved since (#366).** With no `[app] reset`,
+  one that failed once and passed alone always counted as broken, "on the data the other checks left", and cost a repair or an
+  undone attempt. It counts as flaky now, unless another check saved something in between.
 - **An order check that passes when nothing is sorted is flagged, also in a list that shows the newest item first (#367).**
   Seen live: for "pinned entries are listed before the others" a check added two entries and pinned the second. The guestbook
   lists the newest first, so the order was there before the pin, and an app with no sorting was proven 6 of 6. The flag knew

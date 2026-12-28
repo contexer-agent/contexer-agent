@@ -4926,11 +4926,13 @@ flowchart LR
   earlier check always and for one of the goal when nothing else is left to repair (a turn is due
   anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
   in that replay is a failure of the attempt.
-  A pass counts only when the check's data was put back before it (`_data_put_back`, by
+  A pass counts when the check's data was put back before it (`_data_put_back`, by
   `gate/session.py: data_stays`): by `[app] reset`, by the check's own `data`, or because the
-  app is a static site alone. A list
+  app is a static site alone. Without that it counts when no other check stored anything since this
+  one failed (`_others_stored`, by `CheckResult.wrote`): a stall of a right app that only reads cost a
+  repair, and was said to have passed on data nobody had left. A list
   page that answers 500 while nothing is stored passes once a later check has stored a row,
-  alone and with the others, and the crash is in the code. Without the reset such a check
+  alone and with the others, and the crash is in the code. Such a check
   stays failed, says "passed when replayed on the data the other checks left", and goes to a
   repair with its 500 and its log.
   State `replayed` holds the checks this attempt replayed, the sentence for the prompt, the
@@ -4941,7 +4943,7 @@ flowchart LR
   caveat. So are those the runner itself refused (`passed_on_left_data`, #366). A check that
   passes after a turn that changed no file is `flaky` (`_flaky_on_the_same_files`), but not
   when nothing puts the data back and another check stored something since it failed: it is then
-  put back as it had failed (`_that_count`). And a run that succeeds in attempt 2 or later
+  put back as it had failed (`_that_count`), also when it passed only on a second try. And a run that succeeds in attempt 2 or later
   says in a caveat that its checks began with what earlier attempts stored
   (`began_on_left_data`); it decides nothing, because the repair may well be right.
   A check a person corrects or removes leaves that list (`_left_as_corrected`). A check

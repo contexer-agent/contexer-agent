@@ -1060,19 +1060,20 @@ a fix. A local database is not a sign of one, since the app writes it by
 itself: the check is flaky, and the reason names the database, in case the
 turn ran a migration.
 
-Such a pass counts only when the check started from its own data: set
-`[app] reset` in `contexer.toml`, or give the check `data`, whose command must
-also remove what other checks stored. Without it the
-check runs on what the other checks left, and a page that crashes while
-nothing is stored would pass. It then stays failed, says "passed when replayed
-on the data the other checks left", and goes to a repair. A static site keeps
-nothing on a server and needs no reset. When such a check passes in a later
+Such a pass counts only when no other check can have changed the data since the
+check failed. Without `[app] reset` the check runs on what the other checks left,
+and a page that crashes while nothing is stored would pass. When one of them
+saved something, the check stays failed, says "passed when replayed on the data
+the other checks left", and goes to a repair. Set `[app] reset` in
+`contexer.toml`, or give the check `data`, whose command must also remove what
+other checks stored. A static site keeps nothing on a server and needs no reset. When such a check passes in a later
 attempt, or one whose failure gave way to another on that data, the row that
 hid the failure may still be there, so the run says in its reason that the
 pass may rest on it. It says nothing of a check you corrected or removed since.
 The same holds for a check that passes after a turn that changed no file: when
 other checks have saved something since it failed, it stays failed and is not
-called flaky. And a run that succeeds after a repair says so when its checks began with
+called flaky. And
+a run that succeeds after a repair says so when its checks began with
 what the checks of earlier attempts had saved: only a reset can tell then
 whether your app works with nothing stored.
 

@@ -451,12 +451,19 @@ def _no_page(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _Storing(_HttpRunner):
-    """The runner without a browser, where the checks of ``stores`` send something that can store a row."""
+    """The runner without a browser, where the checks of ``stores`` send something that can store a row ("adds", or "adds:2" for
+    its second ask), and the asks of ``left`` are those whose second replay the runner itself did not count."""
 
     stores: set[str] = set()
+    left: set[str] = set()
 
     def _ask(self, url: str, cid: str) -> CheckResult:
-        return super()._ask(url, cid).model_copy(update={"wrote": cid in type(self).stores})
+        seen = super()._ask(url, cid)
+        ask = f"{cid}:{type(self).asked.count(cid)}"
+        seen.wrote = bool({cid, ask} & type(self).stores)
+        if ask in type(self).left:
+            seen.not_counted()
+        return seen
 
 
 async def _go(
@@ -465,22 +472,31 @@ async def _go(
     *,
     stores: set[str],
     failing: set[str] | None = None,
+    limited: set[str] | None = None,
+    left: set[str] | None = None,
     extra: str = "",
     rounds: int = 1,
     keeps: str = "new",
+    ignored: str = "",
+    adds_last: bool = False,
 ) -> SimpleNamespace:
+    """``adds_last``: the check that adds is one of an earlier contract, and runs after "keeps"."""
     project, _new, earlier = _project(root, extra)
-    contract: Contract = _contract(ContractStore(project), NEW, "greets", "adds")
+    store = ContractStore(project)
+    contract: Contract = _contract(store, NEW, "greets") if adds_last else _contract(store, NEW, "greets", "adds")
+    others = [earlier, _contract(store, "later", "adds")] if adds_last else [earlier]
+    if ignored:
+        (project / ".gitignore").write_text(ignored, encoding="utf-8")
     (project / "adds.txt").write_text("new", encoding="utf-8")
     (project / "keeps.txt").write_text(keeps, encoding="utf-8")
-    named = {"asked": [], "limited": set(), "failing": failing or set(), "stores": stores}
+    named = {"asked": [], "limited": limited or set(), "failing": failing or set(), "stores": stores, "left": left or set()}
     runner = type("_Runner", (_Storing,), named)
     events: list[str] = []
     agent = ScriptedAgent(turns)
     controller = GraphController(
         project, agent, RunSettings(max_repair_rounds=rounds, review=False), runner=runner(), on_event=lambda _kind, message: events.append(message)
     )
-    outcome = await controller.run(contract, [earlier])
+    outcome = await controller.run(contract, others)
     return SimpleNamespace(outcome=outcome, said=events, prompts=agent.prompts)
 
 
@@ -529,6 +545,74 @@ async def test_a_check_that_was_not_replayed_stored_nothing(tmp_path: Path) -> N
 
     assert not _check(_result(ran.outcome, 1), f"{EARLIER}/keeps").wrote  # after the last attempt it is replayed once, and stores
     assert _result(ran.outcome, 2).decision.flaky == [GREETS]
+
+
+async def test_a_pass_on_the_second_try_counts_no_more_than_a_clean_one(tmp_path: Path) -> None:
+    """It fails once more in attempt 2 and then passes: a shakier pass on the same data that is not counted for a clean one."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, failing={*FAILS_FIRST, "greets:3"})
+
+    second = _result(ran.outcome, 2)
+    assert ran.outcome.terminal != "succeeded" and second.decision.flaky == []
+    assert not _check(second, GREETS).passed and _check(second, GREETS).passed_on_left_data
+
+
+async def test_what_was_stored_in_an_attempt_that_was_undone_is_there_as_well(tmp_path: Path) -> None:
+    """Attempt 2 broke a check and its files were put back to those of attempt 1. What it stored was not."""
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {"greets.txt": "wrong", "keeps.txt": "old"}, {}]
+    ran = await _go(tmp_path, turns, stores={"adds:2"}, failing=FAILS_FIRST, rounds=2)
+
+    assert ran.outcome.attempts[1].reverted_to == 1
+    third = _check(_result(ran.outcome, 3), GREETS)
+    assert ran.outcome.terminal != "succeeded" and not third.passed and third.passed_on_left_data
+
+
+async def test_a_check_the_app_had_stopped_is_not_put_back_as_failed(tmp_path: Path) -> None:
+    """A 429 in attempt 1 says nothing of the check, so its pass in attempt 2 is the first there is."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:1"}, failing={"adds:1", "adds:2"})
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert _check(_result(ran.outcome, 2), GREETS).passed and "failed at first" not in ran.outcome.reason
+
+
+async def test_a_pass_after_a_turn_that_changed_a_local_database_is_flaky_as_before(tmp_path: Path) -> None:
+    """That may be a migration, and so a fix: the person is told of the database, and the check is not put back."""
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {"dev.db": "a row"}], stores={"adds"}, failing=FAILS_FIRST, ignored="*.db\n")
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert _result(ran.outcome, 2).decision.flaky == [GREETS] and "dev.db" in ran.outcome.reason
+
+
+KEEPS = f"{EARLIER}/keeps"
+KEEPS_FAILS = {"keeps:2", "keeps:3"}  # in attempt 1; the first ask is the one before the first turn
+
+
+@pytest.mark.parametrize(
+    ("stores", "counts"), [(set(), True), ({"keeps"}, True), ({"greets"}, True), ({"adds"}, False)], ids=["nobody", "itself", "one before it", "one after it"]
+)
+async def test_an_earlier_check_that_failed_once_counts_when_no_other_stored_anything_since(tmp_path: Path, stores: set[str], counts: bool) -> None:
+    """A stall of a right app cost a repair and a revert, and was said to have passed on data that nobody had left."""
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}], stores=stores, failing=KEEPS_FAILS, adds_last=True)
+
+    kept, first = _check(_result(ran.outcome, 1), KEEPS), _result(ran.outcome, 1)
+    assert (kept.passed, kept.flaky, kept.passed_on_left_data) == (counts, counts, not counts)
+    assert first.decision.flaky == ([KEEPS] if counts else [])
+    assert bool([m for m in ran.said if BY_OTHERS in m]) is not counts
+    if counts:
+        assert ran.outcome.terminal == "succeeded" and len(ran.prompts) == 1, ran.outcome.reason
+
+
+async def test_a_check_carried_from_before_the_first_turn_did_not_pass_on_what_was_left(tmp_path: Path) -> None:
+    """It fails and is not proven: "its pass may rest on it" was said of a check that had none."""
+    ran = await _go(tmp_path, [{"greets.txt": "new"}], stores={"adds"}, keeps="old", left={"keeps:1", "keeps:2"})
+
+    assert ran.outcome.terminal == "succeeded" and "already failing" in ran.outcome.reason
+    assert not [c for c in ran.outcome.caveats if "[app] reset" in c]
+    assert not [m for m in ran.said if KEEPS in m and "on a later replay" in m]
+
+
+async def test_a_check_named_for_what_was_left_is_not_joined_by_the_line_about_all_of_them(tmp_path: Path) -> None:
+    ran = await _go(tmp_path, REPAIRED, stores={"adds"}, left={"greets:2"})
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    [said] = [c for c in ran.outcome.caveats if "[app] reset" in c]
+    assert GREETS in said and "earlier attempts had stored" not in said
 
 
 REPAIRED: list[dict[str, str | None]] = [{"greets.txt": "wrong"}, {"greets.txt": "new"}]
