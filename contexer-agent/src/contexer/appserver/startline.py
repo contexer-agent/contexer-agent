@@ -77,6 +77,11 @@ def example_start(project: Path, more: MoreThanFiles | None = None) -> Example:
     return _start(f"{_python()} server.py {{port}}", known=False)
 
 
+def example_reset(project: Path) -> str:
+    """An ``[app] reset`` line for this project's contexer.toml, in its language. The command it names is the person's to write (#537)."""
+    return 'reset = "npm run db:reset"' if (project / "package.json").is_file() else f'reset = "{_python()} reset_data.py"'
+
+
 def _main_of_the_package(project: Path) -> str:
     """The file `main` of package.json names, when it is one in this project and can stand in a command as it is; else ''."""
     try:

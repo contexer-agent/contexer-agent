@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from contexer import __version__
 from contexer.cli import app
+from contexer.config.project import load_project_config
 
 
 def test_init_node_project_with_ci_writes_a_valid_workflow(tmp_path: Path) -> None:
@@ -322,3 +323,45 @@ def test_a_configuration_that_cannot_be_read_stops_init_before_it_writes(tmp_pat
     result = CliRunner().invoke(app, ["init", "--dir", str(tmp_path), "--ci", "--repo-root", str(tmp_path)])
     assert result.exit_code == 3 and "[app]" in result.output
     assert not (tmp_path / ".github").exists() and not (tmp_path / ".contexer").exists()
+
+
+# -- what puts the app's data back (#537) ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("package", [False, True], ids=["Python", "Node"])
+def test_the_file_init_writes_has_a_reset_to_uncomment(tmp_path: Path, package: bool) -> None:
+    """The first correct app of a new user that kept data failed, and nothing had named the setting."""
+    (tmp_path / "server.py").write_text("import sys\nport = int(sys.argv[1])\n", encoding="utf-8")
+    if package:
+        (tmp_path / "package.json").write_text('{"name": "x"}', encoding="utf-8")
+    out = _init(tmp_path)
+    config = tmp_path / "contexer.toml"
+    text = config.read_text(encoding="utf-8")
+    [(example, command)] = re.findall(r'^# (reset = "(.+)")$', text, re.MULTILINE)
+    starts = re.findall(r'^# start = "(\w+) ', text, re.MULTILINE)  # with the name Python has here, as the line above it
+    assert command == ("npm run db:reset" if package else f"{starts[0]} reset_data.py") and "before each check" in text
+    assert load_project_config(tmp_path).app.reset is None  # a comment: a command that is not there would stop every check
+    assert "reset" not in out  # said once, in the file
+    config.write_text(text.replace(f"# {example}", example), encoding="utf-8")
+    assert load_project_config(tmp_path).app.reset == command
+
+
+@pytest.mark.parametrize("config", ["", '[app]\nstart = "python serve.py {port}"\n'], ids=["detected", "a start command"])
+def test_init_names_the_reset_among_the_next_steps_when_it_writes_no_file(tmp_path: Path, config: str) -> None:
+    _package(tmp_path)
+    if config:
+        _site(tmp_path, config)  # with a start command the app is that command, though there is a page beside it
+    out = _init(tmp_path)
+    assert "[app] reset in contexer.toml" in out and 'reset = "npm run db:reset"' in out
+    assert out.index("Then") < out.index("[app] reset") < out.index("Later")
+    assert (tmp_path / "contexer.toml").exists() is bool(config)  # and it wrote none for it
+
+
+def test_init_says_nothing_of_a_reset_for_a_static_site_or_when_there_is_one(tmp_path: Path) -> None:
+    site, app_with_one = tmp_path / "site", tmp_path / "app"
+    site.mkdir()
+    _site(site)
+    _package(app_with_one)
+    (app_with_one / "contexer.toml").write_text('[app]\nreset = "npm run seed"\n', encoding="utf-8")
+    assert "reset" not in _init(site) and not (site / "contexer.toml").exists()
+    assert "reset" not in _init(app_with_one)
