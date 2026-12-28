@@ -1012,12 +1012,14 @@ class CheckRunner:
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
         sent: list[bool] = []  # of every page the check opens, also of one that stops answering; a stub stores nothing
+        pages: list[Page] = []
         looked_at = False
 
         def note(request: Request) -> None:
             stubbed = any(route.matches(request.url, url) for route in self.routes)
             sent.append(may_store(request.method, request.url, request.resource_type, request.post_data_buffer) and not stubbed)
 
+        context.on("page", lambda page: pages.append(page))
         context.on("request", lambda request: None if looked_at else note(request))
         # `on_judged` holds back what the page would store while it is looked at (look/measure.py), and that never ends.
         context.on("requestfinished", lambda request: note(request) if looked_at else None)
@@ -1042,7 +1044,7 @@ class CheckRunner:
                 result = result.model_copy(update={"out_of_sight": out_of_sight})
             if page is not None and at_once is not None and at_once(result):
                 await self._until_answered(page, url)
-            unknown = self.data_stays and not any(sent) and not await self._all_told(context)
+            unknown = self.data_stays and bool(pages) and not any(sent) and not await self._all_told(context)
             if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
                 looked_at = True
                 await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
@@ -1059,7 +1061,7 @@ class CheckRunner:
 
         The browser tells of a request from the page's own thread, so a page that sent a save and is busy since has stored a
         row nobody was told of. What was sent before is told before the answer to a question. No page is left when it was
-        closed for giving no answer. An error is an answer: the page was just left.
+        closed for giving no answer; a check that opened none is not asked about. An error is an answer: the page was just left.
         """
         # Beside the wait for them: a call of Playwright that is cancelled waits for the page once more.
         asked = [asyncio.ensure_future(page.evaluate("1")) for page in context.pages]

@@ -352,6 +352,13 @@ async def test_a_page_that_reads_over_graphql_stores_nothing(notes: SimpleNamesp
     assert seen.passed and seen.wrote is stores
 
 
+async def test_a_check_that_opened_no_page_has_stored_nothing(notes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CONTEXER_TEST_NOT_SET", raising=False)
+    types = _of("/", {"action": "fill", "target": {"css": "input"}, "value": "${CONTEXER_TEST_NOT_SET}"}, expect=_heading("Add"))
+    [result] = await _Counting().run(notes.url, [("types", types)])
+    assert "secret(s) not set" in (result.failed_step or "") and notes.asked == [] and not result.wrote
+
+
 async def test_a_request_step_that_stores_a_row_counts_as_one(notes: SimpleNamespace) -> None:
     posts = Check.model_validate({"steps": [{"action": "request", "value": "POST /rows"}], "expect": [{"kind": "status", "equals": "200"}]})
     [posted] = await _Counting().run(notes.url, [("posts", posts)])
