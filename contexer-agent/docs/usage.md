@@ -1486,8 +1486,11 @@ in the dark; when that was not enough, or no picture of the page could be read, 
 said. A background that stays on the screen while the page is scrolled counts for the whole
 page. A pale text on it, or on something the page's own background shows through, is looked
 at in the very middle of the screen too, because such a background often changes with the
-part of the page that is there. Under a veil that fills the screen, such as one behind a
-question about cookies, nothing is scrolled to: all of it is covered.
+part of the page that is there. A text that is pale on the page's own background by the
+styles alone is looked at there as well, after all of these. It is taken back only when
+the page has another background there and the text can be read on it. Under a veil that
+fills the screen, such as one behind a question about cookies, nothing is scrolled to:
+all of it is covered.
 
 What it does not see: menus no check opened, frames of another site, what is loaded
 only on scrolling, and whether a text can be read over a photo or a strong gradient or

@@ -234,6 +234,7 @@ async (options) => {
   };
 
   const seen = []; // in the order of the document
+  const layers = []; // what stays on the screen, seen or not
   const entryOf = new Map();
   {
     let visited = 0;
@@ -250,6 +251,7 @@ async (options) => {
       // Not laid out at all: `display: none`, or the inside of a closed <details>.
       if (s.display === "none" || (s.display !== "contents" && !el.checkVisibility())) continue;
       if (clippedAway(el, s)) continue;
+      if (s.position === "fixed") layers.push(el);
       const own = {
         opacity: above.opacity * s.opacity,
         // Its colours are changed on the way to the screen, so nobody can tell its contrast.
@@ -518,9 +520,10 @@ async (options) => {
     while (n && !fills(styleOf(n))) n = up(n);
     return n ? fillOf(styleOf(n)) : WHITE;
   };
-  // The colour of the text of `e` and the one behind it, as they are on the screen; null when that is a picture, a
-  // gradient or something nobody can tell. An opacity fades an element and all that is in it, the text and the box it
-  // stands on alike, so both colours are carried outwards together.
+  const isPage = (el) => el === root || (el === body && !fills(rootStyle)); // its background is the whole screen's
+  // The colour of the text of `e` and the one behind it, as they are on the screen, and the `ground` that has that one, null for
+  // the browser's own page; null when that is a picture, a gradient or something nobody can tell. An opacity fades an element
+  // and all that is in it, the text and the box it stands on alike, so both colours are carried outwards together.
   const onScreen = (e, ink) => {
     if (e.murky) return null;
     const text = union(e.lines);
@@ -529,7 +532,7 @@ async (options) => {
     let ground = null;
     for (let n = e.el; n; n = up(n)) {
       const s = styleOf(n);
-      const everywhere = n === root || (n === body && !fills(rootStyle)); // a page's background is the whole screen's
+      const everywhere = isPage(n);
       if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text") return null;
       if (layersBehind(n).some((l) => laidOver(l) && fills(l) && wide(l, e))) return null;
       const fade = () => {
@@ -557,7 +560,7 @@ async (options) => {
       if (within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
       return null;
     }
-    return [over(front, WHITE), over(back, WHITE)];
+    return { colours: [over(front, WHITE), over(back, WHITE)], ground };
   };
   // What is to be done about a text that `onScreen` cannot tell the ground of. An object: a picture of the page shows it
   // (`ground.js`), and nothing outside its `ground` matters; with `turns` the text is scrolled over a part of that, a layer that
@@ -588,7 +591,7 @@ async (options) => {
     const covers = (s, w, h) => opaque(s) && w >= text.w - 4 && h >= text.h - 4 && h <= height; // what is higher may turn as the page does
     for (let n = e.el; n && !ground; n = up(n)) {
       const s = styleOf(n);
-      const everywhere = n === root || (n === body && !fills(rootStyle));
+      const everywhere = isPage(n);
       if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text" || (s.maskImage || s.webkitMaskImage || "none") !== "none") return "";
       for (const l of layersBehind(n)) {
         if (LOADED.test(l.content) || LOADED.test(l.maskImage)) return "";
@@ -640,15 +643,16 @@ async (options) => {
     if (e.opacity < 1 && e.s.pointerEvents === "none") return null; // disabled, by its looks and in fact, if not by name
     if (!e.lines.some((line) => reachable(line, cutInside(e.el)))) return null;
     const ink = paint(e.s.webkitTextFillColor || e.s.color);
-    const colours = onScreen(e, ink);
-    if (!colours) return "unknown";
+    const shown = onScreen(e, ink);
+    if (!shown) return "unknown";
     if (ink[3] <= UNSEEN) return null; // it is not shown
+    const { colours, ground } = shown;
     const [a, b] = colours.map(light);
     const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     const needed = neededFor(e.s);
     // Rounded down: 4.499 is not 4.5.
     const said = { found: `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`, needed: `${needed}:1`, colours: colours.map((c) => hex(c.map(Math.round))) };
-    return { low: ratio < needed - 1e-9, ratio, ...said };
+    return { low: ratio < needed - 1e-9, ratio, ground, ...said };
   };
 
   // Where an element was put by its own style. When the pointer changes that, the element moves.
@@ -881,6 +885,18 @@ async (options) => {
   // (`ground.js`) is asked about later, under the same number, so one without a name never is. With it goes what it was now:
   // its `words`, and how well they are `seen`, 0 to 1.
   const asked = [];
+  const asItIs = (e) => {
+    const nodes = textNodesOf(e.el), words = nodes.map((node) => node.data).join("\n");
+    return { el: real(e.el), nodes, words, seen: paint(e.s.webkitTextFillColor || e.s.color)[3] * e.opacity, needed: neededFor(e.s) };
+  };
+  // A page may take another background for each part of it, and here it has that of its top. So one that is pale on the page
+  // itself is looked at `again` where a person reads it, and until then it is pale. What is read with the page at its top, and
+  // what stays on the screen whatever is scrolled, is as it was measured.
+  const again = [], pageScrolls = !options.framed && scroller.scrollHeight > height + 1;
+  const mayTurn = (e, ground) => {
+    const text = union(e.lines), stays = staysIn(e.el);
+    return pageScrolls && (!ground || isPage(ground) || boxOf(ground).h > height) && (text.t + text.b) / 2 > height / 2 && !(stays && styleOf(stays).position === "fixed");
+  };
   for (const e of seen) {
     const read = contrastOf(e);
     if (read === "unknown") {
@@ -889,12 +905,18 @@ async (options) => {
       facts.unknown_contrast++;
       if (facts.unread.length === options.texts) continue;
       facts.unread.push(describe(e.el));
-      const nodes = textNodesOf(e.el), words = nodes.map((node) => node.data).join("\n");
-      asked.push(what ? { el: real(e.el), nodes, words, seen: paint(e.s.webkitTextFillColor || e.s.color)[3] * e.opacity, needed: neededFor(e.s), ...what } : null);
-    } else if (read && read.low) problem("low-contrast", e.el, read.found, read.needed, read.colours);
-    else if (read) legible.add(e.el);
+      asked.push(what ? { ...asItIs(e), ...what } : null);
+    } else if (read && read.low) {
+      const turns = again.length < MOST_PER_RULE && mayTurn(e, read.ground);
+      problem("low-contrast", e.el, read.found, read.needed, read.colours, turns ? { again: again.length } : {});
+      if (turns) again.push({ ...asItIs(e), ground: read.ground && real(read.ground), turns });
+    } else if (read) legible.add(e.el);
   }
-  globalThis.contexer.unread.set(`${facts.width} ${options.scheme}`, { texts: asked, paint, photo, through: seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el)) });
+  const through = seen.filter((e) => e.s.pointerEvents === "none").map((e) => real(e.el));
+  const key = `${facts.width} ${options.scheme}`, acrossTheMiddle = (box) => box.t <= height / 4 && box.b >= height * 0.75;
+  globalThis.contexer.unread.set(key, { texts: asked, paint, photo, through });
+  globalThis.contexer.unread.set(`${key} again`, { texts: again, paint, photo, through, layers: layers.filter((el) => acrossTheMiddle(boxOf(el))).map(real) });
+  if (again.length) globalThis.contexer.keepGrounds(`${key} again`);
   facts.cut_short = asked.some(Boolean); // until somebody has looked
 
   // -- small-target -----------------------------------------------------------------------------------------------

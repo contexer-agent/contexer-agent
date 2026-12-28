@@ -582,6 +582,14 @@
   often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
   screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
   texts that pass under it.
+- **White words are no longer called unreadable on a page that changes its own background with each part (#547).** Such a
+  page is light at its top and dark once a dark part is in the middle of the screen. `contexer look` judged the words of
+  that part on the background of the top, 1.04:1. A text that is pale on the page itself is now looked at once more where a
+  person reads it. It is taken back only when the page has another background there and a picture shows that the text can
+  be read on it. When the time runs out, the finding stands. A page on which nothing is pale is not scrolled for this. Each
+  text takes longer on a page that changes its background only after the scrolling has stopped, or step by step in a script.
+  A long one of these can keep some of the findings, at the narrow widths first. A page that follows the scrolling smoothly,
+  and goes through the backgrounds of other parts on its way, keeps all of them.
 
 ## 0.11.1 — 2026-12-25
 
