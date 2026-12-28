@@ -216,7 +216,9 @@ def test_the_server_that_python_brings_is_found_on_the_port_its_command_names(tm
     its_own = free_port()
     port = next(port for port in iter(free_port, None) if port != its_own)
     _nobody_answers_on(port)
-    argv = [sys.executable, "-m", "http.server", str(its_own)]
+    # As `python -m http.server PORT`, but for the computer's name: it looks that up first, which took 30 s on a macOS runner.
+    runs = "import runpy, socket, sys; socket.getfqdn = lambda name='': name; sys.argv[0] = 'http.server'; runpy.run_module('http.server', run_name='__main__')"
+    argv = [sys.executable, "-c", runs, str(its_own)]
     server = DevServer(StartPlan(argv=argv, display="python -m http.server", port=port, cwd=tmp_path, ready_timeout=15))
     try:
         url = server.start()
