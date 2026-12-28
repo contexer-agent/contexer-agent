@@ -353,7 +353,7 @@ def run(
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     say_quota(console, ready, yes, drafts=contract is None and not resume)
     by_yes = yes and contract is not None and contract.approval is not None and approved_automatically(contract.approval.by)
-    if contract is not None and (contract.status != "approved" or (by_yes and not approve_anyway and cannot_pass(contract))):  # nobody read the last (#317)
+    if contract is not None and (contract.status != "approved" or (by_yes and cannot_pass(contract))):  # nobody read the last (#317)
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(ready.agent, ready.agent_note))])
         contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding, anyway=approve_anyway)

@@ -296,6 +296,20 @@ def test_such_checks_are_built_as_they_are_where_somebody_said_so(
     assert _record_of(result, project)["contract_id"] == "drafted"
 
 
+@pytest.mark.usefixtures("terminal")
+def test_the_question_about_checks_of_an_earlier_run_says_that_no_app_passes_them(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = ContractStore(project)
+    store.save(_contract(CONTRADICT))
+    store.approve("drafted", by=AUTOMATIC_APPROVAL)
+    monkeypatch.setattr("contexer.cli.leftover.same_goal", lambda *_a, **_k: store.load("drafted"))
+    _drafter(monkeypatch, CONTRADICT)
+    Replays(monkeypatch).nothing_works = True
+    result = _run(project, GOAL, input="y\n")
+    out = _plain(result.output)
+    assert "No correct app can pass [no-delete] and [deletes]" in out.partition("Build against these checks?")[0] != out, out
+    assert _record_of(result, project)["contract_id"] == "drafted"  # a person said yes to that
+
+
 @pytest.mark.parametrize(
     ("approved_by", "anyway", "approved"),
     [(AUTOMATIC_APPROVAL, False, False), (AUTOMATIC_APPROVAL, True, True), ("ada", False, True)],
@@ -342,6 +356,7 @@ def _none(target: dict[str, Any]) -> dict[str, Any]:
 
 PAID = {"role": "checkbox", "name": "Paid"}
 STARRED_ONLY = [*_add("q7 alpha"), _press("Starred only", role="checkbox")]
+TICKED = [{"action": "click", "target": PAID}]
 
 
 @pytest.mark.parametrize(
@@ -354,8 +369,10 @@ STARRED_ONLY = [*_add("q7 alpha"), _press("Starred only", role="checkbox")]
         _pair(SAVED, SAVED, _none(PUBLISH), _sees(PUBLISH)),
         _pair(SAVED, SAVED, _sees({"role": "heading", "name": "Your loans"}), _gone({"role": "heading", "name": "Your loans"})),
         _pair(SAVED, SAVED, {"kind": "checked", "target": PAID}, {"kind": "unchecked", "target": PAID}),
+        # A button can be away while the request of its press runs. A box that was just ticked is there, and ticked or not.
+        _pair(TICKED, TICKED, {"kind": "checked", "target": PAID}, {"kind": "unchecked", "target": PAID}),
     ],
-    ids=["presses what is gone", "acts in what is hidden", "acts in one of none", "there and gone", "none and one", "a heading", "ticked and not"],
+    ids=["presses what is gone", "acts in what is hidden", "acts in one of none", "there and gone", "none and one", "a heading", "ticked and not", "just ticked"],
 )
 def test_no_correct_app_can_pass_both_of_these(raw: dict[str, Any]) -> None:
     contract = _contract(raw)
