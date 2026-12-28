@@ -1290,8 +1290,10 @@ element until it is there, with one deadline for all steps. It stops earlier
 when the page shows something and is quiet, and after `SIGN_IN_QUIET_SECONDS`
 unless code is on its way or an answer takes over 2 s (`_UnderWay`), so wrong
 steps are not slow to report and a splash is waited behind. A click or key
-press does not wait for the page it opens within its own 3 s
-(`CheckRunner.cold`); `_opened` waits for it after the step, with what is left
+press of a sign-in that was sent counts as made when its 3 s are over, whether
+the page was too busy to answer or the next one is slow to come (`_was_sent`,
+#580); a click that something else took is made again (#543). On a dev server
+(`CheckRunner.cold`) `_opened` waits for it after the step, with what is left
 of the deadline, and the step fails when it does not come: the page that was
 left says nothing about the answer. A form that sends the password with
 `fetch` opens no page: what held before the click still holds, and says nothing

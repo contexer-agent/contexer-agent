@@ -267,6 +267,11 @@
 - **A sign-in that failed is said at once, also when your app's server hangs (#575).** After the step had failed, the page was
   asked for what it says ("Invalid email or password"), without a limit, and a page that is being left answers only once the
   next one comes. With a server that never answered the run stood still, with the reason already known.
+- **A sign-in no longer loses its click, and one that worked no longer fails (#543, #580).** On a server that has just started, a
+  cover that came over the button with the pointer took the click, nobody noticed, and the sign-in failed later for a reason
+  that was not the right one. The click is made again now, or the step says what covered the button. And when the page was too
+  busy to answer the click or the key within the step's 3 s, the sign-in failed although the app had signed you in. What was
+  sent counts as made now, in a sign-in only, and the `expect` of `[auth]` decides.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
