@@ -343,10 +343,10 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
     return target
 
 
-def _missed_before(result: CheckResult, earlier: list[CheckResult]) -> bool:
-    """Whether a check before this one failed on the same missing target: then it is probably not there (``same_missing_target``)."""
+def _missed_too(result: CheckResult, others: list[CheckResult]) -> bool:
+    """Whether another check failed on the same missing target: then it is probably not there (``same_missing_target``)."""
     missed = result.missing_target or result.refused_item
-    return any(not other.passed and missed == (other.missing_target or other.refused_item) for other in earlier)
+    return any(not other.passed and missed == (other.missing_target or other.refused_item) for other in others if other is not result)
 
 
 class SignInError(Exception):
@@ -482,7 +482,8 @@ class CheckRunner:
     failure stands and says it was seen once (``_replay``, #295).
 
     Where nothing puts the data back (``data_stays``), a pass on the second replay does not count when another check sent
-    something in between that can have changed what is stored: the check stays failed and says so (#366).
+    something in between that can have changed what is stored: the check stays failed and says so (#366). So a check that missed
+    its target is replayed at once there, and a third time after the others when none of them stored anything (``_settle_held``).
 
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).
@@ -622,7 +623,7 @@ class CheckRunner:
                 results: list[CheckResult] = []
                 # Checks whose first replay did not find its target: position -> the seconds spent so far, and what
                 # had been stored by then. Their second replay waits until every check has run once
-                # (`_settle_held`, #261).
+                # (`_settle_held`, #261). So does one more replay of a check that was replayed at once and missed again (#366).
                 held: dict[int, tuple[float, int]] = {}
                 waits = _LimitWaits(
                     bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait), memory=self.limits, learns=self.learn_pace and self.pause <= 0
@@ -630,7 +631,7 @@ class CheckRunner:
                 for index, (cid, check) in enumerate(checks, start=1):
                     held_for, waits.hold = waits.hold, 0.0
                     waits.ran = index
-                    stopped: CheckResult | None = None  # the replay the app stopped, when the result is not it
+                    latest: CheckResult | None = None  # the last replay that was made, which the result may not be
                     if held_for > 0:
                         # The app limited the check before this one: this one would meet the same limit.
                         await self._wait_on_limit(max(held_for, self.pause))
@@ -669,10 +670,16 @@ class CheckRunner:
                                 held[len(results)] = time.monotonic() - began, self._stored
                                 results.append(result)
                                 continue  # it is said to be done once it is known whether it is replayed again
-                            result, storage_state, stopped = await self._replay(
+                            result, storage_state, latest = await self._replay(
                                 browser, url, cid, check, artifacts_dir, storage_state, before_each, result, waits
                             )
-                    ended = stopped or result
+                            missed = at_once(first) and bool(result.missing_target or result.refused_item)
+                            # One the app stopped, or that was made again after it had (`first_failure`), is not followed by another.
+                            if missed and latest is not None and not latest.limited and not latest.first_failure:
+                                held[len(results)] = time.monotonic() - began, self._stored
+                                results.append(result)
+                                continue
+                    ended = latest or result
                     if ended.limited and ended.rate_limited and index < total:
                         # Still limited, with no replay left: the checks after it are not sent into the limit one
                         # by one. The next is held for the wait the app stated, once, if the replay has it left.
@@ -698,7 +705,7 @@ class CheckRunner:
         missed the same target, which is what waiting is for.
         """
         missed = bool(result.missing_target or result.refused_item) and not result.limited and self.replay_failed
-        return missed and self.data_stays and check.data is None and not _missed_before(result, before)
+        return missed and self.data_stays and check.data is None and not _missed_too(result, before)
 
     async def _put_data_back(self, before_each: BeforeEach | None, check: Check) -> str | None:
         """``_put_data_back``, counted: the data of an ``[app.data]`` command is there for the check that runs next (#366)."""
@@ -742,15 +749,21 @@ class CheckRunner:
         and each replayed once more to rule out flakiness, for 9 and 10 minutes. A target that two or more
         checks did not find, each in its own browser context, is not there: replaying them again proves nothing
         new. A failure stays a failure either way; only a second replay can turn one into a flaky pass.
+
+        One that was replayed at once and missed twice gets one more, last of all (#366). A right page can be late with no
+        request open that could be waited for (``_until_answered``): its body comes after the headers, it polls, its data is on
+        another host. Such a pass is worth what it was when every check waited for the others, and only while none of them
+        stored anything since: then it proves nothing, and no replay is made. Nor is one for a target another check misses still.
         """
         absent = same_missing_target(checks, results)
         if absent:
             logger.debug("%d checks did not find %s: none is replayed a second time", len(held), absent)
-        for position, (spent, stored) in held.items():
-            cid, check = checks[position]
+        for position in sorted(held, key=lambda at: results[at].failed_twice):
+            (spent, stored), (cid, check) = held[position], checks[position]
             began = time.monotonic()
-            if not absent:
-                results[position], storage_state, _stopped = await self._replay(
+            idle = results[position].failed_twice and (self._stored > stored or _missed_too(results[position], results))
+            if not absent and not idle:
+                results[position], storage_state, _latest = await self._replay(
                     browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position], waits, stored
                 )
             result = results[position]
@@ -770,10 +783,11 @@ class CheckRunner:
         waits: _LimitWaits,
         stored: int | None = None,
     ) -> tuple[CheckResult, dict[str, Any] | None, CheckResult | None]:
-        """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed.
+        """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed. ``first`` may have failed
+        twice already (``_settle_held``).
 
-        Answers the result, the signed-in state the checks after this one start from, and the replay the app
-        stopped when the result is not that replay.
+        Answers the result, the signed-in state the checks after this one start from, and the last replay it made: the
+        result may be ``first``, also when the app stopped that one.
 
         The app can stop this second replay: a 429, or the session ended (#295). Seen on a real app: two checks
         failed, their second replay was answered 429, that result replaced the failure, and both were shown as
@@ -814,27 +828,29 @@ class CheckRunner:
             elif last.limited:
                 last = await self._replay_limited(browser, url, criterion_id, check, artifacts_dir, storage_state, before_each, last, waits)
             if last.limited:
-                first.second_replay_stopped = last.stopped_how()
+                first.second_replay_stopped = "" if first.failed_twice else last.stopped_how()
                 first.duration_seconds = last.duration_seconds
                 return first, storage_state, last
             first.wrote = last.wrote = first.wrote or last.wrote  # whichever of the two is the result
             if last.passed and rests_on_others:
                 first.duration_seconds = last.duration_seconds
                 first.not_counted()
-                return first, storage_state, None
+                return first, storage_state, last
             mine = {name for name in (last.screenshot, last.trace) if name}
             if last.passed:
-                last.flaky = True
+                last.flaky, last.flaky_how = True, "failed twice and then passed" if first.failed_twice else ""
                 last.first_failure = first.summary()
                 last.trace = last.trace or first.trace  # the trace of the replay that failed
             elif first.reached() > last.reached():
                 mine = set()
                 first.duration_seconds = last.duration_seconds
                 first.beside(last)
-                return first, storage_state, None
+                return first, storage_state, last
             else:
                 last.beside(first)
-            return last, storage_state, None
+                if first.other_replay and not first.other_stalled:
+                    last.quote(first.other_replay)  # what the replay before that one had said
+            return last, storage_state, last
         finally:
             _put_back(aside, mine)
 

@@ -6,11 +6,15 @@ the data, the second one began at once and met the same wait, and a right app fa
 
 So the page of the first replay stays open until the app's own server has answered what it was asked, for at most 20 s in one
 check and 60 s in a run. Where nothing is open the check is replayed at once.
+
+A page can be late with nothing open: its body comes after the headers, it polls, or its data is on another host. So a check
+that missed twice is replayed once more after all the others, as every such check was before, when none of them stored anything.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 from collections.abc import Iterator
@@ -21,30 +25,60 @@ from typing import Any
 import pytest
 
 from contexer.verification import runner as runner_module
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
 from contexer.verification.runner import CheckRunner
 
 pytestmark = pytest.mark.anyio
 
-# "Reports" asks for the data and shows a button once it has it; "Wait" asks for what never comes.
+# "Reports" asks for the data and shows a button once it has it; "Wait" asks for what never comes. "Body", "Poll" and "Far" are
+# late with no request of the app's own server open. "Save" stores something.
 PAGE = """<!doctype html><link rel="icon" href="data:,"><h1>Home</h1><p id="said"></p><div id="view"></div>
 <button onclick="ask('/api/reports')">Reports</button><button onclick="ask('/api/never')">Wait</button>
+<button onclick="ask('/api/body')">Body</button><button onclick="poll()">Poll</button>
+<button onclick="ask('http://api.localhost:' + location.port + '/api/far')">Far</button>
+<button onclick="fetch('/api/rows', {method: 'POST'}).then(() => says('saved'))">Save</button>
 <script>
-const ask = (path) => fetch(path).then(() => {
-  document.querySelector("#view").innerHTML = "<button onclick=\\"document.querySelector('#said').textContent = 'exported'\\">Export</button>";
-});
+const says = (text) => { document.querySelector("#said").textContent = text; };
+const show = () => { document.querySelector("#view").innerHTML = "<button onclick=\\"says('exported')\\">Export</button>"; };
+const ask = (path) => fetch(path).then((answer) => answer.text()).then(show);
+const poll = () => fetch("/api/status").then((answer) => answer.text()).then((said) => said === "ready" ? show() : setTimeout(poll, 200));
 </script>
 """
 
 
 @pytest.fixture
 def app() -> Iterator[SimpleNamespace]:
-    """An app whose `/api/reports` answers ``slow`` seconds after it was first asked, and at once from then on."""
-    kept = SimpleNamespace(url="", slow=0.0, ready=None, asked=[], over=threading.Event())
+    """An app whose `/api/reports` answers ``slow`` seconds after it was first asked, and at once from then on.
+
+    What "Body", "Poll" and "Far" ask for is there once the app was opened ``opened`` times.
+    """
+    kept = SimpleNamespace(url="", slow=0.0, ready=None, asked=[], over=threading.Event(), opened=3, there=threading.Event())
 
     class Handler(BaseHTTPRequestHandler):
+        def _late(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            if self.path == "/api/far":
+                kept.there.wait(30)
+            self.end_headers()
+            self.wfile.flush()
+            if self.path == "/api/body":
+                kept.there.wait(30)
+            self.wfile.write(b"ready" if kept.there.is_set() else b"not yet")
+
+        def do_POST(self) -> None:  # noqa: N802
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self) -> None:  # noqa: N802
             kept.asked.append(self.path)
+            if kept.asked.count("/") >= kept.opened:
+                kept.there.set()
+            if self.path in ("/api/body", "/api/status", "/api/far"):
+                with contextlib.suppress(OSError):  # the page was closed
+                    self._late()
+                return
             if self.path == "/api/never":
                 kept.over.wait(60)
             if self.path == "/api/reports":
@@ -69,6 +103,7 @@ def app() -> Iterator[SimpleNamespace]:
     kept.url = f"http://127.0.0.1:{server.server_address[1]}"
     yield kept
     kept.over.set()
+    kept.there.set()
     server.shutdown()
     server.server_close()
 
@@ -119,26 +154,130 @@ async def test_an_app_that_never_answers_costs_the_wait_once_for_each_check_and_
     results = await runner.run(app.url, checks)
 
     assert not any(r.passed for r in results)
-    assert runner.runs == ["One", "One", "Two", "Two", "Three", "Three", "Four", "Four"]
+    assert runner.runs == ["One", "One", "Two", "Two", "Three", "Three", "Four", "Four", "One", "Two", "Three", "Four"]
     assert runner.waited() >= 2.5  # 1 s, 1 s, and what was left of the run's
     await runner.run(app.url, checks[:1])
     assert runner.waited() < 4.0  # the next replay of the same run has none left
 
 
 @pytest.mark.parametrize(
-    "check",
+    ("check", "replays"),
     [
-        _presses("Absent"),
-        _presses("Wait", says="exported"),
-        _presses("Absent", before=({"action": "click", "target": {"role": "button", "name": "Wait"}}, {"action": "goto", "value": "/"})),
+        (_presses("Absent"), 3),
+        (_presses("Wait", says="exported"), 2),
+        (_presses("Absent", before=({"action": "click", "target": {"role": "button", "name": "Wait"}}, {"action": "goto", "value": "/"})), 3),
     ],
     ids=["nothing is open", "it found its target", "the page that asked was left"],
 )
-async def test_no_other_check_waits(app: SimpleNamespace, check: Check) -> None:
+async def test_no_other_check_waits(app: SimpleNamespace, check: Check, replays: int) -> None:
     runner = _Waiting()
     [result] = await runner.run(app.url, [("absent", check)])
-    assert not result.passed and runner.runs == ["absent", "absent"]
+    assert not result.passed and runner.runs == ["absent"] * replays
     assert runner.waited() < 0.5
+
+
+SAVES = _presses("Save", says="saved")
+
+
+@pytest.mark.parametrize("late", ["Body", "Poll", "Far"])
+@pytest.mark.parametrize("other", [HOME, SAVES], ids=["nothing was stored", "another check stored something"])
+async def test_a_page_that_is_late_with_nothing_open_is_seen_once_more_after_the_others(app: SimpleNamespace, late: str, other: Check) -> None:
+    """Such a pass is worth what it was: flaky. Once another check stored something it proves nothing, so no replay is made."""
+    runner = _Waiting()
+    exported, second = await runner.run(app.url, [("export", _presses(late, "Export")), ("other", other)])
+
+    assert second.passed and runner.waited() < 0.5
+    if other is SAVES:
+        assert not exported.passed and runner.runs == ["export", "export", "other"]
+        return
+    assert exported.passed and exported.flaky and 'button "Export"' in exported.first_failure, exported.summary()
+    assert "failed twice and then passed" in exported.flaky_line() and "the second passed" not in exported.summary()
+    assert runner.runs == ["export", "export", "other", "export"]
+
+
+async def test_what_a_check_stored_itself_does_not_cost_it_the_last_replay(app: SimpleNamespace) -> None:
+    runner = _Waiting()
+    exported, _ = await runner.run(app.url, [("export", _presses("Save", "Body", "Export")), ("home", HOME)])
+    assert exported.passed and exported.flaky and exported.wrote, exported.summary()
+
+
+async def test_a_button_that_is_not_there_costs_one_more_replay_and_stays_failed(app: SimpleNamespace) -> None:
+    runner = _Waiting()
+    absent, _ = await runner.run(app.url, [("absent", _presses("Absent")), ("home", HOME)])
+    assert not absent.passed and absent.missing_target == 'button "Absent"' and not absent.other_line()
+    assert runner.runs == ["absent", "absent", "home", "absent"]
+
+
+async def test_a_target_that_two_checks_missed_is_looked_for_again_only_when_it_was_found_since(app: SimpleNamespace) -> None:
+    """ "bye" fails for another reason, so the second check has its second replay. It finds the button, as the first one may."""
+    app.opened = 5  # both checks have looked for it by then
+    runner = _Waiting()
+    fails = Check.model_validate({"steps": [], "expect": [{"kind": "text", "target": {"role": "heading"}, "equals": "Bye"}]})
+    one, two, bye = await runner.run(app.url, [("one", _presses("Body", "Export")), ("two", _presses("Body", "Export")), ("bye", fails)])
+    assert one.flaky and two.flaky and not bye.passed
+    assert runner.runs == ["one", "one", "two", "bye", "bye", "two", "one"]
+
+
+def _missed(got_to: int = 1, **more: Any) -> CheckResult:
+    said = f"step {got_to} 'click button \"Export\"' (not found)"
+    return CheckResult(criterion_id="export", passed=False, blocked=True, failed_step=said, missing_target='button "Export"', got_to=got_to, **more)
+
+
+async def _of_replays(app: SimpleNamespace, *replays: CheckResult, wait: float = 0) -> CheckResult:
+    """What a check comes to whose replays end as ``replays``: that many are made, and no more."""
+    made: list[CheckResult] = []
+
+    class _Told(CheckRunner):
+        async def _run_one(self, *_: Any, **__: Any) -> CheckResult:
+            made.append(replays[len(made)] if len(made) < len(replays) else _missed())
+            return made[-1]
+
+    async def at_once(_seconds: float) -> None:
+        pass
+
+    runner = _Told(rate_limit_wait=wait)
+    runner.sleep = at_once
+    runner.data_stays = True
+    [result] = await runner.run(app.url, [("export", _presses("Export"))])
+    assert len(made) == len(replays)
+    return result
+
+
+async def test_the_last_replay_keeps_what_the_two_before_it_said(app: SimpleNamespace) -> None:
+    """The server's error of the first is what the coding agent has to repair."""
+    broke = "GET /api/rows answered 500 Internal Server Error"
+    result = await _of_replays(app, _missed(server_trouble=[broke]), _missed(), _missed())
+    assert not result.passed and broke in result.other_line()
+    # A stall is left out, as in a run: a coding agent that is told of it repairs the stall (#353).
+    stalled = _missed(server_trouble=["GET /api/rows no answer after 14 s"])
+    stalled.failed_step = "step 1 'click button \"Export\"' (Timeout 1500ms exceeded)"
+    result = await _of_replays(app, stalled, _missed(), _missed())
+    assert not result.passed and result.failed_twice and result.other_line() == ""
+
+
+async def test_a_check_that_found_its_target_once_has_no_third_replay(app: SimpleNamespace) -> None:
+    """It is not the page that was late: one of the two replays got to what the check expects, and that was wrong."""
+    said = ExpectationOutcome(description="said is exported", passed=False, actual="nothing")
+    wrong = CheckResult(criterion_id="export", passed=False, outcomes=[said], got_to=3)
+    for replays in ((_missed(), wrong), (wrong.model_copy(deep=True), _missed(got_to=4))):
+        assert not (await _of_replays(app, *replays)).passed
+
+
+async def test_a_rate_limit_in_the_last_replay_does_not_say_the_check_was_seen_once(app: SimpleNamespace) -> None:
+    limited = CheckResult(criterion_id="export", passed=False, rate_limited=["GET / answered 429"])
+    result = await _of_replays(app, _missed(), _missed(), limited)
+    assert not result.passed and not result.limited and result.failed_twice
+    assert result.once_line() == "" and result.missing_target == 'button "Export"'
+    # In the second replay it ends there, as before: the app is not asked again, and the check was seen once.
+    assert (await _of_replays(app, _missed(), limited)).once_line()
+
+
+async def test_a_check_whose_second_replay_was_made_again_after_a_429_has_no_fourth(app: SimpleNamespace) -> None:
+    """First, second and at most a third (#295), whichever of them is the result."""
+    limited = CheckResult(criterion_id="export", passed=False, rate_limited=["GET / answered 429"], retry_after=1.0)
+    for first in (_missed(), _missed(got_to=2)):
+        result = await _of_replays(app, first, limited.model_copy(deep=True), _missed(), wait=30)
+        assert not result.passed and result.missing_target and result.failed_twice
 
 
 async def test_a_check_that_is_replayed_after_the_others_does_not_wait_for_an_answer(app: SimpleNamespace) -> None:

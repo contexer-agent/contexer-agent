@@ -956,15 +956,23 @@ before another check can save something, unless an earlier check missed the
 same target. When your server still has not answered something the page asked,
 that answer is waited for first, for at most 20 s in one check and 60 s in a
 run: a route that a dev server compiles at its first request would only be
-missed a second time.
+missed a second time. A check that missed its target both times is run a last
+time after all the others, when none of them saved anything since.
+
+So a right page that was slow once is flaky when no other check saved something
+after it. When one did, the check stays failed, unless the wait for your server's
+answer was enough. That wait does not help a page whose answer comes in pieces,
+that asks again until its data is ready, or whose data is on another host. A pass
+on what others saved proves nothing, so no last run is made. With `[app] reset`
+it does not matter what others saved.
 
 A pass on the second run does not count when other checks changed the data in
 between. With no `[app] reset`, what one check saves is there for the next, and a
 list page that crashes while nothing is stored passes once a row is there. Such a
 check stays failed and says "passed when replayed on the data the other checks
-left", and the result says to set `[app] reset`. A page that was slow once is
-flaky as before, and so is every check of a static site, of a project with a
-reset, or with `data` of its own. What counts as saving is the request: a POST,
+left", and the result says to set `[app] reset`. This does not hold for a check of
+a static site, of a project with a reset, or with `data` of its own: a pass on the
+second run is flaky there. What counts as saving is the request: a POST,
 PUT, PATCH or DELETE, to your server or to a hosted database, also one that only
 reads, such as a search or a login. A GraphQL query does not count when its text
 is in the request and holds no `mutation`; one that names a stored query does. A

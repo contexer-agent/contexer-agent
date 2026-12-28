@@ -1172,16 +1172,23 @@ into.
   first replay: a right app that is late once in a check that sends any POST (a login, a search)
   would fail and pay for a repair. So a page that crashes until its own check has stored something still
   passes as flaky. To keep a row out of the way in the first place, a check that missed its target is
-  replayed at once under this rule, unless one before it failed on the same target: each failing check
-  still has two replays, in another order. At once is too soon for an app that is slow once: with a data
-  route that was compiled for 7 s at its first request, a right app missed the same button twice and
-  failed, where a replay after all the others had found it. So while the app's own server owes the page of
+  replayed at once under this rule, unless one before it failed on the same target.
+  At once is too soon for an app that is slow once: with a data route that was compiled for 7 s at
+  its first request, a right app missed the same button twice and failed, where a replay after all the others had found it. So while the app's own server owes the page of
   the first replay an answer (`observer/network.py: Unanswered.owed`), that page stays open
   (`_until_answered`), at most `ANSWER_WAIT` (20 s) in one check and `ANSWER_WAITS` (60 s) in all the
   replays of one runner, which is one `contexer run`. With nothing open there is no wait. A request that
   never ends, as a long poll, is not told from a slow one and costs the 20 s once for each check that
-  misses its target. `gate/decision.py` says what a person can set in a caveat and not in
-  a reason: a repair prompt holds the reasons, and `contexer.toml` is not the coding agent's to change.
+  misses its target. Nor is a right app seen that is late with nothing of its own server open: a body that
+  comes after its headers, a page that polls, data from another host. So a check that was replayed at once
+  and missed again gets a third replay in `_settle_held`, last of all, when `_stored` is what it was after
+  its second replay and no other check misses the same target still. There is none when the app had stopped
+  the second replay: that was made again already, or could not be (#295). A pass is `flaky`, worth what it was
+  when each such check waited for the others. When another check stored something no third replay is made
+  and the check stays failed, also in a right app that was only slow: that is the price of the rule, and a
+  reset avoids it. A target that is not there costs that one replay more.
+  `gate/decision.py` says what a person can set in a caveat and not in a reason: a repair prompt
+  holds the reasons, and `contexer.toml` is not the coding agent's to change.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
   ended at the `[auth]` url (same site and path, by the address alone) has

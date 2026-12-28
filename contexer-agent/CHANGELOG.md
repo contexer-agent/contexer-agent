@@ -160,9 +160,13 @@
   `contexer run` for a check that passes after a turn that changed no file, also when the crash showed as a button that was
   not there; when nothing else still fails, the run ends there and names the check and
   `[app] reset`, with no further paid turn. A run that succeeds after a repair says
-  when its checks began with what earlier attempts had saved. A page that was only slow once is flaky as before,
-  as is every check of a static site or of a project with a reset: an answer your server still owes the page is waited for
-  before the second replay, at most 20 s in one check and 60 s in a run. A GraphQL query does not count as something saved.
+  when its checks began with what earlier attempts had saved. A GraphQL query does not count as something saved.
+- **What this changes for a right page that is slow once, in a project with no `[app] reset` (#366).** An answer your server
+  still owes the page is waited for before the second replay, at most 20 s in one check and 60 s in a run. A check that misses
+  its target again is replayed a last time after all the others when none of them saved anything since, and is flaky when it
+  passes, as before. When another check did save something it stays failed: with a page whose answer comes in pieces, that
+  polls, or whose data is on another host, that is new. Set `[app] reset` to avoid it. A button that is really missing costs
+  one more replay. Static sites and projects with a reset are judged as before.
 - **An earlier check that stalled once is no failure of the attempt when nothing was saved since (#366).** With no `[app] reset`,
   one that failed once and passed alone always counted as broken, "on the data the other checks left", and cost a repair or an
   undone attempt. It counts as flaky now, unless another check saved something in between.

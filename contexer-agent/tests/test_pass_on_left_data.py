@@ -181,13 +181,14 @@ async def test_a_page_that_is_slow_after_a_row_was_stored_still_passes(notes: Si
 
 
 @pytest.mark.parametrize("stays", [True, False], ids=["the data stays", "the data is put back"])
-async def test_checks_that_miss_different_targets_are_replayed_twice_each_in_either_order(notes: SimpleNamespace, stays: bool) -> None:
-    """Seeing a check again at once is no replay more: only the order is another."""
+async def test_checks_that_miss_different_targets_cost_one_more_replay_each_where_the_data_stays(notes: SimpleNamespace, stays: bool) -> None:
+    """Seen again at once, and once more after all the others: a right page that was slow is not failed for it (#366)."""
     runner = _Counting(stays=stays)
     absent = [(f"c{n}", _of("/", {"action": "click", "target": {"role": "button", "name": f"Absent {n}"}}, expect=_heading("Add"))) for n in range(3)]
     results = await runner.run(notes.url, absent)
     assert not any(r.passed for r in results)
-    assert runner.runs == (["c0", "c0", "c1", "c1", "c2", "c2"] if stays else ["c0", "c1", "c2", "c0", "c1", "c2"])
+    in_order = ["c0", "c1", "c2"]
+    assert runner.runs == (["c0", "c0", "c1", "c1", "c2", "c2", *in_order] if stays else [*in_order, *in_order])
 
 
 async def test_a_request_a_stub_answers_stores_nothing(notes: SimpleNamespace, tmp_path: Path) -> None:
