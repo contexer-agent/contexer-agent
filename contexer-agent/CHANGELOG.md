@@ -145,6 +145,11 @@
   half a second. A page that is busy for longer at a time, as one that draws a chart on a slow computer, was never read, and
   the check failed with "Timeout 500ms exceeded". A look that got no answer is now followed by one that waits longer.
   And a dropdown that the page draws while its text is read no longer lets a check pass on an option that is only offered.
+- **A step on a page that is slow to answer does what it does on a quick one (#556).** What a row says, whether a box is ticked
+  and whether a button can be used were each asked with half a second for the answer, and no answer was taken for one. A click
+  on "Edit" in the row "Car loan" then failed a right app with "the action did not complete", and a row that says more
+  after an edit was not found again. A question without an answer is now asked again with more time, up to 4 s. What came
+  of a click on a box is also read when the step's time is over by then. A button that does nothing still fails.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
@@ -626,6 +631,12 @@
   often takes the colour of the part that is on the screen, so a pale text on it is looked at in the very middle of the
   screen too, and has to stay pale there. A header, a cookie bar or a button at an edge is still no background of the
   texts that pass under it.
+- **White words are no longer called unreadable on a page that changes its own background with each part (#547).** Such a
+  page is light at its top and dark once a dark part is in the middle of the screen. `contexer look` judged the words of
+  that part on the background of the top, 1.04:1. A text that is pale on the page itself is now brought to the middle of
+  the screen, and when it stands on another background there, one it could be read on, its contrast is "not judged". Nobody
+  says that it can be read either. What is on the first screen is judged as before. All of it takes 3 seconds at most for a
+  page.
 
 ## 0.11.1 — 2026-12-25
 
