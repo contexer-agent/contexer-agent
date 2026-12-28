@@ -4943,8 +4943,10 @@ flowchart LR
   caveat. So are those the runner itself refused (`passed_on_left_data`, #366). A check that
   passes after a turn that changed no file is `flaky` (`_flaky_on_the_same_files`), but not
   when nothing puts the data back and another check stored something since it failed: it is then
-  put back as it had failed (`_that_count`), also when it passed only on a second try. When all
-  that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
+  put back as it had failed (`_that_count`), also when it passed only on a second try. It had failed too when
+  a step did not find its target, which is how a page that crashed often looks (its verdict is `unverified`); not
+  when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`).
+  When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
   nothing to repair. The first turn does not end it, since the coding agent was not told yet what
   failed. And a run that succeeds in attempt 2 or later

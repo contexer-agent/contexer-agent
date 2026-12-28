@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -416,6 +417,25 @@ def test_a_graphql_query_only_reads_when_its_text_says_so(body: str | bytes | No
     assert may_store("POST", "http://localhost/graphql", "fetch", sent) is stores
 
 
+async def test_what_a_result_says_of_a_check_that_never_met_the_app(notes: SimpleNamespace) -> None:
+    """A server that is not up, or a check that could not start, says nothing of the data. A page that crashed on it does."""
+    runner = CheckRunner(action_timeout=0.5, replay_failed=False)
+    signed_in = _of("/", expect=_heading("Add"), login=True)
+    absent = _of("/", {"action": "click", "target": {"role": "button", "name": "Edit"}}, expect=_heading("Add"))
+    crash = _of("/list", expect=_heading("Notes"))
+    never, missed, crashed = await runner.run(notes.url, [("signed-in", signed_in), ("absent", absent), ("crash", crash)])
+    assert never.met_no_app() and not missed.met_no_app() and not crashed.met_no_app()
+
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        closed = f"http://127.0.0.1:{free.getsockname()[1]}/"
+    [refused] = await runner.run(closed, [("absent", absent)])
+    assert refused.met_no_app(), refused.failed_step
+    assert CheckResult(criterion_id="c", passed=False, failed_step="browser launch (no room)", no_browser="It did not start.").met_no_app()
+    for told in ("(Timeout 15000ms exceeded.)", "(Page.goto: net::ERR_EMPTY_RESPONSE at http://localhost/)"):  # it may have crashed on the data
+        assert not CheckResult(criterion_id="c", passed=False, failed_step=f"navigation to http://localhost/ {told}").met_no_app()
+
+
 # -- which projects the rule is for ------------------------------------------------------------------------------------
 
 
@@ -452,14 +472,22 @@ def _no_page(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class _Storing(_HttpRunner):
     """The runner without a browser, where the checks of ``stores`` send something that can store a row ("adds", or "adds:2" for
-    its second ask), and the asks of ``left`` are those whose second replay the runner itself did not count."""
+    its second ask), and the asks of ``left`` are those whose second replay the runner itself did not count. An ask of
+    ``missing`` ends at a button the page does not have, and one of ``refused`` meets a server that is not up."""
 
     stores: set[str] = set()
     left: set[str] = set()
+    missing: set[str] = set()
+    refused: set[str] = set()
 
     def _ask(self, url: str, cid: str) -> CheckResult:
         seen = super()._ask(url, cid)
         ask = f"{cid}:{type(self).asked.count(cid)}"
+        if ask in type(self).missing:
+            said = "step 1 'click button \"Edit\"' (not found)"
+            seen = CheckResult(criterion_id=cid, passed=False, blocked=True, failed_step=said, missing_target='button "Edit"', got_to=1)
+        if ask in type(self).refused:
+            seen = CheckResult(criterion_id=cid, passed=False, failed_step=f"navigation to {url} (Page.goto: net::ERR_CONNECTION_REFUSED at {url})")
         seen.wrote = bool({cid, ask} & type(self).stores)
         if ask in type(self).left:
             seen.not_counted()
@@ -474,6 +502,8 @@ async def _go(
     failing: set[str] | None = None,
     limited: set[str] | None = None,
     left: set[str] | None = None,
+    missing: set[str] | None = None,
+    refused: set[str] | None = None,
     extra: str = "",
     rounds: int = 1,
     keeps: str = "new",
@@ -489,12 +519,18 @@ async def _go(
         (project / ".gitignore").write_text(ignored, encoding="utf-8")
     (project / "adds.txt").write_text("new", encoding="utf-8")
     (project / "keeps.txt").write_text(keeps, encoding="utf-8")
-    named = {"asked": [], "limited": limited or set(), "failing": failing or set(), "stores": stores, "left": left or set()}
+    asks = {"limited": limited, "failing": failing, "left": left, "missing": missing, "refused": refused}
+    named = {"asked": [], "stores": stores, **{what: which or set() for what, which in asks.items()}}
     runner = type("_Runner", (_Storing,), named)
     events: list[str] = []
     agent = ScriptedAgent(turns)
+    settings = RunSettings(max_repair_rounds=rounds, review=False)
     controller = GraphController(
-        project, agent, RunSettings(max_repair_rounds=rounds, review=False), runner=runner(), on_event=lambda _kind, message: events.append(message)
+        project,
+        agent,
+        settings,
+        runner=runner(),
+        on_event=lambda _kind, message: events.append(message),
     )
     outcome = await controller.run(contract, others)
     return SimpleNamespace(outcome=outcome, said=events, prompts=agent.prompts)
@@ -520,7 +556,9 @@ async def test_a_pass_after_a_turn_that_changed_nothing_does_not_count_on_what_w
 
 
 @pytest.mark.parametrize(
-    ("stores", "extra"), [(set(), ""), ({"adds"}, "reset = 'exit 0'\n")], ids=["nothing was stored", "a reset"]
+    ("stores", "extra"),
+    [(set(), ""), ({"adds"}, "reset = 'exit 0'\n")],
+    ids=["nothing was stored", "a reset"],
 )
 async def test_it_is_flaky_as_before_when_no_data_can_have_made_it_pass(tmp_path: Path, stores: set[str], extra: str) -> None:
     ran = await _go(tmp_path, NOTHING_CHANGED, stores=stores, failing=FAILS_FIRST, extra=extra)
@@ -571,6 +609,33 @@ async def test_a_check_the_app_had_stopped_is_not_put_back_as_failed(tmp_path: P
     ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:1"}, failing={"adds:1", "adds:2"})
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     assert _check(_result(ran.outcome, 2), GREETS).passed and "failed at first" not in ran.outcome.reason
+
+
+@pytest.mark.parametrize("missing", [FAILS_FIRST, {*FAILS_FIRST, "greets:3"}], ids=["it passes at once", "it passes on the second try"])
+async def test_a_crash_that_is_seen_as_a_button_that_is_not_there_is_held_as_well(tmp_path: Path, missing: set[str]) -> None:
+    """The script of a list ends on no rows, so its "Edit" is missing: a step that could not act is no "refuted" check."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, missing=missing)
+
+    assert ran.outcome.terminal == "needs_human" and GREETS in ran.outcome.reason, ran.outcome.reason
+    assert "set [app] reset in contexer.toml" in ran.outcome.reason and _check(_result(ran.outcome, 2), GREETS).passed_on_left_data
+
+
+@pytest.mark.parametrize(
+    ("stores", "missing", "refused"), [(set(), FAILS_FIRST, set()), ({"adds"}, set(), FAILS_FIRST)], ids=["nobody saved", "no server answered"]
+)
+async def test_a_button_that_was_missing_once_is_flaky_when_no_data_can_have_brought_it(
+    tmp_path: Path, stores: set[str], missing: set[str], refused: set[str]
+) -> None:
+    """A check that met a server that was not up never looked at the data."""
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores=stores, missing=missing, refused=refused)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert _result(ran.outcome, 2).decision.flaky == [GREETS]
+
+
+async def test_a_check_the_app_stopped_in_both_attempts_did_not_fail(tmp_path: Path) -> None:
+    ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:1", "greets:2"}, failing={"adds:1", "adds:2"})
+    assert ran.outcome.terminal == "succeeded" and _check(_result(ran.outcome, 2), GREETS).passed, ran.outcome.reason
 
 
 async def test_a_pass_after_a_turn_that_changed_a_local_database_is_flaky_as_before(tmp_path: Path) -> None:

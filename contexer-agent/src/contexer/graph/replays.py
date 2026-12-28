@@ -572,20 +572,33 @@ def _stored(rows: Mapping[str, CriterionResult], label: str, *, after: bool) -> 
     return False
 
 
+def _failed_there(row: CriterionResult | None) -> bool:
+    """Whether the check of ``row`` ran in that attempt and failed on what the app showed: a target it did not find too, though its
+    verdict is "unverified". One the app stopped (429, signed out), or that met no app, did not fail: its pass is the first."""
+    seen = row.check_result if row is not None else None
+    return seen is not None and not seen.passed and not seen.limited and not seen.met_no_app()
+
+
 def _others_stored(
-    ctx: RunContext, state: LoopState, result: RunResult, label: str, again: Mapping[str, CriterionResult] | None = None, *, more: bool = False
+    ctx: RunContext,
+    state: LoopState,
+    result: RunResult,
+    label: str,
+    again: Mapping[str, CriterionResult] | None = None,
+    *,
+    more: bool = False,
 ) -> bool:
     """Whether another check stored something between a failure of ``label`` and its pass, in ``result`` or in ``again``, the
     replays made after it (``more``: they are not the first of this attempt).
 
-    The failure is that of the attempt this one began from when the turn changed no file, one attempt back and no further; or,
-    with ``again``, that of this attempt. A check the app stopped there (429, signed out) did not fail: its pass is the first.
+    The failure is that of the attempt this one began from when the turn changed no file, one attempt back and no further
+    (``_failed_there``); or, with ``again``, that of this attempt.
     """
     now, base = _verdicts(result), _began_from(state)
     # A local database that changed since may be a fix: the check stays flaky, and the database is named (``_flaky_on_the_same_files``).
     earlier = ctx.result(base[0]) if base is not None and not base[1] else None
     then = _verdicts(earlier) if earlier is not None else {}
-    if base is not None and label in then and then[label].verdict == "refuted":
+    if base is not None and _failed_there(then.get(label)):
         between = [ctx.result(attempt.n) for attempt in checked(_attempts(state)) if base[0] < attempt.n < state["n"]]
         whole = [rows for ran in between if ran is not None for rows in (_verdicts(ran),)]
         if _stored(then, label, after=True) or _stored(now, label, after=False) or any(_stored(rows, "", after=False) for rows in whole):
@@ -631,7 +644,7 @@ def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: li
     then = _verdicts(earlier) if earlier is not None else {}
     rows: dict[str, CriterionResult] = {}
     for label in passed:
-        if then[label].check_result is None or not _others_stored(ctx, state, result, label) or _data_put_back(ctx, label):
+        if not _others_stored(ctx, state, result, label) or _data_put_back(ctx, label):
             continue
         rows[label] = was = then[label].model_copy(deep=True)
         if was.check_result is not None:

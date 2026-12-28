@@ -1290,6 +1290,15 @@ class CheckResult(BaseModel):
             return "the page said the same before the change, in a row none of its steps touches"
         return ""
 
+    def met_no_app(self) -> bool:
+        """Whether this check ended before it saw anything of the app: no browser, no sign-in to start from, no server that listened.
+
+        Only what is certain. A page that did not open in time, or a connection that was closed, may have crashed on the data.
+        """
+        step = self.failed_step or ""
+        refused = step.startswith("navigation to ") and "ERR_CONNECTION_REFUSED" in step
+        return bool(self.no_browser) or refused or step.startswith(("browser launch (", "sign-in ("))
+
     def quote(self, said: str) -> None:
         """Say what another replay came to (``other_replay``), after what is quoted already."""
         if said not in self.other_replay:
