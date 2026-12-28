@@ -130,7 +130,7 @@ FLAG_LABEL = "flag:   "
 
 
 def check_flags(
-    check: Check, description: str = "", *, seen: str | None = None, goal: str = "", others: Sequence[Locator] = ()
+    check: Check, description: str = "", *, seen: str | None = None, goal: str = "", others: Sequence[Locator] = (), beside: Sequence[Check] = ()
 ) -> list[str]:
     """Why ``check`` may pass whatever the code does; empty when it reads anything its steps could change.
 
@@ -143,14 +143,15 @@ def check_flags(
     ``seen`` is the text of the pages the draft was given and ``goal`` the goal it was drafted for: an
     attribute or a test id found in either is not called invented. ``seen`` of None or nothing: not known.
     ``others``: the targets the other checks of the contract name (``named_targets``), for a name that is
-    whole words of another.
+    whole words of another. ``beside``: the checks of the contract, for an order that two of them prove together.
     """
     reads = [e for e in check.expect if e.kind != "no_errors"]
     # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py), and one inside an item
     # that the page does not have, when the work leaves its rows as they are (plainrow.py).
     absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
     absent += item_flags(check, seen)
-    absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)] + order_already_flags(check, goal)  # owndata.py
+    absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)]  # owndata.py
+    absent += order_already_flags(check, goal, beside)
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
         return ([] if honest else [ONLY_NO_ERRORS]) + absent
@@ -550,7 +551,7 @@ def contract_flags(contract: Contract, seen: str | None = None) -> dict[str, lis
     A name that is whole words of another is said under the first check that has it, and not again (#478).
     ``seen``: the text of the pages the contract was just drafted from, when it was (see ``check_flags``).
     """
-    names = named_targets(contract)
+    names, checks = named_targets(contract), [c.check for c in contract.criteria if c.check is not None]
     found: dict[str, list[str]] = {}
     told: set[tuple[str, str]] = set()
     for c in contract.criteria:
@@ -559,7 +560,7 @@ def contract_flags(contract: Contract, seen: str | None = None) -> dict[str, lis
         pairs = _names_in_another(c.check, names)
         again = {flag for name, flag in pairs.items() if name in told}
         told |= pairs.keys()
-        flags = [flag for flag in check_flags(c.check, c.description, seen=seen, goal=contract.goal, others=names) if flag not in again]
+        flags = [flag for flag in check_flags(c.check, c.description, seen=seen, goal=contract.goal, others=names, beside=checks) if flag not in again]
         if flags:
             found[c.id] = flags
     return found

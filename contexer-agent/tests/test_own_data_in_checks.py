@@ -666,7 +666,8 @@ def test_an_order_the_items_already_have_is_flagged_and_does_not_go_back() -> No
 
     [flag] = pins("q7 Alpha", "q7 Beta")
     assert 'even if "pin" moves nothing' in flag and "the other way round" in flag
-    assert pins("q7 Beta", "q7 Alpha") == []
+    [flag] = pins("q7 Beta", "q7 Alpha")  # a list that puts new items first has it already (#367)
+    assert "where new items go first" in flag
     assert pins("q7 Alpha", "q7 Beta", pinned="q7 Beta") == []  # the other flag is said of it
     assert pins("q7 Alpha", "q7 Beta", goal="Let me pin an entry.") == []
 

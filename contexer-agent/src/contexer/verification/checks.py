@@ -1095,6 +1095,12 @@ class OutOfSight(BaseModel):
         return f'When {self.pressed} is pressed, "{one_line(self.text, _MAX_SAID_CHARS)}" stands {self.away:,} px {self.where} the window'
 
 
+# A pass after a failure that proves nothing, because the data was not what the check failed on: a page that crashes while
+# nothing is stored passes once a row is there (#364, #366). What a person does about it is not said to a coding agent.
+LEFT_BY_OTHERS = "passed when replayed on the data the other checks left"
+PUT_IT_BACK = "Such a pass counts only when the app's data is put back first: set [app] reset in contexer.toml."
+
+
 class CheckResult(BaseModel):
     """Outcome of executing one check against the live application."""
 
@@ -1233,6 +1239,12 @@ class CheckResult(BaseModel):
     other_replay: str = ""
     failed_twice: bool = False
     other_stalled: bool = False
+    # Whether a replay of this check sent something that can have changed what is stored, to whatever server
+    # (observer/network.py: may_store), or its page did not say whether it did. `writes` lists what the app's own
+    # server was sent, for a reader.
+    wrote: bool = False
+    # A failed check only: a later replay of it passed, on data other checks had left and nobody had put back (#366).
+    passed_on_left_data: bool = False
 
     def server_failed(self) -> bool:
         """Whether the app's server answered 5xx, gave no answer or was gone; an answer that only came late is none of these."""
@@ -1278,6 +1290,15 @@ class CheckResult(BaseModel):
             return "the page said the same before the change, in a row none of its steps touches"
         return ""
 
+    def met_no_app(self) -> bool:
+        """Whether this check ended before it saw anything of the app: no browser, no sign-in to start from, no server that listened.
+
+        Only what is certain. A page that did not open in time, or a connection that was closed, may have crashed on the data.
+        """
+        step = self.failed_step or ""
+        refused = step.startswith("navigation to ") and "ERR_CONNECTION_REFUSED" in step
+        return bool(self.no_browser) or refused or step.startswith(("browser launch (", "sign-in ("))
+
     def quote(self, said: str) -> None:
         """Say what another replay came to (``other_replay``), after what is quoted already."""
         if said not in self.other_replay:
@@ -1307,6 +1328,11 @@ class CheckResult(BaseModel):
         self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
         how = f"failed in a way only a person can judge: {doubt}" if doubt else f"failed differently: {said}"
         self.quote(how + (f" ({', '.join(requests)})" if requests else ""))
+
+    def not_counted(self) -> None:
+        """Stay failed though a later replay passed, because other checks may have stored something in between."""
+        self.passed_on_left_data = True
+        self.quote(LEFT_BY_OTHERS)
 
     def takes_over(self, was: CheckResult) -> None:
         """Be the result in place of ``was``, an earlier failure of this check on the same files, and quote it.

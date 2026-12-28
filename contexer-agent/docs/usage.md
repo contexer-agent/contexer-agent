@@ -407,7 +407,8 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 # 1. Describe what must be true. Contexer starts your app (static, Vite or Next.js),
 #    compiles the goal into checks grounded in the live UI, and tries each check on the
 #    app as it is: which already pass, which fail, which can't run yet.
-#    Uses the model from `contexer setup` (or any provider key in the environment).
+#    Uses the model from `contexer setup` (or any provider key in the environment). With none it
+#    stops and saves nothing: write the checks yourself then, as shown below.
 #    When a step names something the page does not have (a placeholder that is not there),
 #    the model gets one more turn with that line and what the page has instead; the draft
 #    with fewer steps that could not run is kept, and one line says so ("Redrafted once: ...").
@@ -423,7 +424,8 @@ contexer contract draft "Users can add a task and complete it, and the count upd
 #    no page has yet that just says "true" or "sorted". Or that it cannot pass or run: an
 #    order read from one item's text, a step on a placeholder no page the draft read has.
 #    Or that an empty page passes it: it says what is gone, and not what must still be there.
-#    It is still yours to approve or edit.
+#    It is still yours to approve or edit. Not approved is a contract in which no check tests
+#    the goal, only that the page loads, when the model could not be reached for example.
 contexer contract show <id>
 contexer contract approve <id>
 
@@ -991,7 +993,8 @@ If a reset or a data command fails, its check is not run: it is unverified
 `[app] reset` once on the app as it is before the coding agent starts, and a
 reset that fails ends the run there, with nothing spent on the coding agent.
 The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
-on writing a reset.
+on writing a reset. Without one, a check that fails and then passes may stay
+failed ([Flaky checks](#flaky-checks)).
 
 One thing `contexer run` tries only with an `[app] reset`: once every check has
 passed, it clears one number in the form your checks save, saves, and reads what
@@ -1036,8 +1039,40 @@ replayed once. Each ran in its own browser context and none found it, so a
 second replay of each would only double the time. A check that fails any
 other way, or a passing check that used the same target, puts every failure
 back on two replays. A check that did not find its target is run again
-after the contract's other checks have run once, not straight away; in an
-app with no `[app] reset` it then starts from the data those checks left.
+after the contract's other checks have run once, not straight away. In an app
+that keeps data on a server and has no `[app] reset`, it is run again at once,
+before another check can save something, unless an earlier check missed the
+same target. When your server still has not answered something the page asked,
+that answer is waited for first, for at most 20 s in one check and 60 s in a
+run: a route that a dev server compiles at its first request would only be
+missed a second time. A check that missed its target both times is run a last
+time after all the others, when none of them saved anything since.
+
+So a right page that was slow once is flaky when no other check saved something
+after it. When one did, the check stays failed, unless the wait for your server's
+answer was enough. That wait does not help a page whose answer comes in pieces,
+that asks again until its data is ready, or whose data is on another host. A pass
+on what others saved proves nothing, so no last run is made. With `[app] reset`
+it does not matter what others saved.
+
+A pass on the second run does not count when other checks changed the data in
+between. With no `[app] reset`, what one check saves is there for the next, and a
+list page that crashes while nothing is stored passes once a row is there. Such a
+check stays failed and says "passed when replayed on the data the other checks
+left", and the result says to set `[app] reset`. This does not hold for a check of
+a static site, of a project with a reset, or with `data` of its own: a pass on the
+second run is flaky there. What counts as saving is the request: a POST,
+PUT, PATCH or DELETE, to your server or to a hosted database, also one that only
+reads, such as a search or a login. A GraphQL query does not count when its text
+is in the request and holds no `mutation`; one that names a stored query does. A
+page that gives no answer at the end of its check counts as one that saved, since
+it may have. What a page sends over a socket or as a beacon
+(`navigator.sendBeacon`), a GET that changes data, and a request answered by
+`[checks.routes]` do not count: a page that crashes until another check has saved
+in one of these ways can still pass as flaky. Two more limits: what the check
+saved itself does not count, so a page that crashes until its own check has stored
+something still passes as flaky; nor does what an earlier check sent and a slow
+server stores only later. A reset shows all three.
 
 A check can fail both times for different reasons: once because the page
 shows the wrong thing, once because the app's server stalled and a click
@@ -1124,16 +1159,23 @@ a fix. A local database is not a sign of one, since the app writes it by
 itself: the check is flaky, and the reason names the database, in case the
 turn ran a migration.
 
-Such a pass counts only when the check started from its own data: set
-`[app] reset` in `contexer.toml`, or give the check `data`, whose command must
-also remove what other checks stored. Without it the
-check runs on what the other checks left, and a page that crashes while
-nothing is stored would pass. It then stays failed, says "passed when replayed
-on the data the other checks left", and goes to a repair. A static site keeps
-nothing on a server and needs no reset. When such a check passes in a later
+Such a pass counts only when no other check can have changed the data since the
+check failed. Without `[app] reset` the check runs on what the other checks left,
+and a page that crashes while nothing is stored would pass. When one of them
+saved something, the check stays failed, says "passed when replayed on the data
+the other checks left", and goes to a repair. Set `[app] reset` in
+`contexer.toml`, or give the check `data`, whose command must also remove what
+other checks stored. A static site keeps nothing on a server and needs no reset. When such a check passes in a later
 attempt, or one whose failure gave way to another on that data, the row that
 hid the failure may still be there, so the run says in its reason that the
 pass may rest on it. It says nothing of a check you corrected or removed since.
+The same holds for a check that passes after a turn that changed no file: when
+other checks have saved something since it failed, it stays failed and is not
+called flaky. When nothing else still fails, the run ends there: the coding agent
+found nothing to change, and the last line names the check and `[app] reset`. And
+a run that succeeds after a repair says so when its checks began with
+what the checks of earlier attempts had saved: only a reset can tell then
+whether your app works with nothing stored.
 
 An app that really answers 500 costs one restart and one replay of that check
 for the same failure: when it fails the same way in the next attempt, on the

@@ -29,17 +29,20 @@ from contexer.cli import live_site, term
 from contexer.cli.ending import shortened
 from contexer.cli.gate_cli import (
     SignedOutOption,
+    a_check_for_the_goal,
     compiler_llm,
     draft_steps,
     from_origin,
     headed_refusal,
     id_for_a_goal,
+    judged_policy,
     print_checklist,
     print_draft_preview,
     print_drafted_by,
     print_drafted_from,
     print_readings,
     print_unused,
+    refuse_what_tests_no_goal,
     say_auth_example,
     say_no_app,
     sign_in_remedy,
@@ -105,7 +108,13 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
 from contexer.contract.kinds import cannot_pass, in_short
 from contexer.contract.lint import flagged_lines
-from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
+from contexer.contract.models import (
+    INSTEAD_OF_A_RUN,
+    ONLY_LOADS,
+    UNCHECKED_HEADING,
+    UNOBSERVABLE_HEADING,
+    unobservable_parts,
+)
 from contexer.contract.reading import Narrowed, between_two, left_open_lines
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
 from contexer.contract.unproven import drop_replaced, note_approval
@@ -361,6 +370,8 @@ def run(
     if contract is not None and contract.nothing_tests_the_goal():
         # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
+    if contract is not None and contract.status == "approved" and (fits := contract.why_it_fits_every_goal(judged_policy(project, None))):
+        refuse(fits, a_check_for_the_goal(store.path_for(contract.id)))  # approved by an earlier version; a new one is refused its approval
     say_quota(console, ready, yes, drafts=contract is None and not resume)
     # Of a contract that only an earlier --yes approved: nobody read it (#317).
     unread_pairs = cannot_pass(contract) if contract is not None and contract.approval is not None and approved_automatically(contract.approval.by) else []
@@ -815,6 +826,8 @@ def _asker(
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
+        if request.get("only_loads"):
+            term.note(console, "warn", ONLY_LOADS)
         flagged = flagged_in(request, store)
         say_flagged(console, flagged)
         contract_id = str(request.get("contract_id") or "")
@@ -1318,7 +1331,7 @@ def _approve(
             console,
             "Not approved",
             "--yes never approves a weak draft, and these checks came from fixed rules, not from a model",
-            f"review {store.path_for(contract.id)}, then `contexer contract approve {contract.id}`.",
+            f"add a check for the goal to {store.path_for(contract.id)}, then `contexer contract approve {contract.id}`.",
             code=2,
         )
     if grounding is not None and held and (yes or not is_interactive()):
@@ -1361,6 +1374,7 @@ def _approve(
 def record_approval(console: Console, store: ContractStore, contract: Contract, *, by: str | None = None) -> Contract:
     """Write down that ``contract`` was approved, by the person at the terminal when ``by`` is None, and say so."""
     refuse_a_bad_look(console, contract, store.path_for(contract.id))
+    refuse_what_tests_no_goal(console, contract, store)
     if not approved_in_last_commit(store.project_dir, contract.id):  # approved, and not built yet (#319)
         note_approval(store.project_dir, contract, IntentStore(store.project_dir).digest(contract.goal))
     approved = store.approve(contract.id, by=by)

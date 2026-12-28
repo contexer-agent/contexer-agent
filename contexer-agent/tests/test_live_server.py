@@ -311,8 +311,9 @@ def test_a_command_reads_env_before_it_looks(project: Path, opened: list[str | N
 
 @pytest.mark.parametrize("command", [("verify", "--all"), ("replay",), ("test", "Users can add a task"), ("run", "--contract", "heading"), ("contract", "draft", "Users can add a task")], ids=lambda c: c[0])
 def test_a_person_is_asked_before_the_app_is_started(
-    project: Path, opened: list[str | None], monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+    project: Path, opened: list[str | None], monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], fake_llm: Any
 ) -> None:
+    monkeypatch.setattr("contexer.cli.gate_cli.compiler_llm", lambda *_a, **_k: fake_llm())  # `contract draft` needs one, and stops before it asks
     for module in ("test_cli", "run_cli"):
         monkeypatch.setattr(f"contexer.cli.{module}.is_interactive", lambda: True)
     if command[0] == "run":

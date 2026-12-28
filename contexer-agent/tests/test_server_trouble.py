@@ -75,6 +75,7 @@ class _Scripted(CheckRunner):
     statuses: list[int] = []  # what the app answered at each ask
     before: Callable[[str], None] = staticmethod(lambda _ask: None)
     notes_trouble = True  # False: a 5xx is not noted, as with `[checks] network_errors = "off"`
+    stores: set[str] = {"adds"}  # the checks that send something that can store a row
 
     async def _run_one(self, _browser: Any, url: str, criterion_id: str, _check: Any = None, artifacts_dir: Any = None, *_: Any) -> CheckResult:
         asked = type(self).asked
@@ -88,7 +89,7 @@ class _Scripted(CheckRunner):
         saw = copy.deepcopy(type(self).script.get(criterion_id, {}).get(number, answered))
         shot = Path(artifacts_dir) / f"{criterion_id}.jpg"
         shot.write_text(str(number), encoding="utf-8")  # every replay in one folder writes the same name
-        return saw.model_copy(update={"criterion_id": criterion_id, "screenshot": str(shot)})
+        return saw.model_copy(update={"criterion_id": criterion_id, "screenshot": str(shot), "wrote": criterion_id in type(self).stores})
 
     async def run(self, url: str, checks: Any, artifacts_dir: Any = None, storage_state: Any = None, before_each: Any = None, **_: Any) -> list[CheckResult]:
         results = []
@@ -126,8 +127,9 @@ async def _run(
     notes_trouble: bool = True,
     escalate_after: int | None = None,
     correction: str = "",
+    stores: set[str] = _Scripted.stores,
 ) -> SimpleNamespace:
-    named = {"script": script, "asked": [], "statuses": [], "before": staticmethod(before), "notes_trouble": notes_trouble}
+    named = {"script": script, "asked": [], "statuses": [], "before": staticmethod(before), "notes_trouble": notes_trouble, "stores": stores}
     runner = type("_Runner", (_Scripted,), named)
     events: list[tuple[str, str]] = []
 
@@ -487,7 +489,7 @@ def _rests_on_what_was_left(ran: SimpleNamespace) -> list[str]:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("extra", ["", RESET], ids=["no reset", "a reset"])
+@pytest.mark.parametrize(("extra", "stores"), [("", {"keeps"}), ("", set()), (RESET, {"keeps"})], ids=["no reset", "nothing was stored", "a reset"])
 @pytest.mark.parametrize(
     ("old", "new", "told"),
     [
@@ -497,13 +499,13 @@ def _rests_on_what_was_left(ran: SimpleNamespace) -> list[str]:
     ids=["a stall that is not quoted", "the same words"],
 )
 async def test_a_pass_after_any_failure_that_was_replaced_on_what_was_left_is_said_to_rest_on_it(
-    tmp_path: Path, old: CheckResult, new: CheckResult, told: str, extra: str
+    tmp_path: Path, old: CheckResult, new: CheckResult, told: str, extra: str, stores: set[str]
 ) -> None:
     project, contracts = _app(tmp_path, extra)
-    ran = await _run(project, contracts, {"greets": {1: old, 2: old, 3: new}})
+    ran = await _run(project, contracts, {"greets": {1: old, 2: old, 3: new}}, stores=stores)
 
     assert ran.outcome.terminal == "succeeded" and told in ran.prompts[1]
-    assert bool(_rests_on_what_was_left(ran)) is (not extra)
+    assert bool(_rests_on_what_was_left(ran)) is (not extra and bool(stores))
 
 
 @pytest.mark.anyio
@@ -557,7 +559,7 @@ async def test_a_check_with_data_of_its_own_has_it_put_back_without_a_reset(tmp_
         new = new.model_copy(update={"criteria": [named], "approval": None}).approved_by("tester")
         ContractStore(project).save(new)
     lost = _broke("an empty page", BROKEN)
-    ran = await _run(project, (new, earlier), {"greets": {1: lost, 2: lost}}, rounds=0)
+    ran = await _run(project, (new, earlier), {"greets": {1: lost, 2: lost}}, rounds=0, stores={"keeps"})
 
     assert ran.outcome.terminal == ("succeeded" if own_data else "failed_checks"), ran.outcome.reason
 
