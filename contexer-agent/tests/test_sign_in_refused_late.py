@@ -391,6 +391,23 @@ async def test_no_answer_in_time_is_no_sign_in(shop: Shop, more: str, monkeypatc
     assert "cannot tell a refusal from a sign-in" in said and "only a signed-in page shows" in said
 
 
+# A short password is a word that other requests have as well: the name of an environment, a user, part of a time.
+SAYS_THE_SAME_WORD = {
+    "a tracker that hangs": before_it('post("/api/hang", { environment: "right" })'),
+    "a poll": 'setInterval(() => post("/after/0.05/api/news", { user: "right" }), 120);',
+}
+
+
+@pytest.mark.parametrize("more", SAYS_THE_SAME_WORD.values(), ids=SAYS_THE_SAME_WORD)
+@pytest.mark.parametrize("expect", [WRONG, SHOP], ids=["hidden", "on every page"])
+async def test_another_request_with_the_same_word_fails_no_sign_in_that_was_answered(
+    shop: Shop, more: str, expect: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 3.0)
+    shop.late, shop.more = 0.3, more
+    assert cookies(await CheckRunner(expect_timeout=1.0).sign_in(shop.url, "/", flow(expect))) == ["session"]
+
+
 def on(does: str) -> str:
     """A page whose button does this, where ``pw()`` is what was typed."""
     return f'document.getElementById("go").onclick = async () => {{ {does} }};'
@@ -647,6 +664,23 @@ def test_a_second_write_to_an_address_that_was_asked_before_is_looked_at_for_a_m
     assert not told.then() and not told.waits()
     page.tell("request", login)
     assert told.then() and not told.waits()
+
+
+def test_once_a_request_with_the_password_was_answered_no_other_one_is_the_sign_in_without_an_answer() -> None:
+    """It is still waited for: the first may only have asked whether the name is known."""
+    page = Reports()
+    told = AnswerTo(cast(Any, page))
+    told.begin(lambda body: "right" in body)
+    login, tracker = Sent("POST", "/login", post_data="right"), Sent("POST", "/seen", post_data="right")
+    for sent in (login, tracker):
+        page.tell("request", sent)
+    told.sent()
+    assert told.silent() == ["POST /login", "POST /seen"]
+    page.tell("response", SimpleNamespace(request=login))
+    assert told.silent() == [] and told.waits()
+    told.begin(lambda body: "right" in body)  # the next sign-in starts anew
+    page.tell("request", Sent("POST", "/login", post_data="right"))
+    assert told.silent() == ["POST /login"]
 
 
 def test_a_request_that_failed_is_no_answer_and_not_waited_for() -> None:

@@ -114,11 +114,12 @@ def only_yes_approved(store: ContractStore, contract_id: str, found: list[Cannot
 
 
 def flagged_in(request: dict[str, Any], store: ContractStore | None) -> InShort:
-    """What is flagged in the checks a run asks about. A question that an older version left open has a number: its contract says which."""
+    """What is flagged in the checks a run asks about. A question that an older version left open has a
+    number, which leaves out what is wrong between two checks: its contract says which."""
     found = request.get("flagged")
     if isinstance(found, dict):
         return InShort.model_validate(found)
-    if not found or store is None:
+    if store is None:
         return InShort()
     try:
         return in_short(store.load(str(request.get("contract_id") or "")))

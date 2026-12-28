@@ -349,18 +349,20 @@ def test_a_resume_that_asks_again_stops_only_where_no_person_approved(tmp_path: 
 
 
 @pytest.mark.parametrize(
-    ("raw", "stored", "approved"),
-    [(CONTRADICT, True, False), ({"reads-back": READS_BACK}, True, True), (CONTRADICT, False, True)],
-    ids=["two that contradict", "a flag of the other kind", "no contract of that name"],
+    ("raw", "stored", "number", "approved"),
+    [(CONTRADICT, True, 1, False), (CONTRADICT, True, 0, False), ({"reads-back": READS_BACK}, True, 1, True), (CONTRADICT, False, 1, True)],
+    ids=["two that contradict", "two that contradict, not counted", "a flag of the other kind", "no contract of that name"],
 )
-def test_a_question_that_an_older_version_left_open_is_read_from_its_contract(tmp_path: Path, raw: dict[str, dict[str, Any]], stored: bool, approved: bool) -> None:
-    """``--resume RUN --yes`` answers it. It said how many are flagged, and not which kind."""
+def test_a_question_that_an_older_version_left_open_is_read_from_its_contract(
+    tmp_path: Path, raw: dict[str, dict[str, Any]], stored: bool, number: int, approved: bool
+) -> None:
+    """``--resume RUN --yes`` answers it. It said how many are flagged, and not which kind. A pair was not in that number."""
     contract, store = _contract(raw), ContractStore(tmp_path)
     if stored:
         store.save(contract)
     out = io.StringIO()
     activity = type("Activity", (), {"stop": lambda self: None})()
-    request = {"kind": "approve", "contract_id": contract.id, "checks": flagged_lines(contract), "flagged": 1}
+    request = {"kind": "approve", "contract_id": contract.id, "checks": flagged_lines(contract), "flagged": number}
     answer = run_cli._asker(Console(file=out, width=400, color_system=None), activity, True, store)(request)
     assert answer["approve"] is approved, out.getvalue()
     if not approved:

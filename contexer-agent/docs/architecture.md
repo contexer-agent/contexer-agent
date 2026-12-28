@@ -1268,7 +1268,9 @@ was answered has no more than that. A read of what the page asked for before the
 step is a poll and gets nothing. The wait ends when another page comes. With no
 answer in time to the request with the password the sign-in failed, unless
 another expectation can still tell; any other request that has none may be a
-tracker's and fails nothing. After that wait the page has to be done as in every
+tracker's and fails nothing. A short password is a word that a tracker or a poll
+sends too, so once a request with it was answered, no other one with it fails the
+sign-in. After that wait the page has to be done as in every
 check before something on it is said to be gone (`_until_drawn`): the refusal
 can be in the answer to a later request, or in a part of the app that is loaded
 for it. When every expectation held before the step and the sign-in was

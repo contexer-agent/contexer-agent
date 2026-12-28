@@ -561,9 +561,10 @@ class AnswerTo:
 
     ``begin`` is called right before the step, with what tells whether the body of a request has the password in it. One that has
     is the sign-in, wherever it comes in the order (a challenge can be answered first), and only that one fails it when it gets no
-    answer. A password can also be hashed first, go by a socket or be checked in the page, and then no request has it. Not every
-    request is the step's either, and an app that polls always has one. So ``first`` holds the ones sent before any of them had its
-    answer and until ``sent`` is called, and what is written after that until a write had its answer, as a form may ask for a token
+    answer. A short password is also a word that a tracker or a poll sends, so once one of them was answered, none fails it. A
+    password can also be hashed first, go by a socket or be checked in the page, and then no request has it. Not every request is
+    the step's either, and an app that polls always has one. So ``first`` holds the ones sent before any of them had its answer
+    and until ``sent`` is called, and what is written after that until a write had its answer, as a form may ask for a token
     first. ``then`` holds what comes later, and what is still open once a write has its answer: it may still say how it went (who
     is signed in, the rest of an answer), or be of a poll or a tracker. A read of what the page had asked for before the step is a
     poll and in none of them; a write to the same address is not, as every request of a GraphQL app goes to one.
@@ -577,7 +578,7 @@ class AnswerTo:
         self._proof: list[Any] = []  # those with the password in them
         self._first: list[Any] = []
         self._then: set[Any] = set()
-        self._begun = self._sent = self._written = False
+        self._begun = self._sent = self._written = self._proven = False
         self.answered = False  # whether the sign-in, or one of the first, has its answer
         self.left = False  # another page is there: what this one waited for is over
         page.on("request", self._begins)
@@ -590,7 +591,7 @@ class AnswerTo:
         self._has_it = has_it
         for waited_for in (self._proof, self._first, self._then):
             waited_for.clear()
-        self._begun, self._sent, self._written, self.answered, self.left = True, False, False, False, False
+        self._begun, self._sent, self._written, self._proven, self.answered, self.left = True, False, False, False, False, False
 
     def sent(self) -> None:
         self._sent = True
@@ -616,6 +617,7 @@ class AnswerTo:
     def _answers(self, request: Any) -> None:
         if request not in self._proof and request not in self._first:
             return
+        self._proven = self._proven or request in self._proof
         self._forget(request)
         self.answered = True
         self._then.add(request)
@@ -644,8 +646,9 @@ class AnswerTo:
         return bool(self._then)
 
     def silent(self, mask: Callable[[str], str] = str) -> list[str]:
-        """The sign-in that has no answer, as ``POST /api/login``: only what has the password in it is one for certain."""
-        return [_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS] for request in self._proof]
+        """The sign-in that has no answer, as ``POST /api/login``: only what has the password in it can be one, and none is once one
+        of them was answered."""
+        return [] if self._proven else [_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS] for request in self._proof]
 
 
 def _body(request: Any) -> str:
