@@ -217,9 +217,13 @@
 - **Without a model, the steps Contexer prints no longer end in a PASS for nothing (#538).** `contract draft` wrote a draft
   whose one check was that the page loads, named `contract approve` as the next step, and `verify` then said "PASS: 1
   verified" for a feature the app did not have. It now stops before the app starts, saves nothing, and names `contexer setup`
-  and the page about writing checks yourself. `contract approve`, a yes in `run`, and `/contexer approve` on an issue refuse a
-  contract in which no check tests the goal, also one an earlier version left. A page load that a model or you wrote is
-  approved with a line that says that this is all that is tested.
+  and the page about writing checks yourself. A contract of fixed rules that only loads the page is approved by nobody any
+  more: not by `contract approve`, not by a yes or `--yes` in `run`, and not by `/contexer approve` on an issue. Nor is one
+  where a weak model wrote no check that can run for a part of the goal, so that the page load Contexer adds was all that
+  ran; with `[gate] judged = "block"` it is, because a judge decides that part. One that was approved earlier starts no run.
+  `verify` and `replay` still pass it, so that no gate turns red with an update, and say that the pass says nothing about
+  the goal. Where a page load can be the whole goal, a line beside the checks says that this is all they show. And a check
+  you wrote that is too weak for what it says is no longer called a goal "a browser check cannot observe".
 - **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
   said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
   now says where the line goes in the file you have, with a command that fits your project where its files show one

@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -222,9 +223,41 @@ def test_an_approval_of_what_simple_rules_wrote_builds_nothing(github, tmp_path:
 
     assert result.exit_code == 2, result.output
     said = fake.comments[-1]["body"]
-    assert "o check of it tests the goal" in said and "Nothing was built" in said and "/contexer draft" in said
+    assert "o check of it was written for the goal" in said and "Nothing was built" in said and "/contexer draft" in said
     assert fake.pulls == [] and (root / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS
     assert all(contract.status == "draft" for contract in ContractStore(root).list())
+
+
+@pytest.mark.parametrize(
+    ("rest", "said", "refused"),
+    [
+        ([{"id": "c2", "description": "Remaining counts only open tasks"}], "wrote no check that can run for (1) Remaining counts only open tasks", True),
+        ([], "show only that the page loads without errors. If the goal is more than that, nothing tests it", False),
+    ],
+    ids=["a part without a check", "the page load alone"],
+)
+def test_a_draft_that_only_loads_the_page_says_so_on_the_issue(
+    github, tmp_path: Path, monkeypatch, fake_llm, rest: list[dict[str, Any]], said: str, refused: bool
+) -> None:
+    """A weak model returned no usable check for what the issue asks: the build said "Done: 1 of 3 checks proven" (#538)."""
+    fake, root = github
+    loads = {"id": "loads", "description": "The page loads without errors", "check": {"steps": [], "expect": [{"kind": "no_errors"}]}}
+    reply = json.dumps({"summary": "count", "acceptance_criteria": [loads, *rest]})
+    monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: None)
+    monkeypatch.setattr("contexer.cli.issue_cli.compiler_llm", lambda _project: fake_llm(reply, reply))
+    assert CliRunner().invoke(app, ["issue", "draft", "7", "--dir", str(root)]).exit_code == 0
+    body = fake.comments[0]["body"]
+    assert said in body and ("a build of them is refused" in body) is refused
+    if not refused:
+        return
+    git(root, "checkout", "--quiet", ".")
+    git(root, "clean", "-fdxq")
+    fake.comments.append({"id": 51, "body": "/contexer approve", "user": {"login": "alice", "type": "User"}})
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+    result = CliRunner().invoke(app, ["issue", "build", "7", "--by", "alice", "--dir", str(root), "--agent", "scripted", "--model", str(turns)])
+    assert result.exit_code == 2 and said in fake.comments[-1]["body"] and "Nothing was built" in fake.comments[-1]["body"], result.output
+    assert fake.pulls == [] and (root / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS
 
 
 def test_the_event_command_plans_and_dispatches(github, tmp_path: Path, monkeypatch) -> None:
