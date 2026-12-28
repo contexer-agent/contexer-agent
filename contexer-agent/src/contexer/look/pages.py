@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
+from itertools import islice
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -117,6 +118,11 @@ class Pages:
         """How many pages the links lead to that were not opened, or not looked at because they wanted to send something."""
         return len(self._waiting()) + self._sent
 
+    @property
+    def waiting(self) -> list[str]:
+        """An address of each page that the links lead to and that was not opened."""
+        return list(self._waiting().values())
+
     def __iter__(self) -> Iterator[str]:
         yield from self._go_through(self._known)
         yield from self._follow(min(self._linked, self._most - len(self._known)))
@@ -205,6 +211,13 @@ class Pages:
 def _folder(key: str) -> str:
     """``/blog`` for ``/blog/a-post`` and for ``/blog``. A page at the top has no folder but its own."""
     return key.rstrip("/").rpartition("/")[0] or key
+
+
+def not_opened(looks: Sequence[Look], opened: Iterable[str]) -> list[str]:
+    """An address of each page that these link to and nobody looked at. ``opened``: addresses that led to one of the looks."""
+    links = islice(dict.fromkeys(link for look in looks for link in look.links), MAX_LINKS)
+    pages = Pages((), [], most=0, linked=0, not_new=[*opened, *(look.path for look in looks)], links_from=[Look(path="/", links=list(links))])
+    return pages.waiting
 
 
 def is_path(link: str) -> bool:

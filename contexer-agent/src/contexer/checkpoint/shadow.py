@@ -518,10 +518,13 @@ class ShadowRepo:
             if b"\0" not in data[:8000]:
                 yield path, data.decode("utf-8", errors="replace")
 
-    def diff(self, a: str, b: str, max_chars: int | None = 200_000) -> str:
-        """The change from ``a`` to ``b``, cut by ``cut_diff``. ``None`` is all of it as git gives it, unmasked: for code to read, never to show."""
+    def diff(self, a: str, b: str, max_chars: int | None = 200_000, *, whole: bool = False) -> str:
+        """The change from ``a`` to ``b``, cut by ``cut_diff``. ``None`` is all of it as git gives it, unmasked: for code to read, never to show.
+
+        ``whole``: with every line of the files that changed, and not only those near a change.
+        """
         a, b = self._without_secrets(a), self._without_secrets(b)
-        text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b, "--", ".", *_NO_LOGS)
+        text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", *(["--unified=1000000"] if whole else []), a, b, "--", ".", *_NO_LOGS)
         return text if max_chars is None else cut_diff(text, max_chars)
 
     def run_refs(self, run: str) -> list[str]:

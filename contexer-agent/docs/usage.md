@@ -1598,7 +1598,12 @@ runs at `--url`, it did not start, or it showed the change still, from a build f
 a database that git ignores), when `own` was chosen and the app has another heading font
 or page colour than before (or nobody could compare them), or when a new look was chosen
 and its page colour is on no page or most headings are not in its font. A text or a
-picture that is no longer there is named and holds the pull request as a draft. With
+picture that is no longer there is named and holds the pull request as a draft. So does a
+mark that told the items of a list apart, such as a coloured edge on the urgent ones:
+where the code chose a class or a style by a value of an item, and nothing shows that
+value any more, the coding agent is asked to bring it back in its repair turn, and what
+it did not bring back is named. That is read from the change, so it is found on pages
+nobody opened too. Linked pages that nobody opened are named at the end. With
 `own`, boxes whose corners are not as they were are named too, for the coding agent to put
 back in its repair turn; they hold nothing. A box is known by its text, or else by its
 classes: one that has neither any more is not compared. A text

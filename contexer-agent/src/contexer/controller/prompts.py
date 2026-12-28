@@ -209,6 +209,8 @@ def restyle_brief(restyle: Restyle) -> str:
         "- Every text, link, field, button, heading and picture that says or does something stays, with its words, in its order. "
         "Contexer compares the texts a person can see on each page with those from before.\n"
         "- Add no sentence and no claim of your own. A short label for what only a colour said before is fine.\n"
+        "- What the code chooses by a condition on an item, such as a class for the urgent ones, still tells that item from the others in the new look, on "
+        "every page you change. Contexer reads the change for it.\n"
         "- Hidden, moved off the screen, see-through or one pixel large is removed. Only a shape that was nothing but decoration may go, and a "
         "drawing is not one.\n"
         "- Change styles, classes and markup, and no behaviour. Add no package, and load no font, picture or style from another site.\n"
