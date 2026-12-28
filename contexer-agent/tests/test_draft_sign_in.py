@@ -519,7 +519,7 @@ async def _cold_sign_in(
             on.acted()
         await clock.sleep(slow_step)
 
-    async def probe(_self: Any, _page: Any, exp: Any, _before: Any, _waits: int) -> tuple[bool, str]:
+    async def probe(_self: Any, _page: Any, exp: Any, _before: Any, _waits: float = 0) -> tuple[bool, str]:
         return held(exp, clock.now), "seen"
 
     async def shows(*_a: Any) -> bool:
