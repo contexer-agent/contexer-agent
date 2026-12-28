@@ -158,8 +158,8 @@
   the service printed now stands under the reason, at most 20 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
   and `doctor --start`, without the frames of a stack and what npm, pnpm, yarn or bun add; an error that is further up is put
   first. The lines are in the log of a CI job too, so more is masked in them than in `server.log`: the values of your
-  environment files (every `.env.*` but an example) and of `[app.env]`, a password inside an address there, Stripe keys and
-  JSON Web Tokens, and what is written beside a name like `password` or `token`. A line that cannot be masked for certain is
+  environment files (every `.env.*` but an example) and of `[app.env]`, a password inside an address there or in the
+  environment of the job (`DATABASE_URL`), Stripe keys and JSON Web Tokens, and what is written beside a name like `password` or `token`. A line that cannot be masked for certain is
   left out, and the log file is named. Control characters are shown and not obeyed. `--json` is what
   it was.
 - **The first steps Contexer prints can be followed as they stand (#541).**
@@ -181,6 +181,8 @@
   with an install when one is due. A page that was served as it is goes on being served when a turn adds tests, tools, a
   build or a package Contexer does not know, and the run says what it saw. Only a server ends the attempt, with the reason: a
   package or a script of one, a file that serves, or a page that asks for something that is no file.
+- **`python -m http.server 8123` is found.** A Python server that listens on a port of its own ended in "did not answer":
+  its address (`http://[::]:8123/`) stayed in Python's buffer, and was not read as one of this computer.
 - **Ctrl+C ends a command without a traceback (#539).** During `contexer verify` it ended in `ValueError: I/O operation on
   closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
   draft`, `doctor --start` and, while it opens the app, `deslop` now close the app and the browser, say "Stopped" with what

@@ -35,7 +35,7 @@ from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
+_ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0):(\d{2,5})")
 # What the words in front of an address say when the address is not the app's: it is where something points
 # (`/api -> http://...`, an arrow with text before it; Vite's own `➜  Local:` is another character), or it is
 # the address of a tool started beside the app. Cheap and not complete: a line this does not know is still
@@ -569,4 +569,5 @@ class DevServer:
         env = child_env(self.plan.env)
         env.setdefault("FORCE_COLOR", "0")
         env.setdefault("CI", "1")  # no interactive prompts from dev tooling
+        env.setdefault("PYTHONUNBUFFERED", "1")  # what Python prints into a pipe waits else, its address too
         return env
