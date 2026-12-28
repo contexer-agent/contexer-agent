@@ -134,7 +134,10 @@ def _nobody_answers_on(port: int) -> None:
     """Keep ``port`` until the test ends, and refuse whoever asks: a socket that is bound and does not listen.
 
     A port that is only let go is given to the next program that wants one, and a test beside this one answered there.
+    macOS does not refuse there but says nothing, as for a busy program, so the port is only let go on it.
     """
+    if sys.platform == "darwin":
+        return
     held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     held.bind(("127.0.0.1", port))
     _held.append(held)
