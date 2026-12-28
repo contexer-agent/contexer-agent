@@ -226,6 +226,66 @@ def test_a_change_that_leaves_no_way_to_start_the_app_says_so_and_the_next_one_s
         assert OPEN in _said(app)
 
 
+def _package(**fields: Any) -> dict[str, str | None]:
+    return {"package.json": json.dumps({"private": True, **fields})}
+
+
+def test_files_go_on_being_served_when_a_turn_adds_a_package_that_says_nothing_of_a_server(project: Path) -> None:
+    """A package nobody listed is a question before a first start. In a run the page was served all along: its right work failed."""
+    _write(project, BECOMES_SERVED["a page alone"])
+    told: list[str] = []
+    with open_app(project, on_status=told.append) as app:
+        was = app.url
+        _changed(app, project, {"index.html": _page(OPEN), **_package(dependencies={"left-pad": "1"})})
+        assert not app.is_stale() and OPEN in _said(app)
+        app.restart()
+        assert app.kind == "static" and app.url == was and OPEN in _said(app) and not app.problem
+        # `contexer verify` asks how it is started, so the person hears of it here, and once.
+        for _ in range(2):
+            app.tell_doubt()
+        assert len([line for line in told if "left-pad" in line and "[app]" in line]) == 1, told
+        _changed(app, project, _served(SOON))
+        app.restart()
+        assert app.kind == "dev" and SOON in _said(app)
+
+
+def test_a_run_whose_first_start_is_after_the_turn_serves_the_page_it_found(project: Path) -> None:
+    _write(project, BECOMES_SERVED["a page alone"])
+    result = _run(project, {"index.html": _page(OPEN), **_package(dependencies={"left-pad": "1"})})
+    out = _plain(result.output)
+    assert result.exit_code == 0 and "Succeeded" in out and "left-pad" in out, out
+    # Outside a run the same files are a question, as before.
+    with pytest.raises(AppStartError, match="left-pad"), open_app(project):
+        pass
+
+
+@pytest.mark.parametrize("files", [{"package.json": "{"}, {"index.html": None, **_package(dependencies={"left-pad": "1"})}], ids=["unreadable", "no page"])
+def test_what_is_broken_beside_the_files_is_no_doubt_but_the_reason(files: dict[str, str | None], project: Path) -> None:
+    _write(project, BECOMES_SERVED["a page alone"])
+    with open_app(project) as app:
+        _changed(app, project, files)
+        with pytest.raises(AppStartError, match="package.json"):
+            app.restart()
+
+
+@pytest.mark.parametrize("fields", [{"devDependencies": {"typescript": "5"}}, {"dependencies": {"express": "5"}}], ids=["a build", "a server"])
+def test_files_are_not_served_any_more_when_a_turn_adds_what_builds_or_serves_them(fields: dict[str, Any], project: Path) -> None:
+    _write(project, BECOMES_SERVED["a page alone"])
+    with open_app(project) as app:
+        _changed(app, project, _package(**fields))
+        with pytest.raises(AppStartError, match="package.json has no dev/start/serve/preview script"):
+            app.restart()
+        assert app.is_stale()
+
+
+def test_a_server_that_was_taken_away_does_not_become_files_nobody_knows(project: Path) -> None:
+    _write(project, {**_served(SOON), "index.html": _page(OPEN)})
+    with open_app(project) as app:
+        _changed(app, project, {"server.py": None, **_package(dependencies={"left-pad": "1"})})
+        with pytest.raises(AppStartError, match="left-pad"):
+            app.restart()
+
+
 def test_files_that_stay_files_are_not_started_again(project: Path) -> None:
     _write(project, BECOMES_SERVED["a page and tools to work on it"])
     with open_app(project) as app:

@@ -1968,6 +1968,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     on_status=lambda m: ctx.event("app", m),
                     started=ctx.services_started,
                     needs_install=ctx.needs_install,
+                    were_files=ctx.repo is not None and ctx.repo.is_static_site,
                 )
             )
             ctx.needs_install = False
@@ -1981,6 +1982,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
             else:
                 app.ensure_running()
                 app.files_changed = False  # files that are served as they are, or an app a person runs: there is nothing to start again
+                app.tell_doubt()
                 return _started(ctx, new=False)
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}", app_log=exc.printed, **({"advice": exc.advice} if exc.advice else {}))

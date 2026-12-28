@@ -28,6 +28,7 @@ from contexer.config.project import (
 )
 from contexer.workflow.app_server import StaticAppServer
 from contexer.workflow.inspector import RepositoryContext, RepositoryInspector
+from contexer.workflow.static_site import more_than_files
 
 AppKind = Literal["external", "static", "dev"]
 _FILES_SERVED = "static file server"
@@ -77,11 +78,32 @@ class _Source:
     settings: AppSettings
     log_path: Path | None = None
     on_status: Callable[[str], None] | None = None
+    were_files: bool = False  # its files were served as they are before a turn of this run changed any
 
     def inspect(self) -> tuple[RepositoryContext, bool]:
         """The project as it is now, and whether its files are served as they are."""
         context = RepositoryInspector().inspect(self.project)
-        return context, _is_files(context, self.settings)
+        return context, self.serves_files(context)
+
+    def serves_files(self, context: RepositoryContext) -> bool:
+        return _is_files(context, self.settings) or self.doubt() != ""
+
+    def doubt(self) -> str:
+        """What a turn added to a page that is served as before, and that is on no list of what a page needs: a package, a file.
+
+        Before a first start that is a question to the person. In a run it would fail right work on a page that still is
+        what it was: nothing starts it, and nothing says that it needs a server or a build. "" where there is no doubt, or more.
+        """
+        if not self.were_files or self.settings.start or not (self.project / "index.html").is_file():
+            return ""
+        more = more_than_files(self.project)
+        if more is None or more.kind != "unknown":
+            return ""
+        try:
+            plan_start(self.project, self.settings)
+        except StartPlanError as exc:
+            return more.why if exc.advice else ""  # none for a package.json that cannot be read: that is an error to repair
+        return ""
 
     def server(self, plan: StartPlan) -> DevServer:
         return DevServer(plan, log_path=self.log_path, on_status=self.on_status, secrets=_sign_in_secrets(self.project))
@@ -103,6 +125,7 @@ class RunningApp:
     site: StaticAppServer | None = None
     # How the app is started is decided from this, and again when files changed. None: a person runs the app.
     source: _Source | None = field(default=None, repr=False)
+    _told_doubt: bool = field(default=False, repr=False)
     # The `[[app.services]]` Contexer started for this app; None when it started none.
     services: Services | None = None
     # Files of the project changed while what Contexer started was running, and it was not started again since: what
@@ -145,6 +168,13 @@ class RunningApp:
         """Whether what answers may be another app than the files are now, until ``restart``: a process from before a change,
         or files that are served as they are where the project has a server now."""
         return self.files_changed and (self.restartable or self._is_another_kind())
+
+    def tell_doubt(self) -> None:
+        """Say once what the files that are served as before have beside them now (``_Source.doubt``)."""
+        if self.site is None or self.source is None or self._told_doubt or not (doubt := self.source.doubt()):
+            return
+        self._told_doubt = True
+        self.source.say(f"The project's files are served as before, though {doubt}. The next command will ask for `[app] start`")
 
     def _is_another_kind(self) -> bool:
         return self.source is not None and self.source.inspect()[1] != (self.kind == "static")
@@ -414,10 +444,12 @@ def open_app(
     started: StartedServices | None = None,
     needs_install: bool = False,
     strict: bool = False,
+    were_files: bool = False,
 ) -> Iterator[RunningApp]:
     """Yield a running app; anything Contexer started is stopped on exit. ``needs_install``: a dependency changed, so
     install though ``node_modules`` is there. ``strict``: an install that fails is an error though the app runs without
-    it, for a caller that measures (``contexer bench``). Any other reads ``RunningApp.install_problem``.
+    it, for a caller that measures (``contexer bench``). Any other reads ``RunningApp.install_problem``. ``were_files``:
+    the project was only files before a turn changed it (``_Source.doubt``).
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
     site (served by Contexer), then the project's dev server. ``started``: for
@@ -445,8 +477,8 @@ def open_app(
         return
 
     with ExitStack() as stack:
-        static = _is_files(context, app_settings)
-        source = _Source(project, app_settings, log_path, on_status)
+        source = _Source(project, app_settings, log_path, on_status, were_files or _is_files(context, app_settings))
+        static = source.serves_files(context)
         app = RunningApp(url="", kind="static" if static else "dev", repo_context=context, needs_install=needs_install and not static, source=source)
         if app_settings.services:
             app.services = services_of(
@@ -491,6 +523,7 @@ def open_app(
             raise AppStartError(no_plan.why, advice=no_plan.advice) from no_plan
         if strict and app.install_problem:
             raise AppStartError(app.install_problem, app.log_tail())
+        app.tell_doubt()
         yield app
 
 

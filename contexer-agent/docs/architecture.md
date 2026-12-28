@@ -1351,7 +1351,11 @@ that was given a `server.js` and a `dev` script stops being served as a file
 and is started, with its install, and an app that became plain files is
 served. It keeps the address, unless the project names a port now. A project
 that is neither after a turn fails its attempt with the reason, as
-`contexer verify` would.
+`contexer verify` would. One case is judged milder than before a first start
+(`_Source.doubt`): a page that was served before the run's first turn goes on
+being served when nothing starts it and the only doubt is something on no
+list, such as a package Contexer does not know. It is the page it was, and the
+run says that the next command will ask.
 
 Every start failure becomes `AppStartError` with the log tail; the server is
 always stopped on exit.
