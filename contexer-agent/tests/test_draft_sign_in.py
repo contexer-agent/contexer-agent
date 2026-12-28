@@ -519,7 +519,7 @@ async def _cold_sign_in(
             on.acted()
         await clock.sleep(slow_step)
 
-    async def probe(_self: Any, _page: Any, exp: Any, _before: Any) -> tuple[bool, str]:
+    async def probe(_self: Any, _page: Any, exp: Any, _before: Any, _waits: int) -> tuple[bool, str]:
         return held(exp, clock.now), "seen"
 
     async def shows(*_a: Any) -> bool:
@@ -668,24 +668,28 @@ def test_a_request_of_the_page_that_was_left_is_not_waited_for(monkeypatch: pyte
 
 
 @pytest.mark.parametrize("cold", [True, False])
+@pytest.mark.parametrize("names", [{"role": "button", "name": "Go"}, {"label": "Go"}], ids=["a button", "by its label"])
 @pytest.mark.parametrize("action", ["click", "press"])
 @pytest.mark.anyio
-async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypatch: pytest.MonkeyPatch, action: str, cold: bool) -> None:
+async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypatch: pytest.MonkeyPatch, action: str, names: dict[str, str], cold: bool) -> None:
     """A click waits for the page it leads to within its own 3 s, unless it is told not to."""
     told: list[dict[str, Any]] = []
 
     async def acts(*_a: Any, **options: Any) -> None:
         told.append(options)
 
+    async def no_hidden_box(*_a: Any) -> dict[str, Any]:
+        return {}
+
     async def target(*_a: Any, **_options: Any) -> Any:
-        return SimpleNamespace(click=acts, press=acts), [], True
+        return SimpleNamespace(click=acts, press=acts, evaluate=no_hidden_box), [], True
 
     monkeypatch.setattr(runner_module, "_step_target", target)
     runner = CheckRunner()
     runner.cold = cold
-    step = Check.model_validate({"steps": [{"action": action, "target": {"label": "Go"}, **({"value": "Enter"} if action == "press" else {})}], "expect": CHECK["expect"]}).steps[0]
+    step = Check.model_validate({"steps": [{"action": action, "target": names, **({"value": "Enter"} if action == "press" else {})}], "expect": CHECK["expect"]}).steps[0]
     await runner._perform(_Page(), step, _Page.url)  # type: ignore[arg-type]
-    assert told == [{"timeout": 3000.0, "no_wait_after": cold}]
+    assert told == [{"timeout": pytest.approx(3000.0, abs=500), "no_wait_after": cold}]  # less what the look for a hidden box took
 
 
 # -- nothing the sign-in types is in what is said ----------------------------------------------------------

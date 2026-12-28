@@ -72,6 +72,7 @@ from contexer.verification.checks import (
     whole_words,
     word_edges,
 )
+from contexer.verification.drawn import answered, by_their_labels, label_to_click, wait_until_drawn
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
@@ -140,6 +141,11 @@ SIGN_IN_EXPECT_SECONDS = 20.0
 SIGN_IN_QUIET_SECONDS = 10.0
 # Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
 _FIRST_PAGE_POLL = 0.2
+# What a look waits for the answer to one question about an element. Short at first: one that is replaced under the look is
+# looked for again at once. A page that needs longer for every answer was never read, and a right app failed (#549): after
+# a look without an answer the next one waits twice as long, up to the second of these, also when the time is over by then:
+# one look at such a page can take all of it, and three more are the most there can be.
+_READ_MS, _LONGEST_READ_MS = 500, 4000
 # A page is quiet when no request was under way for this long, as Playwright's "networkidle" counts it.
 _SILENT = 0.5
 # An answer that takes longer than this is one a dev server is compiling, not one of a page that polls.
@@ -1593,7 +1599,8 @@ class CheckRunner:
             await self._upload(page, named, found, timeout)
             return
 
-        target, matched, _called_so = await _step_target(page, step.target, exactly=bool(step.exactly))
+        box = _may_be_a_box(step)
+        target, matched, _called_so = await _step_target(page, step.target, exactly=bool(step.exactly), box=box)
         opened = await came_last(page, matched)
         target = opened or target
         self._note_several(page, step.target, len(matched), await _where(step.target, matched), last=opened is not None)
@@ -1603,14 +1610,17 @@ class CheckRunner:
             if self._names.get(page) or page in self._awaited or may_be:
                 # The action would wait for this too. What is noted has to come from a page that has drawn the target.
                 began = time.monotonic()
-                await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
+                if box:
+                    await wait_until_drawn(target, timeout)
+                else:
+                    await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
                 may_be = False
                 began += await self._before_acting(page, target)
                 left = max(1.0, timeout - (time.monotonic() - began) * 1000)
             self._begun[page] = True
             if step.action in ("check", "uncheck"):
                 return await _tick(target, step.action, left, of=timeout, clicked=self._clicked.pop(page, False))
-            await _act(target, step.action, value, left, cold=self.cold)
+            await _act(target, step.action, value, left, cold=self.cold, box=box)
         except _NotDone:
             raise  # a box: said with all of the step's time already, and whether it was clicked
         except Exception as exc:
@@ -1644,7 +1654,7 @@ class CheckRunner:
                 elif step.action in ("check", "uncheck"):
                     await looks.tick(page, elements[0], clicked=clicked)
                 else:
-                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold)
+                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold, box=looks.box)
             except Exception as exc:
                 if _had_left(exc) and not looks.over():
                     continue
@@ -1767,17 +1777,21 @@ class CheckRunner:
         its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
-        gone = 0
+        gone, waits = 0, _READ_MS
         while True:
             looked_at = time.monotonic()
-            passed, actual = await self._probe(page, exp, before)
+            passed, actual = await self._probe(page, exp, before, waits)
+            unanswered = actual.startswith("error:") and _too_slow(actual, waits)
+            waits = min(2 * waits, _LONGEST_READ_MS) if unanswered else waits
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
             gone = gone + 1 if passed and actual.startswith(_MISSING) else 0
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
                 continue
-            if passed or (time.monotonic() >= deadline and not coming(looked_at)):
+            # By a look that began when the time was over: the next page can come in the middle of one, which then has the
+            # answers of two pages (#544).
+            if passed or (looked_at >= deadline and not unanswered and not coming(looked_at)):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
@@ -1792,7 +1806,7 @@ class CheckRunner:
                 )
             await asyncio.sleep(0.1)
 
-    async def _probe(self, page: Page, exp: Expectation, before: _First) -> tuple[bool, str]:
+    async def _probe(self, page: Page, exp: Expectation, before: _First, waits: float = _READ_MS) -> tuple[bool, str]:
         try:
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp)
@@ -1818,7 +1832,7 @@ class CheckRunner:
                 assert exp.target is not None
                 if await _locate(scope, exp.target).count() == 0:
                     return False, _MISSING
-                checked = await (await _expected(scope, exp.target)).is_checked(timeout=500)
+                checked = await (await _expected(scope, exp.target, box=True)).is_checked(timeout=waits)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
             if exp.kind == "order":
@@ -1842,7 +1856,7 @@ class CheckRunner:
             if exp.target is not None and await _locate(scope, exp.target).count() == 0:
                 passed, untold = _compare(exp, None, before)
                 return passed, _MISSING + untold
-            value = await self._read(page, exp, scope)
+            value = await self._read(page, exp, scope, waits)
             said, home = before.at_home
             if value is not None and value == said and re.split("[?#]", page.url)[0] == re.split("[?#]", home)[0]:
                 # A Save that stores nothing leads back to the list too. With another query it may be a search's answer.
@@ -1853,7 +1867,7 @@ class CheckRunner:
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
-    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None) -> str | None:
+    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None, timeout: float = _READ_MS) -> str | None:
         if exp.kind == "url":
             return without_credentials(page.url)
         if exp.kind == "title":
@@ -1862,10 +1876,14 @@ class CheckRunner:
         el = await _expected(scope if scope is not None else page, exp.target)
         if exp.kind == "value" and (scope is None or scope is page):
             el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
-        timeout = 500
         if exp.kind == "text":
-            read = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
-            return read if read is not None else await el.inner_text(timeout=timeout)
+            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
+            if chosen is not None:
+                return chosen
+            shown = await el.inner_text(timeout=timeout)
+            # Asked again, for the page may have drawn a dropdown in between: `shown` then has all that it offers (#549).
+            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)
+            return shown if chosen is None else chosen
         if exp.kind == "value":
             return await el.input_value(timeout=timeout)
         if exp.kind == "attribute":
@@ -1920,6 +1938,7 @@ class CheckRunner:
     async def _read_or_none(self, page: Page, exp: Expectation, ends: float | None = None) -> str | None:
         """What ``exp`` reads now, looked up as ``_probe`` does; None when it is not there until ``ends``. Raises why it cannot be told."""
         ends = time.monotonic() + self.first_text_timeout if ends is None else ends
+        waits = _READ_MS
         while True:
             try:
                 if exp.target is None:
@@ -1929,13 +1948,21 @@ class CheckRunner:
                     raise ScopeNotOne(problem, missing=False)
                 target = await _as_read(scope, exp.target) if scope is not None else exp.target
                 if scope is not None and await _locate(scope, target).count():
-                    return await self._read(page, exp.model_copy(update={"target": target}), scope)
-            except Exception:
+                    return await self._read(page, exp.model_copy(update={"target": target}), scope, waits)
+            except Exception as exc:
+                if _too_slow(_short(exc), waits):
+                    waits = min(2 * waits, _LONGEST_READ_MS)
+                    continue
                 if time.monotonic() >= ends:
                     raise
             if time.monotonic() >= ends:
                 return None
             await asyncio.sleep(0.05)
+
+
+def _too_slow(problem: str, waits: float) -> bool:
+    """Whether a look that ended with ``problem`` got no answer within ``waits``, and one that waits longer may (#549)."""
+    return problem.endswith("ms exceeded.") and waits < _LONGEST_READ_MS
 
 
 async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
@@ -2528,7 +2555,7 @@ class _Looks:
 
     def __init__(self, step: Step, timeout: float) -> None:
         assert step.target is not None and step.target.within is not None
-        self.action, self.target, self.timeout = step.action, step.target, timeout
+        self.action, self.target, self.timeout, self.box = step.action, step.target, timeout, _may_be_a_box(step)
         self.ends = time.monotonic() + timeout / 1000
         self.came = False  # what the target is `within` was there
         self.exactly = False  # the target was in sight, called exactly what the check says
@@ -2575,7 +2602,7 @@ class _Looks:
         if self.action == "upload":  # a file input is very often not visible
             target = _locate(scope, self.target)
         else:
-            target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly)
+            target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly, box=self.box)
             self.exactly = self.exactly or exact
         if not await target.count() or (to_act and not await self._usable(target, matched)):
             raise self._timed_out()
@@ -2646,7 +2673,12 @@ async def _click_box(
     """
     if not clicked:
         try:
-            return await (box.check if action == "check" else box.uncheck)(timeout=max(1.0, (ends - time.monotonic()) * 1000))
+            drawn = await label_to_click(box, action, ends)
+            left = max(1.0, (ends - time.monotonic()) * 1000)
+            if drawn is None:
+                return await (box.check if action == "check" else box.uncheck)(timeout=left)
+            label, at = drawn
+            await label.click(position=at, timeout=left)
         except Exception as exc:
             if _CLICKED not in _log_lines(exc):
                 raise
@@ -2663,17 +2695,40 @@ async def _click_box(
 
 
 async def _ticked(box: PWLocator | ElementHandle, said: bool | None = None) -> bool | None:
-    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second.
-
-    The driver gives the question about one element no time limit, and answers none while another page is on its way. It is
-    left to itself then: one that is cancelled is waited for once more.
-    """
-    asked = asyncio.ensure_future(box.is_checked())
-    asked.add_done_callback(lambda task: task.cancelled() or task.exception())
-    await asyncio.wait({asked}, timeout=0.5)
-    if not asked.done():
+    """Whether the box is ticked now; None when there is none to read. What it ``said`` last stands when no answer comes in half a second."""
+    asking = await answered(box.is_checked(), 0.5)
+    if not asking.done():
         return said
-    return asked.result() if not asked.exception() else None
+    return asking.result() if not asking.exception() else None
+
+
+def _may_be_a_box(step: Step) -> bool:
+    """Whether a step presses what can be a checkbox or a radio button, as far as the check says: the app may hide it (``drawn.py``)."""
+    if step.target is None or step.action not in ("check", "uncheck", "click"):
+        return False
+    return step.action != "click" or step.target.role in ("checkbox", "radio", "switch") or bool(step.target.label or step.target.test_id)
+
+
+async def _click(on: PWLocator | ElementHandle, timeout: float, *, cold: bool, box: bool) -> None:
+    """One click. ``box``: it may be a checkbox that the app hides and draws with its label, which is clicked then (#517)."""
+    if not box:
+        return await on.click(timeout=timeout, no_wait_after=cold)
+    ends = time.monotonic() + timeout / 1000
+
+    def left() -> float:
+        return max(1.0, (ends - time.monotonic()) * 1000)
+
+    while True:
+        el = await cast("PWLocator", on).element_handle(timeout=left()) if hasattr(on, "element_handle") else cast("ElementHandle", on)
+        drawn = await label_to_click(el, "click", ends)
+        if drawn is None:
+            return await on.click(timeout=left(), no_wait_after=cold)
+        label, at = drawn
+        try:
+            return await label.click(position=at, timeout=left(), no_wait_after=cold)
+        except Exception as exc:
+            if el is on or not _had_left(exc) or time.monotonic() >= ends:
+                raise
 
 
 async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tuple[Page | PWLocator | None, str, bool]:
@@ -2794,10 +2849,10 @@ def _had_left(exc: BaseException) -> bool:
     return isinstance(exc, _Left) or _short(exc).endswith(": Element is not attached to the DOM")
 
 
-async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, cold: bool = False) -> None:
-    """``cold``: the page the action opens is not waited for here, the server may take a minute (#337). A box: ``_click_box``."""
+async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, cold: bool = False, box: bool = False) -> None:
+    """``cold``: the page the action opens is not waited for here, the server may take a minute (#337). A box: ``_click_box``, ``_click``."""
     if action == "click":
-        await on.click(timeout=timeout, no_wait_after=cold)
+        await _click(on, timeout, cold=cold, box=box)
     elif action == "fill":
         await on.fill(value, timeout=timeout)
     elif action == "press":
@@ -3077,11 +3132,15 @@ async def _shown(page: Page | PWLocator, loc: Locator) -> tuple[bool, str]:
     return False, _MISSING
 
 
-async def _expected(page: Page | PWLocator, loc: Locator) -> PWLocator:
+async def _expected(page: Page | PWLocator, loc: Locator, *, box: bool = False) -> PWLocator:
     """The element an expectation reads: the first visible one called exactly what ``loc`` says, then the first
-    visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet."""
-    exact = await _first_seen(_locate_exact(page, loc))
-    return exact if exact is not None else await _first_visible(_locate(page, loc))
+    visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet.
+    ``box``: a checkbox that a person sees only by its label is a visible one too."""
+    exact, held = _locate_exact(page, loc), _locate(page, loc)
+    if box:
+        return next(iter((await _in_sight(exact, box=True) if exact is not None else []) or await _in_sight(held, box=True)), held.first)
+    seen = await _first_seen(exact)
+    return seen if seen is not None else await _first_visible(held)
 
 
 async def control_of(page: Page, step: Step) -> PWLocator | None:
@@ -3091,8 +3150,13 @@ async def control_of(page: Page, step: Step) -> PWLocator | None:
     scope, _why, _missing = await _within(page, step.target)
     if scope is None:
         return None
-    _first, matched, _called_so = await _step_target(scope, step.target)
+    _first, matched, _called_so = await _step_target(scope, step.target, box=_may_be_a_box(step))
     return (await came_last(page, matched) if scope is page else None) or next(iter(matched), None)
+
+
+async def _in_sight(found: PWLocator, *, box: bool) -> list[PWLocator]:
+    """What a person sees of ``found``. ``box``: when that is nothing, the checkboxes and radio buttons whose label they see (``drawn.py``)."""
+    return await _visible(found) or ([found.nth(i) for i in (await by_their_labels(found))[:_VISIBILITY_SCAN_LIMIT]] if box else [])
 
 
 async def _visible(loc: PWLocator) -> list[PWLocator]:
@@ -3129,7 +3193,7 @@ async def _in_its_row(page: Page, step: Step) -> tuple[PWLocator, str] | None:
         return None
 
 
-async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False) -> tuple[PWLocator, list[PWLocator], bool]:
+async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False, box: bool = False) -> tuple[PWLocator, list[PWLocator], bool]:
     """The element a step acts on, the visible elements it could have been, and whether they are called exactly that.
 
     A name in a check is matched as whole words of a name (``checks.py: whole_words``), so a check written from what a
@@ -3137,18 +3201,19 @@ async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = 
     upload", which came first on the page. So an element whose name is exactly what the check says is
     taken before one that only contains it. When several are left, the first is used, as before, and
     all are returned so the result can say so, and where they are (#376). ``exactly``: an earlier look of the step saw
-    one called exactly that, so one that only contains the name is another element.
+    one called exactly that, so one that only contains the name is another element. ``box``: it may be a checkbox that a
+    person sees only by its label.
     """
     exact = _locate_exact(page, loc)
-    candidates = await _visible(exact) if exact is not None else []
+    candidates = await _in_sight(exact, box=box) if exact is not None else []
     if candidates:
         return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)
-    candidates = await _visible(found)
+    candidates = await _in_sight(found, box=box)
     if not candidates and not exactly and (spelled := await _as_a_step_reads(page, loc)) is not loc:
         found = _locate(page, spelled)
         # Each by its own words: "Milk", "5" gives the spelling, and "Milky way" has those letters too.
-        candidates = [one for one in await _visible(found) if any(_spelling(loc.name or "", read) for read in await says.pieces(one, loc.role or ""))]
+        candidates = [one for one in await _in_sight(found, box=box) if any(_spelling(loc.name or "", read) for read in await says.pieces(one, loc.role or ""))]
     if not candidates:
         return found.first, [], False  # nothing to see yet: Playwright's own wait applies
     return candidates[0], candidates, False

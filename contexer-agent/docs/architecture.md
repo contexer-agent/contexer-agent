@@ -366,7 +366,13 @@ one that was gone until its time was over, and a correct page failed.
   and only one that had its click is said to have been clicked (`_Unticked`).
   The element that was clicked is the one that is read, as long as it is on the
   page: its name may say what the next click does ("Unselect row"), and another
-  box may have the old name now.
+  box may have the old name now. A box that the app hides and draws with its
+  label is clicked on that label (`drawn.py`, #517), in the middle or the
+  nearest place that no link or button in it has for itself. A box in sight that
+  something else lies over is not: a person cannot click it either. Nor is a
+  label that nobody sees, or one whose middle is covered. Where nothing that has
+  the name is in sight itself, a box whose label is in sight counts as seen, for
+  a step and for `checked` and `unchecked` (`_in_sight`).
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
   is acted in once it has been alone for 0.3 s, unless it is one of the two
@@ -1338,6 +1344,15 @@ always stopped on exit.
   through the shell (`cmd.exe /d /s /c` or `/bin/sh -c`), `PORT` set.
 - Else `package.json`: the first of the `dev`, `start`, `serve`, `preview`
   scripts. A port already pinned in the script is used as is.
+- A port Contexer picked (`StartPlan.picked`) can be taken before the app
+  starts on it: the install and the services come first. When another program
+  has it by then, or the app ends and its log says that this port is in use,
+  the first start is planned anew on another port and made once more, and a
+  line names both (`RunningApp._start_on_a_free_port`, #504). A log that names
+  another port as in use changes nothing: the app opened that one by itself.
+  A port the project chose keeps the error, and a restart keeps the address:
+  the checks and the coding agent were told that one. Known limit: a watcher
+  that stays up when the app behind it ends (nodemon) is waited for as before.
 - Framework (from the script, then dependencies): Next.js (`-p N -H
   127.0.0.1`), Astro and Nuxt (`--port N --host 127.0.0.1`), Vite (`--port N
   --strictPort --host 127.0.0.1`), CRA and others (environment only). npm puts

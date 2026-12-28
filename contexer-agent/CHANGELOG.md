@@ -17,6 +17,9 @@
   What a run may not say, and why a list you approved can hold it: decision 0008.
   With the app's own style, the corners of its boxes are compared as its fonts, the size of its headings and its colours
   are: cards of 18 px that have 10 px now are named, and the coding agent is asked to put them back (#518).
+  A mark that told the items of a list apart, such as a coloured edge on the urgent ones, may not go with the old look:
+  where the code chose a class by a value of an item and nothing shows that value any more, the coding agent is asked to
+  bring it back, also on a page nobody opened (#554). The end of a run names the linked pages that were not opened (#555).
 - **Pages no check opens can be measured too, through the links of those that are.** Off unless you ask for it, because
   to open a page can change something in an app: `[look] linked_pages = 4` in `contexer.toml` for the runs of a project,
   `--linked` for one `contexer look`. A link is followed only when it is a plain one to an address of one to three plain
@@ -135,9 +138,21 @@
 
 ### Fixed
 
+- **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
+  page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
+  page that was right and showed the text. The page is now looked at once more.
+- **A right app no longer fails because its page is slow to answer (#549).** Each look at a text, a value, a style or a box had
+  half a second. A page that is busy for longer at a time, as one that draws a chart on a slow computer, was never read, and
+  the check failed with "Timeout 500ms exceeded". A look that got no answer is now followed by one that waits longer.
+  And a dropdown that the page draws while its text is read no longer lets a check pass on an option that is only offered.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
+- **An app whose port was taken just before its start gets another one (#504).** Contexer picks a free port, then installs
+  and starts the services, and only then the app. When another program took the port in those minutes, `run`, `verify`, the
+  merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
+  start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
+  that ends for a reason of its own is not started again.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
@@ -284,6 +299,11 @@
 - **A box that is ticked when the server has answered no longer fails a check (#387).** Many apps keep a checkbox as it was until
   their server confirms the change. A step on it failed right after the click, and when the page drew the box anew meanwhile it
   was clicked several times. Every box gets one click now and is read until the step's time is over, in a row and elsewhere.
+- **A checkbox that the app hides behind its own label can be ticked (#517).** Tailwind's toggle is the usual one, and coding
+  agents write it often: an input of one pixel, and the switch that everybody sees drawn beside it in the label. The step aimed
+  at the input, so a right app failed. It clicks the label now, where a person would, and never on a link in it. The switch
+  that W3Schools teaches, whose input has no size at all, counts as in sight by its label, for a step and for an expectation
+  about its tick: beside a visible "Paid in cash", a check on "Paid" used to tick and read that one.
 - **A step on a box says "clicked it" only when it was clicked (#386).** A disabled box, one that another element covers and a
   radio button give their own reason, so a repair does not look for a click handler that works. A covered button says so too.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens

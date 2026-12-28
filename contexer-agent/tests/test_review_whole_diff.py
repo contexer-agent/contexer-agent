@@ -18,6 +18,7 @@ from contexer.controller import RunSettings
 from contexer.crew.reviewer import prescan, review, secret_kind
 from contexer.graph import GraphController
 from contexer.graph.context import RunEvent
+from contexer.look.change import changed_lines
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import CheckResult, ExpectationOutcome
@@ -82,6 +83,20 @@ async def test_the_scans_read_what_a_cut_would_leave_out(tmp_path: Path) -> None
     assert [(n.file, n.line, n.severity) for n in found.notes if n.category == "security"] == [("a.js", 1, "high"), ("b.js", 14_001, "high")]
     [task] = [str(sent[-1].content) for sent in model.seen]
     assert len(task) < 40_000 and "left out to fit" in task and _left(task) == [] and _left(found.model_dump_json()) == []
+
+
+def test_a_change_can_be_read_with_every_line_of_its_files(tmp_path: Path) -> None:
+    lines = [f"line {n}" for n in range(2_000)]
+    (tmp_path / "a.js").write_text("\n".join(lines), encoding="utf-8")
+    (tmp_path / "b.js").write_text("nobody touched it\n", encoding="utf-8")
+    shadow = ShadowRepo(tmp_path)
+    before = shadow.snapshot("run/0")
+    (tmp_path / "a.js").write_text("\n".join([*lines[:1_000], "another", *lines[1_001:]]), encoding="utf-8")
+    after = shadow.snapshot("run/1")
+    [file] = changed_lines(shadow.diff(before, after, max_chars=None, whole=True))
+    assert (file.path, file.old, file.removed, file.added) == ("a.js", "a.js", ["line 1000"], ["another"])
+    assert file.now == [*lines[:1_000], "another", *lines[1_001:]]
+    assert "line 900" not in shadow.diff(before, after, max_chars=None)
 
 
 @pytest.mark.parametrize("unit", ["a1b2c3", "a1b2c-", "token-", "valid", "confirm "])
