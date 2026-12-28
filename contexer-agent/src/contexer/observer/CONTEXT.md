@@ -8,7 +8,7 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 | File | What it holds |
 | --- | --- |
 | `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence (it lists test ids and `data-*` attribute names) |
-| `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). What it did not answer in time and what it was sent (`RequestLog`). What a page sent and has no answer to yet (`Unanswered`). `page_address`, `without_tokens`: an address without what it can carry |
+| `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). What it did not answer in time and what it was sent (`RequestLog`). What a page sent and has no answer to yet (`Unanswered`), and whether the step that sends a sign-in has its answer (`AnswerTo`). `page_address`, `without_tokens`: an address without what it can carry |
 | `models.py` | `BrowserObservation`: what one visit saw, and where the browser ended (`landed_url`) |
 | `browser.py` | `browser_problem`, `did_not_start`, `chromium_status`: tells a missing Chromium, one that does not start and missing libraries apart, so the fix is shown |
 
@@ -36,5 +36,5 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 ## Tests
 
 `tests/test_playwright_observer.py`, `tests/test_observe_after_loading.py`, `tests/test_network_errors.py`, `tests/test_rate_limited_checks.py`, `tests/test_two_failures.py`,
-`tests/test_verifier.py`,
+`tests/test_verifier.py`, `tests/test_sign_in_refused_late.py`,
 `tests/test_doctor.py`, `tests/test_first_run.py`. Reference: `docs/architecture.md` (Observation).

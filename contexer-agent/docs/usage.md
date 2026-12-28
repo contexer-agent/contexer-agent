@@ -445,6 +445,19 @@ changes: `y` approves, `n` does not, `e` opens the checks in your editor, and a
 sentence says what to change. Without a terminal (a pipe, CI) nothing is
 approved; `--yes` approves without a reading and records that.
 
+`--yes` does not approve two checks that no correct app can pass both, for
+example two that expect the opposite after the same steps. The run then stops before the
+coding agent starts, with exit code 2: it names the checks and says why, and
+keeps them as a draft. Edit the file, then `contexer contract approve <id>` and
+`contexer run --contract <id>`. Only two checks about something the steps
+themselves made stop it, such as the item with the name they typed. A rule can
+be wrong all the same, for example about an item that is taken back when the
+server refuses it: `--yes --approve-anyway` approves them as they are. Any other
+`flag:` line does not stop `--yes`. A `--contract` run without `--yes` goes on
+when only an earlier `--yes` had approved such checks, and says so before the
+coding agent starts. A run that does not succeed names the flagged checks it was
+approved with and did not prove.
+
 When your goal can be read two ways and the checks would cover only the
 smaller one, Contexer asks before it shows them: "Which values can be edited:
 all five, or only the amount?" Type `1`, `2` or your own words. `1` or Enter takes
@@ -698,14 +711,18 @@ than this check has no such note and is not resumed; start it again.
 `--resume <run> --pr` shows the checks and asks you to approve them again
 before anything runs; when only `--yes` had approved them, your yes is recorded
 as your approval. That question takes only `y` or `n`, because the run was built
-against these checks: to change them, use `--correct`. A run that has finished is
+against these checks: to change them, use `--correct`. A plain `--resume <run>`
+of a run whose checks were approved already does not ask again, also when only
+`--yes` had approved them. A run that has finished is
 not resumed: there is nothing to continue, and its `run.json` is not handed off
 as a pull request.
 
 Starting the goal again instead of resuming it uses the checks that were
 approved: with `--yes` at once, at a terminal after showing them and asking
 (Enter is a no). If you corrected the goal's intent since, the checks are
-drafted again, and the new ones replace the old contract once approved.
+drafted again, and the new ones replace the old contract once approved. So they
+are with `--yes` when only `--yes` had approved them and no correct app can pass
+two of them, unless you add `--approve-anyway`.
 A run of another goal leaves that contract out, because its checks have never
 passed, and says so. `contexer contract remove ID` drops it. `contexer verify`
 replays every approved contract, this one too, so remove or build it before
@@ -786,6 +803,17 @@ What real projects ran into:
   ```
 
   A sign-in that fails says where the app was opened and what the page said.
+- **`expect` holds on the sign-in page too.** `hidden "Wrong password"`, or a
+  heading that every page has, is true before anything was sent. Contexer then
+  waits for the app's answer to the sign-in before it looks, 20 s at most. When
+  the request that carries the password gets no answer, the sign-in failed. A
+  tracker that hangs fails nothing, but when what it sends has the password's
+  text in it (`test`) the sign-in can take 20 s longer. A refusal in words `expect` does not know
+  still passes, and the checks run signed out. So the result, and the end of a
+  run, says "The sign-in may not have worked" when all of `expect` held before
+  the click that sends the password. Name something only a signed-in page has:
+  its address, or a "Sign out" button. A later step does as well, when it acts on
+  something that only the signed-in page has ("Skip the tour").
 - **The sign-in fails before checks are drafted.** Checks drafted from the
   signed-out site name what its pages do not have, so nothing is drafted and
   no model is called. `contexer contract draft`, `contexer verify "GOAL"` and

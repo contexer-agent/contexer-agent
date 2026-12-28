@@ -49,8 +49,9 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
+from contexer.contract.kinds import cannot_pass, in_short
 from contexer.contract.leftout import compare
-from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
+from contexer.contract.lint import approval_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.contract.otherfields import look as opens_it
 from contexer.contract.otherfields import way_in
@@ -481,7 +482,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "goal": contract.goal,
                 # Each check that may pass whatever the code does has a `flag:` line under it (contract/lint.py).
                 "checks": flagged_lines(contract, state.get("drafted_seen")),
-                "flagged": len(contract_flags(contract, state.get("drafted_seen"))),
+                "flagged": in_short(contract, state.get("drafted_seen")).model_dump(),
                 # Beside the checks, apart from the other assumptions: approving them approves this reading of the goal.
                 "narrowed": [r.model_dump() for r in contract.narrowed],
                 # The fields of a form on the page that no check changes, one sentence for a form (#409).
@@ -1742,6 +1743,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(uninstalled)
         elif uninstalled and uninstalled not in reason:
             reason = f"{reason} {uninstalled}".strip()
+        # Or about the app as somebody who is not signed in sees it, when the sign-in cannot tell that it was refused (#359).
+        unsure = left.sign_in_doubt if left is not None and terminal != "tampered" else ""
+        if unsure and terminal == "succeeded":
+            caveats.append(unsure)
+        elif unsure:
+            reason = f"{reason} {unsure}".strip()
         # A variable of `.env` the app was not given and its log names: no turn can settle that, and the agent was not told.
         lacks = advice_in(ctx.app_error) or (ctx.app.lacks_of_env() if ctx.app is not None else "")
         if lacks and terminal not in ("succeeded", "tampered") and lacks not in reason:
@@ -1808,6 +1815,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
+        outcome.approved_cannot_pass = cannot_pass(ctx.contract) if ctx.contract is not None else []
         outcome.unobservable = not_shown
         outcome.final = left
         if left is not None:

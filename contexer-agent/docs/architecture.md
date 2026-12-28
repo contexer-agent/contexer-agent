@@ -1286,8 +1286,38 @@ steps are not slow to report and a splash is waited behind. A click or key
 press does not wait for the page it opens within its own 3 s
 (`CheckRunner.cold`); `_opened` waits for it after the step, with what is left
 of the deadline, and the step fails when it does not come: the page that was
-left says nothing about the answer. Only a page load is waited for that way,
-not a `fetch`. The expectations are judged one after another, as in every
+left says nothing about the answer. A form that sends the password with
+`fetch` opens no page: what held before the click still holds, and says nothing
+(#359). So each expectation is looked at once right before the step that sends
+the sign-in: the first click or press after the last password or code is typed
+(`_sends`). When one holds already, `_let_it_answer` waits after the steps until
+the request that carries that password or code has its answer
+(`observer/network.py: AnswerTo`), as long as an expectation has, wherever it
+comes in the order: after a challenge, a list of providers, a token. The body of
+a request is compared with what was typed (as it is, escaped as in an address, or
+as JSON writes it), and it is not kept, logged or shown. No request carries a
+password that is hashed first, goes by a websocket or is checked in the page. So
+what the step sent first is waited for as well, and a later request that writes
+while none that writes was answered. An answer counts from its first byte, before
+the page's script can send the next request. What follows, and what is still open
+once a write has its answer, gets `QUIET_TIMEOUT_MS` (it may say who is signed
+in, or be of a tracker), so a hashed password that is sent only after a challenge
+was answered has no more than that. A read of what the page asked for before the
+step is a poll and gets nothing. The wait ends when another page comes. With no
+answer in time to the request with the password the sign-in failed, unless
+another expectation can still tell; any other request that has none may be a
+tracker's and fails nothing. A short password is a word that a tracker or a poll
+sends too, so once a request with it was answered, no other one with it fails the
+sign-in. After that wait the page has to be done as in every
+check before something on it is said to be gone (`_until_drawn`): the refusal
+can be in the answer to a later request, or in a part of the app that is loaded
+for it. When every expectation held before the step and the sign-in was
+accepted, a refusal in other words would have been too:
+the result has a caveat that says so and what to expect instead (`CANNOT_TELL`,
+`RunResult.sign_in_doubt`), and so has the end of a run, once. When none held,
+nothing is waited for but the expectations. A later step on something that was not
+there before ("Skip the tour") says itself that the sign-in worked: then there is
+no such wait and no such caveat. The expectations are judged one after another, as in every
 check, and each has its own 20 s; past them it is asked again while code or a
 slow answer is on its way, or came within `_STEADY` (5 s), until the deadline.
 A page that stands still is not taken for a refusal: it may wait for a
@@ -2710,8 +2740,46 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   with the first draft and every flag printed. In `contract draft` the
   kept redraft is replayed, and one line says `Redrafted once: 5 flags
   said what the checks cannot see. The redraft is kept: no flag is
-  left.` What is still flagged is printed as before, and nothing is
-  refused: `--yes` approves a flagged contract as it did.
+  left.` What is still flagged is printed as before, and a person may
+  approve it. `--yes` stops at one kind of flag (next entry).
+- **`--yes` does not approve a check no correct app can pass** (#317,
+  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
+  checks that cannot both pass, and two that expect the opposite, where the
+  steps they share are the same as they are written (each check's own id
+  taken out) and the element is what these steps made: it has a role, and its
+  name is a text that they typed, letter case aside. Anything else can be
+  there for one check and gone for the next: "Stop" while a reply is written,
+  "Copied", an "Undo", also inside the item that was made, and a message that
+  names it. A review found eight such pairs that a right app passed, and a
+  list of what lasts a moment never ends. Whether a box is ticked is a flag
+  too, as a server can take a tick back. *May prove too little, or fail an app
+  that is right*: every other flag. A step inside an item a filter hides and
+  an order against the goal are among them, although their words say that no
+  correct app passes: both read words of the goal, and a review found right
+  apps for each. With `--yes` a finding of the first kind
+  that is left after the one round stops the run before any coding turn:
+  exit code 2, the checks and the reasons named, the contract kept as a
+  draft, and the commands to edit and approve it. `--approve-anyway`
+  approves it all the same, because a rule can be wrong: an item that is shown
+  at once and taken away when the server refuses it passes both of two
+  opposites, and code cannot tell that pair from a real contradiction. It
+  holds for a drafted contract, for `--contract` on a draft and on one that
+  only `--yes` approved, for `--resume` where the checks are asked about
+  (`--pr`, or a question that was left open; one that an older version left has
+  only a number of flags, and is read from its contract), and for a leftover that
+  only `--yes` approved, which is drafted again. `--contract` without `--yes`
+  on one that only `--yes` approved goes on, and says it before the coding
+  agent starts. What a person
+  approved is not asked about again. At the prompt that kind has a line of
+  its own ("No correct app can pass [a] and [b] ..."), and flags about the
+  checks together are counted too. The comment on an issue says it above the
+  command that approves. In all of these a check's text is a model's: one
+  line, cut, with no control character (`oneline.py`). A run that ends without
+  success names the flagged checks it was approved with and did not prove, in
+  the summary and the report; `run.json` and
+  the last `--json` event have `approved_flags` and `approved_cannot_pass`.
+  `contexer deslop --yes` is not touched: code makes its checks, and each has
+  passed on the untouched pages.
 - **A check does not ask for a row beside its own open form** (#405,
   `contract/openform.py`). "Not saved" is not seen next to the form: an app
   that shows the form in place of the row is right too. When a check names a
@@ -2974,7 +3042,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   after a person's correction, which may be about just that. An empty list tells nothing,
   and there the role is still a guess (#437).
 - **Two checks that expect the opposite are flagged** (#499,
-  `contract/filters.py: opposite_flags`): the same steps from the same start, one
+  `contract/filters.py: opposites`): the same steps from the same start, one
   element, and one says `visible` or `checked` where the other says `hidden`, a count of
   none or `unchecked`. A correction had left the wrong check beside the new one. The
   steps are compared to the letter, but for a check's own id that it types as the name of
@@ -3024,7 +3092,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   together with one of the draft is not taken (the round added exactly
   that in a live run). The rules run again on what is kept: what is
   still flagged is shown at the approval, and the run's `run.json`
-  keeps it as `approved_flags`, also under `--yes`
+  keeps it as `approved_flags`, also under `--yes --approve-anyway`
   (`contract/lint.py: approval_flags`). The contracts of the eight
   benchmark apps get none (`tests/test_contradictory_checks.py`, which
   also holds the four live drafts).
@@ -5814,6 +5882,7 @@ and nothing else: `run-start`, `checks`, `attempt-start`, `agent` and the
 other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`, `check-done`, `verdict`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
+`approved_flags` and `approved_cannot_pass` (what was flagged in the checks as they were approved),
 `records_read` (the coding agent's tool calls that named Contexer's own records),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
 it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
@@ -5838,7 +5907,8 @@ opens the contract's file in `$VISUAL` or `$EDITOR`, and a sentence is a
 correction. Only `y` approves: an empty line is a no, one word that is
 not a key is asked about again, and where stdin or stdout is not a
 terminal nothing is approved (`--yes` is the only approval without a
-person, recorded as `--yes (not reviewed by a person)`). The editor is
+person, recorded as `--yes (not reviewed by a person)`; it approves no check
+that no correct app can pass, unless `--approve-anyway` is given). The editor is
 started as a program with the file as its last argument, never through a
 shell. What comes back is read as a contract: one that does not parse,
 has another id or has no executable check is put back as it was; a valid

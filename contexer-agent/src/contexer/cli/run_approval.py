@@ -3,7 +3,8 @@
 Nothing here approves by accident. Only ``y`` approves; a stray word is asked about again; an edit made in
 the editor is shown and asked about, never taken as approval. Checks drafted without seeing the app are
 asked about twice, and ``--yes`` records that the app was not seen. Where there is no terminal the callers
-approve nothing (``cli/run_cli.py``), and ``--yes`` is recorded as not reviewed by a person.
+approve nothing (``cli/run_cli.py``), and ``--yes`` is recorded as not reviewed by a person. ``--yes`` approves no check
+that Contexer itself says no correct app can pass (``contract/kinds.py``), unless ``--approve-anyway`` says so as well.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -18,6 +20,7 @@ from rich.console import Console
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.kinds import CannotPass, InShort, in_short, named, none_can_pass, why_none
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 from contexer.contract.store import not_read
 from contexer.look.directions import wrong_with
@@ -91,6 +94,39 @@ def _from_another_page(contract_id: str, warning: str) -> tuple[str, str]:
     )
 
 
+def no_app_passes(store: ContractStore, contract_id: str, found: list[CannotPass]) -> tuple[str, str]:
+    """Why ``--yes`` does not approve checks no correct app can pass (#317), and the ways on. Each check is named, and why."""
+    return (
+        f"--yes does not approve checks that cannot pass, and {none_can_pass(found)}. {why_none(found)}",
+        f"edit {store.path_for(contract_id)}, then `contexer contract approve {contract_id}` and `contexer run --contract {contract_id}`. "
+        "A rule can be wrong, for example about an item that is taken back when the server refuses it: when you have read "
+        f"{named([check_id for one in found for check_id in one.checks])} and want "
+        "them as they are, run again with --yes --approve-anyway.",
+    )
+
+
+def only_yes_approved(store: ContractStore, contract_id: str, found: list[CannotPass]) -> str:
+    """What a run without ``--yes`` says of such checks before it pays for a coding turn. It was asked for them by name, so it goes on."""
+    return (
+        f"Only --yes approved these checks, and {none_can_pass(found)}. {why_none(found)} The run goes on with them. To change them, stop it "
+        f"and edit {store.path_for(contract_id)}, then `contexer contract approve {contract_id}`."
+    )
+
+
+def flagged_in(request: dict[str, Any], store: ContractStore | None) -> InShort:
+    """What is flagged in the checks a run asks about. A question that an older version left open has a
+    number, which leaves out what is wrong between two checks: its contract says which."""
+    found = request.get("flagged")
+    if isinstance(found, dict):
+        return InShort.model_validate(found)
+    if store is None:
+        return InShort()
+    try:
+        return in_short(store.load(str(request.get("contract_id") or "")))
+    except ContractError:  # what is asked about is shown all the same, and approving it says what is wrong with the file
+        return InShort()
+
+
 def _not_at_a_terminal(contract_id: str) -> tuple[str, str]:
     """Why nothing was approved where no person can read the checks, and the two ways on."""
     return (
@@ -113,11 +149,15 @@ def _numbered(console: Console, lines: list[str]) -> None:
             console.print(f"  [dim]{number:>2}[/]  {escape(line)}", highlight=False)
 
 
-def say_flagged(console: Console, count: int) -> None:
-    """Where the decision is made: how many of the checks above are flagged. Nothing for none."""
-    summary = flag_summary(count)
+def say_flagged(console: Console, found: InShort) -> None:
+    """Where the decision is made: which of the checks above no correct app can pass, and how many are flagged for less. Nothing for none."""
+    summary = flag_summary(found.others, found.together)
+    if found.cannot_pass:
+        first = none_can_pass(found.cannot_pass)
+        term.note(console, "warn", escape(f"{first[0].upper()}{first[1:]}: the flag above says why. A coding turn cannot mend that; e edits the checks."))
     if summary:
         term.note(console, "warn", escape(summary))
+    if summary or found.cannot_pass:
         console.print()
 
 

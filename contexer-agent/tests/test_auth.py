@@ -151,6 +151,25 @@ async def test_an_agent_that_breaks_sign_in_is_told_why_and_not_kept(members_app
     assert "No check could run" in agent.prompts[1] and "Could not sign in" in agent.prompts[1]
 
 
+@pytest.mark.parametrize("works", [True, False], ids=["succeeded", "did not"])
+async def test_a_run_says_once_that_its_sign_in_cannot_tell_a_refusal(members_app: Path, works: bool) -> None:
+    """Its checks may have run signed out (#359), so whoever reads how it ended is told, whatever that is."""
+    (members_app / ".env").write_text("MEMBERS_EMAIL=demo@example.com\nMEMBERS_PASSWORD=correct-horse\n", encoding="utf-8")
+    config = (members_app / "contexer.toml").read_text(encoding="utf-8")
+    refused = '{ kind = "hidden", target = { text = "Invalid email or password" } }'
+    config = config.replace('{ kind = "visible", target = { role = "heading", name = "Dashboard" } }', refused)
+    assert refused in config
+    (members_app / "contexer.toml").write_text(config, encoding="utf-8")
+    page = (members_app / "index.html").read_text(encoding="utf-8")
+    agent = ScriptedAgent([{"index.html": f"{page}\n" if works else "<!doctype html><h1>Nothing</h1>"}] * 2)
+    controller = GraphController(members_app, agent, RunSettings(max_repair_rounds=1), runner=CheckRunner(action_timeout=1.5, expect_timeout=1.0))
+    outcome = await controller.run(ContractStore(members_app).load("members-basics"))
+
+    assert (outcome.terminal == "succeeded") is works, outcome.reason
+    assert outcome.reason.count("cannot tell a refusal from a sign-in") == 1, outcome.reason
+    assert len([line for line in outcome.caveats if "The sign-in may not have worked" in line]) == works
+
+
 FORM = (
     "<!doctype html><meta charset='utf-8'><label>Email <input></label>"
     "<label>Password <input type=password></label><label>API token <input></label>"

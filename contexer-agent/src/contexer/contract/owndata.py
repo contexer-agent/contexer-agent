@@ -177,7 +177,8 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
                     (
                         expectation,
                         f'"{expectation.describe()}" wants "{left}" before "{scope.name}", but the steps act on the second and leave '
-                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this; act on the item that sorts first instead",
+                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this unless that was done to the first one before; "
+                        "act on the item that sorts first instead",
                     )
                 )
                 break

@@ -58,6 +58,9 @@ from contexer.cli.run_approval import (
     _not_at_a_terminal,
     _numbered,
     approve_unseen,
+    flagged_in,
+    no_app_passes,
+    only_yes_approved,
     say_flagged,
 )
 from contexer.cli.run_resources import (
@@ -99,7 +102,8 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
-from contexer.contract.lint import contract_flags, flagged_lines
+from contexer.contract.kinds import cannot_pass, in_short
+from contexer.contract.lint import flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.reading import Narrowed, between_two, left_open_lines
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
@@ -195,6 +199,12 @@ def run(
         help="With --pr or --issue: open the draft pull request even when none of the goal's checks passed. "
         "Without it such a run stays on a local branch, and at a terminal you are asked.",
     ),
+    approve_anyway: bool = typer.Option(
+        False,
+        "--approve-anyway",
+        help="With --yes: approve also checks of which Contexer says that no correct app can pass them. "
+        "Without it --yes stops there, before the coding agent starts.",
+    ),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     resume: str | None = typer.Option(
         None, "--resume", metavar="RUN", help="Continue a run that was stopped. With --pr, the checks are shown and approved again first."
@@ -267,6 +277,11 @@ def run(
             "--draft-anyway goes with --pr or --issue N: it is about the pull request of a run where no check passed",
             "add --pr, or drop --draft-anyway.",
         )
+    if approve_anyway and not yes:
+        refuse(
+            "--approve-anyway goes with --yes: without it you are asked, and y approves the checks as they are",
+            "add --yes, or drop --approve-anyway.",
+        )
     if json_output and plain:
         refuse(
             "--plain and --json are two forms of output",
@@ -320,7 +335,7 @@ def run(
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
     if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
-        found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output)
+        found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output, anyway=approve_anyway)
         contract = _from_issue(store, found, issue) if found is not None else None
     if goal and contract is None and model_for_crew is None:
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
@@ -339,13 +354,18 @@ def run(
         # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     say_quota(console, ready, yes, drafts=contract is None and not resume)
-    if contract is not None and contract.status != "approved":
+    # Of a contract that only an earlier --yes approved: nobody read it (#317).
+    unread_pairs = cannot_pass(contract) if contract is not None and contract.approval is not None and approved_automatically(contract.approval.by) else []
+    if contract is not None and (contract.status != "approved" or (yes and unread_pairs)):
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(ready.agent, ready.agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding)
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding, anyway=approve_anyway)
+    elif contract is not None and unread_pairs:
+        term.note(console, "warn", escape(only_yes_approved(store, contract.id, unread_pairs)))
     drive(
         console, ready, contract, url=url, yes=yes, goal=goal, draft_id=draft_id, resume=resume, correct=correct, issue=issue, pr=pr,
         json_output=json_output, verbose=verbose, headed=headed, open_report=open_report, screenshots=screenshots, draft_anyway=draft_anyway,
+        approve_anyway=approve_anyway,
     )  # fmt: skip
 
 
@@ -530,6 +550,7 @@ def drive(
     open_report: bool = False,
     screenshots: bool = False,
     draft_anyway: bool = False,
+    approve_anyway: bool = False,
     spent: Sequence[AgentUsage] = (),
 ) -> None:
     """Run it, show it and hand it over. It ends the command with the run's exit code.
@@ -561,6 +582,7 @@ def drive(
         agent_note=ready.agent_note,
         headed=headed,
         spent=spent,
+        approve_anyway=approve_anyway,
     )
     from contexer.llm.agent_cli import ClaudeCodeChatModel
 
@@ -642,6 +664,9 @@ def _finish(
                 "assumed": outcome.assumed,
                 # Fields of a form on the page that no check changes, one sentence for a form; empty for none (#409).
                 "unused_fields": outcome.unused_fields,
+                # What was flagged in the checks as they were approved, and the ones no correct app can pass (#317).
+                "approved_flags": outcome.approved_flags,
+                "approved_cannot_pass": [one.model_dump() for one in outcome.approved_cannot_pass],
                 # What a person has to read before merging, one short line each; empty for nothing (#355).
                 "read_first": outcome.read_first,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
@@ -735,9 +760,9 @@ RUN_AGENTS = ("intent", "planner", "triage", "diagnoser", "reviewer")
 
 
 def _asker(
-    console: Console, activity: Any, yes: bool, store: ContractStore | None = None
+    console: Console, activity: Any, yes: bool, store: ContractStore | None = None, *, anyway: bool = False
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """How a run puts its questions to the person at the terminal."""
+    """How a run puts its questions to the person at the terminal. ``anyway``: with ``yes``, also checks no correct app can pass."""
 
     def approve(request: dict[str, Any]) -> dict[str, Any]:
         title = "The checks changed" if request.get("changed") else "Checks drafted from the goal"
@@ -782,12 +807,20 @@ def _asker(
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
-        say_flagged(console, int(request.get("flagged") or 0))
+        flagged = flagged_in(request, store)
+        say_flagged(console, flagged)
         contract_id = str(request.get("contract_id") or "")
         if held and (yes or not is_interactive()):
             why, next_step = _from_another_page(contract_id, elsewhere)
             term.note(console, "warn", escape(f"Not approved: {why} Or {next_step}"))
             return {"approve": False, "why": f"The checks were not approved, so nothing was built: {why}"}
+        # Of a resume: a person who approved these checks has read their flags.
+        read = bool(approved_by) and not approved_automatically(approved_by)
+        if yes and flagged.cannot_pass and not (anyway or read) and store is not None:
+            why, next_step = no_app_passes(store, contract_id, flagged.cannot_pass)
+            term.note(console, "warn", escape(f"Not approved: {why} Next: {next_step}"))
+            built = "" if request.get("again") else "The checks were not approved, so nothing was built: "
+            return {"approve": False, "why": f"{built}{why} Next: {next_step}"}
         if yes:
             return {"approve": True, "by": AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL}
         if not is_interactive():
@@ -831,7 +864,7 @@ def _asker(
                     console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
                     term.bullets(console, [escape(line) for line in edited.unobservable_lines()], indent=4)
                 console.print()
-                say_flagged(console, len(contract_flags(edited)))
+                say_flagged(console, in_short(edited))
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
         activity.stop()
@@ -972,6 +1005,7 @@ def execute_graph(
     agent_note: str = "",
     headed: bool = False,
     spent: Sequence[AgentUsage] = (),
+    approve_anyway: bool = False,
 ) -> RunOutcome:
     """One run: it can wait for an approval or an answer, be stopped, and be resumed.
 
@@ -1053,7 +1087,7 @@ def execute_graph(
         on_event=on_progress,
         on_detail=on_detail,
         model=model,
-        ask=stop.at_a_question(_asker(console, activity, yes, store)),
+        ask=stop.at_a_question(_asker(console, activity, yes, store, anyway=approve_anyway)),
         # Triage may stop to ask only when a person is at the terminal; an approval is always asked for.
         can_ask=not yes and is_interactive(),
         budget=budget,
@@ -1256,6 +1290,8 @@ def _approve(
     preview: RunResult | None = None,
     analyzer: GoalAnalyzer | None = None,
     grounding: Grounding | None = None,
+    *,
+    anyway: bool = False,
 ) -> Contract:
     unseen = grounding is not None and not grounding.pages  # drafted just now, and no page of the app was read
     held = grounding is not None and grounding.held  # drafted just now, from another page than the goal is about
@@ -1280,8 +1316,11 @@ def _approve(
         store.save(contract)
         _fail(console, "Not approved", *_from_another_page(contract.id, grounding.warning), code=2)
     console.print()
-    say_flagged(console, len(contract_flags(contract, seen)))
+    flagged = in_short(contract, seen)
+    say_flagged(console, flagged)
     store.save(contract)
+    if yes and flagged.cannot_pass and not anyway:  # before a coding agent is paid for what cannot pass (#317)
+        _fail(console, "Not approved", *no_app_passes(store, contract.id, flagged.cannot_pass), code=2)
     if not yes and not is_interactive():
         _fail(console, "Not approved", *_not_at_a_terminal(contract.id), code=2)
     while not yes:
@@ -1306,7 +1345,7 @@ def _approve(
             contract = edited
             print_checklist(console, contract, seen=seen)
             console.print()
-            say_flagged(console, len(contract_flags(contract, seen)))
+            say_flagged(console, in_short(contract, seen))
     return record_approval(console, store, contract, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
 
 
@@ -1509,6 +1548,8 @@ def _render(
         rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
     for index, line in enumerate(outcome.unused_fields):
         rows.append(("On the page" if index == 0 else " ", escape(line)))
+    if outcome.flagged_line:
+        rows.append(("Flagged", f"[yellow]{escape(outcome.flagged_line)}[/]"))
     review = _review_rows(outcome)
     if outcome.passed_line and outcome.read_first:
         rows += review  # right under the line that counts them

@@ -600,6 +600,109 @@ def _only_reads(document: str) -> bool:
     return _GRAPHQL_READS.match(first) is not None and "{" in document and "mutation" not in document
 
 
+class AnswerTo:
+    """What one step made the page ask for, and whether that has its answer: the step that sends a sign-in (#359).
+
+    ``begin`` is called right before the step, with what tells whether the body of a request has the password in it. One that has
+    is the sign-in, wherever it comes in the order (a challenge can be answered first), and only that one fails it when it gets no
+    answer. A short password is also a word that a tracker or a poll sends, so once one of them was answered, none fails it. A
+    password can also be hashed first, go by a socket or be checked in the page, and then no request has it. Not every request is
+    the step's either, and an app that polls always has one. So ``first`` holds the ones sent before any of them had its answer
+    and until ``sent`` is called, and what is written after that until a write had its answer, as a form may ask for a token
+    first. ``then`` holds what comes later, and what is still open once a write has its answer: it may still say how it went (who
+    is signed in, the rest of an answer), or be of a poll or a tracker. A read of what the page had asked for before the step is a
+    poll and in none of them; a write to the same address is not, as every request of a GraphQL app goes to one.
+
+    An answer counts from its first byte: the page's script has it then, and asks for the next thing before it has ended.
+    """
+
+    def __init__(self, page: Page) -> None:
+        self._known: set[tuple[str, str]] = set()
+        self._has_it: Callable[[str], bool] = lambda _body: False
+        self._proof: list[Any] = []  # those with the password in them
+        self._first: list[Any] = []
+        self._then: set[Any] = set()
+        self._begun = self._sent = self._written = self._proven = False
+        self.answered = False  # whether the sign-in, or one of the first, has its answer
+        self.left = False  # another page is there: what this one waited for is over
+        page.on("request", self._begins)
+        page.on("response", lambda response: self._answers(response.request))
+        page.on("requestfinished", self._ends)
+        page.on("requestfailed", self._ends)
+        page.on("domcontentloaded", lambda _page: self._leaves())
+
+    def begin(self, has_it: Callable[[str], bool]) -> None:
+        self._has_it = has_it
+        for waited_for in (self._proof, self._first, self._then):
+            waited_for.clear()
+        self._begun, self._sent, self._written, self._proven, self.answered, self.left = True, False, False, False, False, False
+
+    def sent(self) -> None:
+        self._sent = True
+
+    def _begins(self, request: Any) -> None:
+        writes = request.method not in _READS
+        if request.resource_type not in _BY_SCRIPT and (not writes or request.resource_type in ("ping", "document")):
+            return  # the page that a form opens is waited for as a page
+        key = (request.method, request.url.partition("#")[0].partition("?")[0])
+        known = key in self._known
+        self._known.add(key)
+        if not self._begun or (known and not writes):
+            return
+        if writes and self._has_it(_body(request)):
+            self._proof.append(request)
+        elif self._sent and known:
+            self._then.add(request)
+        elif (writes and not self._written) or not (self._sent or self.answered):
+            self._first.append(request)
+        else:
+            self._then.add(request)
+
+    def _answers(self, request: Any) -> None:
+        if request not in self._proof and request not in self._first:
+            return
+        self._proven = self._proven or request in self._proof
+        self._forget(request)
+        self.answered = True
+        self._then.add(request)
+        if request.method not in _READS:
+            self._written = True
+            self._then.update(self._first)
+            self._first.clear()
+
+    def _ends(self, request: Any) -> None:
+        self._then.discard(request)
+        self._forget(request)  # when it still waited for its answer it failed: that is none, and one to a tracker often does
+
+    def _forget(self, request: Any) -> None:
+        for waited_for in (self._proof, self._first):
+            if request in waited_for:
+                waited_for.remove(request)
+
+    def _leaves(self) -> None:
+        self.left = self._begun
+
+    def waits(self) -> bool:
+        """Whether what the sign-in is, or can be, has no answer yet."""
+        return bool(self._proof or self._first)
+
+    def then(self) -> bool:
+        return bool(self._then)
+
+    def silent(self, mask: Callable[[str], str] = str) -> list[str]:
+        """The sign-in that has no answer, as ``POST /api/login``: only what has the password in it can be one, and none is once one
+        of them was answered."""
+        return [] if self._proven else [_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS] for request in self._proof]
+
+
+def _body(request: Any) -> str:
+    """What ``request`` sends, to be looked at and not kept; '' when that is no text."""
+    try:
+        return request.post_data or ""
+    except UnicodeDecodeError:
+        return ""
+
+
 def watch_answers(page: Page, log: RequestLog) -> None:
     """Note in ``log`` every request of ``page`` to the app's own server, and how it ended."""
     page.on("request", log.sent)

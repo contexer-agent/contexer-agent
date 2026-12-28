@@ -278,7 +278,11 @@ async def _stopped(root: Path, act: Act) -> str:
     agent = Acts([{"app.js": COUNT_BUG_JS + "// tried\n"}], [act], stuck=2)
     controller = _controller(root, agent, rounds=2)
     task = asyncio.create_task(controller.run(ContractStore(root).load("todo-basics")))
-    await asyncio.wait_for(agent.started.wait(), 90)
+    started = asyncio.create_task(agent.started.wait())
+    await asyncio.wait({task, started}, timeout=90, return_when=asyncio.FIRST_COMPLETED)
+    if not started.done():  # with no browser the run ends in the first turn's replay: four times 90 s, on the slowest machines of CI
+        started.cancel()
+        await asyncio.wait_for(task, 1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

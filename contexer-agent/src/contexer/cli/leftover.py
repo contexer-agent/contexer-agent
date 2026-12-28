@@ -9,23 +9,25 @@ from rich.console import Console
 
 from contexer.cli import term
 from contexer.cli.gate_cli import print_checklist
-from contexer.cli.run_approval import NOBODY_READ_THEM, approve_unseen
+from contexer.cli.run_approval import NOBODY_READ_THEM, approve_unseen, say_flagged
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractStore
+from contexer.contract.kinds import cannot_pass, in_short, none_can_pass
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
 from contexer.contract.unproven import intent_changed, never_passed, same_goal
 from contexer.controller.models import RunOutcome
 from contexer.intent.store import IntentStore
 
 
-def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool, ask: bool) -> Contract | None:
+def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool, ask: bool, anyway: bool = False) -> Contract | None:
     """The approved contract of an earlier run of ``goal`` that never passed, when this run is to build that one.
 
     With ``--yes`` it is used, so one goal never has two approved contracts. At a terminal its checks are shown
     and the person is asked; checks that ``--yes`` approved were read by nobody, so a yes here approves them in
     the person's name. With neither, nothing is assumed: the run goes on to draft and to ask, as ever. When what
     is written about the goal changed since the approval, the checks are drafted again, and the old contract goes
-    when the new one is approved, unless the last commit holds it (``contract/unproven.py: drop_replaced``).
+    when the new one is approved, unless the last commit holds it (``contract/unproven.py: drop_replaced``). So it is with
+    ``--yes`` for checks that only ``--yes`` approved and no correct app can pass (#317), unless ``anyway``.
     """
     found = same_goal(store.project_dir, store.readable()[0], goal)
     if found is None or not (yes or ask):
@@ -36,6 +38,15 @@ def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool
             "info",
             f"What is written about this goal changed since {escape(found.id)} was approved, and it never passed: its checks are "
             "drafted again, and the new ones take its place once they are approved.",
+        )
+        return None
+    by = found.approval.by if found.approval is not None else ""
+    if yes and not anyway and approved_automatically(by) and (never := none_can_pass(cannot_pass(found))):
+        term.note(
+            console,
+            "warn",
+            f"{escape(found.id)} was approved for this goal by --yes and never passed, and {escape(never)}: its checks are drafted again, "
+            "and the new ones take its place once they are approved.",
         )
         return None
     if yes:
@@ -49,7 +60,7 @@ def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool
     term.note(console, "info", f"{escape(found.id)} was approved for this goal in an earlier run, and never passed.")
     print_checklist(console, found)
     console.print()
-    by = found.approval.by if found.approval is not None else ""
+    say_flagged(console, in_short(found))
     unread = approved_automatically(by)
     if unread:
         console.print(f"  {NOBODY_READ_THEM}")
