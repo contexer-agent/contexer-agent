@@ -953,7 +953,10 @@ back on two replays. A check that did not find its target is run again
 after the contract's other checks have run once, not straight away. In an app
 that keeps data on a server and has no `[app] reset`, it is run again at once,
 before another check can save something, unless an earlier check missed the
-same target.
+same target. When your server still has not answered something the page asked,
+that answer is waited for first, for at most 20 s in one check and 60 s in a
+run: a route that a dev server compiles at its first request would only be
+missed a second time.
 
 A pass on the second run does not count when other checks changed the data in
 between. With no `[app] reset`, what one check saves is there for the next, and a

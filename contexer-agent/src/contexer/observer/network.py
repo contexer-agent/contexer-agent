@@ -549,6 +549,12 @@ class Unanswered:
             for request, at in sent[:MAX_WRITES]
         ]
 
+    def owed(self, app_url: str) -> bool:
+        """Whether the app's own server has not answered something the page asked as it is open now, or the page that comes next (#366)."""
+        asked = [request.url for request, at in self._open.items() if at >= self._opened]
+        asked += [self._coming[0].url] if self._on_its_way() and self._coming is not None else []
+        return any(_own(url, app_url) for url in asked)
+
     def open(self) -> set[Any]:
         """Those that have no answer now: what a page still waits for may change it by itself (#508)."""
         return set(self._open)

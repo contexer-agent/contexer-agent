@@ -266,8 +266,69 @@ async def test_a_check_with_data_of_its_own_is_judged_on_that_data(notes: Simple
         notes.rows = 1 if data == "one-row" and notes.asked.count("/list") else notes.rows
 
     own = EDITS.model_copy(update={"data": "one-row"})
-    edited, _added = await _Counting().run(notes.url, [("edits", own), ("adds", ADDS)], before_each=put_back)
+    runner = _Counting()
+    edited, _added = await runner.run(notes.url, [("edits", own), ("adds", ADDS)], before_each=put_back)
     assert edited.passed and edited.flaky and not edited.passed_on_left_data
+    assert runner.runs == ["edits", "adds", "edits"]  # and in the order of before: no other check changes what it begins with
+
+
+OTHER = ("other", _of("/", expect=_heading("Bye")))  # fails in its own way, so checks that miss one target are replayed all the same
+
+
+@pytest.mark.parametrize("at", [1, 2], ids=["its first replay", "its second replay"])
+async def test_the_data_another_check_begins_with_is_a_change_like_a_row_it_stores(notes: SimpleNamespace, at: int) -> None:
+    """A command of `[app.data]` runs before each replay of its check, so also between the two of a check that waits."""
+    given: list[str] = []
+
+    async def put_back(data: str | None = None) -> None:
+        if data is not None:
+            given.append(data)
+            notes.rows = 1 if len(given) == at else 0
+
+    own = ("own", (EDITS if at == 2 else LISTS).model_copy(update={"data": "one-row"}))
+    plain = [("edits", EDITS), ("edits-too", EDITS)]
+    checks = [own, plain[0], OTHER] if at == 2 else [*plain, own, OTHER]
+    results = {r.criterion_id: r for r in await _Counting().run(notes.url, checks, before_each=put_back)}
+
+    waited = results["edits" if at == 2 else "edits-too"]
+    assert results["own"].passed and notes.rows == 1 and not any(r.wrote for r in results.values())
+    assert not waited.passed and waited.passed_on_left_data
+
+
+async def test_what_either_replay_stored_was_stored_by_the_check(notes: SimpleNamespace) -> None:
+    class _Scripted(_Counting):
+        saw = {"first": [(False, True), (True, False)], "last": [(False, False), (True, True)], "neither": [(False, False), (True, False)]}
+
+        async def _run_one(self, browser: Any, url: str, criterion_id: str, *args: Any, **kwargs: Any) -> CheckResult:
+            passed, wrote = self.saw[criterion_id][self.runs.count(criterion_id)]
+            self.runs.append(criterion_id)
+            return CheckResult(criterion_id=criterion_id, passed=passed, wrote=wrote)
+
+    results = await _Scripted().run(notes.url, [(name, LOOKS) for name in _Scripted.saw])
+    assert [(r.passed, r.wrote) for r in results] == [(True, True), (True, True), (True, False)]
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["a save before the look", "only the look"])
+async def test_what_a_look_holds_back_is_no_save_and_what_came_before_it_is(notes: SimpleNamespace, before: bool) -> None:
+    """`on_judged` holds a save of the page back while it is looked at (look/measure.py): that request never ends."""
+    held: list[str] = []
+
+    async def look(_cid: str, _check: Check, page: Any, _folder: Any) -> None:
+        async def hold(route: Any) -> None:
+            held.append(route.request.method)
+
+        await page.route("**/rows", hold)
+        await page.evaluate("() => { fetch('/rows', { method: 'POST' }) }")
+        for _ in range(200):
+            if held:
+                return
+            await asyncio.sleep(0.01)
+
+    runner = _Counting()
+    runner.on_judged = look
+    [looked] = await runner.run(notes.url, [("looks", ADDS if before else LOOKS)])
+    assert looked.passed and held == ["POST"] and notes.rows == before
+    assert looked.wrote is before
 
 
 async def test_checks_that_miss_the_same_target_still_cost_one_extra_replay(notes: SimpleNamespace) -> None:

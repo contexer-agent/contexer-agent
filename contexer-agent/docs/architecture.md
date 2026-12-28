@@ -1159,7 +1159,7 @@ into.
   works as before. Under it a pass counts only when no other check stored anything between the two
   replays, by a count (`_stored`) that goes up with every replay that sent something which can store
   (`observer/network.py: may_store`, by the method, to any host: many apps save in a hosted database) and
-  with every `[app.data]` command. The browser tells of a request from the page's own thread: a page that
+  with every `[app.data]` command, also the one before a second replay. The browser tells of a request from the page's own thread: a page that
   sent a save and was busy after it had stored a row that no event ever named, also not at the close. So
   each open page is asked one question at the end of its check (`_all_told`, at most the action timeout),
   and one that gives no answer counts as one that may have stored something. The requests are read once the
@@ -1172,7 +1172,14 @@ into.
   would fail and pay for a repair. So a page that crashes until its own check has stored something still
   passes as flaky. To keep a row out of the way in the first place, a check that missed its target is
   replayed at once under this rule, unless one before it failed on the same target: each failing check
-  still has two replays, in another order. `gate/decision.py` says what a person can set in a caveat and not in
+  still has two replays, in another order. At once is too soon for an app that is slow once: with a data
+  route that was compiled for 7 s at its first request, a right app missed the same button twice and
+  failed, where a replay after all the others had found it. So while the app's own server owes the page of
+  the first replay an answer (`observer/network.py: Unanswered.owed`), that page stays open
+  (`_until_answered`), at most `ANSWER_WAIT` (20 s) in one check and `ANSWER_WAITS` (60 s) in all the
+  replays of one runner, which is one `contexer run`. With nothing open there is no wait. A request that
+  never ends, as a long poll, is not told from a slow one and costs the 20 s once for each check that
+  misses its target. `gate/decision.py` says what a person can set in a caveat and not in
   a reason: a repair prompt holds the reasons, and `contexer.toml` is not the coding agent's to change.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
