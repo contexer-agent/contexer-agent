@@ -213,6 +213,10 @@ class Contract(BaseModel):
         left = [c.check for c in self.criteria if c.id not in hollow]
         return bool(self.unobservable or hollow) and observes_nothing(left)
 
+    def only_loads_the_page(self) -> bool:
+        """True when all that is replayed is that the page loads without errors. That can be the whole goal: code cannot tell."""
+        return observes_nothing([c.check for c in self.criteria])
+
     def describe_lines(self) -> list[str]:
         """Human-readable checklist, one criterion per line plus its check."""
         lines: list[str] = []

@@ -40,6 +40,7 @@ from contexer.cli.gate_cli import (
     print_drafted_from,
     print_readings,
     print_unused,
+    refuse_what_tests_no_goal,
     say_auth_example,
     say_no_app,
     sign_in_remedy,
@@ -1318,7 +1319,7 @@ def _approve(
             console,
             "Not approved",
             "--yes never approves a weak draft, and these checks came from fixed rules, not from a model",
-            f"review {store.path_for(contract.id)}, then `contexer contract approve {contract.id}`.",
+            f"add a check for the goal to {store.path_for(contract.id)}, then `contexer contract approve {contract.id}`.",
             code=2,
         )
     if grounding is not None and held and (yes or not is_interactive()):
@@ -1361,6 +1362,7 @@ def _approve(
 def record_approval(console: Console, store: ContractStore, contract: Contract, *, by: str | None = None) -> Contract:
     """Write down that ``contract`` was approved, by the person at the terminal when ``by`` is None, and say so."""
     refuse_a_bad_look(console, contract, store.path_for(contract.id))
+    refuse_what_tests_no_goal(console, contract, store.path_for(contract.id))
     if not approved_in_last_commit(store.project_dir, contract.id):  # approved, and not built yet (#319)
         note_approval(store.project_dir, contract, IntentStore(store.project_dir).digest(contract.goal))
     approved = store.approve(contract.id, by=by)

@@ -789,6 +789,31 @@ def goal_not_tested(contract: Contract, why: str | None) -> str | None:
     )
 
 
+def refuse_what_tests_no_goal(console: Console, contract: Contract, path: Path) -> None:
+    """Before an approval: end the command when no check of ``contract`` tests its goal, else say so where only a person can tell.
+
+    Fixed rules write one check that runs, a page load, for whatever goal: approved, it was a PASS for a feature that does not
+    exist (#538). A model or a person that wrote no more than that may have meant it.
+    """
+    if contract.nothing_tests_the_goal():
+        term.error(console, "Not approved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
+        raise typer.Exit(code=2)
+    if not contract.only_loads_the_page():
+        return
+    if contract.source == "rules":
+        from contexer.cli.test_cli import CHECKS_BY_HAND
+
+        term.error(
+            console,
+            "Not approved",
+            "no check of it tests the goal. Fixed rules wrote it and not a model, and it shows only that the page loads without errors",
+            f"add a check for the goal to {path} ({CHECKS_BY_HAND}), or run `contexer setup` to choose a model and draft it again.",
+            2,
+        )
+        raise typer.Exit(code=2)
+    term.note(console, "warn", "These checks show only that the page loads without errors. If the goal is more than that, nothing tests it.")
+
+
 def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
     """Say loudly when a draft did not come from the model, and why, before anyone approves it."""
     if contract.source != "rules":
@@ -1080,6 +1105,7 @@ def contract_approve(
         term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
     before = _load_or_exit(store, contract_id)
     refuse_a_bad_look(console, before, store.path_for(contract_id))
+    refuse_what_tests_no_goal(console, before, store.path_for(contract_id))
     if before.narrowed:  # said before the approval that settles it
         print_readings(console, before.narrowed)
         console.print()
@@ -1112,11 +1138,18 @@ def contract_draft(
     """Compile a goal into a draft contract grounded in the running app's UI."""
     console = Console()
     refuse_unapproved_steps(console, url, allow_remote)  # the draft is tried on the app before anyone has read it
+    drafting = compiler_llm(project_dir)
+    if drafting is None:  # as `run` stops: what fixed rules write proves nothing of a goal (#538)
+        from contexer.cli.test_cli import CHECKS_BY_HAND, GET_A_MODEL
+
+        next_step = f"run {GET_A_MODEL}; then run this again. How to write the checks yourself, without a model: {CHECKS_BY_HAND}"
+        term.error(console, "Nothing was drafted", "no model is configured, so nothing can draft checks from the goal", next_step, 2)
+        raise typer.Exit(code=2)
     _live_servers(console, project_dir, url, ask=True)
     store = ContractStore(project_dir)
     cid = contract_id or store.unique_id(goal)
 
-    analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
+    analyzer = GoalAnalyzer(llm_provider=drafting)
 
     try:
         with (
