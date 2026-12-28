@@ -293,9 +293,15 @@ def test_a_cause_above_the_lines_that_are_shown_is_put_first() -> None:
 @pytest.mark.parametrize("line", ["a" * 9000, "a.b-c_" * 1500, "token" * 300, "_a" * 4500, "token=>" * 12_000], ids=["a word", "names", "token", "underscores", "arrows"])
 def test_a_line_that_is_one_long_word_does_not_hold_the_command_up(line: str) -> None:
     """Node prints the line of the source an error comes from, and in minified code that is all of it."""
-    began = time.process_time()  # of this program and not of the clock: a computer under load stands still at times
-    assert "Error: boom" in "\n".join(_shown(f"{line}\nError: boom"))
-    assert time.process_time() - began < 3
+
+    def seconds(text: str) -> float:
+        began = time.process_time()  # of this program and not of the clock: a computer under load stands still at times
+        assert "Error: boom" in "\n".join(_shown(f"{text}\nError: boom"))
+        return time.process_time() - began
+
+    # Four times the text takes four times as long. Looked at from each of its words to its end, it takes sixteen times. Seconds
+    # alone do not tell: what takes less than one here took seven on a macOS runner.
+    assert seconds(line) < max(3, 8 * seconds(line[: len(line) // 4]))
 
 
 def test_twenty_lines_are_shown_and_a_long_one_is_cut() -> None:
