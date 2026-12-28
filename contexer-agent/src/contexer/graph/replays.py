@@ -641,6 +641,20 @@ def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: li
     return [label for label in passed if label not in rows]
 
 
+def only_such_passes(state: LoopState, result: RunResult) -> str:
+    """Why no turn is paid for after one that changed no file, when all that still fails did pass later, on data that others may
+    have changed; '' in any other case (#366).
+
+    A coding agent that was told of the failure and found nothing to change was asked twice more. For the person: a repair
+    prompt never names contexer.toml, which is not the coding agent's to change.
+    """
+    failing, rows = sorted({sig_label(sig) for sig in signatures(result)}), _verdicts(result)
+    held = [seen for label in failing if (seen := rows[label].check_result) is not None and seen.passed_on_left_data]
+    if not failing or len(held) < len(failing) or _began_from(state) is None:
+        return ""
+    return f"{', '.join(failing)} failed first and passed later, on data that other checks may have changed, and the last turn changed no file. {PUT_IT_BACK}"
+
+
 def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult) -> None:
     """A check that failed on these files in an earlier attempt and passes now, after a turn that changed no file, is flaky.
 

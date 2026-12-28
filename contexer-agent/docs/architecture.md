@@ -4943,7 +4943,11 @@ flowchart LR
   caveat. So are those the runner itself refused (`passed_on_left_data`, #366). A check that
   passes after a turn that changed no file is `flaky` (`_flaky_on_the_same_files`), but not
   when nothing puts the data back and another check stored something since it failed: it is then
-  put back as it had failed (`_that_count`), also when it passed only on a second try. And a run that succeeds in attempt 2 or later
+  put back as it had failed (`_that_count`), also when it passed only on a second try. When all
+  that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
+  (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
+  nothing to repair. The first turn does not end it, since the coding agent was not told yet what
+  failed. And a run that succeeds in attempt 2 or later
   says in a caveat that its checks began with what earlier attempts stored
   (`began_on_left_data`); it decides nothing, because the repair may well be right.
   A check a person corrects or removes leaves that list (`_left_as_corrected`). A check

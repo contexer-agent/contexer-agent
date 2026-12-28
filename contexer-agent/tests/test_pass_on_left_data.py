@@ -608,6 +608,41 @@ async def test_a_check_carried_from_before_the_first_turn_did_not_pass_on_what_w
     assert not [m for m in ran.said if KEEPS in m and "on a later replay" in m]
 
 
+# -- no turn is paid for that has nothing to repair --------------------------------------------------------------------------
+
+
+async def test_a_run_whose_files_did_not_change_ends_when_only_such_a_pass_is_left(tmp_path: Path) -> None:
+    """A right app that was slow once: three more turns were paid for. Attempt 1 is kept, and what is said is of attempt 2."""
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}, {}, {}], stores={"adds"}, failing=FAILS_FIRST, rounds=3)
+
+    assert len(ran.prompts) == 2 and ran.outcome.terminal == "needs_human"
+    assert ran.outcome.best_attempt == 1
+    for said in (GREETS, "failed first and passed later", "on data that other checks may have changed", "set [app] reset in contexer.toml"):
+        assert said in ran.outcome.reason, ran.outcome.reason
+    assert "[app] reset" not in json.dumps(ran.prompts)
+
+
+@pytest.mark.parametrize(
+    ("turns", "failing", "left"),
+    [
+        ([{"greets.txt": "new", "adds.txt": "wrong"}, {}, {"adds.txt": "new"}], FAILS_FIRST, set()),
+        ([{"greets.txt": "new"}, {"notes.txt": "x"}, {"greets.txt": "new\n"}], {*FAILS_FIRST, "greets:3", "greets:4"}, {"greets:4"}),
+    ],
+    ids=["another check still fails", "the turn changed a file"],
+)
+async def test_a_run_goes_on_where_a_turn_may_still_repair_something(
+    tmp_path: Path, turns: list[dict[str, str | None]], failing: set[str], left: set[str]
+) -> None:
+    ran = await _go(tmp_path, turns, stores={"adds"}, failing=failing, left=left, rounds=3)
+    assert len(ran.prompts) == 3 and ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert "[app] reset" not in json.dumps(ran.prompts)
+
+
+async def test_a_first_turn_that_changed_nothing_is_followed_by_one_that_is_told_what_failed(tmp_path: Path) -> None:
+    ran = await _go(tmp_path, [{}, {"greets.txt": "new"}], stores={"adds"}, left={"greets:2"})
+    assert len(ran.prompts) == 2 and ran.outcome.terminal == "succeeded", ran.outcome.reason
+
+
 async def test_a_check_named_for_what_was_left_is_not_joined_by_the_line_about_all_of_them(tmp_path: Path) -> None:
     ran = await _go(tmp_path, REPAIRED, stores={"adds"}, left={"greets:2"})
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason

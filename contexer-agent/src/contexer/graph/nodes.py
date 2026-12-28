@@ -231,6 +231,7 @@ from contexer.graph.replays import (
     _with_what_was_left,
     _without,
     began_on_left_data,
+    only_such_passes,
 )
 from contexer.graph.restyle import (
     at_the_end,
@@ -1229,6 +1230,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
             ctx.event("strategy", f"No further coding turn: {doubt}")
             updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {doubt}")
+        elif usable and (such := only_such_passes(state, result)):
+            # The turn found nothing to change in the code, and what is left is for a person to set (#366). Said of this
+            # attempt, also when the one before it is kept: they have the same files.
+            ctx.event("strategy", f"No further coding turn: {such}")
+            updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {such}")
         elif n - hung_turns(attempts) > ctx.settings.max_repair_rounds:
             # The files that are left are the kept attempt's, so what is said of the failure is what its replay
             # saw, and which attempt that is (#309: attempt 3's evidence was quoted for attempt 1's code).
