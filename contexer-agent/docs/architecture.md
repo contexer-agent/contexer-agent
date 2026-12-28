@@ -1253,17 +1253,26 @@ left says nothing about the answer. A form that sends the password with
 (#359). So each expectation is looked at once right before the step that sends
 the sign-in: the first click or press after the last password or code is typed
 (`_sends`). When one holds already, `_let_it_answer` waits after the steps until
-what that step sent has its answer (`observer/network.py: AnswerTo`), as long as
-an expectation has: its first requests, and a later one that writes while none
-that writes was answered (a token is asked for first). An answer counts from its
-first byte, before the page's script can send the next request. What follows, and
-what is still open once a write has its answer, gets `QUIET_TIMEOUT_MS` (it may be
-of a tracker), and what the page asked for before the step nothing: it is a poll.
-So a password that is sent only after another write had its answer (a challenge)
-gets that short wait too, and a slower refusal is missed; the caveat below says so.
-The wait ends when another page comes. With no answer in time the sign-in failed,
-unless another expectation can still tell. When every expectation held before the
-step and the sign-in was accepted, a refusal in other words would have been too:
+the request that carries that password or code has its answer
+(`observer/network.py: AnswerTo`), as long as an expectation has, wherever it
+comes in the order: after a challenge, a list of providers, a token. The body of
+a request is compared with what was typed (as it is, escaped as in an address, or
+as JSON writes it), and it is not kept, logged or shown. No request carries a
+password that is hashed first, goes by a websocket or is checked in the page. So
+what the step sent first is waited for as well, and a later request that writes
+while none that writes was answered. An answer counts from its first byte, before
+the page's script can send the next request. What follows, and what is still open
+once a write has its answer, gets `QUIET_TIMEOUT_MS` (it may say who is signed
+in, or be of a tracker), so a hashed password that is sent only after a challenge
+was answered has no more than that. A read of what the page asked for before the
+step is a poll and gets nothing. The wait ends when another page comes. With no
+answer in time to the request with the password the sign-in failed, unless
+another expectation can still tell; any other request that has none may be a
+tracker's and fails nothing. After that wait the page has to be done as in every
+check before something on it is said to be gone (`_until_drawn`): the refusal
+can be in the answer to a later request, or in a part of the app that is loaded
+for it. When every expectation held before the step and the sign-in was
+accepted, a refusal in other words would have been too:
 the result has a caveat that says so and what to expect instead (`CANNOT_TELL`,
 `RunResult.sign_in_doubt`), and so has the end of a run, once. When none held,
 nothing is waited for but the expectations. A later step on something that was not

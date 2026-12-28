@@ -799,8 +799,9 @@ What real projects ran into:
   A sign-in that fails says where the app was opened and what the page said.
 - **`expect` holds on the sign-in page too.** `hidden "Wrong password"`, or a
   heading that every page has, is true before anything was sent. Contexer then
-  waits for the app's answer to the sign-in before it looks, 20 s at most, and
-  with no answer the sign-in failed. A refusal in words `expect` does not know
+  waits for the app's answer to the sign-in before it looks, 20 s at most. When
+  the request that carries the password gets no answer, the sign-in failed. A
+  tracker that hangs fails nothing. A refusal in words `expect` does not know
   still passes, and the checks run signed out. So the result, and the end of a
   run, says "The sign-in may not have worked" when all of `expect` held before
   the click that sends the password. Name something only a signed-in page has:

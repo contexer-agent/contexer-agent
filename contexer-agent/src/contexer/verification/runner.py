@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import logging
 import math
 import os
@@ -67,6 +68,7 @@ from contexer.verification.checks import (
     only_by_name,
     order_problem,
     rate_limit_total,
+    redact,
     request_parts,
     secret_allowed,
     show_item,
@@ -1303,7 +1305,9 @@ class CheckRunner:
                     held = [(await self._probe(page, exp, was))[0] for exp, was in zip(check.expect, before, strict=True) if exp.kind != "no_errors"]
                     later = [Expectation(kind="visible", target=s.target) for s in check.steps[n:] if s.target is not None]
                     there = all([(await self._probe(page, exp, _First()))[0] for exp in later])
-                    told.begin()
+                    from contexer.browser.tools import credential_secrets  # it imports this module
+
+                    told.begin(_has_one_of(credential_secrets(check)))
                 self._begun[page] = False
                 try:
                     await self.perform(page, step, url, came=came, leaves=leaves, before_instead=read_again)
@@ -1368,7 +1372,6 @@ class CheckRunner:
             await page.wait_for_timeout(self.settle_ms)
             if late := await self._page_is_here(page, open_requests):
                 return finish(False, failed_step=f"{did} ({late})"), page
-            said = False  # whether the app has answered the step that sends a sign-in, on the page that is still open
             # What held before that step says nothing of the answer. A later step that acted on what was not there says that it came.
             if told is not None and sends and there and (any(held) or not held):
                 told.sent()
@@ -1378,7 +1381,6 @@ class CheckRunner:
                     return finish(False, failed_step=f"{did} ({silent}; {CANNOT_TELL})"), page
                 if late := await self._page_is_here(page, open_requests):
                     return finish(False, failed_step=f"{did} ({late})"), page
-                said = told.done
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
                 never = ExpectationOutcome(
@@ -1417,7 +1419,7 @@ class CheckRunner:
                 if exp.kind != "no_errors" and i not in blank:
                     await judge(i, exp)
             if blank:
-                not_done = "" if said else await self._until_drawn(page, open_requests)
+                not_done = await self._until_drawn(page, open_requests)
                 for i, exp in blank.items():
                     await judge(i, exp)
             if any(exp.kind == "no_errors" for exp in check.expect):
@@ -1488,31 +1490,28 @@ class CheckRunner:
     async def _let_it_answer(self, page: Page, told: AnswerTo, sent: Unanswered, ends: float) -> str:
         """Wait until the app has answered the step that sends a sign-in (#359); '' then, else what had no answer at ``ends``.
 
-        What the step sent is waited for, which can be a moment after it, until one that writes has its answer. The rest and what
-        follows get ``QUIET_TIMEOUT_MS`` at most: it can be a poll, or of a tracker. Over when another page is on its way or there.
+        The request with the password in it is waited for, and until one that writes has its answer what else the step sent, which can
+        be a moment after it. What follows gets ``QUIET_TIMEOUT_MS`` from there: it can be who is signed in, or of a poll or a tracker.
+        Over when another page is on its way or there. Only a request with the password in it fails a sign-in: another may be a tracker's.
         """
-        began = time.monotonic()
-
-        async def still(busy: Callable[[], object], until: float) -> bool:
-            since = time.monotonic()
-            while not (told.left or sent.coming() or page.is_closed()):
-                drawn = False
-                with contextlib.suppress(Exception):  # another page is being opened, or this one is busy with the answer
-                    drawn = await asyncio.wait_for(page.evaluate("true"), 2.0)
-                now = time.monotonic()
-                if busy() or not drawn:
-                    since = now
-                if now - since >= (_STILL_SECONDS if told.answered else _SENT_WITHIN_MS / 1000):
-                    return True
-                if now >= until:
-                    return False
-                await asyncio.sleep(0.05)
-            return True
-
-        if not await still(told.first, ends) and (waits := told.silent(mask_here())):
-            return f"{', '.join(waits[:3])} had no answer after {time.monotonic() - began:.0f} s"
-        if told.answered:
-            await still(told.then, time.monotonic() + QUIET_TIMEOUT_MS / 1000)
+        began = last = since = time.monotonic()  # when it was last waited for, and when anything was last open
+        while not (told.left or sent.coming() or page.is_closed()):
+            drawn = False
+            with contextlib.suppress(Exception):  # another page is being opened, or this one is busy with the answer
+                drawn = await asyncio.wait_for(page.evaluate("true"), 2.0)
+            now, waits = time.monotonic(), told.waits()
+            if waits:
+                last = now
+            if waits or not drawn or (told.answered and told.then()):
+                since = now
+            if now - since >= (_STILL_SECONDS if told.answered else _SENT_WITHIN_MS / 1000):
+                break
+            if waits and now >= ends:
+                silent = told.silent(mask_here())
+                return f"{', '.join(silent[:3])} had no answer after {now - began:.0f} s" if silent else ""
+            if not waits and now >= (last + QUIET_TIMEOUT_MS / 1000 if told.answered else ends):
+                break
+            await asyncio.sleep(0.05)
         return ""
 
     async def _until_drawn(self, page: Page, sent: Unanswered) -> str:
@@ -3430,6 +3429,12 @@ def _put_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
 def _without_queries(text: str) -> str:
     """``text`` with the query and the fragment taken off each address: a form sent as GET puts what was typed there."""
     return re.sub(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", r"\1", text)
+
+
+def _has_one_of(typed: Sequence[str]) -> Callable[[str], bool]:
+    """What tells whether a request's body has one of ``typed`` in it: as it is, as an address writes it, or as JSON does."""
+    forms = [form for value in typed for form in (value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1])]
+    return lambda body: redact(body, forms) != body
 
 
 def _sends(flow: Check, secrets: Sequence[str]) -> int:

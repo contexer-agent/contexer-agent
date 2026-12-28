@@ -9,15 +9,20 @@ The page, the browser and the server are real, and the server answers late.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import http.server
 import json
+import logging
+import re
 import socketserver
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import quote, quote_plus
 
 import anyio
 import pytest
@@ -49,6 +54,8 @@ function signedIn() {
   main.innerHTML = '<p>Your orders</p><button>Sign out</button><button onclick="this.remove()">Skip the tour</button><label>Search <input></label>';
 }
 document.getElementById("go").onclick = signIn;
+const pw = () => document.getElementById("password").value, sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const no = () => { main.innerHTML = '<p role="alert">Wrong password</p>'; };
 /*MORE*/
 </script>
 """
@@ -67,6 +74,7 @@ HOLDS_ONE_OPEN = 'const wait = async () => { await fetch("/api/hang").catch(() =
 HOLDS_ONE_OPEN_ONCE_IN = 'const shown = signedIn; signedIn = () => { shown(); fetch("/api/hang"); };'
 # What the page sends as it has the answer, before that answer has ended: seen of an app that asks for a new token at once.
 WRITES_ONCE_IN = 'const shown = signedIn; signedIn = () => { shown(); post("/api/hang"); };'
+STREAMS_ONCE_IN = 'const shown = signedIn; signedIn = () => { shown(); fetch("/stream"); };'
 
 
 def before_it(sends: str) -> str:
@@ -117,11 +125,20 @@ def flow(*expect: dict[str, Any], password: str = "right", then: Sequence[dict[s
     return Check.model_validate({"steps": [fill("Password", password), press("Sign in"), *then], "expect": list(expect)})
 
 
+HASHED = base64.b64encode(b"right").decode()  # stands for a hash that the page's script makes
+SERVES = """self.addEventListener("install", () => self.skipWaiting()); self.addEventListener("activate", (e) => e.waitUntil(clients.claim()));
+self.addEventListener("fetch", (e) => e.respondWith(fetch(e.request)));"""
+SAYS_NO = """export const no = () => { document.querySelector("main").innerHTML = '<p role="alert">Wrong password</p>'; };"""
+ORDERS = """<!doctype html><title>Shop</title><h1>Shop</h1><p>Your orders</p><button>Sign out</button>
+<script>if (sessionStorage.keepsReloading) setTimeout(() => location.reload(), 700);</script>"""
+
+
 class Shop:
     """The app: ``/`` with ``more`` in its script, and a sign-in that is answered after ``late`` seconds."""
 
     def __init__(self) -> None:
         self.more, self.late = "", 0.0
+        self.knows = False  # whether the last password was right, for a page that asks who it is
         self.home, self.home_was_let_go = threading.Event(), False  # the page that the answer opens is held until this is set
         self.over = threading.Event()
         shop = self
@@ -136,7 +153,46 @@ class Shop:
                 self.end_headers()
                 self.wfile.write(body.encode())
 
+            def nap(self) -> None:
+                found = re.match(r"/after/([\d.]+)/", self.path)
+                shop.over.wait(float(found[1]) if found else 0)
+
+            def socket(self) -> None:
+                """One message in, the password, and one out."""
+                key = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+                self.send_response(101)
+                for name, value in {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Accept": base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                head = self.rfile.read(2)
+                if len(head) == 2:
+                    mask, sent = self.rfile.read(4), self.rfile.read(head[1] & 127)
+                    said = b"yes" if bytes(byte ^ mask[at % 4] for at, byte in enumerate(sent)) == b"right" else b"no"
+                    self.wfile.write(bytes([0x81, len(said)]) + said)
+                    self.wfile.flush()
+                    shop.over.wait(600)
+                self.close_connection = True
+
             def do_GET(self) -> None:
+                self.nap()
+                if self.path == "/ws":
+                    return self.socket()
+                if self.path == "/stream":  # it has begun, and does not end
+                    self.send_response(200)
+                    self.send_header("content-length", "9")
+                    self.end_headers()
+                    self.wfile.write(b"{")
+                    self.wfile.flush()
+                    shop.over.wait(600)
+                    return None
+                if self.path.endswith("/session"):
+                    return self.answer(200, "{}", cookie="session=1; path=/" if shop.knows else "")
+                if self.path.endswith("/who"):
+                    return self.answer(200 if shop.knows else 403, "{}")
+                if self.path.endswith(".js"):
+                    return self.answer(200, SERVES if self.path == "/sw.js" else SAYS_NO, "text/javascript")
+                if self.path == "/orders":
+                    return self.answer(200, ORDERS, "text/html")
                 if self.path == "/":
                     return self.answer(200, PAGE.replace("/*MORE*/", shop.more), "text/html")
                 if self.path == "/api/hang":
@@ -150,12 +206,21 @@ class Shop:
                 return self.answer(200, "{}")
 
             def do_POST(self) -> None:
-                given = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                if self.path == "/api/hang":
+                sent = self.rfile.read(int(self.headers["content-length"])).decode()
+                self.nap()
+                if self.path.endswith("/form"):
+                    if sent == "password=right":
+                        self.send_response(303)
+                        for name, value in {"location": "/orders", "set-cookie": "session=1; path=/", "content-length": "0"}.items():
+                            self.send_header(name, value)
+                        return self.end_headers()
+                    return self.answer(401, "<!doctype html><title>Shop</title><h1>Shop</h1><p>Wrong password</p>", "text/html")
+                given = json.loads(sent)
+                if self.path.startswith("/api/hang"):
                     shop.over.wait(600)
                 if self.path == "/api/track":
                     return self.answer(200, "{}")
-                right = given.get("password", "right") == "right"
+                right = given.get("password", "right") == "right" and given.get("hash", HASHED) == HASHED
                 if self.path == "/api/in-parts":  # that there is an answer is known at once, and what it says comes late
                     said = json.dumps({"ok": right}).encode()
                     self.send_response(200)
@@ -165,9 +230,13 @@ class Shop:
                     shop.over.wait(shop.late)
                     self.wfile.write(said)
                     return None
-                if "password" in given:
+                proves = "password" in given or "hash" in given
+                if proves:
                     shop.over.wait(shop.late)
-                self.answer(200 if right else 401, "{}", cookie="session=1; path=/" if right else "")
+                    shop.knows = right
+                taken = right or self.path.endswith("/taken")  # it is taken as it is, and who asks later is told
+                opens = right and proves and not self.path.endswith("/checked")
+                self.answer(200 if taken else 401, "{}", cookie="session=1; path=/" if opens else "")
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -272,6 +341,7 @@ NEVER_ENDS = {
     "holds one open": HOLDS_ONE_OPEN,
     "holds one open once in": HOLDS_ONE_OPEN_ONCE_IN,
     "writes once in": WRITES_ONCE_IN,
+    "streams once in": STREAMS_ONCE_IN,
     "a beacon": before_it(BEACON_HANGS),
     "a picture": before_it(PICTURE_HANGS),
 }
@@ -281,11 +351,12 @@ NEVER_ENDS = {
 @pytest.mark.parametrize("more", NEVER_ENDS.values(), ids=NEVER_ENDS)
 @pytest.mark.parametrize("expect", [WRONG, SHOP], ids=["hidden", "on every page"])
 async def test_what_never_ends_is_not_waited_for(shop: Shop, more: str, expect: dict[str, Any], late: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both limits are ten minutes here, so a sign-in that waits for one of them does not come back within the one it is given."""
+    """The limit is ten minutes here, so a sign-in that waits for it does not come back within the one it is given. What is said to be
+    gone is judged on a page that is done, or after ``drawn_timeout``, as in a check."""
     monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 600.0)
     shop.late, shop.more = late, more
     runner = CheckRunner()
-    runner.drawn_timeout = 600.0
+    runner.drawn_timeout = 0.5
     with anyio.fail_after(60):
         assert cookies(await runner.sign_in(shop.url, "/", flow(expect))) == ["session"]
 
@@ -320,19 +391,182 @@ async def test_no_answer_in_time_is_no_sign_in(shop: Shop, more: str, monkeypatc
     assert "cannot tell a refusal from a sign-in" in said and "only a signed-in page shows" in said
 
 
-def test_the_answer_says_nothing_of_the_page_that_came_after_it() -> None:
+def on(does: str) -> str:
+    """A page whose button does this, where ``pw()`` is what was typed."""
+    return f'document.getElementById("go").onclick = async () => {{ {does} }};'
+
+
+def sends(address: str) -> str:
+    return f'const a = await post("{address}", {{ password: pw() }}); a.ok ? signedIn() : no();'
+
+
+DOTS = """const dots = document.createElement("p"); main.append(dots); let n = 0;
+const moves = setInterval(() => { dots.textContent = "Signing in" + ".".repeat(1 + n++ % 3); }, 150);
+const [a] = await Promise.all([post("/after/0.3/api/login", { password: pw() }), sleep(1500)]);
+clearInterval(moves); dots.textContent = ""; a.ok ? signedIn() : no();"""
+LOADS_THE_MESSAGE = """const a = await post("/after/0.3/api/login", { password: pw() }); if (a.ok) return signedIn();
+(await import("/after/1/no.js")).no();"""
+ASKS_WHO_IT_IS = """await post("/after/0.2/api/taken", { password: pw() }); const who = await fetch("/after/2/api/who"); who.ok ? signedIn() : no();"""
+THEN_A_SESSION = """const a = await post("/after/1.5/api/checked", { password: pw() }); if (!a.ok) return no();
+await fetch("/after/0.5/session"); signedIn();"""
+FORM = """main.innerHTML = '<form method="post" action="/after/2/form"><label>Password <input name="password" type="password"></label><button>Sign in</button></form>';"""
+# What a second reviewer tried, with shorter times. In each of them what the app says of the password comes late, or after something else.
+WAYS = {
+    "one address for all": on('await post("/after/0.6/graphql", { q: "challenge" });' + sends("/after/0.6/graphql")),
+    "a challenge first": on('await post("/api/challenge");' + sends("/after/2/api/login")),
+    "providers, a token, the password": on('await fetch("/after/0.5/providers"); await fetch("/after/0.5/csrf");' + sends("/after/0.5/api/login")),
+    "the same, quicker": on('await fetch("/after/0.2/providers"); await fetch("/after/0.2/csrf");' + sends("/after/0.5/api/login")),
+    "who it is, said late": on(ASKS_WHO_IT_IS),
+    "the session comes after the answer": on(THEN_A_SESSION),
+    "dots that move": on(DOTS),
+    "a message that is loaded when it is needed": on(LOADS_THE_MESSAGE),
+    "a service worker": 'navigator.serviceWorker.register("/sw.js");',
+    "a form": FORM,
+    "polls to new addresses": 'let i = 0; setInterval(() => post("/after/0.1/api/p" + i++), 400);',
+    "slow polls to new addresses": 'let i = 0; setInterval(() => post("/after/1.5/api/p" + i++), 700);',
+    "a hashed password": on('const a = await post("/after/0.6/api/login", { hash: btoa(pw()) }); a.ok ? signedIn() : no();'),
+}
+
+
+@pytest.mark.parametrize("password", ["wrong", "right"])
+@pytest.mark.parametrize("more", WAYS.values(), ids=WAYS)
+async def test_however_the_app_asks_a_refusal_is_one_and_a_sign_in_keeps_its_session(shop: Shop, more: str, password: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal with the example of docs/usage.md, and the sign-in with what is on every page: nothing waits for its session then."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 4.0)
+    monkeypatch.setattr(runner_module, "QUIET_TIMEOUT_MS", 1000)  # what follows an answer: 3 s, and an answer took longer
+    shop.more = more
+    runner = CheckRunner()
+    if password == "right":
+        assert cookies(await runner.sign_in(shop.url, "/", flow(SHOP))) == ["session"]
+        assert "cannot tell a refusal" in runner.sign_in_doubt
+        return
+    with pytest.raises(SignInError, match="Wrong password"):
+        await runner.sign_in(shop.url, "/", flow(WRONG, password="wrong"))
+
+
+@pytest.mark.parametrize("expect", [SHOP, SIGN_OUT], ids=["on every page", "only signed in"])
+async def test_a_page_that_keeps_reloading_is_signed_in(shop: Shop, expect: dict[str, Any]) -> None:
+    shop.more = on('sessionStorage.keepsReloading = "1"; const a = await post("/after/0.4/api/login", { password: pw() }); if (a.ok) location.href = "/orders";')
+    assert cookies(await CheckRunner().sign_in(shop.url, "/", flow(expect))) == ["session"]
+
+
+async def test_what_the_page_that_was_left_had_asked_for_is_not_waited_for(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser drops it, and nothing says that it did."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 600.0)
+    shop.more = FORM.replace("/after/2/", "/after/0.2/") + 'document.querySelector("form").addEventListener("submit", () => { post("/api/hang"); });'
+    with anyio.fail_after(60):
+        assert cookies(await CheckRunner().sign_in(shop.url, "/", flow(SHOP))) == ["session"]
+
+
+def stored(state: dict[str, Any]) -> list[str]:
+    return [item["name"] for origin in state["origins"] for item in origin["localStorage"]]
+
+
+IN_THE_BROWSER = 'if (pw() !== "right") return no(); localStorage.setItem("user", "ada"); signedIn();'
+BY_SOCKET = """const socket = new WebSocket("ws://" + location.host + "/ws");
+socket.onmessage = (said) => { if (said.data !== "yes") return no(); localStorage.setItem("user", "ada"); signedIn(); };"""
+
+
+async def test_only_the_request_that_has_the_password_fails_a_sign_in(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The password is checked in the browser, and all that is sent is a tracker's and has no answer."""
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1.5)
+    shop.more = on('post("/api/hang", { seen: "sign-in" });' + IN_THE_BROWSER)
+    runner = CheckRunner()
+    assert stored(await runner.sign_in(shop.url, "/", flow(SHOP))) == ["user"]
+    assert "cannot tell a refusal" in runner.sign_in_doubt
+
+
+@pytest.mark.parametrize(
+    "more",
+    [HOLDS_ONE_OPEN_ONCE_IN + on('const a = await post("/after/0.6/api/login", { hash: btoa(pw()) }); a.ok ? signedIn() : no();'), BY_SOCKET + on("socket.send(pw());"), on(IN_THE_BROWSER)],
+    ids=["hashed", "by a socket", "in the browser"],
+)
+async def test_a_password_that_no_request_has_is_not_waited_for(shop: Shop, more: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 600.0)
+    shop.more = more
+    with anyio.fail_after(60):
+        state = await CheckRunner().sign_in(shop.url, "/", flow(SHOP))
+    assert cookies(state) or stored(state)
+
+
+TYPED = 'a b+c"é/'
+
+
+@dataclass(frozen=True, eq=False)
+class Binary:
+    """A request whose body is no text: playwright raises where it is read as one."""
+
+    method: str = "POST"
+    url: str = "/upload"
+    resource_type: str = "fetch"
+
+    @property
+    def post_data(self) -> str:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+@pytest.mark.parametrize(
+    ("body", "has_it"),
+    [
+        (f"password: {TYPED}", True),
+        (f"user=ada&password={quote_plus(TYPED)}", True),
+        (f"user=ada&password={quote(TYPED, safe='')}".lower(), True),
+        (json.dumps({"password": TYPED}), True),
+        (json.dumps({"password": TYPED}, ensure_ascii=False), True),
+        ("json=" + quote(json.dumps({"password": TYPED})), True),
+        ('{"event": "sign-in", "user": "ada"}', False),
+        ("", False),
+        (None, False),
+    ],
+    ids=["as it is", "a form", "a form, escaped otherwise", "json", "json that is not ascii", "json in a form", "of a tracker", "empty", "none"],
+)
+def test_which_request_has_what_was_typed(body: str | None, has_it: bool) -> None:
+    """Wherever it comes in the order: after a write that was answered, and to an address that was asked before."""
     page = Reports()
     told = AnswerTo(cast(Any, page))
-    page.tell("domcontentloaded", page)  # the sign-in page itself
-    told.begin()
-    login = Sent("POST", "/api/login")
+    challenge, tracker, login = Sent("POST", "/api"), Sent("POST", "/seen"), Sent("POST", "/api", post_data=body)
+    page.tell("request", challenge)
+    told.begin(runner_module._has_one_of([TYPED]))
+    again = Sent("POST", "/api")
+    for what in (again, tracker):
+        page.tell("request", what)
+    page.tell("response", SimpleNamespace(request=again))
+    told.sent()
     page.tell("request", login)
+    assert told.waits() is has_it and told.then()
+    assert told.silent() == (["POST /api"] if has_it else [])
     page.tell("response", SimpleNamespace(request=login))
-    assert told.answered and not told.done  # it may still say how it went
-    page.tell("requestfinished", login)
-    assert told.done
-    page.tell("domcontentloaded", page)
-    assert not told.done
+    assert not told.waits() and told.silent() == []
+
+
+def test_a_body_that_is_no_text_and_nothing_typed_are_no_match() -> None:
+    page = Reports()
+    told = AnswerTo(cast(Any, page))
+    for typed in ([TYPED], [], [""]):
+        told.begin(runner_module._has_one_of(typed))
+        page.tell("request", Binary())
+        page.tell("request", Sent("POST", "/api/login", post_data="password="))
+        assert told.waits() and told.silent() == []
+
+
+async def test_what_is_looked_for_in_a_request_is_kept_and_shown_nowhere(shop: Shop, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1.5)
+    kept: list[AnswerTo] = []
+
+    class Kept(AnswerTo):
+        def __init__(self, page: Any) -> None:
+            super().__init__(page)
+            kept.append(self)
+
+    monkeypatch.setattr(runner_module, "AnswerTo", Kept)
+    secret = "correct horse+battery"
+    shop.more = on('await post("/api/hang/" + encodeURIComponent(pw()) + "?code=" + encodeURIComponent(pw()), { password: pw(), user: "ada-lovelace" });')
+    with caplog.at_level(logging.DEBUG), pytest.raises(SignInError, match="POST /api/hang/.* had no answer") as failed:
+        await CheckRunner().sign_in(shop.url, "/", flow(SHOP, password=secret))
+    said = str(failed.value) + caplog.text
+    assert not [form for form in (secret, quote(secret), quote_plus(secret)) if form in said], "what was typed is in what is said"
+    [told] = kept
+    assert "ada-lovelace" not in said + repr(vars(told)), "the body of a request is only compared"
 
 
 async def test_a_flow_that_expects_no_errors_only_cannot_tell_and_waits(shop: Shop) -> None:
@@ -348,6 +582,7 @@ class Sent:
     method: str
     url: str
     resource_type: str = "fetch"
+    post_data: str | None = field(default=None, repr=False)
 
 
 class Reports:
@@ -384,24 +619,44 @@ def test_what_a_step_itself_sent(before: list[Sent], with_it: list[Sent], after_
     told = AnswerTo(cast(Any, page))
     for sent in before:
         page.tell("request", sent)
-    told.begin()
+    told.begin(lambda _body: False)
     for sent in with_it:
         page.tell("request", sent)
     told.sent()
     for sent in after_it:
         page.tell("request", sent)
-    assert told.first() is is_its_own and not told.answered
-    assert [line.split()[0] for line in told.silent()] == [sent.method for sent in (*with_it, *after_it) if is_its_own]
+    assert told.waits() is is_its_own and not told.answered
+    assert told.silent() == []  # none of them has what was typed
+
+
+def test_a_second_write_to_an_address_that_was_asked_before_is_looked_at_for_a_moment() -> None:
+    """It can be the sign-in with a password that is hashed, where all go to one address. A read of what was read before is a poll."""
+    page = Reports()
+    told = AnswerTo(cast(Any, page))
+    told.begin(lambda _body: False)
+    news = Sent("GET", "/api/news")
+    page.tell("request", news)
+    challenge, login = Sent("POST", "/graphql"), Sent("POST", "/graphql")
+    page.tell("request", challenge)
+    told.sent()
+    page.tell("response", SimpleNamespace(request=challenge))
+    page.tell("requestfinished", challenge)
+    page.tell("requestfinished", news)
+    assert not told.then()
+    page.tell("request", Sent("GET", "/api/news"))
+    assert not told.then() and not told.waits()
+    page.tell("request", login)
+    assert told.then() and not told.waits()
 
 
 def test_a_request_that_failed_is_no_answer_and_not_waited_for() -> None:
     page = Reports()
     told = AnswerTo(cast(Any, page))
-    told.begin()
+    told.begin(lambda _body: False)
     tracker = Sent("POST", "/seen")
     page.tell("request", tracker)
     page.tell("requestfailed", tracker)
-    assert not told.first() and not told.answered and not told.done
+    assert not told.waits() and not told.answered and not told.then()
 
 
 async def test_a_first_sign_in_has_the_time_of_its_pages(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:

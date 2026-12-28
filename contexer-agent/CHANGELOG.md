@@ -150,8 +150,9 @@
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
 - **A refused sign-in no longer counts as signed in because its `expect` already held (#359).** Where the form sends the
   password with `fetch`, a text that every page has was there before the answer, and the checks then ran signed out. When
-  something in `expect` holds before the click that sends the password, the app's answer to it is waited for now, 20 s at
-  most, and an app that polls or a tracker that hangs is not waited for. When all of `expect` held before, the result and the
+  something in `expect` holds before the click that sends the password, the app's answer to the request that carries it is
+  waited for now, 20 s at most, also when a challenge or a token is asked for first. Without that answer the sign-in failed. An
+  app that polls or a tracker that hangs fails nothing. When all of `expect` held before, the result and the
   end of a run say that it cannot tell a refusal from a sign-in and what to expect instead. An `expect` that names something
   only a signed-in page has is as fast as before.
 - **`--yes` no longer pays for a coding turn on two checks that no correct app can pass both (#317).** Contexer said "[a]
