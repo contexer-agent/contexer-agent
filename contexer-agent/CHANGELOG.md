@@ -171,8 +171,9 @@
     decided". Both said "proven".
   - `look` and `deslop` name `contexer doctor --start`: `contexer doctor` alone starts nothing.
   - An `index.html` beside a `package.json` that only names tools such as Prettier, ESLint or a test runner is served as it
-    is, when every other file is one a page can use and no page or script asks for something that is no file there, such as
-    `/api/tasks`. With anything else Contexer asks for the start command as before, now with an example.
+    is, when every other file is one a page can use, what the page loads is there, and no page or script asks for something
+    that is no file there, such as `/api/tasks`. With anything else Contexer asks for the start command as before, now with
+    an example.
 - **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
   the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
   "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,

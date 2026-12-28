@@ -83,6 +83,7 @@ HARMLESS: dict[str, tuple[dict[str, str], str]] = {
     "braces in a sample": ({**TOOLS, "about.html": "<code>{{ name }}</code>"}, "about.html is a template"),
     "a form a script takes": ({**TOOLS, "about.html": "<form method=post id=f></form>"}, "about.html sends a form"),
     "a form for the page itself": ({**TOOLS, "about.html": "<form method=post action='#'></form>"}, "about.html sends a form"),
+    "a script that is not there": ({**TOOLS, "about.html": "<script src='bundle.js'></script>"}, "bundle.js"),
     "a package nobody knows": (_package(dependencies={"left-pad": "1"}), "left-pad"),
     "a file on no list": ({**TOOLS, "notes.xyz": ""}, "notes.xyz"),
 }

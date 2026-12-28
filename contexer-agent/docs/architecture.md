@@ -1340,7 +1340,9 @@ use), and `result`.
    that imports CSS, or a package without an import map, needs a build, and
    one that asks its own address for something that is no file here
    (`fetch("/api/tasks")`, a form that is posted) needs a server, wherever
-   that is kept. A folder that a workspace above lists
+   that is kept. A script or a stylesheet of its own that a page loads and
+   that is no file here has yet to be built, and so has one written for
+   Tailwind or with `import.meta.env`. A folder that a workspace above lists
    is a part of another app. Anything else is a no, and the person is asked
    for `[app] start`: a wrong guess would serve the wrong app, and every check
    would judge that. `package.json` is read first; when it names a server or a

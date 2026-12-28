@@ -19,6 +19,7 @@ from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, get_args
+from urllib.parse import unquote
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.config.project import file_may_set
@@ -141,6 +142,10 @@ _FILLS_BRACES = re.compile(r"""(?:src\s*=\s*["']?|import[^<>]{0,300}?["'])[^"'\s
 _SCRIPT, _SCRIPT_ENDS = re.compile(r"<script\b([^<>]*)>", re.IGNORECASE), re.compile(r"</script\b", re.IGNORECASE)
 _IMPORTMAP = re.compile(r"""\btype\s*=\s*["']?importmap\b""", re.IGNORECASE)
 _BUILT = re.compile(r"""<(?:script|link)\b[^<>]*?\b(?:src|href)\s*=\s*["']?(?:\.?/)?((?:dist|build|out|bundle)/[^"'\s>]+)""", re.IGNORECASE)
+_LOADS = re.compile(r"<(script|link)\b([^<>]*)>", re.IGNORECASE)
+_LOADED = re.compile(r"""(?<![\w-])(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
+_STYLESHEET = re.compile(r"""(?<![\w-])rel\s*=\s*["']?[^"'>=]*\bstylesheet\b""", re.IGNORECASE)
+_UNBUILT_STYLE = re.compile(r"""@tailwind\b|@apply\b|@import\s+(?:url\()?["']?tailwindcss""")
 _FORM = re.compile(r"<form\b[^<>]*>", re.IGNORECASE)
 _POSTS = re.compile(r"""\bmethod\s*=\s*["']?post\b""", re.IGNORECASE)
 _SENT_TO = re.compile(r"""(?<![\w-])(?:action|formaction|(?:data-)?hx-(?:get|post|put|patch|delete))\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
@@ -311,6 +316,8 @@ def _texts_say(project: Path, files: list[_File]) -> Iterator[MoreThanFiles]:
         suffix = Path(name).suffix
         if suffix in _PAGES:
             pages.append((path, text))
+            if not of_a_test:
+                yield from _loads_what_is_missing(project, path, text)
         elif suffix not in _CODE:
             if found := server_in(name, text):
                 yield MoreThanFiles("named" if of_a_test or _A_TEST.fullmatch(name) else "server", f"{path} has `{found}`, which is for a server")
@@ -369,6 +376,30 @@ def _only_for_contexer(file: Path) -> bool:
     return text is not None and all(file_may_set(name) for name in names)
 
 
+def _loads_what_is_missing(project: Path, path: str, text: str) -> Iterator[MoreThanFiles]:
+    """What a page loads of its own site and a browser does not get: a script or a stylesheet that a build has yet to write."""
+    for tag, attributes in _LOADS.findall(_without_comments(text)):
+        found = _LOADED.search(attributes)
+        if found is None or (tag.lower() == "link" and not _STYLESHEET.search(attributes)):
+            continue
+        address = re.split(r"[?#]", "".join(found.groups(default="")).strip(), maxsplit=1)[0]
+        if not address or _ELSEWHERE.match(address) or re.search(r"[{}$%<]", unquote(address)):  # a template's is said of the page
+            continue
+        there = _here(project, path, unquote(address))
+        if there is None:
+            yield MoreThanFiles("build", f"{path} loads {address}, which is no file here")
+        elif there.suffix.lower() == ".css" and _UNBUILT_STYLE.search(_text(there) or ""):
+            yield MoreThanFiles("build", f"{address} has to be built: it is written for Tailwind")
+
+
+def _without_comments(text: str) -> str:
+    kept, at = [], 0
+    while (start := text.find("<!--", at)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+        kept.append(text[at:start])
+        at = end + 3
+    return "".join([*kept, text[at:]])
+
+
 def _pages_say(project: Path, pages: list[tuple[str, str]]) -> Iterator[MoreThanFiles]:
     for path, text in pages:
         if _TEMPLATE.search(text) or (_BRACES.search(text) and not _FILLS_BRACES.search(text)):
@@ -407,6 +438,8 @@ def _what_no_browser_runs(project: Path, path: str, text: str, mapped: list[str]
             yield _of_node(path, name)
         if _NODE.search(text):
             yield MoreThanFiles("build", f"{path} is run by Node")
+    if "import.meta.env" in text:
+        yield MoreThanFiles("build", f"{path} has `import.meta.env`, which only a build fills in")
 
 
 def _script_asks(project: Path, path: str, text: str, asked: _Asked) -> Iterator[MoreThanFiles]:
