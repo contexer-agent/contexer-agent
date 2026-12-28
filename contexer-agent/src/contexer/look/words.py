@@ -55,6 +55,7 @@ _NEEDED = {
     "another, a stronger rule wins.",
     "small-target": "It needs 24 x 24 px, or that much room around it.",
     "hidden-focus": "Somebody who uses the keyboard has to see where they are: give it an outline with :focus-visible.",
+    "lost-mark": "aria-current and aria-selected say it to a screen reader only: show it again, by a colour, a line or a weight the app has. Where a class does that already, a stronger rule wins.",
     "purple-gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient-text": f"{_GENERATED} use a text colour of the app instead.",
@@ -197,6 +198,9 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     many, n = count > 1, f"{count} or more" if count >= MOST_PER_RULE else count
     if rule == "hidden-focus":
         return f"nothing shows on {f'{n} controls' if many else 'a control'} when the keyboard is on {'them' if many else 'it'}"
+    if rule == "lost-mark":
+        what = f"{n} menus or rows of tabs do" if many else "a menu or a row of tabs does"
+        return f"{what} not show any more which one is open"
     if rule == "sideways-scroll":
         return f"the page is {amount} px wider than the screen" if amount else "the page is wider than the screen"
     if rule == "cut-off-control":

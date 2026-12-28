@@ -38,6 +38,7 @@ from contexer.look.models import (
     Finding,
     Look,
     Looks,
+    OpenItem,
     Origin,
     PageFacts,
     Problem,
@@ -88,7 +89,7 @@ def findings(
     """
     judge = _Judge(None if new_app else before, Change(diff), new_app)
     places = _places(after)
-    broken = _said_once(_broken(judge, places), allow)
+    broken = _said_once((*_broken(judge, places), *_lost_marks(judge, places)), allow)
     decorations = list(_decorations(judge, places))
     slop = _merged((s for s in decorations if not s.by_day_too), _slop_said)
     for finding in slop:
@@ -426,6 +427,7 @@ class _Before:
         pages = [(look, page) for look in self.looks for page in look.pages]
         there = [page for look, page in pages if not look.missing]
         self.measured = bool(pages)
+        self._items: _Items | None = None
         self.app_measured = any(page.scheme == scheme for page in there)
         self._there = {look.path for look, _ in pages if not look.missing}
         self._none_at_all = not self.app_measured and all(_tried_dark(look) for look in self.looks if look.pages and not look.missing)
@@ -456,6 +458,24 @@ class _Before:
         if len(its.keys) >= MOST_PER_RULE:
             self._full.add((path, width, its.rule, its.state))
         self.problems.setdefault((path, width, its.rule, its.state), []).append(_Then(its))
+
+    def marked_as_open(self, path: str, width: int, name: str, now: OpenItem) -> bool:
+        """Whether the item with these words stood out on this page because it was open, and has another look ``now``.
+
+        That a button is filled or a link has a dot says nothing about being open. What does: it looks different on a page
+        where it is not, or it said so itself and at least two others beside it looked the same. With another picture in it now
+        that picture may be the mark.
+        """
+        if self._items is None:
+            places = [_Place(n, look, page) for n, look in enumerate(self.looks) if not look.missing for page in look.pages]
+            self._items = _Items(place for place in places if place.page.scheme == self.scheme)
+        here, elsewhere = self._items.of(name, path, width)
+        here = [one for one in here if one.said] or here  # the numbers of pages have the same name
+        if not here or not all(one.shown and one.look != now.look and one.drawing == now.drawing for one in here):
+            return False
+        # Of two links alone each stands out from the other, so whether it does there is not asked.
+        plain = any(not one.said and all(one.look != its.look for its in here) for one in elsewhere)
+        return plain or all(one.said and one.alike for one in here)
 
     def missing(self, look: Look) -> bool:
         """The page was asked for and was not there, or had no dark mode, so what it has now is new.
@@ -621,6 +641,42 @@ def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
                 one = _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state)
                 one = one._replace(pair=tuple(problem.colours), scrolls=problem.scrolls)
                 yield one._replace(origin="unclear") if origin == "new" and judge.may_have_been_pale(one) else one
+
+
+def _lost_marks(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
+    """The open item of a menu that looks like the others now, and stood out before because it was open, on the same page and width.
+
+    The item before is known by its words: it need not have said that it was open. In doubt nothing is said. So one is left
+    out whose own look did not change, or that looks different now where it is not open: there is a mark, whatever it is.
+    """
+    light = [place for place in places if not place.dark]
+    now = _Items(light)
+    for place in light:
+        path, width = place.look.path, place.page.width
+        for item in place.page.open_items:
+            key = _Key.of(item.element)
+            if not item.said or item.shown or not key.name:
+                continue
+            here, elsewhere = now.of(key.name, path, width)
+            if any(one.shown for one in here) or any(not one.said and (one.look, one.drawing) != (item.look, item.drawing) for one in elsewhere):
+                continue
+            if judge.before(place).marked_as_open(path, width, key.name, item):
+                yield _Seen("lost-mark", place, item.element, key, "new", 0.0, "")
+
+
+class _Items:
+    """The items of the menus, by their words."""
+
+    def __init__(self, places: Iterable[_Place]) -> None:
+        self._by_name: dict[tuple[str, int], list[tuple[str, OpenItem]]] = {}
+        for place in places:
+            for item in place.page.open_items:
+                self._by_name.setdefault((_Key.of(item.element).name, place.page.width), []).append((place.look.path, item))
+
+    def of(self, name: str, path: str, width: int) -> tuple[list[OpenItem], list[OpenItem]]:
+        """Those with these words on this page, and on the others."""
+        found = self._by_name.get((name, width), [])
+        return [item for at, item in found if at == path], [item for at, item in found if at != path]
 
 
 def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], set[int]]:
