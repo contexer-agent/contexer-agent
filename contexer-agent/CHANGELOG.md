@@ -55,9 +55,10 @@
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
   The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
   request's draft state. An app that is started only for this is stopped again and what its start wrote is taken back;
-  no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
-  one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
-  in the run folder.
+  no dependency is installed for it, and no page is opened after a `429`. What is broken or looks generated,
+  and is new for certain, starts the one repair turn a review may start, which is undone when a check breaks:
+  that is one more coding turn when something is found. `[look] mode = "report"` only tells you, and `"off"`
+  measures nothing. No model is called or shown a picture; the pictures are in the run folder.
 - **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
   opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
   then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
