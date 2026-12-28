@@ -208,6 +208,32 @@ def test_a_dev_server_that_moved_to_another_port_is_found_and_the_run_says_so(tm
         server.stop()
 
 
+def test_the_server_that_python_brings_is_found_on_the_port_its_command_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It says its address once, as `http://[::]:8123/` where the computer has IPv6. Python kept that line to itself: what it
+    prints into a pipe waits until there is more of it."""
+    monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 1.0)
+    (tmp_path / "index.html").write_text("THE APP", encoding="utf-8")
+    its_own = free_port()
+    port = next(port for port in iter(free_port, None) if port != its_own)
+    _nobody_answers_on(port)
+    # As `python -m http.server PORT`, but for the computer's name: it looks that up first, which took 30 s on a macOS runner.
+    runs = "import runpy, socket, sys; socket.getfqdn = lambda name='': name; sys.argv[0] = 'http.server'; runpy.run_module('http.server', run_name='__main__')"
+    argv = [sys.executable, "-c", runs, str(its_own)]
+    server = DevServer(StartPlan(argv=argv, display="python -m http.server", port=port, cwd=tmp_path, ready_timeout=15))
+    try:
+        url = server.start()
+        assert httpx.URL(url).port == its_own and httpx.get(url).text == "THE APP"
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize("line", ["Serving HTTP on :: port 8123 (http://[::]:8123/) ...", "Serving HTTP on 0.0.0.0 port 8123 (http://0.0.0.0:8123/) ..."])
+def test_an_address_of_every_network_is_one_of_this_computer(line: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = DevServer(StartPlan(argv=["x"], display="x", port=1, cwd=tmp_path))
+    monkeypatch.setattr(server, "printed", lambda: line)
+    assert server._announced() == ([8123], [])
+
+
 @pytest.mark.parametrize("api", [False, True], ids=["nothing on the given port", "an API on the given port"])
 def test_a_restart_finds_the_app_at_once_where_the_first_start_found_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: bool) -> None:
     """The given port was tried alone for 30 s again, at the restart before every attempt (#341)."""

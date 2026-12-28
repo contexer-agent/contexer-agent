@@ -30,7 +30,7 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
-from contexer.appserver.app import installs_first
+from contexer.appserver.app import installs_first, is_files
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
@@ -1989,11 +1989,11 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                 open_app(
                     ctx.project,
                     ctx.url,
-                    repo_context=ctx.repo,
                     log_path=ctx.run.server_log,
                     on_status=lambda m: ctx.event("app", m),
                     started=ctx.services_started,
                     needs_install=ctx.needs_install,
+                    were_files=ctx.were_files,
                 )
             )
             ctx.needs_install = False
@@ -2002,19 +2002,21 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
             if app.server is not None and dependencies_changed:
                 app.needs_install = app.files_changed = True
             # `needs_install` alone is an app that runs though its install failed: the next change makes it again.
-            if app.restartable and app.files_changed:
+            if app.is_stale():
                 _restart_on_changed_files(ctx, app)
             else:
                 app.ensure_running()
+                app.files_changed = False  # files that are served as they are, or an app a person runs: there is nothing to start again
+                app.tell_doubt()
                 return _started(ctx, new=False)
     except AppStartError as exc:
-        ctx.event("app", f"The app did not start: {exc}")
+        ctx.event("app", f"The app did not start: {exc}", app_log=exc.printed, **({"advice": exc.advice} if exc.advice else {}))
         ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
         ctx.service_error, ctx.service_fix = (str(exc), exc.fix) if isinstance(exc, ServiceStartError) else ("", "")
         return for_an_agent(f"{exc}\n{exc.log_tail}").strip()  # it goes into the next prompt
     except _NOT_STARTED as exc:  # restart failures (DevServerError) carry the install/server log
-        ctx.event("app", f"The app did not restart: {exc}")
+        ctx.event("app", f"The app did not restart: {exc}", app_log=getattr(exc, "printed", ""))
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
     return _started(ctx, new=True)
 
@@ -2026,7 +2028,7 @@ def _start_to_look(ctx: RunContext, changed: list[str]) -> str | None:
     makes the app start. No install is made for it either: the first replay may need another, and it writes files.
     """
     config = ctx.config()
-    if not ctx.url and (ctx.needs_install or installs_first(ctx.project, config.app if config is not None else AppSettings(), ctx.repo)):
+    if not ctx.url and (ctx.needs_install or installs_first(ctx.project, config.app if config is not None else AppSettings())):
         return "its dependencies are not installed, and that is not done only to look at it"
     why = _start_app(ctx, changed)
     if why is not None:
@@ -2148,7 +2150,7 @@ def _env_problem(ctx: RunContext) -> str | None:
     config = ctx.config()
     if ctx.url or ctx.app is not None or config is None or config.app.pass_env:
         return None
-    if not ctx.app_error and held_back() and (config.app.start or ctx.repo is None or not ctx.repo.is_static_site):
+    if not ctx.app_error and held_back() and not is_files(ctx.project, config.app):
         _start_app(ctx, [])
     if ctx.app is not None or not advice_in(ctx.app_error):
         return None

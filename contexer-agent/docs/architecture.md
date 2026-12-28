@@ -1400,8 +1400,50 @@ use), and `result`.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
-   `package.json`, `pyproject.toml`, `requirements.txt` or `manage.py`.
+   `pyproject.toml`, `requirements.txt` or `manage.py`. Beside a
+   `package.json` every script and dependency in it, every file and every
+   folder has to be on a list of what is known to be harmless
+   (`workflow/static_site.py: more_than_files`): tools that look at files,
+   and files a browser can use. The pages and scripts are read as well: one
+   that imports CSS, or a package without an import map, needs a build, and
+   one that asks its own address for something that is no file here
+   (`fetch("/api/tasks")`, a form that is posted) needs a server, wherever
+   that is kept. A script or a stylesheet of its own that a page loads and
+   that is no file here has yet to be built, and so has one written for
+   Tailwind or with `import.meta.env`. A folder that a workspace above lists
+   is a part of another app. Anything else is a no, and the person is asked
+   for `[app] start`: a wrong guess would serve the wrong app, and every check
+   would judge that. `package.json` is read first; when it names a server or a
+   script that starts one, no other file is opened. Else the names of all files
+   are looked at, and then what they say, the nearest to the top first, up to
+   2,000 files and 20 MB. A project that is not looked through to the end is a
+   no too.
 3. Otherwise → `dev`: a start plan and a `DevServer`.
+
+Which of 2 and 3 it is holds for the files as they are. When files changed,
+the next start decides again (`RunningApp.is_stale`, `_decide_again`): a page
+that was given a `server.js` and a `dev` script stops being served as a file
+and is started, with its install, and an app that became plain files is
+served. It keeps the address, unless the project names a port now. A project
+that is neither after a turn fails its attempt with the reason, as
+`contexer verify` would. A page that was served before the run's first turn is
+judged milder (`_Source.doubt`): it goes on being served, and the run says once
+what it saw and that the next command will ask. A test, a tool, a Dockerfile or
+a package Contexer does not know takes nothing away from it, and a page that
+does need a build fails its own checks. Only a server ends the attempt
+(`MoreThanFiles.kind`): a start script or a package of one, a script that
+listens or exports an object whose `fetch` answers (Bun, Deno, a worker), a
+file that imports or calls a web framework (`workflow/servers.py`,
+by language), a file only a server reads (`manage.py`, `Procfile`, `.php`), or a
+page that asks its own address for something that is no file. A name alone is
+none (`requirements.txt` with pytest, a helper in `tools/`), nor is a server
+that a test starts for itself, in a folder of tests or a test file, nor what a
+tool that no browser runs asks for. An address that only stands in quotes counts
+when a script hands it to `fetch` by its name or through a function; else it can
+be a route of the page. What served beside the page before the run is no reason
+either: with no `package.json` nobody had looked. That list is in the run's
+state (`LoopState.were_files`), so a resumed run, which inspects the project
+after the turn, judges as the first part did.
 
 Every start failure becomes `AppStartError` with the log tail; the server is
 always stopped on exit.
@@ -1427,7 +1469,7 @@ always stopped on exit.
   `--` before the flags. Environment: `PORT`, `BROWSER=none`,
   `HOST=127.0.0.1`, plus `[app] env`.
 - Package manager, from the project's folder, else from the top of a workspace in its git
-  repository that lists the project (`appserver/workspaces.py`; a list with patterns it cannot
+  repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
   `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
   install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
@@ -1437,8 +1479,9 @@ always stopped on exit.
 
 - Installs when `node_modules` is missing or empty, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
-  spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
-  and `CI=1`.
+  spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
+  `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
+  on a port of its own would stay in its buffer.
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1476,7 +1519,13 @@ always stopped on exit.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
-  `127.0.0.1` and `localhost`. An early exit raises with the log tail.
+  `127.0.0.1` and `localhost`. An early exit raises with the log tail. A
+  command shows the end of it under the reason (`cli/lastwords.py`): at most
+  20 lines of what the program that failed printed itself (`DevServer.printed`),
+  without the frames of a stack and what npm, pnpm, yarn or bun add below. When
+  the last line that names an error is further up, it is put first. A terminal
+  can be the public log of a CI job, so more is masked there than in
+  `server.log`: [What is kept out](data-and-limits.md#what-is-kept-out-and-where-that-stops).
 - An app that was ready before and answers only server errors on the given
   port after a restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or
   half of `ready_timeout` when that is less), and the status line says so: a
@@ -3735,7 +3784,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
 - **Stopping.** Ctrl+C, or leaving a prompt, stops the app, kills the
   agent's process tree, snapshots the unfinished work as `stopped`, restores
   the best attempt or the baseline, writes the evidence as `cancelled` and
-  exits 130.
+  exits 130. The commands that change no file of the project (`verify`,
+  `replay`, `test`, `look`, `demo`, `contract draft`, `doctor --start`), and
+  `deslop` while it opens the app, share one guard, `cli/ctrl_c.py`: the first
+  press cancels the work, so that what opened the app and the browser closes
+  them, and the command says "Stopped", names what it left on disk and exits
+  130. A second press does not wait for that. An error that no press made goes
+  through as it is.
 - **Resuming** (`GraphController.resume`, `contexer run --resume RUN`). The
   checkpoint is `checkpoint.sqlite` in the run folder, written with
   `durability="sync"`. The run folder is in the project, where the coding
@@ -4753,7 +4808,8 @@ everywhere.
 - What the app prints is masked line by line as the dev server's output is
   recorded (`appserver/devserver.py: _record`), before it is kept in memory or
   written to `server.log`. `result.json`, the report, the repair prompt, the
-  Diagnoser's task and `contexer mcp`'s verdict all read the log from there.
+  Diagnoser's task, `contexer mcp`'s verdict and the lines a terminal shows of
+  an app that did not start all read the log from there.
 - The prompt of check drafting without tools (`workflow/criteria.py`) is
   masked before it is sent.
 
@@ -4964,7 +5020,7 @@ flowchart LR
   count as one, since the running app writes it by itself: the check is flaky, and the reason
   names the database, because a migration can be the fix. There is no
   restart when nothing changed, for an app at `--url`, or for a static site with no
-  services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
+  services that still is one. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
   reason for this restart. The cost is one start of the app for each attempt that changed
   files.
@@ -5885,7 +5941,8 @@ other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`,
 `approved_flags` and `approved_cannot_pass` (what was flagged in the checks as they were approved),
 `records_read` (the coding agent's tool calls that named Contexer's own records),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
-it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
+it cannot stop to ask. The `app` event of a project Contexer cannot start has
+`advice`: the lines that belong into `contexer.toml`. `run-start` has `lean`: what a lean run turned off in
 the coding agent (`tools`, `mcp_servers`, `every_mcp_server`,
 `kept_mcp_servers`, `note`), or `null` when the run is not lean.
 

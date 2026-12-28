@@ -2,7 +2,8 @@
 
 This is the developer guide. The product overview is in the
 [repository README](../README.md); [Try it yourself](docs/try-it.md) is the
-step-by-step guide for users.
+step-by-step guide for users, and [The whole thing in one read](docs/guide.md)
+is for someone who has never seen Contexer.
 
 ## Setup
 

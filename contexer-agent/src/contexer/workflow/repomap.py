@@ -26,7 +26,8 @@ from pathlib import Path
 from time import monotonic
 
 from contexer.checkpoint.shadow import left_out
-from contexer.workflow.inspector import ENTRY_POINT_CANDIDATES, IGNORED_FOLDERS
+from contexer.workflow.inspector import ENTRY_POINT_CANDIDATES
+from contexer.workflow.static_site import IGNORED_FOLDERS
 
 # The whole map: about 1,000 tokens at four characters a token.
 MAP_MAX_CHARS = 4_000

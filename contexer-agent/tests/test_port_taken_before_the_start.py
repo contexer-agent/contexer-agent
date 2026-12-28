@@ -9,6 +9,7 @@ import re
 import socket
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -72,8 +73,8 @@ def _taken_after_the_plan(monkeypatch: pytest.MonkeyPatch, hold, answers: bool =
     """Another program takes the planned port before the app is started, the first ``times`` times. The planned ports."""
     planned: list[int] = []
 
-    def plan(project: Path, settings: AppSettings):
-        made = plan_start(project, settings)
+    def plan(project: Path, settings: AppSettings, **more: Any):
+        made = plan_start(project, settings, **more)
         planned.append(made.port)
         if len(planned) <= times:
             hold(made.port, answers)
@@ -189,27 +190,32 @@ def test_a_log_that_names_another_port_as_taken_starts_nothing_again(tmp_path: P
 )
 def test_how_servers_say_that_their_port_is_taken(tmp_path: Path, line: str) -> None:
     server = DevServer(StartPlan(argv=[], display="start", port=51234, cwd=tmp_path))
-    for text in ("$ install", "port 51234 is in use", "$ start", "ready soon"):
-        server._record(text)
+    server._record_command("install")
+    server._record("port 51234 is in use")
+    server._record_command("start")
+    server._record("ready soon")
     assert not server._says_its_port_is_taken()  # what the install printed is not the app's
 
-    for text in line.format(port=51234).splitlines():
+    for text in [*line.format(port=51234).splitlines(), "$ start"]:  # a line of the app that looks like a command begins no new start
         server._record(text)
     assert server._says_its_port_is_taken()
 
 
 def test_the_log_of_this_start_is_found_also_when_the_command_holds_a_secret(tmp_path: Path) -> None:
     server = DevServer(StartPlan(argv=[], display="start --token zebra-quartz-81", port=51234, cwd=tmp_path), secrets=["zebra-quartz-81"])
-    for text in ("$ install", "port 51234 is in use", "$ start --token zebra-quartz-81", "DATABASE_URL is not set"):
-        server._record(text)
+    server._record_command("install")
+    server._record("port 51234 is in use")
+    server._record_command("start --token zebra-quartz-81")
+    server._record("DATABASE_URL is not set")
     assert "zebra" not in server.log_tail() and not server._says_its_port_is_taken()
 
 
 def test_an_address_an_earlier_start_printed_is_not_the_apps(tmp_path: Path) -> None:
     """After the second try the first one's port has another program, and where the system cannot say whose a port is, it was followed."""
     server = DevServer(StartPlan(argv=[], display="start", port=51234, cwd=tmp_path))
-    for text in ("$ start", "ready on http://127.0.0.1:50001", "$ start", "ready on http://127.0.0.1:50002"):
-        server._record(text)
+    for port in (50001, 50002):
+        server._record_command("start")
+        server._record(f"ready on http://127.0.0.1:{port}")
     assert server._announced_ports() == [50002]
 
 
@@ -218,10 +224,10 @@ def test_a_second_plan_that_cannot_be_made_leaves_the_error_of_the_first(tmp_pat
     planned = _taken_after_the_plan(monkeypatch, holds)
     first = app_module.plan_start
 
-    def plan(project: Path, settings: AppSettings) -> StartPlan:
+    def plan(project: Path, settings: AppSettings, **more: Any) -> StartPlan:
         if planned:
             raise StartPlanError("Unreadable package.json")
-        return first(project, settings)
+        return first(project, settings, **more)
 
     monkeypatch.setattr(app_module, "plan_start", plan)
     with pytest.raises(AppStartError, match="port .* is already in use"), open_app(project, settings=AppSettings(start=_command())):

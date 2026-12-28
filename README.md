@@ -94,7 +94,7 @@ Users can add, complete and delete tasks, and the remaining count stays correct
   ✓ The input is cleared after adding a task · add-clears-input · proven
   ✓ Submitting an empty task adds nothing · empty-not-added · proven
   ✓ The remaining count goes up with each task added · count-tracks-adds · proven
-  ✗ Completing a task lowers the remaining count and raises no errors · complete-decrements · proven
+  ✗ Completing a task lowers the remaining count and raises no errors · complete-decrements · seen to fail
       expected: text of [data-testid="remaining-count"] equals "1 left"
       actual:   "2 left"
       expected: no uncaught exceptions, console errors or failed requests to the app
@@ -263,6 +263,7 @@ with that agent's own permissions and network access.
 
 | Document | Covers |
 | --- | --- |
+| [The whole thing in one read](contexer-agent/docs/guide.md) | For someone new: what it is, how to use it, how it works, where it is weak |
 | [Try it yourself](contexer-agent/docs/try-it.md) | Install, set up and use it on your app, step by step |
 | [Using Contexer](contexer-agent/docs/usage.md) | Your own key, pull requests, logins, the CI gate, the issue workflow |
 | [Developer guide](contexer-agent/README.md) | Every command, `contexer.toml` and the tests |

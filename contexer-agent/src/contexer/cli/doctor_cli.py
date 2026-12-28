@@ -20,6 +20,8 @@ from rich.table import Table
 from contexer import __version__
 from contexer.addresses import without_credentials
 from contexer.cli import term
+from contexer.cli.ctrl_c import Stop, ends_at_ctrl_c
+from contexer.cli.lastwords import last_words
 from contexer.cli.term import escape
 from contexer.github.api import github_token
 from contexer.llm import discovery
@@ -43,6 +45,7 @@ class Finding:
     status: Status
     detail: str
     fix: str = ""
+    printed: str = ""  # by an app or a service that did not start
 
 
 def doctor(
@@ -57,13 +60,21 @@ def doctor(
     with console.status("[dim]Checking the browser, tools, models and the project...[/]"):
         findings = environment_findings() + project_findings(project_dir.resolve())
         if start and not any(f.status == "fail" and f.area in ("Project", "contexer.toml", "App", "Services") for f in findings):
-            findings += start_findings(project_dir.resolve())
+            with ends_at_ctrl_c(console, project_dir.resolve()) as stop:
+                findings += start_findings(project_dir.resolve(), stop)
     table = Table.grid(padding=(0, 2))
     table.add_column(no_wrap=True)
     table.add_column(no_wrap=True)
     table.add_column(overflow="fold")
     for f in findings:
         table.add_row(term.mark(_MARK[f.status]), escape(f.area), escape(f.detail))
+        said = last_words(f.printed, project_dir.resolve())
+        if said.lines:
+            table.add_row("", "", "[dim]It printed last:[/]")
+            for line in said.lines:
+                table.add_row("", "", f"  {escape(line)}")
+        if said.left_out:
+            table.add_row("", "", f"[dim]{escape(said.left_out)}.[/]")
         if f.fix and f.status != "ok":
             table.add_row("", "", f"[dim]→ {escape(f.fix)}[/]")
     console.print(Padding(table, (0, 0, 0, 2), expand=False))
@@ -81,6 +92,7 @@ def doctor(
 
 def environment_findings() -> list[Finding]:
     from contexer.cli.gate_cli import compiler_llm
+    from contexer.cli.test_cli import CHECKS_BY_HAND
     from contexer.config.settings import OPENROUTER_FREE_ROUTER
     from contexer.observer.browser import DOES_NOT_START, INSTALL_COMMAND, LINUX_DEPS_HINT, SLOW_HINT, chromium_status
 
@@ -131,7 +143,8 @@ def environment_findings() -> list[Finding]:
                 "Drafting model",
                 "warn",
                 "none configured: you can still write contracts by hand and replay them",
-                "Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY to draft checks from a goal",
+                "Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY to draft checks from a goal, "
+                f"or write them yourself: {CHECKS_BY_HAND}",
             )
         )
 
@@ -202,7 +215,7 @@ def project_findings(project: Path) -> list[Finding]:
         findings.append(Finding("App", "ok", f"{project.name}: static site, served by Contexer"))
     else:
         try:
-            plan = plan_start(project, settings.app)
+            plan = plan_start(project, settings.app, more=context.more_than_files)
             install = ""
             if plan.install_argv and not (project / "node_modules").is_dir():
                 install = f" (after `{' '.join([Path(plan.install_argv[0]).stem, *plan.install_argv[1:]])}`)"
@@ -210,9 +223,7 @@ def project_findings(project: Path) -> list[Finding]:
             if plan.port_hint and re.search(r"(?<![\w.-])\d{4,5}(?![\w.])", settings.app.start or ""):
                 findings.append(Finding("App port", "warn", plan.port_hint[0].upper() + plan.port_hint[1:] + "."))
         except StartPlanError as exc:
-            findings.append(
-                Finding("App", "fail", str(exc), 'Add [app] start = "<command with {port}>" to contexer.toml')
-            )
+            findings.append(Finding("App", "fail", exc.why, exc.advice or "Correct package.json, then run `contexer doctor` again"))
     if settings.app.services:
         findings.append(_services_finding(project, settings.app.services))
     if settings.auth is not None:
@@ -283,25 +294,23 @@ def _services_finding(project: Path, services: list[ServiceSettings]) -> Finding
 _FIX_THE_INSTALL = "Run the install in the project until it works, then run `contexer doctor --start` again"
 
 
-def start_findings(project: Path) -> list[Finding]:
+def start_findings(project: Path, stop: Stop | None = None) -> list[Finding]:
     """`doctor --start`: start the services and the app as a run would, load the first page once, and stop them.
 
     Only when asked: it installs dependencies when they are missing and runs the project's own commands. A
     setup that reads well and does not start (a worker nobody started, a port in use) is found here, before
     a run is paid for.
     """
-    import asyncio
-
     from contexer.appserver import AppStartError, open_app
     from contexer.observer.playwright import PlaywrightObserver
 
     try:
         with open_app(project) as running:
-            seen = asyncio.run(PlaywrightObserver().observe(running.url, screenshot=False))
+            seen = (stop or Stop()).run(PlaywrightObserver().observe(running.url, screenshot=False))
             started = [service.name for service in running.services.services] if running.services is not None else []
             install = [Finding("Install", "warn", running.install_problem, _FIX_THE_INSTALL)] if running.install_problem else []
     except AppStartError as exc:
-        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again")]
+        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again", exc.printed)]
     with_services = f" with {', '.join(started)}" if started else ""
     if not seen.success:
         why = " ".join(str(seen.error or "the page did not load").split("Call log")[0].split())

@@ -176,6 +176,52 @@
   merge gate and `doctor` ended with an error, in CI with a red gate, about a port nobody but Contexer had chosen. The first
   start is now made once more on another port, and a line names both. A port your project sets is never changed, and an app
   that ends for a reason of its own is not started again.
+- **The terminal says why your app did not start (#536).** `contexer verify` said "`flask run` exited with code 1 before it
+  was ready", and what the app had said ("'flask' is not recognized") was only in `server.log`. The end of what the app or
+  the service printed now stands under the reason, at most 20 lines, in `verify`, `replay`, `test`, `run`, `contract draft`
+  and `doctor --start`, without the frames of a stack and what npm, pnpm, yarn or bun add; an error that is further up is put
+  first. The lines are in the log of a CI job too, so more is masked in them than in `server.log`: the values of your
+  environment files (every `.env.*` but an example) and of `[app.env]`, a password inside an address there or in the
+  environment of the job (`DATABASE_URL`), Stripe keys and JSON Web Tokens, and what is written beside a name like `password` or `token`. A line that cannot be masked for certain is
+  left out, and the log file is named. Control characters are shown and not obeyed. `--json` is what
+  it was.
+- **The first steps Contexer prints can be followed as they stand (#541).**
+  - The help names `contexer demo` first, which needs no key, and then `contexer setup`. `run`, `verify` and `test` have
+    examples in their help, and `--allow-write-token` is no longer cut in a terminal of 80 columns.
+  - The demo ends with its folder first, then `contexer setup` when no model is configured, `contexer test`, and only then
+    `contexer demo --fix`, which removes the bug that `test` is to find.
+  - `contexer init` names a coding agent or a model that is missing on this computer before it names `contexer run`.
+  - A failed check says "seen to fail" in the terminal, as in the report, and one that could not be decided says "not
+    decided". Both said "proven".
+  - `look` and `deslop` name `contexer doctor --start`: `contexer doctor` alone starts nothing.
+  - An `index.html` beside a `package.json` that only names tools such as Prettier, ESLint or a test runner is served as it
+    is, when every other file is one a page can use, what the page loads is there, and no page or script asks for something
+    that is no file there, such as `/api/tasks`. With anything else Contexer asks for the start command as before, now with
+    an example.
+- **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
+  the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
+  "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
+  with an install when one is due. A page that was served as it is goes on being served when a turn adds tests, tools, a
+  build or a package Contexer does not know, and the run says what it saw. Only a server ends the attempt, with the reason: a
+  package or a script of one, a file that serves, or a page that asks for something that is no file.
+- **`python -m http.server 8123` is found.** A Python server that listens on a port of its own ended in "did not answer":
+  its address (`http://[::]:8123/`) stayed in Python's buffer, and was not read as one of this computer.
+- **Ctrl+C ends a command without a traceback (#539).** During `contexer verify` it ended in `ValueError: I/O operation on
+  closed pipe`, and while the app started the press was not heard. `verify`, `replay`, `test`, `look`, `demo`, `contract
+  draft`, `doctor --start` and, while it opens the app, `deslop` now close the app and the browser, say "Stopped" with what
+  is left on disk, and exit 130. An error that is not from the press is shown as before.
+- **The docs show a check written by hand (#542).** Without a model you can still write the checks yourself, and no page
+  showed how. [Write the checks yourself](docs/usage.md#write-the-checks-yourself) has a contract for the demo's app that
+  runs as it stands, with the commands to approve and verify it. `contexer doctor` and `contexer run` name that page when no
+  model is configured, and both READMEs link the [guide for someone new](docs/guide.md).
+- **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
+  said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
+  now says where the line goes in the file you have, with a command that fits your project where its files show one
+  (`start = "python server.py {port}"`, uvicorn, Flask, Django, Node), or an example in its language (Go, PHP, Ruby).
+  A `port` that `[app]` has already is not said again. `init`, `verify` and `run` say the same. `--json` keeps the reason
+  in one line, and an `app` event of `run --json` has the advice beside it, as `advice`. A table that is there twice, and a
+  text without quotes, are named in words with their lines: it was "Cannot declare ('app',) twice" and "Invalid value". The
+  text itself is not repeated, as it can be a password.
 - **A check that fails and then passes on another check's data is not called passed any more (#366).** In a project with no
   `[app] reset`, a list page that crashes while nothing is stored was replayed after a later check had added a row, passed on
   it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another

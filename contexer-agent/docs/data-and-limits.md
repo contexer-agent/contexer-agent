@@ -198,7 +198,22 @@ Two things about the agents' conversations (`crew/base.py: _Run`):
 The server log is masked the same way as each line is recorded
 (`appserver/devserver.py: DevServer._record`), so `server.log`, the tail in
 `result.json`, the Diagnoser's prompt and the repair prompt hold the masked
-text. What the masker does not recognise passes through there too. Of an
+text. What the masker does not recognise passes through there too. When the
+app or a service does not start, the terminal shows the end of what it printed,
+at most 20 lines: in CI they are in the job's log, which everybody can read when
+the repository is public. So more is masked in them (`cli/lastwords.py`): the
+values in `.env` and every `.env.*` of the project and of the folders above it
+in the repository (not in an `.example`, `.sample` or `.template`), also the
+password inside an address there when it is printed alone, those of
+`[app.env]` and of a service's `env`, those of the environment Contexer runs in
+whose name says that they are secret, the password inside any address there
+(`DATABASE_URL`), a Stripe key, a JSON Web Token, and any
+value beside a name like `password`, `token` or `secret`, in a header or in an
+address. A short or plain value (`true`, `3000`, `development`) stays, unless
+its name says that it is a secret; a number beside a name that counts
+something (`MAX_TOKENS`, `TOKEN_TTL`) stays too. A line that
+cannot be masked for certain is left out, and the terminal says so and names the
+log file. `server.log` itself holds the text as described above. Of an
 install that failed, the reason in a result, a pull request and a commit
 message have the package manager's own code only (`E401`), and never a line of what it printed
 (`appserver/devserver.py: install_error_code`). What a
