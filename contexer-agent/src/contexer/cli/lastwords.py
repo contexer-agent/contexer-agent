@@ -23,7 +23,6 @@ from contexer.browser.tools import _SECRET_NAME, _is_plain
 from contexer.cli import term
 from contexer.config.envfile import BEFORE_ENV, env_files, file_values
 from contexer.config.project import ProjectConfigError, load_project_config
-from contexer.crew.reviewer import secret_kind
 from contexer.crew.transcript import Masker
 from contexer.oneline import shorten
 from contexer.verification.checks import MASK
@@ -97,6 +96,9 @@ _NAMES_A_NUMBER = re.compile(r"(?:PORT|TTL|LENGTH|SIZE|LIMIT|TIMEOUT|AGE|COUNT|S
 
 def _masker(project: Path | None) -> Callable[[str], list[str]] | None:
     """What turns a text into its lines, masked; None when the project's secrets cannot be read, so that none can be told."""
+    # Only here: it brings a model package with it, and `contexer hook` and `mcp`, which load this file, have to be quick.
+    from contexer.crew.reviewer import secret_kind
+
     named = _named_values(project) if project is not None else []
     if named is None:
         return None
