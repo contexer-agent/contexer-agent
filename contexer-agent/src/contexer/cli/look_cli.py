@@ -264,7 +264,7 @@ def _render(console: Console, after: Looks, found: Sequence[Finding], against: P
         _render_found(console, f"New since {against.name}", new, clear)
         if unknown:
             _render_found(console, "Not known", unknown, "")
-            console.print(f"  [dim]{escape(against.name)} does not say how these looked: the page or its state is not in it.[/]", highlight=False)
+            console.print(f"  [dim]{escape(against.name)} does not say how these looked: the page or its state is not in it, or nobody could judge the text there.[/]", highlight=False)
     else:
         _render_found(console, "What was measured", found, "Nothing stands out.")
     for seen_as in after.looks:
@@ -295,7 +295,11 @@ def _left_out(after: Looks, command: str = "look") -> list[str]:
     for look in after.looks:
         pale[look.path] = max(pale.get(look.path, 0), *(page.unknown_contrast for page in look.pages), 0)
     if unjudged := sum(pale.values()):
-        lines.append(f"{unjudged} text{' lies' if unjudged == 1 else 's lie'} over an image, a gradient or a see-through layer: contrast not judged.")
+        late, failed = (any(getattr(page, why) for look in after.looks for page in look.pages) for why in ("cut_short", "no_picture"))
+        lines.append(
+            f"{unjudged} text{' lies' if unjudged == 1 else 's lie'} over an image, a gradient or another layer: contrast not judged."
+            f"{' It would have taken too long to look at every one.' if late else ''}{' A picture of the page could not be read.' if failed else ''}"
+        )
     frames = sum(max((page.frames_left_out for page in look.pages), default=0) for look in after.looks)
     if frames:
         lines.append(f"{frames} frame{' shows' if frames == 1 else 's show'} a page of another site, and {'was' if frames == 1 else 'were'} not looked at.")

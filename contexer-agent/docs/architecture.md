@@ -110,7 +110,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
-| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. For `contexer deslop` also the looks that may come (`directions.py`) and what has to stay (`keep.py`, `parts.py`) |
+| `look/` | How a page looks: measured at three widths, under the pointer, with the keyboard and in dark mode (`measure.py`, `states.py`, `facts.js`, and `ground.py` for what lies behind a text), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict. For `contexer deslop` also the looks that may come (`directions.py`) and what has to stay (`keep.py`, `parts.py`) |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
