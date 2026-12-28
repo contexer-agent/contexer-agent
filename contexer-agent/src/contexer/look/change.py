@@ -224,6 +224,13 @@ class FileLines:
     added: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     context: list[str] = field(default_factory=list)
+    now: list[str] = field(default_factory=list)  # as the file has them after the change, in its order: what was added and what stayed
+    old: str = ""  # its path before the change, "/dev/null" for a new file
+
+
+def has_markup(path: str) -> bool:
+    """Whether a file is the app's own source and may hold markup."""
+    return _MARKUP.search(path) is not None and _NOT_SOURCE.search(path) is None
 
 
 def changed_lines(diff: str) -> list[FileLines]:
@@ -233,6 +240,7 @@ def changed_lines(diff: str) -> list[FileLines]:
     """
     file: FileLines | None = None
     old = new = read = 0
+    before = ""
     files: list[FileLines] = []
     for line in _lines(diff):
         if file is not None and (old > 0 or new > 0) and line[:1] in ("+", "-", " ", "\\", ""):
@@ -245,17 +253,27 @@ def changed_lines(diff: str) -> list[FileLines]:
                 read += len(text)
                 if read <= MOST_ADDED:
                     file.added.append(text)
+                    file.now.append(text)
+            elif sign == "-":
+                file.removed.append(text)
             else:
-                (file.removed if sign == "-" else file.context).append(text)
+                file.context.append(text)
+                file.now.append(text)
+        elif line.startswith("--- "):
+            before = _path(line)
         elif line.startswith("+++ "):
-            path = line[4:].split("\t")[0].strip().strip('"')
-            file = FileLines(path[2:] if path.startswith("b/") else path)
+            file = FileLines(_path(line), old=before)
             files.append(file)
         elif match := _HUNK.match(line):
             old, new = (int(count) if count is not None else 1 for count in match.groups())
         elif line.startswith("diff --git "):
             file, old, new = None, 0, 0
     return files
+
+
+def _path(header: str) -> str:
+    path = header[4:].split("\t")[0].strip().strip('"')
+    return path[2:] if path.startswith(("a/", "b/")) else path
 
 
 def _lines(text: str) -> Iterator[str]:

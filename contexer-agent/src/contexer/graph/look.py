@@ -771,7 +771,8 @@ def looks_alone(state: LoopState) -> bool:
     if state.get("review_passed") is None:
         return False
     asked = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review") or []])
-    return bool(asked) and all(note.source == "browser" for note in asked)
+    # A mark that told items apart is read from the change by code (graph/restyle.py). A model may call its note "look" too.
+    return bool(asked) and all(note.source == "browser" or (note.source == "scan" and note.category == "look") for note in asked)
 
 
 def looks_worse(ctx: RunContext, state: LoopState) -> str:

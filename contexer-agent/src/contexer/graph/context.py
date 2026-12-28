@@ -47,6 +47,7 @@ from contexer.evidence.rundir import RunDir, write_whole
 from contexer.gate.models import RunResult
 from contexer.github import issues as github_issues
 from contexer.intent.store import IntentError, IntentSpec, IntentStore
+from contexer.look.marks import Mark
 from contexer.look.models import Finding, Looks
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryContext
@@ -191,6 +192,7 @@ class RunContext:
     # How the pages looked, by attempt (0: the project as it was found), and what was found in it (graph/look.py).
     looks: dict[int, Looks] = field(default_factory=dict)
     look_findings: dict[int, list[Finding]] = field(default_factory=dict)
+    marks_gone: dict[int, list[Mark]] = field(default_factory=dict)  # by attempt: what told items of a list apart (graph/restyle.py)
     # What was read about the task besides its goal, by kind; each kind is read once (``sources``).
     _sources: dict[str, list[ContextSource]] = field(default_factory=dict)
 
