@@ -27,13 +27,14 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from contexer.checkpoint import databases
@@ -105,6 +106,8 @@ _ASKED_FILE = "contexer-asked-repository"
 # What a run may be called where its snapshots are listed or dropped: one ref-name component, nothing git reads as a pattern.
 _RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _PRUNE_PROGRAM = "gc.recentObjectsHook"
+# After a run's id: what was saved in the project while it held the code as it was found (``graph/saved_meanwhile.py``).
+MEANWHILE = "during-asked"
 
 _IDENTITY = {
     "GIT_AUTHOR_NAME": "contexer",
@@ -216,8 +219,10 @@ class ShadowRepo:
         self.left_out: list[str] | None = None  # what the run's first snapshot left out; None: not known
         self.links: dict[str, str] = {}  # the junctions there when the run began (``fold``) -> where they led
         self.made_links: list[str] = []  # those the run made or led elsewhere, as the last snapshot found them
+        self.made_meanwhile: set[str] = set()  # files that were made while the run had put other code in: no restore removes one
         if run:
             self._read(run)
+            self.made_meanwhile = self._made_meanwhile(run)
 
     # -- public API ---------------------------------------------------------------
 
@@ -252,6 +257,24 @@ class ShadowRepo:
         if began is not None:
             self.left_out, self.links = began.left_out, began.links
 
+    def keep_meanwhile(self, run: str, now: str, saved: Collection[str], made: Collection[str]) -> None:
+        """Add the files ``saved``, as the snapshot ``now`` has them, to ``<run>/during-asked``: the run's first snapshot with only
+        such files in it. Its message names those that were ``made`` then, for whoever restores from this run later."""
+        self.made_meanwhile |= {*made}
+        so_far = self.resolve(f"{run}/{MEANWHILE}") or self.resolve(f"{run}/0") or now
+        self.keep(f"{run}/{MEANWHILE}", self.with_files(so_far, now, saved, json.dumps(sorted(self.made_meanwhile))))
+
+    def _made_meanwhile(self, run: str) -> set[str]:
+        """The files that ``keep_meanwhile`` noted as made."""
+        kept = self.resolve(f"{run}/{MEANWHILE}")
+        if kept is None:
+            return set()
+        try:
+            made = json.loads(self._git("show", "--no-patch", "--format=%B", kept))
+        except (SnapshotError, ValueError):
+            return set()
+        return self._names(kept).intersection(map(str, made if isinstance(made, list) else ()))
+
     def begin(self) -> None:
         """Right after a run's first snapshot, before any agent runs: what that left out is the person's.
 
@@ -282,6 +305,7 @@ class ShadowRepo:
         (``databases.put``); one that does not is not touched, because an app may be using it. Returns what is left as it is
         because a program has it open, where that keeps a file from being replaced (Windows): a database, or a file made since.
         A file is not put back where something stands that the index does not hold as it is now; that is said.
+        One of ``made_meanwhile`` is not removed.
         """
         self._ensure()
         wanted = self._without_secrets(commit)  # no secret file passes through the index
@@ -296,6 +320,9 @@ class ShadowRepo:
         logs = self._stage(kept, then)
         self._forget(_lone_logs(self._names()))  # git would remove it, and the rows in it
         now = self._entries() | logs
+        if made := self._made_beside(then, now):
+            self._forget(sorted(made))  # known to neither side, so git leaves it
+            now = {path: entry for path, entry in now.items() if _database_of(path) not in made}
         stays = self._in_the_way(then, now)
         if stays:
             wanted = self._without(wanted, sorted(stays))
@@ -343,6 +370,15 @@ class ShadowRepo:
         now = self.snapshot()
         held = {*self._databases(commit), *self._databases(now)}
         return [path for path in self.changed_paths(commit, now) if path in held and databases.in_use(self.work_tree / path)]
+
+    def _made_beside(self, then: Iterable[str], now: Collection[str]) -> set[str]:
+        """Those of ``made_meanwhile`` that are there and in the way of no file of ``then``."""
+        if not (made := self.made_meanwhile.intersection(now)):
+            return set()
+        files = {fold(path) for path in then}
+        folders = {path[:at] for path in files for at, char in enumerate(path) if char == "/"}
+        inside = among([f"{path}/" for path in files], made)
+        return {path for path in made if path not in inside and fold(path) not in files | folders}
 
     def _in_the_way(self, then: Mapping[str, tuple[str, str]], now: Mapping[str, tuple[str, str]]) -> set[str]:
         """The files of ``then`` that are not put back, because something that ``now`` does not hold stands there (``there.py``)."""
@@ -427,11 +463,11 @@ class ShadowRepo:
             runs = False
         return "100755" if runs else "100644"
 
-    def _index(self, entries: dict[str, tuple[str, str]]) -> None:
+    def _index(self, entries: dict[str, tuple[str, str]], index: Path | None = None) -> None:
         """Put ``entries`` into the index, whatever an ignore file says. The files on disk are not read."""
         if entries:
             given = "".join(f"{mode} {blob}\t{path}\0" for path, (mode, blob) in entries.items())
-            self._git("update-index", "-z", "--index-info", given=given, errors="surrogateescape")
+            self._git("update-index", "-z", "--index-info", given=given, index=index, errors="surrogateescape")
 
     def _write_out(self, commit: str, paths: Sequence[str], folder: Path) -> Path:
         """Write ``paths`` as ``commit`` holds them into a folder in ``folder``, and return that."""
@@ -449,6 +485,21 @@ class ShadowRepo:
             self._git("read-tree", commit, index=index)
             self._forget(paths, index)
             return self._git("write-tree", index=index).strip()
+
+    def with_files(self, commit: str, other: str, paths: Collection[str], message: str = "contexer snapshot") -> str:
+        """A snapshot of ``commit`` in which ``paths`` are as ``other`` has them: gone where it has none. A database goes with its log."""
+        commit, wanted = self._without_secrets(commit), {fold(path) for path in paths}
+
+        def those(of: str) -> dict[str, tuple[str, str]]:
+            return {path: entry for path, entry in self._entries(of).items() if fold(_database_of(path)) in wanted}
+
+        with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+            index = Path(scratch) / "index"
+            self._git("read-tree", commit, index=index)
+            self._forget(sorted(those(commit)), index)
+            self._index(those(self._without_secrets(other)), index)  # a file or a folder in the way of one goes
+            tree = self._git("write-tree", index=index).strip()
+        return self._git("commit-tree", tree, given=message).strip()  # not in the command line, which has a length limit
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""
@@ -477,6 +528,12 @@ class ShadowRepo:
             return paths
         held = self._databases(a) | self._databases(b)
         return sorted({logs.get(path, path) for path in paths if path not in logs or logs[path] in held})
+
+    def unlike(self, now: str, *others: str) -> set[str]:
+        """The files that ``now`` has otherwise than every one of ``others``, or lacks where each has one: by the names on the
+        disk, and a log as its database."""
+        here, *there = (self._entries(self._without_secrets(commit)) for commit in (now, *others))
+        return {_database_of(path) for path in {*here}.union(*there) if all(here.get(path) != of.get(path) for of in there)}
 
     def created_paths(self, a: str, b: str) -> list[str]:
         """The files ``b`` holds that ``a`` did not: what was made between the two snapshots."""

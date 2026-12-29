@@ -21,6 +21,7 @@ So such a check is replayed once on the code as it was found, on the data as it 
   are put back whatever happens in between, Ctrl+C too. After a kill they are in the attempt's own snapshot, and a file in
   the run's folder says so (``context.py: ASKING_FILE``): ``runs show`` names the command that puts them back, a resume
   does it, and no other run starts while the files are as that kill left them (``resume_point.py: settle_left_asking``).
+  What somebody saved in that time is kept first (``saved_meanwhile.py``).
 
 ``on_the_found_code`` is that last rule, for whatever is asked. A run that replaces how the pages look asks there what a page
 had at a width nobody could know before (``restyle.py``).
@@ -62,6 +63,7 @@ from contexer.graph.replays import (
     _told,
     _verdicts,
 )
+from contexer.graph.saved_meanwhile import keep_saved, what_became
 from contexer.graph.state import LoopState
 from contexer.verification.models import CriterionResult
 
@@ -190,7 +192,7 @@ async def on_the_found_code(
         return None, "the app did not end when it was stopped", []
     held = ctx.shadow.snapshot(f"{ctx.run.run_id}/asked", "before the code as it was found was asked")
     # Files the app wrote since the turn, its data among them, are in the snapshots and go back with the code.
-    went_back = ctx.shadow.changed_paths(turned, held) if turned else []
+    went_back = [path for path in ctx.shadow.changed_paths(turned, held) if path not in ctx.shadow.made_meanwhile] if turned else []
     write_whole(ctx.run.path / ASKING_FILE, json.dumps({"attempt": n}))
     problem = ""
     try:
@@ -256,6 +258,7 @@ def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
         ctx.event("app", f"The app did not end when it was stopped. The files of attempt {n} are put back all the same.")
     finally:
         try:
+            saved = keep_saved(ctx.shadow, ctx.run.run_id)
             left = ctx.shadow.restore(held)
         except SnapshotError as exc:
             raise SnapshotError(
@@ -270,6 +273,8 @@ def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
             )
         else:
             (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
+        if saved:
+            ctx.event("revert", what_became(ctx.shadow, ctx.run.run_id, held, f"in attempt {n}"))
 
 
 def _first_line(exc: Exception) -> str:

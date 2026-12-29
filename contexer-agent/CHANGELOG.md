@@ -162,6 +162,13 @@
   since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
   attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
   place. The contract is not changed and results have its names. A contract you have already approved is played as before.
+- **A file you save while a run looks at the code as it was found is no longer lost (#418).** To learn whether the change broke
+  an earlier check, a run puts the files from before it back into the project for some seconds to minutes, and then the
+  attempt's again. A file you made in that time was gone afterwards and an edit was written over, without a word. A new file
+  now stays, also when the attempt is undone later. One you edited or deleted is as in the attempt again, and the run names it:
+  the new `contexer restore RUN --during-asked` brings back those files and touches no other. After Ctrl+C or a kill in that
+  time `contexer restore` and `--resume` do the same; until now they removed what you had made since. What git ignores is
+  never touched and not named. The app may write files of its own that git does not ignore, and those are named too.
 - **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
   item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
   and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any
