@@ -3423,9 +3423,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   else was pressed that may have moved them. It goes back,
   and the order may be left out when the check still reads something: after "Unpin", in the item
   that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. The same
-  button pressed twice (#601, a "Pin" that stays "Pin") is said too, and leaves open what the second press did: the
-  mark is off, or it still holds and the goal puts that item first. There "the button is in the item" says nothing,
-  so the answer has to read its state, or that the mark is gone, beside something else. An order against
+  button pressed twice (#601, a "Pin" that stays "Pin") is said too where the check itself says that the mark is off,
+  because it expects an item that nothing was done to before that one. Expected first, it may be a "Like" that counts
+  each press, and nothing is said. "The button is in the item" is no answer there: only that it is off
+  (`aria-pressed` "false", unchecked), beside something else. An order against
   the goal may come back with the same steps and the two turned round.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
@@ -5316,7 +5317,8 @@ flowchart LR
   in that replay is a failure of the attempt. When it had passed and a server that stalled is all that
   went wrong there (`only_stalled`, no 5xx at once), it is replayed once more alone and judged on that (#423):
   seen live, the server was slow in that replay too, and a coding turn of seven minutes rewrote how a page
-  loads its data, which was right. A page the change makes hang fails again.
+  loads its data, which was right. A page the change makes hang fails again. It is not asked where a check after it
+  stored something that nobody puts back: a late answer beside one row too many may be a wrong page.
   A pass counts when the check's data was put back before it (`_data_put_back`, by
   `gate/session.py: data_stays`): by `[app] reset`, by the check's own `data`, or because the
   app is a static site alone. Without that it counts when no other check stored anything since this

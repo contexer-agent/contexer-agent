@@ -31,7 +31,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import acted_on, is_gone, marked, pressed_again, pressed_twice, taken_back, touched
+from contexer.contract.filters import acted_on, marked, pressed_again, pressed_twice, taken_back, touched
 from contexer.contract.marks import puts_first, says_no_other_place
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
@@ -47,8 +47,8 @@ ORDER_LEFT_OUT = (
 )
 # "The button is in the item" is no answer to this one: it is there whatever the second press did.
 ORDER_LEFT_OUT_TWICE = (
-    "Leave this order out. That it was taken back is what the item then shows: expect the item to be there still, and the state of the control "
-    'in it, such as its "aria-pressed", or the mark to be gone from it, each with "within" the item'
+    "Leave this order out. That it was taken back is what the control then says: expect the item to be there still, and the control in it, with "
+    '"within" the item, to have "aria-pressed" equal to "false"'
 )
 ORDER_OF_OTHERS = "Leave this order out, or expect the item that was acted on before each of the two"
 ORDER_ASK = (
@@ -56,7 +56,6 @@ ORDER_ASK = (
     'alone. In place of this order expect it before each of them, in two expectations: {"kind": "order", "target": <the one acted on>, '
     '"before": <one of the others>}. How the names sort says nothing then, and no list has it before both by itself'
 )
-_STATE = ("attribute", "checked", "unchecked", "css")  # what a second press of the same control can change
 # What settles an order that may be there already.
 MIDDLE_OF_THREE = (
     "to settle it, add a third item, act on the one added in the middle, and expect it before each of the other two: "
@@ -333,10 +332,9 @@ def undecided_orders(check: Check, goal: str) -> list[tuple[Expectation, str, st
     with two that nothing was done to: "the others stay as they were". Said only where the goal puts the marked ones first and
     speaks of no other place, both items are added the same way, and nothing is pressed that may have moved them.
 
-    One control pressed twice (#601): the second press takes the mark off, or it still holds and the goal puts that item first.
-    The order is not decided by the goal in the first case and not by the check in the second.
+    One control pressed twice (#601) took the mark off where the check says so (``_off_again``).
     """
-    twice = pressed_twice(check)
+    twice = _off_again(check)
     if pressed_again(check) and not twice:
         return []
     back, done = _taken_back(check), [scope for scope, _names in touched(check)]
@@ -360,9 +358,27 @@ def undecided_orders(check: Check, goal: str) -> list[tuple[Expectation, str, st
     return found
 
 
+def _off_again(check: Check) -> list[tuple[Locator, str]]:
+    """Each item in which one control was pressed twice, when ``check`` expects one that nothing was done to before it.
+
+    That says the mark is off: with the mark still on, the goal puts the item first. Expected first itself, it may be one that
+    counts each press ("Like"), or one that keeps its mark, and that order is what the goal says.
+    """
+    done = [scope for scope, _names in touched(check)]
+    after = [e.before for e in check.expect if e.before is not None and e.target is not None and not any(_is_one(check, e.target, scope) for scope in done)]
+    return [(scope, control) for scope, control in pressed_twice(check) if any(_is_one(check, item, scope) for item in after)]
+
+
 def _taken_back(check: Check) -> list[tuple[Locator, str, str]]:
-    """``taken_back``, and each item in which the same control was pressed twice: its name does not say that it takes that back."""
-    return taken_back(check) + [(scope, control, control) for scope, control in pressed_twice(check)]
+    """``taken_back``, and what ``_off_again`` finds: the name of that control does not say that it takes anything back."""
+    return taken_back(check) + [(scope, control, control) for scope, control in _off_again(check)]
+
+
+def _says_off(expectation: Expectation, control: str) -> bool:
+    """Whether ``expectation`` reads that the control called ``control`` is off."""
+    target = expectation.target
+    off = expectation.kind == "unchecked" or (expectation.attribute in ("aria-pressed", "aria-checked") and expectation.equals == "false")
+    return off and target is not None and _folded(target.name or target.label or "") == control
 
 
 def _added_alike(check: Check, first: Locator, second: Locator) -> bool:
@@ -410,12 +426,12 @@ def may_leave_out(old: Check, new: Check, goal: str) -> list[Expectation]:
 
     "The entry is still there" says nothing of an "Unpin" that does nothing, nor "the button is there" of one that was pressed twice.
     """
-    back, twice = [scope for scope, _first, _last in _taken_back(old)], [scope for scope, _control in pressed_twice(old)]
-    read_in = [(at, e.kind in _STATE or is_gone(e)) for e in new.expect for at in (e.within, e.target.within if e.target is not None else None) if at is not None]
+    back, twice = [scope for scope, _first, _last in _taken_back(old)], _off_again(old)
+    read_in = [(at, e) for e in new.expect for at in (e.within, e.target.within if e.target is not None else None) if at is not None]
     free: list[Expectation] = []
     for expectation, _flag, _ask in undecided_orders(old, goal):
         undone = [scope for scope in back if any(item is not None and _is_one(old, item, scope) for item in (expectation.target, expectation.before))]
-        if all(any(_is_one(new, at, scope) and (state or scope not in twice) for at, state in read_in) for scope in undone):
+        if all(any(_is_one(new, at, scope) and all(_says_off(e, control) for s, control in twice if s == scope) for at, e in read_in) for scope in undone):
             free.append(expectation)
     return free
 
