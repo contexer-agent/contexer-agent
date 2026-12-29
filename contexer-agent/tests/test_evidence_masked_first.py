@@ -248,8 +248,8 @@ class _Page:
     def is_closed(self) -> bool:
         return False
 
-    async def evaluate(self, _script: str) -> None:
-        return None
+    async def evaluate(self, _script: str, _given: Any) -> list[int]:
+        return [0, 0]
 
     async def new_page(self) -> _Page:
         return self

@@ -425,7 +425,18 @@ QUIET_TIMEOUT_MS = 3000
 SAVE_TIMEOUT = 10.0
 # How long a step that sets a field waits for what is no save of the check (#584). Shorter: a poll can stay open for minutes.
 READ_BEFORE_TYPING = 3.0
+# And for an address that gave no answer in its time before, when a page was opened: it can be the one of all its values.
+_ONCE_MORE = 1.0
+# A page empties its field in a moment, or only plays that it saves: of its own timers those that end within this are waited for.
+_TYPED_AFTER_MS = 600
 _SETS_A_FIELD = ("fill", "select", "check", "uncheck")
+# What the page's own script goes on with after an answer is done first. Then: the timers made until now, and how many of those are left.
+_SHORT_TIMERS_JS = """([made, within]) => new Promise((done) => setTimeout(() => {
+  const timers = window.__contexerPendingTimers;
+  if (!timers) return done([0, 0]);
+  const upTo = made ?? timers.made();
+  done([upTo, timers(upTo, within)]);
+}, 0))"""
 # A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
 _SENT_WITHIN_MS = 1000
 
@@ -587,6 +598,7 @@ class CheckRunner:
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         self.save_timeout = SAVE_TIMEOUT
+        self.field_timeout = READ_BEFORE_TYPING
         self._silent: Counter[tuple[str, str, bool]] = Counter()  # how often an address gave no answer in the time a field waits for it
         self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
@@ -641,6 +653,7 @@ class CheckRunner:
             scaled.navigation_timeout *= timeout_scale
             scaled.action_timeout *= timeout_scale
             scaled.expect_timeout *= timeout_scale
+            scaled.field_timeout *= timeout_scale
             scaled.first_text_timeout *= timeout_scale
             return await scaled.run(url, checks, artifacts_dir, storage_state, before_each, on_progress=on_progress)
 
@@ -648,6 +661,7 @@ class CheckRunner:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
         self._beside = [check for _cid, check in checks]
         total = len(checks)
+        self._silent = Counter()  # the app can be another one than in the last run: repaired
         try:
             async with chromium(self.headless) as browser:
                 name, version = _identity(browser)
@@ -1421,7 +1435,7 @@ class CheckRunner:
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             answers = sight.last_press(check) if stay_on_app else 0  # a sign-in ends on another page
-            given_up: set[Any] = set()  # the requests no field waits for any more
+            given_up: set[Any] = set()  # the requests no field waits for any more, and their addresses
             did, again = "the opening of the page", 0  # what may have opened a page, and the step that is tried once more
             todo = deque(enumerate(check.steps, 1))
             while todo:
@@ -1430,9 +1444,12 @@ class CheckRunner:
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
-                if step.action in _SETS_A_FIELD:
-                    await self._let_it_set_fields(page, open_requests, acted_at, given_up)
-                late, began = await self._page_is_here(page, open_requests), time.monotonic()
+                if step.action in _SETS_A_FIELD and not _sets_it_again(check, n):
+                    pressed = n == 1 or check.steps[n - 2].action not in _SETS_A_FIELD
+                    late = await self._let_it_set_fields(page, open_requests, acted_at, given_up, pressed)
+                else:
+                    late = await self._page_is_here(page, open_requests)
+                began = time.monotonic()
                 if late and step.action != "goto":
                     return finish(False, failed_step=f"{did} ({late})"), page
                 elsewhere = _left_app(page.url, url) if stay_on_app else ""
@@ -1627,34 +1644,58 @@ class CheckRunner:
             await asyncio.sleep(0.05)
         return ""
 
-    async def _let_it_set_fields(self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any]) -> None:
+    async def _let_it_set_fields(self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any], pressed: bool) -> str:
         """Wait until the page has the answers it asked for and has dealt with them, before a step sets a field (#584).
 
         A page empties its field once an item is saved, and fills a form once its values are there: what a step set before
         that is gone, and a right app failed every check that adds two items. A person is never that fast. A press is not held
-        back: two in a row are a check of an app that is busy. A request that gets no answer costs its time once, and an address
-        that gave none twice is not waited for in any later check: once it may only have been compiled.
+        back: two in a row are a check of an app that is busy. Said, as by ``_page_is_here``: why the page that comes is not here.
         """
-        began, done = time.monotonic(), 0
+        ends = time.monotonic() + self.navigation_timeout  # a page that opens itself again and again is not followed for longer
+        while not (late := await self._page_is_here(page, sent)) and time.monotonic() < ends and not page.is_closed():
+            here = sent.came_at
+            await self._until_answered_and_done(page, sent, acted_at, given_up, pressed)
+            if sent.coming() is None and sent.came_at == here:
+                break
+        return late
+
+    async def _until_answered_and_done(
+        self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any], pressed: bool
+    ) -> None:
+        """:meth:`_let_it_set_fields` for the page that is open: over when another one is on its way.
+
+        A request with no answer costs its time once. After that in the check, and in the whole run after two checks (once it may
+        only have been compiled), its address is one that is polled. A list can be read by the request that polls it, so of those
+        only what was sent after the press is waited for, until the page had dealt with the last answer of the others. After a
+        press the page's short timers are waited for too, those that it has by then: one that polls makes the next as one ends.
+        """
+        began, settled = time.monotonic(), 0.0  # when the page had dealt with the answers of all that is not polled
+        pressed_at, once_more = (acted_at[-1], self.field_timeout) if acted_at else (0.0, _ONCE_MORE)
+        done, made, timed = 0, None, 0.0
         while done < 2 and not page.is_closed() and sent.coming() is None:
-            spent, waits = time.monotonic() - began, False
+            now, waits, polled = time.monotonic(), False, list[Any]()
             for request, asked in sent.asked(acted_at[0] if acted_at else math.inf).items():
-                if request in given_up or self._silent[asked] > 1:
+                if request in given_up:
                     continue
-                if spent < (self.save_timeout if asked[-1] else READ_BEFORE_TYPING):
-                    waits = True
+                if asked in given_up or self._silent[asked] > 1:
+                    polled.append(request)
+                elif now - began < (self.save_timeout if asked[-1] else self.field_timeout):
+                    waits, settled = True, 0.0
                 else:
-                    given_up.add(request)
                     self._silent[asked] += 1
+                    given_up.update((request, asked))
+            if pressed and settled and now - settled < once_more:
+                waits = waits or any(sent.sent_between(request, pressed_at, settled) for request in polled)
+            if not waits:
+                try:
+                    made, left = await asyncio.wait_for(page.evaluate(_SHORT_TIMERS_JS, [made, _TYPED_AFTER_MS if pressed else -1]), 1.0)
+                except Exception:  # noqa: BLE001 - it is busy, or another page takes its place: the step says so in its own time
+                    return
+                settled, timed = settled or time.monotonic(), timed or time.monotonic()
+                waits = left > 0 and time.monotonic() - timed < 2 * _TYPED_AFTER_MS / 1000
+            done = 0 if waits else done + 1
             if waits:
-                done = 0
                 await asyncio.sleep(0.02)
-                continue
-            try:  # the page's own script goes on after an answer: it may set the field now, or ask for the next thing
-                await asyncio.wait_for(page.evaluate("() => new Promise((done) => setTimeout(done, 0))"), 1.0)
-            except Exception:  # noqa: BLE001 - it is busy, or another page takes its place: the step says so in its own time
-                return
-            done += 1
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
         """Wait until what the steps at ``acted_at`` made the page save has its answer; what has none in ``save_timeout``.
@@ -3193,6 +3234,14 @@ async def _opened(page: Page, seconds: float, under_way: _UnderWay) -> bool:
     while time.monotonic() - started < seconds and under_way.opening(started) and not page.is_closed():
         await asyncio.sleep(0.1)
     return not under_way.opening()
+
+
+def _sets_it_again(check: Check, n: int) -> bool:
+    """Whether step ``n`` sets the field that the step before it set: as fast as two presses, since a late answer is what it may be about."""
+    before, step = check.steps[n - 2] if n > 1 else None, check.steps[n - 1]
+    if before is None or before.action not in _SETS_A_FIELD or before.target is None or step.target is None:
+        return False
+    return before.target.describe() == step.target.describe()
 
 
 async def _first_page(page: Page, target: Locator, seconds: float, under_way: _UnderWay) -> None:
