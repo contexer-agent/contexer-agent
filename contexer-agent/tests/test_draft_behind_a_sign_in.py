@@ -267,6 +267,6 @@ async def test_a_page_that_still_loads_has_the_time_of_the_first_answer(monkeypa
     monkeypatch.setattr(observer_module, "answering", lambda context: nullcontext(context))
     monkeypatch.setattr(observer_module, "settled", settled)
     await PlaywrightObserver().observe("http://app/profile", timeout=limit, screenshot=False, patient=True)
-    assert given and limit - 2 < given[0] <= limit
+    assert given and limit - 2 < given[0] < limit + 0.001  # the clock of Windows stands still for 15 ms, and a sum is rounded
 
 

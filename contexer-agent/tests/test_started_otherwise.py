@@ -214,6 +214,14 @@ def _said(app: RunningApp) -> str:
     return re.sub(r"<[^>]+>", " ", httpx.get(app.url, timeout=10).text).split("  ", 1)[-1].strip()
 
 
+def _freed(port: int) -> bool:
+    """Whether nobody has ``port`` any more. Windows can take a moment to end the server that the script started."""
+    until = time.monotonic() + 20
+    while port_in_use(port) and time.monotonic() < until:
+        time.sleep(0.1)
+    return not port_in_use(port)
+
+
 def _changed(app: RunningApp, project: Path, files: dict[str, str | None]) -> None:
     _write(project, files)
     app.files_changed = True
@@ -232,7 +240,7 @@ def test_the_server_takes_the_place_of_the_files_on_the_same_address(project: Pa
         assert app.url == was and OPEN in _said(app) and not app.is_stale()
         assert app.kind == "dev" and "npm run dev" in app.command and "$ npm run dev" in app.log_tail()
         assert any("npm run dev" in line and "files" in line for line in told)
-    assert not port_in_use(httpx.URL(was).port or 0)
+    assert _freed(httpx.URL(was).port or 0)
 
 
 def test_the_files_take_the_place_of_the_server(project: Path) -> None:
@@ -243,7 +251,7 @@ def test_the_files_take_the_place_of_the_server(project: Path) -> None:
         _changed(app, project, {"server.py": None, "package.json": None, "index.html": _page(OPEN)})
         app.restart()
         assert app.url == was and OPEN in _said(app) and app.kind == "static" and not app.needs_install and not app.restartable
-    assert not port_in_use(httpx.URL(was).port or 0)
+    assert _freed(httpx.URL(was).port or 0)
 
 
 def test_the_files_are_served_on_another_port_when_somebody_took_the_one_of_the_server(project: Path) -> None:
