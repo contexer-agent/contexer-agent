@@ -328,18 +328,30 @@ def test_a_configuration_that_cannot_be_read_stops_init_before_it_writes(tmp_pat
 # -- what puts the app's data back (#537) ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("package", [False, True], ids=["Python", "Node"])
-def test_the_file_init_writes_has_a_reset_to_uncomment(tmp_path: Path, package: bool) -> None:
-    """The first correct app of a new user that kept data failed, and nothing had named the setting."""
-    (tmp_path / "server.py").write_text("import sys\nport = int(sys.argv[1])\n", encoding="utf-8")
-    if package:
-        (tmp_path / "package.json").write_text('{"name": "x"}', encoding="utf-8")
+@pytest.mark.parametrize(
+    ("files", "runs"),
+    [
+        ({"server.py": "import sys\nport = int(sys.argv[1])\n"}, "{python} reset_data.py"),
+        ({"manage.py": "", "package.json": '{"name": "x"}'}, "{python} reset_data.py"),  # Django that builds its styles with Node
+        ({"package.json": '{"name": "x"}'}, "npm run db:reset"),
+        ({"server.js": "require('http').createServer().listen(process.env.PORT)\n"}, "node reset_data.js"),
+        ({"go.mod": "module x\n", "main.go": "package main\n"}, "go run ./reset_data"),
+        ({"index.php": "<?php"}, "php reset_data.php"),
+        ({"app.rb": "require 'sinatra'\n"}, "ruby reset_data.rb"),
+    ],
+    ids=["Python", "Django", "Node", "one Node file", "Go", "PHP", "Ruby"],
+)
+def test_the_file_init_writes_has_a_reset_to_uncomment(tmp_path: Path, files: dict[str, str], runs: str) -> None:
+    """The first correct app of a new user that kept data failed, and nothing had named the setting. In the language of the
+    start line above it: a Go project was shown `py reset_data.py`."""
+    for name, held in files.items():
+        (tmp_path / name).write_text(held, encoding="utf-8")
     out = _init(tmp_path)
     config = tmp_path / "contexer.toml"
     text = config.read_text(encoding="utf-8")
     [(example, command)] = re.findall(r'^# (reset = "(.+)")$', text, re.MULTILINE)
-    starts = re.findall(r'^# start = "(\w+) ', text, re.MULTILINE)  # with the name Python has here, as the line above it
-    assert command == ("npm run db:reset" if package else f"{starts[0]} reset_data.py") and "before each check" in text
+    [program] = re.findall(r'^# start = "(\w+) ', text, re.MULTILINE)  # with the name Python has here
+    assert command == runs.format(python=program) and "before each check" in text
     assert load_project_config(tmp_path).app.reset is None  # a comment: a command that is not there would stop every check
     assert "reset" not in out  # said once, in the file
     config.write_text(text.replace(f"# {example}", example), encoding="utf-8")
@@ -355,6 +367,25 @@ def test_init_names_the_reset_among_the_next_steps_when_it_writes_no_file(tmp_pa
     assert "[app] reset in contexer.toml" in out and 'reset = "npm run db:reset"' in out
     assert out.index("Then") < out.index("[app] reset") < out.index("Later")
     assert (tmp_path / "contexer.toml").exists() is bool(config)  # and it wrote none for it
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["writes a workflow", "finds one"])
+@pytest.mark.parametrize("detected", [False, True], ids=["writes contexer.toml", "needs none"])
+def test_init_with_a_workflow_names_the_reset_once_all_the_same(tmp_path: Path, detected: bool, there: bool) -> None:
+    """In the file it wrote, or else among the next steps: whether it also wrote a workflow says nothing of that."""
+    if detected:
+        _package(tmp_path)
+    else:
+        (tmp_path / "server.py").write_text("import sys\nport = int(sys.argv[1])\n", encoding="utf-8")
+    workflow = tmp_path / ".github" / "workflows" / "contexer.yml"
+    if there:
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: mine\n", encoding="utf-8")
+    out = _init(tmp_path, "--ci", "--repo-root", str(tmp_path))
+    config = tmp_path / "contexer.toml"
+    assert workflow.is_file() and (workflow.read_text(encoding="utf-8") == "name: mine\n") is there
+    assert ("[app] reset in contexer.toml" in out) is detected
+    assert (config.exists() and "# reset = " in config.read_text(encoding="utf-8")) is not detected
 
 
 def test_init_says_nothing_of_a_reset_for_a_static_site_or_when_there_is_one(tmp_path: Path) -> None:

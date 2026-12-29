@@ -274,7 +274,7 @@ def init(
     term.header(console, "init", project.name)
     console.print(f"{term.mark('pass')} Prepared {escape(term.path(project / '.contexer'))} [dim](commit its contracts/ folder)[/]")
 
-    startable, wrote = True, False
+    startable, template = True, False
     if config.app.start:
         # As it is written, {port} and all: the port is chosen at each start.
         console.print(f"{term.mark('pass')} {CONFIG_FILE} says how the app starts: [bold]{escape(config.app.start)}[/]", highlight=False)
@@ -289,7 +289,7 @@ def init(
         except StartPlanError as exc:
             startable = False
             term.note(console, "warn", escape(exc.why))
-            wrote = _write_config_template(project, console, context.more_than_files)
+            template = _write_config_template(project, console, context.more_than_files)
 
     settle_live_servers(console, project, None, ask=False)
 
@@ -336,7 +336,7 @@ def init(
     rows += [("" if n else "Needs", escape(needed)) for n, needed in enumerate(_missing_for_a_run(project, config.agent))]
     rows += [
         ("Then", 'contexer run "<what must be true>" [dim]· draft checks, approve them, have your agent build it[/]'),
-        ("Data", "" if wrote or config.app.reset or (context.is_static_site and not config.app.start) else escape(_when_it_saves(project))),
+        ("Data", "" if template or config.app.reset or (context.is_static_site and not config.app.start) else escape(_when_it_saves(project))),
         ("Later", "contexer verify --all [dim]· replay every approved check, with no model[/]"),
     ]
     term.fields(console, rows, indent=0)
@@ -438,7 +438,7 @@ def _write_config_template(project: Path, console: Console, more: MoreThanFiles 
         "ready_timeout = 120\n"
         "# When the app saves data: a command that puts the data back, run before each check.\n"
         "# Without it a check also meets what the checks before it added.\n"
-        f"# {example_reset(project)}\n",
+        f"# {example_reset(project, more)}\n",
         encoding="utf-8",
     )
     console.print(f"{term.mark('pass')} Wrote {escape(term.path(path))}")

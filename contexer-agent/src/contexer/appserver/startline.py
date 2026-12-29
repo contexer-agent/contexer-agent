@@ -23,6 +23,8 @@ _IN_ITS_LANGUAGE = (
     ("ruby app.rb", ("Gemfile", "*.rb", "*.ru")),
     ("node server.js", ("package.json",)),
 )
+# An example of a command that puts the app's data back, by the program that starts the app. Any other is Python.
+_RESETS = {"go": "go run ./reset_data", "php": "php reset_data.php", "ruby": "ruby reset_data.rb", "node": "node reset_data.js"}
 _NODE_FILES = ("server.js", "server.mjs", "server.cjs", "app.js", "app.mjs", "main.js", "index.js", "index.mjs")
 _MOST_READ = 200_000
 
@@ -77,9 +79,13 @@ def example_start(project: Path, more: MoreThanFiles | None = None) -> Example:
     return _start(f"{_python()} server.py {{port}}", known=False)
 
 
-def example_reset(project: Path) -> str:
-    """An ``[app] reset`` line for this project's contexer.toml, in its language. The command it names is the person's to write (#537)."""
-    return 'reset = "npm run db:reset"' if (project / "package.json").is_file() else f'reset = "{_python()} reset_data.py"'
+def example_reset(project: Path, more: MoreThanFiles | None = None) -> str:
+    """An ``[app] reset`` line to stand below :func:`example_start`, in the language of that. The command it names is the
+    person's to write (#537)."""
+    [program] = re.findall(r'^start = "(\w+)', example_start(project, more).lines[0])
+    if program == "node" and (project / "package.json").is_file():
+        return 'reset = "npm run db:reset"'
+    return f'reset = "{_RESETS.get(program, f"{program} reset_data.py")}"'
 
 
 def _main_of_the_package(project: Path) -> str:
