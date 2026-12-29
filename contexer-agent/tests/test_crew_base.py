@@ -321,6 +321,16 @@ async def test_a_call_that_is_no_json_comes_back_with_the_place_not_with_its_own
     assert "Expecting ',' delimiter" in answer.content and '"kind": "no_errors"` and before `: null}}`' in answer.content, answer.content
 
 
+@pytest.mark.parametrize("value", ["1" * 5000, "[" * 200_000], ids=["a number of 5000 digits", "200000 brackets"])
+async def test_a_call_no_parser_can_read_is_answered_too(tmp_path: Path, value: str) -> None:
+    """A model that repeats itself up to its output limit writes these, and the parser's own limits are no JSON errors."""
+    reply = AIMessage(content="", invalid_tool_calls=[_garbled("submit", '{"summary": "ok", "bugs": ' + value + "}")])
+    model = ScriptedChatModel(reply, submit(summary="ok", bugs=0))
+    assert (await run_agent(_spec(), model, [], "Go.", run_dir=tmp_path)).status == "ok"
+    [answer] = _tool_messages(model, 1)
+    assert "not valid JSON" in answer.content and "too long or nested too deep" in answer.content and len(answer.content) < 1000
+
+
 async def test_a_reply_cut_off_at_the_output_limit_is_told_so(tmp_path: Path) -> None:
     cut = AIMessage(
         content="",

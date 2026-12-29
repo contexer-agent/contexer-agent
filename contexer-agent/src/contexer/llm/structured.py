@@ -65,6 +65,8 @@ def where_json_breaks(text: str) -> str:
     except json.JSONDecodeError as exc:
         before, after = (" ".join(part.split()) for part in (raw[max(0, exc.pos - 50) : exc.pos], raw[exc.pos : exc.pos + 25]))
         return f"{exc.msg} after `{before}` and before `{after}`"
+    except (ValueError, RecursionError):  # a number of thousands of digits, or thousands of brackets: the parser has its own limits
+        return "it is too long or nested too deep: a number of thousands of digits, or thousands of brackets"
     return ""
 
 
