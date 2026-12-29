@@ -13,6 +13,7 @@ _ONLY_FOR_A_SERVER = re.compile(r"manage\.py|procfile|config\.ru|.*\.(?:psgi|wsg
 
 _PYTHON = (
     r"flask|fastapi|django|starlette|uvicorn|gunicorn|hypercorn|waitress|tornado|bottle|sanic|quart|litestar|falcon|cherrypy|pyramid|streamlit|gradio|nicegui"
+    r"|microdot|robyn|dash"
 )
 # The files of a language, and what a server that is written in it has in them.
 _LANGUAGES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
@@ -23,15 +24,16 @@ _LANGUAGES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
         (
             r".*\.py",
             rf"(?m:^[ \t]*(?:from[ \t]+|import[ \t]+(?:[\w., \t]*,[ \t]*)?)(?:{_PYTHON}|http\.server|socketserver|wsgiref|xmlrpc\.server)\b)"
-            r"|\baiohttp\.web\b|\bfrom aiohttp import web\b|\b(?:Threading)?HTTPServer\b|\bserve_forever\b|\bFlask\(|\bFastAPI\(",
+            r"|\baiohttp\.web\b|\bfrom aiohttp import web\b|\b(?:Threading)?HTTPServer\b|\bserve_forever\b|\bFlask\(|\bFastAPI\("
+            r"|\bwebsockets(?:\.\w+)*\.(?:serve|server)\b|\bstart_server\(|\bsocket\.accept\(\)|\.listen\([^)]*\)[\s\S]*\.accept\(\)|\bweb\.application\(|(?m:^[ \t]*import[ \t]+cgi\b)",
             0,
         ),
         (r".*\.rb|gemfile", r"\b(?:sinatra|rails|rack|roda|hanami|puma|webrick|TCPServer)\b", re.IGNORECASE),
         (r".*\.go|go\.mod", r"\bListenAndServe|\bhttp\.(?:Serve|Handle)|\b(?:gin-gonic|gofiber|go-chi)/|\blabstack/echo|\bgorilla/mux", 0),
-        (r".*\.rs|cargo\.toml", r"\b(?:actix\w*|axum|rocket|warp|hyper|poem|salvo|TcpListener)\b", 0),
+        (r".*\.rs|cargo\.toml", r"\b(?:actix\w*|axum|rocket|warp|hyper|poem|salvo|tiny_http|TcpListener)\b", 0),
         (
             r".*\.(?:java|kts?|scala|groovy|sbt|cljs?|clj)|pom\.xml|build\.gradle.*",
-            r"springframework|spring-boot|\b(?:HttpServer|ServerSocket|undertow|ktor|javalin|servlet|quarkus|micronaut|vertx|akka-http|http4s|compojure|http-kit)\b"
+            r"springframework|spring-boot|\bspark\.Spark\b|\b(?:HttpServer|ServerSocket|undertow|ktor|javalin|servlet|quarkus|micronaut|vertx|akka-http|http4s|compojure|http-kit)\b"
             r"|\b[Jj]etty\b|\b[Tt]omcat\b|\bring\.adapter\b",
             0,
         ),
@@ -64,14 +66,31 @@ def may_serve(name: str) -> bool:
     return any(files.fullmatch(name) for files, _ in _LANGUAGES)
 
 
+# A line of a comment, and what follows the code of a line. Not `#include`, and not the `//` of an address.
+_COMMENT = re.compile(r"(?m:^[ \t]*(?:#(?!include\b|!)|//|--|;|%|\*).*$)|[ \t](?:#|//)[ \t].*")
+
+
 def server_in(name: str, text: str) -> str:
-    """What in the ``text`` of the file ``name``, in small letters, is a server's; "" when nothing is."""
+    """What in the ``text`` of the file ``name``, in small letters, is a server's; "" when nothing is, or only a comment has it."""
+    text = _COMMENT.sub("", text)
     for files, names in _LANGUAGES:
         if files.fullmatch(name) and (found := names.search(text)):
-            return found[0].strip()
+            return found[0].strip().split("\n")[0]
     return ""
+
+
+# The same in Node and in Go. An answer of its own reads what is sent, keeps something, or names an address.
+_FILES_OF_NODE = re.compile(r"\b(?:readFile(?:Sync)?|createReadStream|sendFile|serve-handler|serve-static|sirv|node-static)\b|\bexpress\.static\b")
+_ANSWER_OF_NODE = re.compile(
+    r"\bJSON\.|\b(?:writeFile|appendFile|createWriteStream)|\.(?:method|body|query|searchParams)\b|\.(?:get|post|put|patch|delete|all)\s*\(|/api\b|\bon\s*\(\s*[\"']data[\"']|\b(?:sqlite|mongo|pg|ws)\w*[\"']"
+)
+_FILES_OF_GO, _ANSWER_OF_GO = re.compile(r"\bhttp\.FileServer\("), re.compile(r"\bHandle(?:r?Func)\b|\bjson\.|\bFprint|\.Method\b|\bWrite(?:File|String)?\(")
 
 
 def hands_out_files(name: str, text: str) -> bool:
     """Whether the program in the file ``name`` serves the files beside it and nothing else, for a look at the page."""
+    if name.endswith((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")):
+        return _FILES_OF_NODE.search(text) is not None and not _ANSWER_OF_NODE.search(text)
+    if name.endswith(".go"):
+        return _FILES_OF_GO.search(text) is not None and not _ANSWER_OF_GO.search(text)
     return name.endswith(".py") and _A_FOLDER.search(text) is not None and not _AN_ANSWER.search(text) and _FRAMEWORK.search(text) is None

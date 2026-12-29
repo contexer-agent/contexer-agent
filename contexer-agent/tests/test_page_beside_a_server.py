@@ -23,6 +23,8 @@ NODE = "const http = require('http')\nhttp.createServer((q, r) => r.end('x')).li
 # Hands out the files of the folder and nothing else, which is what Contexer does too.
 A_LOOK = "import http.server\n\nclass Fresh(http.server.SimpleHTTPRequestHandler):\n    def end_headers(self): ...\n\nhttp.server.HTTPServer(('', 8000), Fresh).serve_forever()\n"
 
+FILES_OF_NODE = "import http from 'node:http'\nimport fs from 'node:fs'\nhttp.createServer((q, r) => fs.readFile('.' + q.url, (e, d) => r.end(d))).listen(8000)"
+
 # The file, what the message says of it, and the example it gives.
 SERVERS: dict[str, tuple[dict[str, str], str, str]] = {
     "go": ({"main.go": GO}, "main.go has `ListenAndServe`", "go run ."),
@@ -35,6 +37,15 @@ SERVERS: dict[str, tuple[dict[str, str], str, str]] = {
     "node": ({"server.js": NODE}, "server.js starts a server", "node server.js"),
     "node by import": ({"server.mjs": "import express from 'express'\nconst app = express()\napp.listen(3000)"}, "server.mjs starts a server", "node server.mjs"),
     "bun": ({"server.js": "Bun.serve({ fetch: () => new Response('x') })"}, "server.js starts a server", "server.js"),
+    "a chat": ({"server.js": "const { WebSocketServer } = require('ws')\nnew WebSocketServer({ port: 8080 })"}, "server.js uses `ws`", "node server.js"),
+    "a server in a folder": ({"server/index.js": "import { WebSocketServer } from 'ws'\nnew WebSocketServer({ port: 8080 })", "server/package.json": "{}"}, "server/index.js uses `ws`", "start ="),
+    "hono": ({"server.mjs": "import { serve } from '@hono/node-server'\nserve({ fetch: app.fetch, port: 3000 })"}, "server.mjs uses `@hono/node-server`", "node server.mjs"),
+    "deno": ({"server.ts": "import { Application } from 'https://deno.land/x/oak@v12/mod.ts'\nawait new Application().listen({ port: 8000 })"}, "server.ts starts a server", "start ="),
+    "deno, by a registry": ({"server.ts": "import express from 'npm:express@4'\nexpress().listen(8000)"}, "server.ts starts a server", "start ="),
+    "python sockets": ({"server.py": "import websockets\nasync def main():\n    async with websockets.serve(echo, '', 8765): ..."}, "server.py has `websockets.serve`", "server.py"),
+    "cgi": ({"cgi-bin/form.py": "#!/usr/bin/env python3\nimport cgi"}, "cgi-bin/form.py has `import cgi`", "start ="),
+    "a function of a host": ({"api/hello.js": "export default function handler(req, res) { res.json({}) }"}, "api/hello.js answers requests", "start ="),
+    "node, files and an answer of its own": ({"serve.mjs": FILES_OF_NODE.replace("fs.readFile", "if (q.method === 'POST') save(q); else fs.readFile")}, "serve.mjs starts a server", "node serve.mjs"),
     "a Procfile": ({"Procfile": "web: ./run"}, "Procfile is for a server", "start ="),
 }
 
@@ -44,6 +55,10 @@ ONLY_A_PAGE: dict[str, dict[str, str]] = {
     "a tool beside the page": {"build.py": "import pathlib", "deploy.sh": "python3 -m http.server", "Makefile": "all:\n\tpython build.py"},
     "a tool of node": {"tools/pictures.mjs": "import fs from 'node:fs'\nfs.readFileSync('a')"},
     "a look at the folder": {"serve.py": A_LOOK},
+    "the same in node": {"serve.mjs": FILES_OF_NODE},
+    "the same in go": {"serve.go": 'package main\nimport "net/http"\nfunc main() { http.ListenAndServe(":8000", http.FileServer(http.Dir("."))) }'},
+    "a tool that takes pictures": {"tools/shot.mjs": "import { chromium } from 'playwright'\nimport http from 'node:http'\nhttp.createServer(f).listen(0)"},
+    "a word in a comment": {"plot.R": "# not shiny\nlibrary(ggplot2)", "build.rb": "# puts it on rails\nputs 1", "src/lib.rs": "// hyper fast\nuse wasm_bindgen::prelude::*;"},
     "go for the browser": {"main.go": 'package main\nimport "syscall/js"\nfunc main() { js.Global() }', "go.mod": "module x", "main.wasm": ""},
     "a test's server": {"tests/server.py": PYTHON, "test_page.py": "import http.server"},
     "a router": {"app.js": "import { history } from './history.js'; history.listen(draw)", "history.js": "export const history = { listen(f) { f() } }"},

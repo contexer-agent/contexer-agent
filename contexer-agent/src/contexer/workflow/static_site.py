@@ -61,7 +61,7 @@ _FAMILIES = ("eslint-", "@eslint/", "stylelint-", "prettier-", "@prettier/", "@c
 _DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 _SERVERS = frozenset(
     "express fastify koa hono @hono/node-server @hapi/hapi polka restify @nestjs/core h3 srvx nitropack ws socket.io json-server http-server "
-    "live-server lite-server browser-sync serve nodemon http https http2 net".split()
+    "live-server lite-server browser-sync serve nodemon http https http2 net elysia oak @oak/oak @std/http std/http sails".split()
 )
 _BUILDERS = frozenset(
     "vite webpack parcel rollup esbuild typescript next nuxt astro react react-dom react-scripts preact vue svelte solid-js @angular/core "
@@ -138,6 +138,13 @@ _TEMPLATE_FOLDERS = frozenset({"_data", "_includes", "_layouts", "_posts", "_sas
 # -- what a page and a script say ----------------------------------------------------------------------------
 
 _SERVES = re.compile(r"\bcreate(?:Secure)?Server\s*\(|\.listen\s*\(|\bexpress\s*\(|\bBun\.serve\b|\bDeno\.serve\b|\bwebServer\b")
+_DRIVES_A_BROWSER = re.compile(r"""["'](?:@playwright/test|playwright(?:-core)?|puppeteer(?:-core)?)["']""")
+_FOLDERS_OF_FUNCTIONS = re.compile(r"(?:api|functions|netlify)/", re.IGNORECASE)
+_A_FUNCTION = re.compile(
+    r"\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]{0,80})?\(\s*req|\bexport\s+(?:async\s+function|function|const)\s+(?:handler|onRequest\w*|GET|POST|PUT|PATCH|DELETE)\b"
+    r"|\b(?:exports\.handler|module\.exports)\s*=\s*(?:async\s*)?(?:function\b[^(]{0,80})?\("
+)
+_OF_A_REGISTRY = re.compile(r"(?:npm|jsr):/?|https://(?:deno\.land/(?:x/)?|esm\.sh/)")
 _OF_A_RUNTIME = re.compile(r"\bBun\.serve\b|\bDeno\.serve\b")
 # A server of Bun, Deno or a worker is an object that whoever runs the file is given: it has a `fetch`, and that answers.
 _ITS_FETCH = re.compile(r"(?<![.\w$])fetch\s*(?:\(\s*[\w$\s,:<>{}]{0,200}\)\s*(?::[^{};]{0,80})?\{|:\s*(?:async\b|function\b|\())")
@@ -336,16 +343,16 @@ def _texts_say(project: Path, files: list[_File], only_servers: bool = False) ->
         elif suffix not in _CODE:
             if (found := server_in(name, text)) and not (only_servers and hands_out_files(name, text)):
                 yield MoreThanFiles("named" if of_a_test or _A_TEST.fullmatch(name) else "server", f"{path} has `{found}`, which is for a server")
-        elif only_servers and _serves(text) and not _starts_one(text):
-            continue  # `history.listen(` is a page's
+        elif only_servers:
+            if (found := _server_of_node(path, name, text)) and not (of_a_test or _A_TEST.fullmatch(name)):
+                yield MoreThanFiles("server", f"{path} {found}")
         elif _serves(text):
             its_own = of_a_test or _A_TEST.fullmatch(name) or (_FOR_BOTH.search(text) and not _loads_a_server(text))
             yield MoreThanFiles("named" if its_own else "server", f"{path} starts a server")
         elif not of_a_test and suffix in _SCRIPTS:
             scripts.append((path, text))
         elif not of_a_test:  # a browser does not run it, so nothing but a server in it matters here
-            names = [name for _, name, _ in _IMPORT.findall(text)] + _REQUIRE.findall(text)
-            yield from (reason for reason in map(partial(_of_node, path), names) if reason.kind == "server")
+            yield from (reason for reason in map(partial(_of_node, path), _imported(text)) if reason.kind == "server")
     if only_servers:
         return
     yield from _pages_say(project, pages)
@@ -458,14 +465,29 @@ def _is_given_requests(text: str) -> bool:
     return "export default" in text and _RESPONDS.search(text) is not None and _ITS_FETCH.search(text) is not None
 
 
-def _starts_one(text: str) -> bool:
-    """Whether what listens in a script is a server: it loads what one is made with, or is written for a runtime that has one."""
-    return _loads_a_server(text) or _OF_A_RUNTIME.search(text) is not None or _is_given_requests(text)
+def _server_of_node(path: str, name: str, text: str) -> str:
+    """What makes the script ``path``, beside a page, a server that has more than the files here; "" when nothing does.
+
+    `history.listen(` is a page's, so what listens has to load what a server is made with, or be written for a runtime that has
+    one. One that loads `ws` or `express` needs no word for listening: `new WebSocketServer({ port })`, `require("./app")`.
+    """
+    if hands_out_files(name, text) or _DRIVES_A_BROWSER.search(text):
+        return ""
+    loaded = [package for package in map(_package_of, _imported(text)) if package in _SERVERS]
+    if _serves(text) and (loaded or _OF_A_RUNTIME.search(text) or _is_given_requests(text)):
+        return "starts a server"
+    if used := [package for package in loaded if package not in _SERVERS_OF_NODE] if not _FOR_BOTH.search(text) else []:
+        return f"uses `{used[0]}`, which is for a server"
+    return "answers requests at a host for such functions" if _FOLDERS_OF_FUNCTIONS.match(path) and _A_FUNCTION.search(text) else ""
+
+
+def _imported(text: str) -> list[str]:
+    return [name for _, name, _ in _IMPORT.findall(text)] + _REQUIRE.findall(text)
 
 
 def _loads_a_server(text: str) -> bool:
     """Whether a script loads what a server is made with, by the names of its packages."""
-    return any(_package_of(name) in _SERVERS for name in chain((name for _, name, _ in _IMPORT.findall(text)), _REQUIRE.findall(text)))
+    return any(_package_of(name) in _SERVERS for name in _imported(text))
 
 
 def _what_no_browser_runs(project: Path, path: str, text: str, mapped: list[str]) -> Iterator[MoreThanFiles]:
@@ -549,8 +571,10 @@ def _import_says(project: Path, path: str, name: str, rest: str, mapped: list[st
 
 
 def _package_of(name: str) -> str:
-    """The package an import names: `@hono/node-server` of `@hono/node-server/serve-static`."""
-    return "/".join(name.removeprefix("node:").split("/")[: 2 if name.startswith("@") else 1])
+    """The package an import names: `@hono/node-server` of `@hono/node-server/serve-static`, `oak` of an address at deno.land."""
+    name = _OF_A_REGISTRY.sub("", name.removeprefix("node:"))
+    parts = [part[:1] + part[1:].split("@")[0] for part in name.split("/")]
+    return "/".join(parts[: 2 if name.startswith("@") or parts[:2] == ["std", "http"] else 1])
 
 
 def _of_node(path: str, name: str) -> MoreThanFiles:
