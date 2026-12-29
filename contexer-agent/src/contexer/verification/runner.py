@@ -89,8 +89,16 @@ from contexer.verification.drawn import (
 )
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
-from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
+from contexer.verification.near import (
+    FOR_A_SENTENCE_MS,
+    NOT_VISIBLE,
+    describe_missing,
+    places,
+    why_not_visible,
+    with_places_cut,
+)
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
+from contexer.verification.ownnames import own_names, put_back
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
@@ -417,6 +425,9 @@ QUIET_TIMEOUT_MS = 3000
 # How long a check waits for the answer to what its steps made the page send, before it opens a page again or asks the
 # server itself (#460). Longer than a step: an app that is still saving is not done, however slow its server.
 SAVE_TIMEOUT = 10.0
+# How long a step that sets a field waits for what is no save of the check (#584). Shorter: a poll can stay open for minutes.
+READ_BEFORE_TYPING = 3.0
+_SETS_A_FIELD = ("fill", "select", "check", "uncheck")
 # A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
 _SENT_WITHIN_MS = 1000
 
@@ -578,6 +589,7 @@ class CheckRunner:
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         self.save_timeout = SAVE_TIMEOUT
+        self._silent: Counter[tuple[str, str, bool]] = Counter()  # how often an address gave no answer in the time a field waits for it
         self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
@@ -586,6 +598,11 @@ class CheckRunner:
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
+        # Whether each replay then names what it adds anew (ownnames.py, #585): not where a page is read for the approved
+        # names while a check is played. The checks of this run, and the tags its replays gave.
+        self.names_anew = True
+        self._beside: list[Check] = []
+        self._tags: set[str] = set()
         self._stored = 0
         # What the page of each check waits for, and how long all of them may still be waited for.
         self._unanswered: weakref.WeakKeyDictionary[Any, Unanswered] = weakref.WeakKeyDictionary()
@@ -631,6 +648,7 @@ class CheckRunner:
 
         if artifacts_dir is not None:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self._beside = [check for _cid, check in checks]
         total = len(checks)
         try:
             async with chromium(self.headless) as browser:
@@ -1037,7 +1055,27 @@ class CheckRunner:
         storage_state: dict[str, Any] | None = None,
         at_once: Callable[[CheckResult], bool] | None = None,
     ) -> CheckResult:
-        """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result."""
+        """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result.
+
+        Where nothing puts the data back, what the check adds has names of its own in each replay (``ownnames.py``, #585)."""
+        names: dict[str, str] = {}
+        if self.data_stays and self.names_anew:
+            stubs = " ".join(route.fixture.body.decode("utf-8", "replace") for route in self.routes)
+            check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags)
+            self._tags.update(names.values())
+        again = (lambda result: at_once(put_back(result, names))) if at_once is not None else None
+        return put_back(await self._run_as_named(browser, url, criterion_id, check, artifacts_dir, storage_state, again), names)
+
+    async def _run_as_named(
+        self,
+        browser: Browser,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        at_once: Callable[[CheckResult], bool] | None,
+    ) -> CheckResult:
         if check.login is True and storage_state is None:
             return CheckResult(
                 criterion_id=criterion_id,
@@ -1385,6 +1423,7 @@ class CheckRunner:
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             answers = sight.last_press(check) if stay_on_app else 0  # a sign-in ends on another page
+            given_up: set[Any] = set()  # the requests no field waits for any more
             did, again = "the opening of the page", 0  # what may have opened a page, and the step that is tried once more
             todo = deque(enumerate(check.steps, 1))
             while todo:
@@ -1393,6 +1432,8 @@ class CheckRunner:
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
+                if step.action in _SETS_A_FIELD:
+                    await self._let_it_set_fields(page, open_requests, acted_at, given_up)
                 late, began = await self._page_is_here(page, open_requests), time.monotonic()
                 if late and step.action != "goto":
                     return finish(False, failed_step=f"{did} ({late})"), page
@@ -1588,6 +1629,35 @@ class CheckRunner:
         while sent.in_parts and time.monotonic() < min(ends, sent.came_at + self.navigation_timeout) and not page.is_closed():
             await asyncio.sleep(0.05)
         return ""
+
+    async def _let_it_set_fields(self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any]) -> None:
+        """Wait until the page has the answers it asked for and has dealt with them, before a step sets a field (#584).
+
+        A page empties its field once an item is saved, and fills a form once its values are there: what a step set before
+        that is gone, and a right app failed every check that adds two items. A person is never that fast. A press is not held
+        back: two in a row are a check of an app that is busy. A request that gets no answer costs its time once, and an address
+        that gave none twice is not waited for in any later check: once it may only have been compiled.
+        """
+        began, done = time.monotonic(), 0
+        while done < 2 and not page.is_closed() and sent.coming() is None:
+            spent, waits = time.monotonic() - began, False
+            for request, asked in sent.asked(acted_at[0] if acted_at else math.inf).items():
+                if request in given_up or self._silent[asked] > 1:
+                    continue
+                if spent < (self.save_timeout if asked[-1] else READ_BEFORE_TYPING):
+                    waits = True
+                else:
+                    given_up.add(request)
+                    self._silent[asked] += 1
+            if waits:
+                done = 0
+                await asyncio.sleep(0.02)
+                continue
+            try:  # the page's own script goes on after an answer: it may set the field now, or ask for the next thing
+                await asyncio.wait_for(page.evaluate("() => new Promise((done) => setTimeout(done, 0))"), 1.0)
+            except Exception:  # noqa: BLE001 - it is busy, or another page takes its place: the step says so in its own time
+                return
+            done += 1
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
         """Wait until what the steps at ``acted_at`` made the page save has its answer; what has none in ``save_timeout``.
@@ -1973,7 +2043,7 @@ class CheckRunner:
             unanswered = actual.startswith("error:") and patience.grows_after(actual)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
-            gone = gone + 1 if passed and actual.startswith(_MISSING) else 0
+            gone = gone + 1 if passed and actual.startswith((_MISSING, NOT_VISIBLE)) else 0
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
                 continue
@@ -2048,6 +2118,9 @@ class CheckRunner:
                 passed, untold = _compare(exp, None, before)
                 return passed, _MISSING + untold
             value = await self._read(page, exp, scope, patience.ms)
+            if value is None and exp.kind == "text":  # nobody sees it, so it is as good as not there (#565)
+                passed, untold = _compare(exp, None, before)
+                return passed, NOT_VISIBLE + untold
             said, home = before.at_home
             if value is not None and value == said and re.split("[?#]", page.url)[0] == re.split("[?#]", home)[0]:
                 # A Save that stores nothing leads back to the list too. With another query it may be a search's answer.
@@ -2068,13 +2141,7 @@ class CheckRunner:
         if exp.kind == "value" and (scope is None or scope is page):
             el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
         if exp.kind == "text":
-            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
-            if chosen is not None:
-                return chosen
-            shown = await el.inner_text(timeout=timeout)
-            # Asked again, for the page may have drawn a dropdown in between: `shown` then has all that it offers (#549).
-            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)
-            return shown if chosen is None else chosen
+            return await el.evaluate(says.SEEN_TEXT_JS, timeout=timeout)  # None: it says something, and is not drawn
         if exp.kind == "value":
             return await el.input_value(timeout=timeout)
         if exp.kind == "attribute":
@@ -2139,7 +2206,9 @@ class CheckRunner:
                     raise ScopeNotOne(problem, missing=False)
                 target = await _as_read(scope, exp.target) if scope is not None else exp.target
                 if scope is not None and await _locate(scope, target).count():
-                    return await self._read(page, exp.model_copy(update={"target": target}), scope, patience.ms)
+                    value = await self._read(page, exp.model_copy(update={"target": target}), scope, patience.ms)
+                    if value is not None or exp.kind != "text":
+                        return value
             except Exception as exc:
                 if patience.grows_after(_short(exc)):
                     continue
@@ -3306,7 +3375,8 @@ def _expects_gone(exp: Expectation) -> bool:
 async def _called(el: PWLocator, loc: Locator) -> str:
     """What an element is called, as a check would name it: ``button "Unsave A"``. Text from the page: one short line."""
     try:
-        name = " ".join(masked_first(str(await el.evaluate(_NAME_SCRIPT, timeout=500))).split())
+        said = str(await el.evaluate(_NAME_SCRIPT, timeout=FOR_A_SENTENCE_MS)) if await el.count() else ""
+        name = " ".join(masked_first(said).split())
     except Exception:  # noqa: BLE001 - the element went away: its role still says what it was
         name = ""
     return f'{loc.role} "{name[:_NAME_CHARS]}"' if name else f"{loc.role} with another name"

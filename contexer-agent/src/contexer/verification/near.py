@@ -22,6 +22,7 @@ from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
 from contexer.verification.checks import CheckResult, Locator, count_option, masked_first
+from contexer.verification.ownnames import without_tags
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
@@ -234,11 +235,10 @@ def closest(target: Locator, elements: Sequence[Mapping[str, Any]]) -> list[str]
         if element.get("visible") is False:
             said += " (not visible)"
         ranked.append((not field, -best, position, said))
-    out: list[str] = []
+    out: dict[str, str] = {}  # one of several that only another replay's tag tells apart
     for _, _, _, said in sorted(ranked):
-        if said not in out:
-            out.append(said)
-    return out[:MAX_CANDIDATES]
+        out.setdefault(without_tags(said), said)
+    return list(out.values())[:MAX_CANDIDATES]
 
 
 def _likeness(wanted: str, value: str) -> int:
@@ -295,6 +295,8 @@ def _article(word: str) -> str:
 
 # How many of them are placed; the rest are counted by the sentence this is put in.
 _PLACED = ("first", "second", "third")
+# What a name or a place in a sentence is waited for, in ms: read once, and what is said without it may be wrong (#570).
+FOR_A_SENTENCE_MS = 2000
 # The heading an element is read under, and the name of the list, table or section it is in. A heading of another
 # card or section than the element's own says nothing of it.
 _PLACE_JS = """(el) => {
@@ -338,19 +340,24 @@ async def places(found: Sequence[PWLocator], within: str = "") -> str:
     Page text, like the rest of this module's, and whole: it is masked with the result, and then shortened
     (:func:`with_places_cut`).
     """
-    where: list[tuple[str, str]] = []
+    where: list[tuple[str, str] | None] = []
     for one in found[: len(_PLACED)]:
+        place = None
         try:
-            under, inside = await one.evaluate(_PLACE_JS, timeout=300)
-            where.append((str(under), str(inside)))
+            if await one.count():  # else the driver waits for it
+                under, inside = await one.evaluate(_PLACE_JS, timeout=FOR_A_SENTENCE_MS)
+                place = str(under), "" if inside == within else str(inside)
         except Exception as exc:  # noqa: BLE001 - it went away: how many there were is still said
             logger.debug("Could not place an element: %s", exc)
-            where.append(("", ""))
-    return placed([(under, "" if inside == within else inside) for under, inside in where], len(found))
+        where.append(place)
+    return placed(where, len(found))
 
 
-def placed(where: Sequence[tuple[str, str]], total: int) -> str:
-    """The words of :func:`places`, from the heading each element is under and what it is inside; '' when neither is known."""
+def placed(where: Sequence[tuple[str, str] | None], total: int) -> str:
+    """The words of :func:`places`, from the heading each element is under and what it is inside; '' when neither is known.
+
+    None for an element whose place was not read: it is one of the "more", and not said to be under no heading.
+    """
 
     def whole(text: str) -> str:
         return _one_line(text, 2 * len(text))  # a mask can be longer than what it hides
@@ -359,12 +366,13 @@ def placed(where: Sequence[tuple[str, str]], total: int) -> str:
         parts = [f'in "{whole(inside)}"'] if inside and inside != under else []
         return " ".join([*parts, *([f'under "{whole(under)}"'] if under else [])]) or "under no heading"
 
-    if not any(under or inside for under, inside in where):
+    known = [(which, place) for which, place in zip(_PLACED, where, strict=False) if place is not None]
+    if not any(under or inside for _, (under, inside) in known):
         return ""
-    if total == len(where) and len(set(where)) == 1:
-        return f"all {said(*where[0])}"
-    each = [f"the {which} {said(*place)}" for which, place in zip(_PLACED, where, strict=False)]
-    return f"{', '.join(each)}{f', and {total - len(where)} more' if total > len(where) else ''}"
+    if total == len(known) and len({place for _, place in known}) == 1:
+        return f"all {said(*known[0][1])}"
+    each = [f"the {which} {said(*place)}" for which, place in known]
+    return f"{', '.join(each)}{f', and {total - len(known)} more' if total > len(known) else ''}"
 
 
 def with_places_cut(result: CheckResult) -> CheckResult:

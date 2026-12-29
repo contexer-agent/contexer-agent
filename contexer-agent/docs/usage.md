@@ -996,6 +996,19 @@ The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset. Without one, a check that fails and then passes may stay
 failed ([Flaky checks](#flaky-checks)).
 
+Without a reset, what a check adds also stays, and the next replay of it would
+find its own items of last time. So where nothing puts the data back, each
+replay names what it adds anew: drafted checks give such names a tag, as in
+"q7k3v alpha", and a replay types and looks for "q7b8d alpha". The contract you
+approved stays as it is and results speak of its names. What is in your app's data
+has the other ones, as screenshots and traces show; `own_names` in `--json` has
+those of the last replay. In a check you write yourself, use a tag of the same
+shape: a small letter, a digit, a letter, a digit, a letter. A check is played as
+it is written when it has no such tag or `data` of its own, when another check or
+a stub has the same tag, and when a selector of it says a place, such as
+`li:first-child`. There a second run can still fail on, or pass on, what the first
+one left. The added items are never removed: only a reset does that.
+
 One thing `contexer run` tries only with an `[app] reset`: once every check has
 passed, it clears one number in the form your checks save, saves, and reads what
 the app made of it. An app that turns an interest rate of 6% into 0% gets a note.
@@ -1096,6 +1109,12 @@ said apart (`GET /api/loans not answered after 14 s, while the server answered
 others (normal for a long poll)`) and does not count as the server failing.
 `--json` has them for every check, in `server_trouble`, `writes` and
 `unanswered`, at most five each. None of them fails a check by itself.
+
+Before a step types, chooses or ticks something, the check waits until the page has
+the answers it asked for, as a person would: many pages empty a field once an item is
+saved, or fill a form once its values are there. It waits at most 10 seconds
+for what the check's own steps save and 3 for anything else. An address that gave no
+answer twice in a run is not waited for again. Two presses in a row are not held back.
 
 A check that opens a page again, or asks the server itself, first waits until the
 app has the answer to what the steps before it saved, at most 10 seconds. If a

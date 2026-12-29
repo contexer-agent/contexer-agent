@@ -1165,6 +1165,9 @@ class CheckResult(BaseModel):
     # What the steps made the page send that had no answer yet when the check opened a page again, or asked the server
     # itself (#460): "POST /api/loans had no answer after 10.2 s". What the app made of it is not known.
     left_unanswered: list[str] = Field(default_factory=list)
+    # The tags this replay gave what it adds, where nothing puts the app's data back: the approved one -> the one that is in
+    # the data now (ownnames.py, #585). Every other text here has the approved one.
+    own_names: dict[str, str] = Field(default_factory=dict)
     # Why the page was not done when the check judged that something is not on it (#325): "GET /api/items had no answer
     # after 10.1 s". It may have been drawn later. Empty when the page was done, and when the check judges no such thing.
     not_done: str = ""

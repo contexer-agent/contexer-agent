@@ -147,6 +147,17 @@
 
 ### Fixed
 
+- **In an app that keeps its data, a check no longer meets the items its own last run added (#585).** Without an
+  `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
+  since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
+  attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
+  place. The contract is not changed and results have its names. A contract you have already approved is played as before.
+- **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
+  item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
+  and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any
+  usual speed of the server, and the coding agent was asked to repair a right app. Before a step that types, chooses or ticks
+  something, the check now waits until the page has its answers, at most 10 s for what the check saved and 3 s for the rest.
+  Two presses in a row are played as fast as before.
 - **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
   page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
   page that was right and showed the text. The page is now looked at once more.
@@ -154,11 +165,19 @@
   half a second. A page that is busy for longer at a time, as one that draws a chart on a slow computer, was never read, and
   the check failed with "Timeout 500ms exceeded". A look that got no answer is now followed by one that waits longer.
   And a dropdown that the page draws while its text is read no longer lets a check pass on an option that is only offered.
+- **A text that is in the page and never shown no longer passes a check (#565).** When nothing that fits the target of a
+  `text` expectation was in sight, the first one in the page was read, and the browser gives all the words of an element
+  that is not drawn. An app that always has "Saved" in its page and never shows it passed. Such a text now counts as not there,
+  and the reason says what hides it. A check that a text changes also no longer fails a right app whose message was in the
+  page before, hidden. A check you approved can fail now where it passed: then the app does not show that text.
 - **A step on a page that is slow to answer does what it does on a quick one (#556).** What a row says, whether a box is ticked
   and whether a button can be used were each asked with half a second for the answer, and no answer was taken for one. A click
   on "Edit" in the row "Car loan" then failed a right app with "the action did not complete", and a row that says more
   after an edit was not found again. A question without an answer is now asked again with more time, up to 4 s. What came
   of a click on a box is also read when the step's time is over by then. A button that does nothing still fails.
+- **On a slow page Contexer no longer says "under no heading" of an element that is under one (#570).** Where each of several
+  elements of one name stands, and what an item is called, had 0.3 and 0.5 s to be read. They have 2 s now, and of a place
+  that could not be read nothing is said.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.

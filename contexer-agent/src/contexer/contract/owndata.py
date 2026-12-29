@@ -35,7 +35,7 @@ from contexer.verification.checks import Check, Expectation, Locator, holds, ord
 
 HELD_BY_NAME = "the item's own name holds"
 NO_APP_PASSES = "is counted too and no correct app passes this"
-NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
+NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7k3v alpha"'
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
 ORDER_ALREADY = "the items may be in that order before the step"
 ORDER_ASK = (

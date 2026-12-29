@@ -933,6 +933,12 @@ into.
   settle, then evaluate expectations. A missing or hidden target makes the
   check `blocked` with an ARIA snapshot of what the page offered; a target
   that was there but did not respond is a refutation.
+- A `text` is what a person sees (`says.SEEN_TEXT_JS`, #565): an element that has
+  words and is not drawn (`hidden`, `display: none`, a closed dialog) counts as
+  one that is not there, before the steps too, with the reason "present but not
+  visible". Whether it is drawn and what it says is one question, so a page that
+  draws its list anew in between has no hidden text read. `value`, `attribute`
+  and `css` are read of an element that is not drawn as well.
 - What `changed` compares with (`_first_texts`, #420) is read right before the
   first step that is no `goto`, `wait` or answer to a dialog; when a check has
   no such step, after its last `goto`. Only a check with a `changed` waits for
@@ -999,6 +1005,28 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- Before a step that sets a field (`fill`, `select`, `check`, `uncheck`) the check
+  waits until the page has the answers it asked for and has dealt with them
+  (`_let_it_set_fields`, #584). A page empties its field once an item is saved
+  and fills a form once its values are there, and took away what was typed
+  before that: a right app failed every check that adds two items. The time is
+  10 s for what the check's own steps save and 3 s for the rest. A request that used it up
+  costs it once in a check, and an address that did so twice is not waited for in
+  the later ones, so a long poll does not slow a run down. A press is not held
+  back: a check of two presses in a row is about an app that is busy.
+- Where nothing puts the data back (`data_stays`), each replay names what it adds
+  anew (`ownnames.py`, #585). A check that added "q8 alpha" and pressed the button
+  in its row found two of them from its second replay on, and one that expects the
+  item in the list passed on the old one once adding was broken. Code changes the
+  last three signs of the tag the guide asks for ("q7k3v") in a copy of the check,
+  in all it types and looks for, and puts the approved one back in every text of
+  the result. The first version read any letter and digit as a tag and made it
+  longer: "a4 poster", a room "a1" and an account "u1@example.com" were changed, a
+  limit of 20 letters proved something else, and a list sorted by name had another
+  order. So the tag has a shape that is no word of an app, its length stays, and
+  the name begins as before. Where failures or looks are compared, `without_tags`
+  leaves the changing part out. The trial of a form's other fields (#446) reads the
+  page for the approved names, so its replays keep them (`names_anew`).
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
   step and before what is expected, and it is there when all of its HTML is: a
@@ -1802,8 +1830,8 @@ and a drafted check that names data the project lacks is sent back once.
   then test id, CSS last; one behaviour per check; exact values; verify by
   interacting; each check runs alone in a fresh browser; checks start signed
   in (`"login": false` for signed-out behaviour); server data is shared, so
-  created items get unique names that begin with a short neutral tag
-  ("q7 alpha") and share no word with the goal (#321: the criterion id,
+  created items get unique names that begin with a neutral tag
+  ("q7k3v alpha", #585) and share no word with the goal (#321: the criterion id,
   asked for before, is made of the goal's words); "X comes first" is
   proved by acting on the second of three items and expecting it before
   each of the other two (#579; the rule it had before borrowed the

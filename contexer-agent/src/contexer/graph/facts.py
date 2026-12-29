@@ -31,6 +31,7 @@ from contexer.observer.network import without_seconds
 from contexer.verification.checks import PAUSE_ADVICE, SIGNED_OUT_ADVICE
 from contexer.verification.models import AcceptanceCriterion, CriterionResult
 from contexer.verification.near import NOT_VISIBLE
+from contexer.verification.ownnames import without_tags
 
 
 def _attempts(state: LoopState) -> list[Attempt]:
@@ -475,7 +476,8 @@ def failure_words(r: CriterionResult) -> str:
     the expectations that did not hold saw, the closest elements the page has, its first exception, the requests the
     app's server failed, and why the page may be right (``CheckResult.in_doubt``). The closest elements, because a button the
     change renamed and a row too many are both "no matching element". The doubt, because one element too many that was there
-    before the check's steps is another failure than one its steps should have taken away.
+    before the check's steps is another failure than one its steps should have taken away. What a replay added has a tag of
+    its own where the data stays (``ownnames.py``), and is no other failure for that.
     """
     seen = r.check_result
     if seen is None:
@@ -483,7 +485,7 @@ def failure_words(r: CriterionResult) -> str:
     step, missed, error = seen.failed_on()
     saw = [(expects, _too_few_or_many(expects, actual)) for expects, actual in missed]
     trouble = sorted({_any_number(without_seconds(line)) for line in seen.server_trouble})  # its path may name a row
-    return json.dumps([step, saw, seen.near, error.split("\n")[0], trouble, seen.in_doubt()], ensure_ascii=False)
+    return without_tags(json.dumps([step, saw, seen.near, error.split("\n")[0], trouble, seen.in_doubt()], ensure_ascii=False))
 
 
 def same_failure(then: str, now: str) -> bool:
