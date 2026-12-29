@@ -625,9 +625,10 @@ def test_an_order_is_flagged_only_against_a_goal_that_puts_what_is_acted_on_firs
         "Pinned entries are never listed first.",
         "Ask for confirmation before pinning.",
         "Clicking 'Pin' shows a counter at the top.",
+        "Let me pin an entry. It is then shown first.",  # said of one entry: a fault is reported in these words too
     ):
         assert _order("q7 Beta", goal=goal) == [], goal
-    for goal in ("Pinned entries move to the top.", "Pinned entries are shown at the top of the list.", "Pinned entries come before all others.", "Pinned entries go first.", "Let me pin an entry. It is then shown first."):
+    for goal in ("Pinned entries move to the top.", "Pinned entries are shown at the top of the list.", "Pinned entries come before all others.", "Pinned entries go first."):
         assert _order("q7 Beta", goal=goal), goal
 
 
