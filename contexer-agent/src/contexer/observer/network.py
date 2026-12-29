@@ -444,6 +444,15 @@ def without_seconds(trouble: str) -> str:
 
 # How long after its answer has ended a page may take to open: a busy computer needs seconds. Then it opened nothing.
 _OPENS_WITHIN = 5.0
+# An answer that has begun and is not all there after this comes word by word, and the page shows it as it comes.
+_STREAMS_AFTER = 1.0
+
+
+def _address(url: str) -> str:
+    """The address of a request without its query, and with "#" for each part of the path that has a digit: "/chat/8f3k2/poll" is
+    another one in every visit, and it is one that is polled all the same."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}{re.sub(r'(?<=/)[^/]*[0-9][^/]*', '#', parts.path)}"
 
 
 class Unanswered:
@@ -457,6 +466,7 @@ class Unanswered:
         self._clock = clock
         self._open: dict[Any, float] = {}
         self._in_parts: dict[Any, float] = {}  # those whose answer has begun, and is not all here
+        self._began: dict[Any, float] = {}  # and when it did
         self._page, self._opened = page, 0.0
         self._coming: tuple[Any, float] | None = None  # the page asked for in place of this one, until it is here
         self._told: float | None = None  # when the answer to that request had ended
@@ -478,8 +488,8 @@ class Unanswered:
             self._coming, self._told = (request, self._clock()), None
 
     def _ends(self, request: Any) -> None:
-        self._open.pop(request, None)
-        self._in_parts.pop(request, None)
+        for noted in (self._open, self._in_parts, self._began):
+            noted.pop(request, None)
 
     def _ends_for_good(self, request: Any) -> None:
         """The browser opens the page some time after its last byte: until then it is still on its way."""
@@ -526,7 +536,7 @@ class Unanswered:
         sent = None if response.request.resource_type == "document" else self._open.get(response.request)
         self._answered(response.request)
         if sent is not None and "event-stream" not in response.headers.get("content-type", ""):
-            self._in_parts[response.request] = sent
+            self._in_parts[response.request], self._began[response.request] = sent, self._clock()
         if self._is_coming(response.request) and response.status in (204, 205):  # no content: the page stays as it is
             self._opens_nothing()
 
@@ -567,17 +577,20 @@ class Unanswered:
         return set(self._open)
 
     def asked(self, acted_at: float) -> dict[Any, tuple[str, str, bool]]:
-        """What the page as it is open now still waits for: each request -> its method, its address without the query, and
+        """What the page as it is open now still waits for: each request -> its method, its address (``_address``), and
         whether it can be a save of the check with no answer: it writes, and was sent at ``acted_at`` or later. The page reads an
-        answer when all of it is there, so one that has only begun is waited for too."""
+        answer when all of it is there, so one that has only begun is waited for too, unless it comes word by word."""
         return {
-            request: (request.method, re.split("[?#]", request.url)[0], request in self._open and at >= acted_at and request.method not in _READS)
+            request: (request.method, _address(request.url), request in self._open and at >= acted_at and request.method not in _READS)
             for request, at in [*self._open.items(), *self._in_parts.items()]
-            if at >= self._opened
+            if at >= self._opened and not self._streams(request)
         }
 
+    def _streams(self, request: Any) -> bool:
+        return self._clock() - self._began.get(request, math.inf) > _STREAMS_AFTER
+
     def sent_between(self, request: Any, since: float, until: float) -> bool:
-        return since <= self._open.get(request, self._in_parts.get(request, math.inf)) <= until
+        return since <= self._open.get(request, self._in_parts.get(request, math.inf)) <= until and not self._streams(request)
 
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""

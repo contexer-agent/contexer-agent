@@ -57,6 +57,14 @@ PAGES = {
     "asks again and again": """const again = () => send("/api/list").then(() => setTimeout(again, 200)); again(); """ + ADDS,
     "asks for something that never comes": 'fetch("/api/never"); ' + ADDS,
     "sends something that is never answered": 'fetch("/api/never", {method: "POST", body: "1"}); ' + ADDS,
+    # A long poll: it has its answer when somebody saves, and is sent again at once. "Saved it" goes after a while.
+    "is told when something is saved": """(async () => { for (;;) await send("/api/news"); })(); const says = document.createElement("p"); document.body.append(says);
+        $("#save").onclick = () => off(async () => { show(await send("/api/add", $("#name").value)); $("#name").value = ""; says.textContent = "Saved it";
+        setTimeout(() => says.textContent = "", 5000); });""",
+    # The same as some libraries send it: as a POST, at an address of the visit.
+    "is told so at an address of its own": '(async () => { for (;;) await send("/api/visit/" + Math.random().toString(36).slice(2) + "7/news", ""); })(); ' + ADDS,
+    "writes its answer word by word": """$("#save").onclick = async () => { const li = document.createElement("li"); li.textContent = "Answering"; $("#name").value = "";
+        $("#list").append(li); await (await fetch("/api/words", {method: "POST", body: "1"})).text(); li.textContent = "Answered"; };""",
     "tells somebody of each press": """$("#save").addEventListener("click", () => fetch("/api/never", {method: "POST", body: "1"}));
         """ + ADDS,
 }
@@ -90,6 +98,21 @@ class _App(BaseHTTPRequestHandler):
         if self.path == "/api/never" or (self.path == "/api/add" and self.server.hangs):
             self.server.over.wait(120)
             return
+        if self.path.endswith("/news"):
+            with self.server.saved:
+                self.server.saved.wait(60)
+            return self._says(b"[]")
+        if self.path == "/api/words":
+            self.send_response(200)
+            self.send_header("content-type", "text/plain")
+            self.send_header("connection", "close")
+            self.end_headers()
+            for _ in range(25):
+                self.wfile.write(b"word ")
+                self.wfile.flush()
+                time.sleep(0.2)
+            self.close_connection = True
+            return
         if self.path == "/api/pressed":
             self.server.pressed.set()
         elif self.path == "/api/add" and self.server.until_pressed:
@@ -100,6 +123,8 @@ class _App(BaseHTTPRequestHandler):
         time.sleep(1.2 if "?since=" in self.path else self.server.takes)  # a new one is sent before that
         if self.path == "/api/add":
             rows.append(json.loads(body or b""))
+            with self.server.saved:
+                self.server.saved.notify_all()
         elif self.path == "/api/set":
             rows[:] = [json.loads(body or b"")]
         self._says(json.dumps({"name": "old"} if self.path == "/api/item" else rows).encode())
@@ -117,7 +142,7 @@ class _Server(ThreadingMixIn, HTTPServer):
         self.page, self.takes, self.body_takes = "", 0.3, 0.0
         self.hangs = self.until_pressed = False
         self.rows: list[str] = []
-        self.over, self.pressed = threading.Event(), threading.Event()
+        self.over, self.pressed, self.saved = threading.Event(), threading.Event(), threading.Condition()
 
 
 @pytest.fixture
@@ -126,6 +151,8 @@ def notes() -> Iterator[_Server]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.over.set()
+    with server.saved:
+        server.saved.notify_all()
     server.shutdown()
     server.server_close()
 
@@ -238,7 +265,22 @@ async def test_a_list_the_page_asks_for_all_the_time_is_waited_for_after_a_save(
     assert all(result.passed for result in results), [result.summary() for result in results]
 
 
-@pytest.mark.parametrize("page", ["asks for something that never comes", "sends something that is never answered"])
+def _says(text: str) -> dict[str, Any]:
+    return {"kind": "visible", "target": {"text": text}}
+
+
+@pytest.mark.parametrize(("page", "shown"), [("is told when something is saved", "Saved it"), ("writes its answer word by word", "Answering")])
+async def test_a_request_that_stays_open_does_not_hold_the_next_field_back(notes: _Server, page: str, shown: str) -> None:
+    """What the app shows for five seconds after a press is gone when a field waits for a long poll, or for the end of a stream."""
+    runner = CheckRunner(replay_failed=False)
+    runner.field_timeout = runner.save_timeout = 8.0
+    check = Check.model_validate({"steps": [_fill("q1 one"), _press("Save"), _fill("q1 two")], "expect": [_says(shown)]})
+    notes.page = page
+    results = await runner.run(f"http://127.0.0.1:{notes.server_address[1]}", [(f"it-{n}", check) for n in range(3)])
+    assert all(result.passed for result in results), [result.summary() for result in results]
+
+
+@pytest.mark.parametrize("page", ["asks for something that never comes", "sends something that is never answered", "is told so at an address of its own"])
 async def test_what_gets_no_answer_costs_its_limit_twice_in_a_run(notes: _Server, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
     waited: list[float] = []
     waits = CheckRunner._let_it_set_fields

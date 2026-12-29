@@ -1023,8 +1023,12 @@ into.
   10 s for what the check's own steps save and 3 s for the rest, and for a page
   that comes by itself after a save what it asks for too. An answer is there when
   all of it is. A request that used its time up costs it once in a check, and
-  after two checks no more in the run: its address is polled, and a long poll does
-  not slow a run down. A list can be read by the request that polls it, so what the
+  after two checks no more in the run: its address is polled. One that was open for
+  all of that time and is no save of the check is a long poll: it brings news and is
+  sent again at once, so after a press the next one has 1 s. Parts of an address that
+  hold a digit count as the same one: some libraries poll at an address of the visit.
+  An answer that is not whole 1 s after it began comes word by word, and is not waited
+  for: a chat shows "Answering" meanwhile. A list can be read by the request that polls it, so what the
   page sent there from a press until it had dealt with the last other answer is still
   waited for. The next
   attempt of a run begins anew, since its app may be repaired. After a press, timers
