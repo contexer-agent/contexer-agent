@@ -64,11 +64,11 @@ _ACTS = ("click", "check", "uncheck", "fill", "select", "hover", "upload", "pres
 _FILTER_ROLES = ("checkbox", "switch", "button", "radio", "tab")
 _SHOWS_ONLY = r"(?:shows?|lists?|displays?|keeps?|leaves?)\s+(?:just|only)\b"
 _QUOTE = r"""["'`“”‘’]?"""
-# A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7"), as a
+# A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7k3v"), as a
 # word of what the check types. A slug with a digit in it may be a date or a version, and is only a tag as an id.
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
 _WORDY_SLUG = re.compile(r"[a-z]+(?:-[a-z]+){2,}")
-_SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}")
+_SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}|[a-z]\d[a-z]\d[a-z]")
 
 
 @dataclass(frozen=True)

@@ -957,14 +957,15 @@ into.
   anew (`ownnames.py`, #585). A check that added "q8 alpha" and pressed the button
   in its row found two of them from its second replay on, and one that expects the
   item in the list passed on the old one once adding was broken. Code changes the
-  tag the guide asks for ("q8" to "q8k3v", which sorts the same) in a copy of the
-  check, in all it types and looks for, and puts the approved one back in every
-  text of the result, so two replays and two attempts can still be compared. It
-  does so only where the tag can be nothing else: it begins a text the check
-  types, and all that is said of it is text a person reads. A tag in an address, a
-  selector, a test id, a pattern, a stub, the name of a button, or in a check that
-  only looks, stays. The length stays where the app may count it, and at a second
-  replay in one run: a field may have cut the longer name off.
+  last three signs of the tag the guide asks for ("q7k3v") in a copy of the check,
+  in all it types and looks for, and puts the approved one back in every text of
+  the result. The first version read any letter and digit as a tag and made it
+  longer: "a4 poster", a room "a1" and an account "u1@example.com" were changed, a
+  limit of 20 letters proved something else, and a list sorted by name had another
+  order. So the tag has a shape that is no word of an app, its length stays, and
+  the name begins as before. Where failures or looks are compared, `without_tags`
+  leaves the changing part out. The trial of a form's other fields (#446) reads the
+  page for the approved names, so its replays keep them (`names_anew`).
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
   step and before what is expected, and it is there when all of its HTML is: a
@@ -1768,8 +1769,8 @@ and a drafted check that names data the project lacks is sent back once.
   then test id, CSS last; one behaviour per check; exact values; verify by
   interacting; each check runs alone in a fresh browser; checks start signed
   in (`"login": false` for signed-out behaviour); server data is shared, so
-  created items get unique names that begin with a short neutral tag
-  ("q7 alpha") and share no word with the goal (#321: the criterion id,
+  created items get unique names that begin with a neutral tag
+  ("q7k3v alpha", #585) and share no word with the goal (#321: the criterion id,
   asked for before, is made of the goal's words); "X comes first" is
   proved by acting on the item that sorts first (#322); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with

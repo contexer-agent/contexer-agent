@@ -2371,6 +2371,7 @@ async def _replay_alone(
     if on_judged is not None:
         runner.on_judged = on_judged
     runner.before_step = before_step
+    runner.names_anew = False  # the two are given a page, and look for the names the check has
     where = RunDir(run_id=f"{ctx.run.run_id}/{folder}", path=ctx.run.path / folder)
     where.path.mkdir(parents=True, exist_ok=True)
     session = VerificationSession(ctx.project, where, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())

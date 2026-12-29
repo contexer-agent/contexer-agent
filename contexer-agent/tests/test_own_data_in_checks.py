@@ -411,7 +411,7 @@ def test_the_guide_asks_for_a_neutral_tag_and_says_how_to_prove_first() -> None:
     for told in (CHECK_DSL_GUIDE, intent_prompt()):
         flat = " ".join(told.split())
         assert "include the criterion id" not in flat
-        assert "no word with the goal" in flat and '"q7 alpha"' in flat and "never the criterion id" in flat
+        assert "no word with the goal" in flat and '"q7k3v alpha"' in flat and "never the criterion id" in flat
         assert "sorts first in the alphabet" in flat
 
 
@@ -707,7 +707,7 @@ def test_who_approves_a_live_contract_is_told_which_checks_and_what_to_change(tm
     assert said.exit_code == 0, said.output
     told = {line.split("[", 1)[1].split("]", 1)[0]: line for line in said.output.splitlines() if HELD_BY_NAME in line}
     assert set(told) == flagged
-    assert all('start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"' in line for line in told.values())
+    assert all('start what the check types with a short tag that shares no word with the goal, such as "q7k3v alpha"' in line for line in told.values())
     assert live.load(contract.id).criteria == contract.criteria  # and nothing changed them
 
 

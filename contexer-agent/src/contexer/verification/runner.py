@@ -596,10 +596,11 @@ class CheckRunner:
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
-        # The checks of this run, and the tags its replays gave what they add (ownnames.py, #585).
+        # Whether each replay then names what it adds anew (ownnames.py, #585): not where a page is read for the approved
+        # names while a check is played. The checks of this run, and the tags its replays gave.
+        self.names_anew = True
         self._beside: list[Check] = []
         self._tags: set[str] = set()
-        self._named: set[str] = set()
         self._stored = 0
         # What the page of each check waits for, and how long all of them may still be waited for.
         self._unanswered: weakref.WeakKeyDictionary[Any, Unanswered] = weakref.WeakKeyDictionary()
@@ -645,7 +646,7 @@ class CheckRunner:
 
         if artifacts_dir is not None:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
-        self._beside, self._named = [check for _cid, check in checks], set()
+        self._beside = [check for _cid, check in checks]
         total = len(checks)
         try:
             async with chromium(self.headless) as browser:
@@ -1056,11 +1057,10 @@ class CheckRunner:
 
         Where nothing puts the data back, what the check adds has names of its own in each replay (``ownnames.py``, #585)."""
         names: dict[str, str] = {}
-        if self.data_stays:
+        if self.data_stays and self.names_anew:
             stubs = " ".join(route.fixture.body.decode("utf-8", "replace") for route in self.routes)
-            check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags, short=criterion_id in self._named)
+            check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags)
             self._tags.update(names.values())
-            self._named.add(criterion_id)
         again = (lambda result: at_once(put_back(result, names))) if at_once is not None else None
         return put_back(await self._run_as_named(browser, url, criterion_id, check, artifacts_dir, storage_state, again), names)
 

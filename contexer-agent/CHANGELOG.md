@@ -141,8 +141,8 @@
 - **In an app that keeps its data, a check no longer meets the items its own last run added (#585).** Without an
   `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
   since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
-  attempt had broken adding. Each replay now gives such items a name of its own ("q8k3v alpha" for "q8 alpha"). The contract
-  is not changed, results have its names, and `own_names` in `--json` says what is in your app's data.
+  attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
+  place. The contract is not changed and results have its names. A contract you have already approved is played as before.
 - **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
   item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
   and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any

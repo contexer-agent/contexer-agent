@@ -19,9 +19,10 @@ from typing import Any
 
 import pytest
 
+from contexer.contract import Contract
 from contexer.contract.otherfields import FormField, Way, attempt, judged, new_value, not_changed, way_in
 from contexer.crew.reviewer import found_by, review_section
-from contexer.graph import GraphController
+from contexer.graph import GraphController, nodes
 from contexer.graph.other_fields import (
     Tried,
     lost_line,
@@ -292,6 +293,26 @@ async def test_the_fields_an_app_drops_are_found_and_the_others_are_not_named(tm
     assert result.kept == ["Loan name", "Type", "Paid off"]
     # One look, one try, what was lost typed without a save, and what was lost once more.
     assert [sum(step.action == "goto" for step in made.steps) for made in browser.replayed] == [1, 2, 1, 2]
+
+
+@pytest.mark.anyio
+async def test_the_page_is_read_for_the_names_the_check_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where the data stays a replay gives what it adds a name of its own (#585): the witness would never be found on the page."""
+    given: list[CheckRunner] = []
+
+    class Session:
+        def __init__(self, *_: Any, verifier: Any, **__: Any) -> None:
+            given.append(verifier.runner)
+
+        async def verify(self, *_: Any, **__: Any) -> Any:
+            return SimpleNamespace(contracts=[])
+
+    monkeypatch.setattr(nodes, "_start_app", lambda *_: None)
+    monkeypatch.setattr(nodes, "VerificationSession", Session)
+    ctx: Any = SimpleNamespace(app=object(), runner=CheckRunner(), run=SimpleNamespace(run_id="r", path=tmp_path), project=tmp_path)
+    ctx.config, ctx.settings = lambda: None, SimpleNamespace(judged_policy="record")
+    await nodes._replay_alone(ctx, Contract(id="c", goal=GOAL, criteria=[]), SAVED, "other-fields", "why", "")
+    assert [runner.names_anew for runner in given] == [False] and ctx.runner.names_anew
 
 
 @pytest.mark.anyio

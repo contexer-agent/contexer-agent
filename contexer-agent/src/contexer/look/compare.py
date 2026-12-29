@@ -49,6 +49,7 @@ from contexer.look.rules import MIN_STOP_ALPHA, Signal, every_signal, is_purple,
 from contexer.look.strays import left_over, strays
 from contexer.look.values import ANOTHER_FONT, CONTENT_TAGS, Alikes, font_name, readable, shadow_layers, written_font
 from contexer.look.words import decoration_said, named, problem_said, seen, severity, value_said, when_said
+from contexer.verification.ownnames import without_tags
 
 MAX_VALUES = 5  # of one kind that are listed; the rest are counted
 # What was broken before is said again when it got this much worse, and for a length by more than anybody overlooks.
@@ -211,7 +212,7 @@ def _key(tag: str, role: str, name: str, id: str, classes: _Mark) -> _Key:
 
 
 def _plain(words: str) -> str:
-    return " ".join(_NUMBERS.sub("#", words.casefold()).split())
+    return " ".join(_NUMBERS.sub("#", without_tags(words.casefold())).split())
 
 
 def _paired(now: Sequence[_Key], then: Sequence[_Key]) -> dict[int, int]:

@@ -101,7 +101,7 @@ Rules (a program flags a check that breaks many of these):
 - Checks share the app's server. If the app saves data through an API or database, records an earlier check created
   may still be listed: give the items a check creates unique names and assert on those names, not on an empty list
   or a total of saved records. Exact counts stay right for state kept in the page.
-- Begin those names with a neutral tag, a letter and a digit no other check uses, as in "q7 alpha". They share
+- Begin those names with a neutral tag formed like "q7k3v", another one in each check: "q7k3v alpha". They share
   no word with the goal and are never the criterion id: a count of "Starred" in the task "starred-item" counts its name.
 - To prove "X comes first": add two items, act on the one that sorts first in the alphabet, not the other, expect
   ascending order (which must not hold before).
