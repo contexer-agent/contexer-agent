@@ -49,6 +49,9 @@ _LANGUAGES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
         (r".*\.(?:nim|zig|cr)|shard\.yml", r"\b(?:jester|asynchttpserver|prologue|httpz|kemal)\b|\bhttp\.Server\b|\bHTTP::Server\b", 0),
     )
 )
+_FRAMEWORK = re.compile(rf"(?m:^[ \t]*(?:from|import)[ \t]+(?:{_PYTHON}|aiohttp)\b)")
+# Python's own server of a folder's files, and an answer that a program gives beside them.
+_A_FOLDER, _AN_ANSWER = re.compile(r"\bSimpleHTTPRequestHandler\b"), re.compile(r"\bdef[ \t]+(?:do_\w+|send_head|translate_path)\b|\bBaseHTTPRequestHandler\b")
 
 
 def only_for_a_server(name: str) -> bool:
@@ -67,3 +70,8 @@ def server_in(name: str, text: str) -> str:
         if files.fullmatch(name) and (found := names.search(text)):
             return found[0].strip()
     return ""
+
+
+def hands_out_files(name: str, text: str) -> bool:
+    """Whether the program in the file ``name`` serves the files beside it and nothing else, for a look at the page."""
+    return name.endswith(".py") and _A_FOLDER.search(text) is not None and not _AN_ANSWER.search(text) and _FRAMEWORK.search(text) is None

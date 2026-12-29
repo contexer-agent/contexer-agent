@@ -1406,8 +1406,13 @@ use), and `result`.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
-   `pyproject.toml`, `requirements.txt` or `manage.py`. Beside a
-   `package.json` every script and dependency in it, every file and every
+   `pyproject.toml`, `requirements.txt` or `manage.py`. With no
+   `package.json` either it is served unless a file in it is a server's
+   (`main.go`, `api.php`, `server.py`, `server.js`, by what is in it:
+   `workflow/servers.py`); a script that builds a picture, a Dockerfile, a
+   test's server and a Python file that only hands out the folder
+   (`SimpleHTTPRequestHandler`) are no reason, nor is what the page asks for.
+   Beside a `package.json` every script and dependency in it, every file and every
    folder has to be on a list of what is known to be harmless
    (`workflow/static_site.py: more_than_files`): tools that look at files,
    and files a browser can use. The pages and scripts are read as well: one
@@ -1446,8 +1451,8 @@ none (`requirements.txt` with pytest, a helper in `tools/`), nor is a server
 that a test starts for itself, in a folder of tests or a test file, nor what a
 tool that no browser runs asks for. An address that only stands in quotes counts
 when a script hands it to `fetch` by its name or through a function; else it can
-be a route of the page. What served beside the page before the run is no reason
-either: with no `package.json` nobody had looked. That list is in the run's
+be a route of the page. What a page with no `package.json` asked for before the run
+is no reason either when a turn adds that file. That list is in the run's
 state (`LoopState.were_files`), so a resumed run, which inspects the project
 after the turn, judges as the first part did.
 
