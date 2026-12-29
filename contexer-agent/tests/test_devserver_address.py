@@ -54,8 +54,8 @@ parser.add_argument("--api", action="store_true")            # its own port is a
 args = parser.parse_args()
 
 
-def serve(port, body, warm=0.0, status=200):
-    ready_at = time.monotonic() + warm
+def serve(port, body, warm=0.0, status=200, after=0.0):
+    ready_at = time.monotonic() + after + warm
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -68,7 +68,15 @@ def serve(port, body, warm=0.0, status=200):
         def log_message(self, *a):
             return
 
-    server = Quick(("127.0.0.1", port), Handler)
+    server = Quick(("127.0.0.1", port), Handler, bind_and_activate=False)
+    # The port is this script's from the start and refuses until it listens: free for so long, it was given to a test
+    # beside this one, whose page then answered. macOS does not refuse there but says nothing.
+    if sys.platform != "darwin":
+        server.server_bind()
+    time.sleep(after)
+    if sys.platform == "darwin":
+        server.server_bind()
+    server.server_activate()
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
@@ -81,8 +89,7 @@ if args.move:
 for line in args.say.format(port=args.port, other=args.other).split("|"):
     print(line, flush=True)
 if args.own_after >= 0 and not args.move and not args.api:
-    time.sleep(args.own_after)
-    serve(args.port, "THE APP", args.warm)
+    serve(args.port, "THE APP", args.warm, after=args.own_after)
     print("compiled", flush=True)
 time.sleep(3600)
 """
