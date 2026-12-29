@@ -996,6 +996,19 @@ The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset. Without one, a check that fails and then passes may stay
 failed ([Flaky checks](#flaky-checks)).
 
+Without a reset, what a check adds also stays, and the next replay of it would
+find its own items of last time. So where nothing puts the data back, each
+replay names what it adds anew: drafted checks begin such names with a short
+tag, and "q8 alpha" is typed and looked for as "q8k3v alpha", or "t5 alpha" where
+the length may matter. The contract you approved stays as it is and results speak
+of its names; `own_names` in `--json` says what is in your app's data, and
+screenshots and traces show it. A check is played as it is written when its names
+do not begin with a small letter, one or two digits and another word, when the
+tag is also in an address, a selector, a test id or a `matches`, when another
+check looks for the item without adding it, and when it has `data` of its own.
+There a second run can still fail on, or pass on, what the first one left. The
+added items are never removed: only a reset does that.
+
 One thing `contexer run` tries only with an `[app] reset`: once every check has
 passed, it clears one number in the form your checks save, saves, and reads what
 the app made of it. An app that turns an interest rate of 6% into 0% gets a note.

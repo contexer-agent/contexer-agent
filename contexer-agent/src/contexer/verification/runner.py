@@ -90,6 +90,7 @@ from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
+from contexer.verification.ownnames import own_names, put_back
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
@@ -588,6 +589,10 @@ class CheckRunner:
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
+        # The checks of this run, and the tags its replays gave what they add (ownnames.py, #585).
+        self._beside: list[Check] = []
+        self._tags: set[str] = set()
+        self._named: set[str] = set()
         self._stored = 0
         # What the page of each check waits for, and how long all of them may still be waited for.
         self._unanswered: weakref.WeakKeyDictionary[Any, Unanswered] = weakref.WeakKeyDictionary()
@@ -633,6 +638,7 @@ class CheckRunner:
 
         if artifacts_dir is not None:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self._beside, self._named = [check for _cid, check in checks], set()
         total = len(checks)
         try:
             async with chromium(self.headless) as browser:
@@ -1039,7 +1045,28 @@ class CheckRunner:
         storage_state: dict[str, Any] | None = None,
         at_once: Callable[[CheckResult], bool] | None = None,
     ) -> CheckResult:
-        """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result."""
+        """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result.
+
+        Where nothing puts the data back, what the check adds has names of its own in each replay (``ownnames.py``, #585)."""
+        names: dict[str, str] = {}
+        if self.data_stays:
+            stubs = " ".join(route.fixture.body.decode("utf-8", "replace") for route in self.routes)
+            check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags, short=criterion_id in self._named)
+            self._tags.update(names.values())
+            self._named.add(criterion_id)
+        again = (lambda result: at_once(put_back(result, names))) if at_once is not None else None
+        return put_back(await self._run_as_named(browser, url, criterion_id, check, artifacts_dir, storage_state, again), names)
+
+    async def _run_as_named(
+        self,
+        browser: Browser,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        at_once: Callable[[CheckResult], bool] | None,
+    ) -> CheckResult:
         if check.login is True and storage_state is None:
             return CheckResult(
                 criterion_id=criterion_id,

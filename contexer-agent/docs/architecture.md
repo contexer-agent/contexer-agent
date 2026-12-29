@@ -947,6 +947,18 @@ into.
   costs it once in a check, and an address that did so twice is not waited for in
   the later ones, so a long poll does not slow a run down. A press is not held
   back: a check of two presses in a row is about an app that is busy.
+- Where nothing puts the data back (`data_stays`), each replay names what it adds
+  anew (`ownnames.py`, #585). A check that added "q8 alpha" and pressed the button
+  in its row found two of them from its second replay on, and one that expects the
+  item in the list passed on the old one once adding was broken. Code changes the
+  tag the guide asks for ("q8" to "q8k3v", which sorts the same) in a copy of the
+  check, in all it types and looks for, and puts the approved one back in every
+  text of the result, so two replays and two attempts can still be compared. It
+  does so only where the tag can be nothing else: it begins a text the check
+  types, and all that is said of it is text a person reads. A tag in an address, a
+  selector, a test id, a pattern, a stub, the name of a button, or in a check that
+  only looks, stays. The length stays where the app may count it, and at a second
+  replay in one run: a field may have cut the longer name off.
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
   step and before what is expected, and it is there when all of its HTML is: a

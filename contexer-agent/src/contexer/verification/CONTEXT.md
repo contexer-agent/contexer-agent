@@ -12,6 +12,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
 | `grown.py` | That item when it says more after a step |
+| `ownnames.py` | New names for what a check adds |
 | `drawn.py` | Clicks on hidden boxes; waits |
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The open form's fields |
@@ -31,7 +32,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 ## Inputs
 
 - A `Check` or a contract, the app's address, `[auth]` and `[checks]` from `config/project.py`.
-- `browser/launch.py` starts Chromium; `observer/` records errors and failed requests.
+- `browser/launch.py` starts Chromium; `observer/` records errors.
 
 ## Outputs
 
@@ -63,6 +64,6 @@ Replays checks in a browser and holds the check language. Group: Proof
 ## Tests
 
 `tests/test_checks.py` and `tests/test_check_runner.py` for the whole. Each part has its own,
-as `tests/test_near_target.py` or `tests/test_pass_on_left_data.py`;
+as `tests/test_near_target.py`;
 `grep -l CheckRunner tests/*.py` lists them.
 Reference: `docs/architecture.md`.
