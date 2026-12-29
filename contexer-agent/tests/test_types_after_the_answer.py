@@ -75,6 +75,9 @@ PAGES = {
     # Its first answer is slow, as of a server that has just started. That makes no long poll of it.
     "reads its list again when it is saved": """const list = () => send("/api/notes"); list().then(show); $("#save").onclick = () => off(async () => {
         await send("/api/add", $("#name").value); show(await list()); $("#name").value = ""; });""",
+    # A server that was still starting refuses the first one, late, and the page sends the same again at once.
+    "sends a save again that was refused": """$("#save").onclick = () => off(async () => { const again = () => fetch("/api/slow", {method: "POST", body: JSON.stringify($("#name").value)});
+        let said = await again(); if (said.status === 503) { await said.text(); said = await again(); } show(await said.json()); $("#name").value = ""; });""",
     "asks for all at one address": """const ask = (body) => send("/api/graph", body); ask({list: true}).then(show); $("#save").onclick = () => off(async () => {
         show(await ask({add: $("#name").value})); $("#name").value = ""; });""",
     "tells somebody of each press": """$("#save").addEventListener("click", () => fetch("/api/never", {method: "POST", body: "1"}));
@@ -129,6 +132,15 @@ class _App(BaseHTTPRequestHandler):
             time.sleep(1.2 if self.server.asked else 3.2)
             self.server.asked = True
             rows.extend(value for key, value in json.loads(body or b"{}").items() if key == "add")
+            return self._says(json.dumps(rows).encode())
+        if self.path == "/api/slow":
+            time.sleep(2.2 if not self.server.asked else 0.2 if rows else 3.0)
+            if not self.server.asked:
+                self.server.asked = True
+                self.send_response(503)
+                self.send_header("content-length", "0")
+                return self.end_headers()
+            rows.append(json.loads(body or b""))
             return self._says(json.dumps(rows).encode())
         if self.path == "/api/pressed":
             self.server.pressed.set()
@@ -263,6 +275,29 @@ async def test_an_answer_that_comes_in_parts_is_an_answer_when_all_of_it_is_ther
     notes.takes, notes.body_takes = 0.0, seconds
     result = await _play(notes, "empties the field when it is saved", ADDS_TWO)
     assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
+
+
+async def test_an_answer_in_parts_to_a_save_has_the_time_of_a_save(notes: _Server) -> None:
+    notes.takes, notes.body_takes, runner = 0.0, 1.6, CheckRunner(replay_failed=False)
+    runner.field_timeout = 0.5
+    assert (await _play(notes, "empties the field when it is saved", ADDS_TWO, runner=runner)).passed, notes.rows
+
+
+async def test_a_save_that_was_refused_and_sent_again_is_no_long_poll(notes: _Server) -> None:
+    result = await _play(notes, "sends a save again that was refused", ADDS_TWO)
+    assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
+
+
+@pytest.mark.parametrize(("first", "again", "is_like_it"), [
+    (b'[{"id":"7","channel":"/meta/connect","clientId":"8f"}]', b'[{"id":"8","channel":"/meta/connect","clientId":"8f"}]', True),
+    (b"<body rid='1573741820' sid='x'/>", b"<body rid='1573741821' sid='x'/>", True),
+    (b'{"name":"q1 one"}', b'{"name":"q1 two"}', False), (b'{"name":"note 1"}', b'{"name":"note 2"}', False), (b'{"paid":100}', b'{"paid":200}', False),
+])
+async def test_a_poll_that_counts_its_messages_is_like_the_last_one(first: bytes, again: bytes, is_like_it: bool) -> None:
+    """As CometD and XMPP over HTTP do: each was one that is never answered, and had the time of a save."""
+    sent = Unanswered(SimpleNamespace(on=lambda *_a: None))  # type: ignore[arg-type]
+    one, other = (sent.like(_Sent(method="POST", url="http://127.0.0.1/cometd", post_data_buffer=body)) for body in (first, again))
+    assert (one == other) is is_like_it
 
 
 @pytest.mark.parametrize("page", ["has no server and plays that it saves", "asks again and again"])
