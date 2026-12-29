@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-25. Chosen by the maintainer's assistant; the default mode
-(`report`) is the one that is easy to reverse, and the owner has not confirmed it.
+Accepted on 2026-12-25, chosen by the maintainer's assistant. Confirmed by the owner on
+2026-12-29, with one change: the default mode is `repair` and no longer `report`.
 
 ## Context
 
@@ -56,11 +56,11 @@ same app before the change (`look/`).
   page asked its server for since it was scrolled: that can be the ground. Data gets no
   answer while a page is measured, so after a request for it no more texts are read.
 - **It never decides.** No finding changes a verdict, an exit code, a pull
-  request's draft state or the gate. `[look] mode = "report"`, the default, tells
-  a person. `"repair"` also lets it start the one repair turn a review may start.
-  That turn is undone when a check breaks, when more is broken after it than
-  before, or when it changes a protected file, and the pass before it stands.
-  `"off"` measures nothing.
+  request's draft state or the gate. `[look] mode = "repair"`, the default, tells a
+  person and lets what is broken or looks generated start the one repair turn a review may start.
+  That turn is undone when a check breaks, when it changes a protected file, or, when it was
+  for the looks alone, when more is broken after it than before, and the pass before it stands.
+  `"report"` only tells, and `"off"` measures nothing.
 - **The coding agent is told the look first.** Its instruction names the app's own
   colours, fonts, sizes and corners as measured. Preventing is cheaper than a repair.
 - **Measuring asks nothing of the app.** A page that fetches again when it is resized
@@ -110,7 +110,11 @@ same app before the change (`look/`).
   run: there a person approved a list of looks to go.
 - The page is the coding agent's, and one that wants to look well while it is
   measured can. The measure catches carelessness; it is no guard against a liar.
-- Moving to `repair` as the default needs a count of false alarms on real
-  projects first.
+- `repair` is the default, so a false alarm costs a coding turn. What was counted: 13 public
+  sites, measured twice with no change between, gave no finding that was called new. How often a
+  true but unwanted finding (a row of cards that fits the goal) starts a turn is not counted;
+  `[look] allow` turns a rule off.
+- A run has one such turn, for the looks and the review's notes together, and none with
+  `--no-review`. A look that is still broken after it is reported, and the run succeeds all the same.
 - A place that shows review notes has to show these as measured in the browser,
   not as an opinion.

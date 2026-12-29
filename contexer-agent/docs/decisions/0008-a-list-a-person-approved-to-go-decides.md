@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-25, chosen by the maintainer's assistant, not confirmed by
-the owner. It narrows 0006 for one kind of run and leaves it as it is for every
+Accepted on 2026-12-25, chosen by the maintainer's assistant, and confirmed by the
+owner on 2026-12-29. It narrows 0006 for one kind of run and leaves it as it is for every
 other.
 
 ## Context

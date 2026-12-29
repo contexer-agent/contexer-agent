@@ -393,7 +393,7 @@ def _reached(*args: Any, **_kwargs: Any) -> None:
     raise _Started(settings.look)
 
 
-MODES = pytest.mark.parametrize(("toml", "look"), [("", "report"), ('[look]\nmode = "repair"\n', "repair"), ('[look]\nmode = "off"\n', "off")])
+MODES = pytest.mark.parametrize(("toml", "look"), [("", "repair"), ('[look]\nmode = "report"\n', "report"), ('[look]\nmode = "off"\n', "off")])
 
 
 @MODES
