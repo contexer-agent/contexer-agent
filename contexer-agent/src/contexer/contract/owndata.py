@@ -31,7 +31,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import acted_on, marked, pressed_again, taken_back, touched
+from contexer.contract.filters import acted_on, is_gone, marked, pressed_again, pressed_twice, taken_back, touched
 from contexer.contract.marks import puts_first, says_no_other_place
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
@@ -45,12 +45,18 @@ ORDER_LEFT_OUT = (
     "Leave this order out. That it was taken back is what the item then says: expect the control that does it to be in the item again, or the "
     'one that takes it back to be gone from it, each with "within" the item'
 )
+# "The button is in the item" is no answer to this one: it is there whatever the second press did.
+ORDER_LEFT_OUT_TWICE = (
+    "Leave this order out. That it was taken back is what the item then shows: expect the item to be there still, and the state of the control "
+    'in it, such as its "aria-pressed", or the mark to be gone from it, each with "within" the item'
+)
 ORDER_OF_OTHERS = "Leave this order out, or expect the item that was acted on before each of the two"
 ORDER_ASK = (
     "no correct app can pass this order. Add three items, act on the one added second with the same control, and leave the other two "
     'alone. In place of this order expect it before each of them, in two expectations: {"kind": "order", "target": <the one acted on>, '
     '"before": <one of the others>}. How the names sort says nothing then, and no list has it before both by itself'
 )
+_STATE = ("attribute", "checked", "unchecked", "css")  # what a second press of the same control can change
 # What settles an order that may be there already.
 MIDDLE_OF_THREE = (
     "to settle it, add a third item, act on the one added in the middle, and expect it before each of the other two: "
@@ -326,10 +332,14 @@ def undecided_orders(check: Check, goal: str) -> list[tuple[Expectation, str, st
     "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. So
     with two that nothing was done to: "the others stay as they were". Said only where the goal puts the marked ones first and
     speaks of no other place, both items are added the same way, and nothing is pressed that may have moved them.
+
+    One control pressed twice (#601): the second press takes the mark off, or it still holds and the goal puts that item first.
+    The order is not decided by the goal in the first case and not by the check in the second.
     """
-    if pressed_again(check):
+    twice = pressed_twice(check)
+    if pressed_again(check) and not twice:
         return []
-    back, done = taken_back(check), [scope for scope, _names in touched(check)]
+    back, done = _taken_back(check), [scope for scope, _names in touched(check)]
     others = any(says_no_other_place(goal, control) for _scope, control in marked(check))
     found: list[tuple[Expectation, str, str]] = []
     for expectation in check.expect:
@@ -342,10 +352,17 @@ def undecided_orders(check: Check, goal: str) -> list[tuple[Expectation, str, st
         if not (says_no_other_place(goal, undone[1]) if undone is not None else others):
             continue
         fails = "last" if (_typed_at(check, first) or 0) > (_typed_at(check, second) or 0) else "first"
-        why = f'"{undone[2]}" takes back what was done to "{undone[0].name}"' if undone is not None else "nothing is done to either"
-        flag = f'"{expectation.describe()}": {why}, so this is the order new items have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails'
-        found.append((expectation, flag, ORDER_LEFT_OUT if undone is not None else ORDER_OF_OTHERS))
+        why = f'"{undone[2]}" takes back what was done to "{undone[0].name}", so this is' if undone is not None else "nothing is done to either, so this is"
+        ask = ORDER_LEFT_OUT if undone is not None else ORDER_OF_OTHERS
+        if undone is not None and (undone[0], undone[1]) in twice:
+            why, ask = f'"{undone[2]}" pressed again may take back what was done to "{undone[0].name}", and then this is', ORDER_LEFT_OUT_TWICE
+        found.append((expectation, f'"{expectation.describe()}": {why} the order new items have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails', ask))
     return found
+
+
+def _taken_back(check: Check) -> list[tuple[Locator, str, str]]:
+    """``taken_back``, and each item in which the same control was pressed twice: its name does not say that it takes that back."""
+    return taken_back(check) + [(scope, control, control) for scope, control in pressed_twice(check)]
 
 
 def _added_alike(check: Check, first: Locator, second: Locator) -> bool:
@@ -391,14 +408,14 @@ def turned_round(check: Check, goal: str) -> list[tuple[Expectation, Expectation
 def may_leave_out(old: Check, new: Check, goal: str) -> list[Expectation]:
     """The undecided orders of ``old`` that ``new`` may be without: where something was taken back, only if ``new`` reads in that item.
 
-    "The entry is still there" says nothing of an "Unpin" that does nothing.
+    "The entry is still there" says nothing of an "Unpin" that does nothing, nor "the button is there" of one that was pressed twice.
     """
-    back = [scope for scope, _first, _last in taken_back(old)]
-    read_in = [at for e in new.expect for at in (e.within, e.target.within if e.target is not None else None) if at is not None]
+    back, twice = [scope for scope, _first, _last in _taken_back(old)], [scope for scope, _control in pressed_twice(old)]
+    read_in = [(at, e.kind in _STATE or is_gone(e)) for e in new.expect for at in (e.within, e.target.within if e.target is not None else None) if at is not None]
     free: list[Expectation] = []
     for expectation, _flag, _ask in undecided_orders(old, goal):
         undone = [scope for scope in back if any(item is not None and _is_one(old, item, scope) for item in (expectation.target, expectation.before))]
-        if all(any(_is_one(new, at, scope) for at in read_in) for scope in undone):
+        if all(any(_is_one(new, at, scope) and (state or scope not in twice) for at, state in read_in) for scope in undone):
             free.append(expectation)
     return free
 

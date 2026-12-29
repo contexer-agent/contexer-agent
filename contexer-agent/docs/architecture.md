@@ -3422,7 +3422,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   Nothing is said when one of the two still has a mark, or when something
   else was pressed that may have moved them. It goes back,
   and the order may be left out when the check still reads something: after "Unpin", in the item
-  that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. An order against
+  that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. The same
+  button pressed twice (#601, a "Pin" that stays "Pin") is said too, and leaves open what the second press did: the
+  mark is off, or it still holds and the goal puts that item first. There "the button is in the item" says nothing,
+  so the answer has to read its state, or that the mark is gone, beside something else. An order against
   the goal may come back with the same steps and the two turned round.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
