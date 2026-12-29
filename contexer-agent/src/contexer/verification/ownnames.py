@@ -63,15 +63,44 @@ def _says_a_place(target: Locator | None) -> bool:
     return target is not None and (bool(_A_PLACE.search(target.css or "")) or _says_a_place(target.within))
 
 
+def _alike(one: str, other: str) -> bool:
+    """Whether one of the two holds the other, whatever stands between their words: `/notes/q7k3v-alpha` and `q7k3v alpha`."""
+    one, other = (re.sub(r"[\W_]+", "", text.casefold()) for text in (one, other))
+    return one in other or other in one
+
+
+def _texts(check: Check, tag: str) -> list[str]:
+    """Every text of ``check`` that has ``tag`` in it."""
+    texts: list[str] = []
+    _changed(check, lambda text: texts.append(text) or text)
+    return [text for text in texts if tag in text.lower()]
+
+
+def _typed(check: Check, tag: str) -> list[tuple[str, str]]:
+    """What ``check`` types that has ``tag`` in it, each with the name of its field."""
+    fields = [(step.value or "", step.target) for step in check.steps if step.action == "fill" and step.target is not None]
+    return [(value, re.sub(r"[\W_]+", "", (at.label or at.name or at.placeholder or at.describe()).casefold())) for value, at in fields if tag in value.lower()]
+
+
+def _on_its_own(check: Check, other: Check, tag: str) -> bool:
+    """Whether ``check`` speaks with ``tag`` only of what it types itself. What it types into another field than ``other`` does, and
+    is ``other``'s name or a part of it, is a search for that one."""
+    theirs = _typed(other, tag)
+    own = [value for value, field in _typed(check, tag) if all(field == place or not _alike(value, one) for one, place in theirs)]
+    return all(any(_alike(text, value) for value in own) for text in _texts(check, tag))
+
+
 def own_names(check: Check, beside: Sequence[Check], *, stubs: str = "", taken: Collection[str] = ()) -> tuple[Check, dict[str, str]]:
     """``check`` as it is played in one replay, and the tags that were changed: the approved one -> the one of this replay.
 
-    ``beside``: the checks played with it. ``stubs``: what requests are answered with from files. A tag that one of them has
-    too stays: it may be looked for there. ``taken``: tags of earlier replays.
+    ``beside``: the checks played with it. ``stubs``: what requests are answered with from files. A tag that a stub has stays, and
+    so does one with which another check, or this one, speaks of an item it did not add: that one keeps its name. Drafts often
+    have one tag in all their checks, each for items of its own. ``taken``: tags of earlier replays.
     """
     typed = " ".join(step.value for step in check.steps if step.action == "fill" and step.value)
-    others = " ".join([stubs, *(other.model_dump_json() for other in beside if other is not check)]).lower()
-    tags = sorted({tag for tag in _TAG.findall(typed) if tag.islower() and tag not in others})
+    others = [other for other in beside if other is not check]
+    tags = sorted({tag for tag in _TAG.findall(typed) if tag.islower() and tag not in stubs.lower()})
+    tags = [tag for tag in tags if all(_on_its_own(check, other, tag) and _on_its_own(other, check, tag) for other in others if _texts(other, tag))]
     if check.data is not None or not tags or any(map(_says_a_place, [*(s.target for s in check.steps), *(e.target for e in check.expect)])):
         return check, {}
     made: set[str] = set()

@@ -974,7 +974,11 @@ into.
   longer: "a4 poster", a room "a1" and an account "u1@example.com" were changed, a
   limit of 20 letters proved something else, and a list sorted by name had another
   order. So the tag has a shape that is no word of an app, its length stays, and
-  the name begins as before. Where failures or looks are compared, `without_tags`
+  the name begins as before. A tag stays as it is only when a stub has it, or when
+  another check, or this one, speaks with it of an item it did not type itself
+  (`_on_its_own`: looks for it, searches for it in another field, opens its page).
+  At first it stayed whenever another check had the same one, and two of three
+  drafts of a cheap model used one tag in all their checks. Where failures or looks are compared, `without_tags`
   leaves the changing part out. The trial of a form's other fields (#446) reads the
   page for the approved names, so its replays keep them (`names_anew`).
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
