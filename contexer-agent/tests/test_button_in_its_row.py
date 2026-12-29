@@ -216,7 +216,8 @@ async def _step_in_the_item(page: Any, target: dict[str, Any] = IN_THE_ITEM, sec
     rows(LINE), rows(ONE_TEXT), rows(IN_A_BOX.replace("BUTTONS", EDIT + REMOVE)), rows(LINE, "Car loan", "Home loan", around="<ul>ROWS</ul><h2>Paid</h2><ul><li>Boat</li></ul>"),
     rows(f"<li><span>NAME: 4%</span><div>{EDIT}{REMOVE}</div></li>"), rows(f"<li><div>NAME: 4% {EDIT}</div></li>"),
     rows(f'<li aria-label="NAME"><i>4%</i> <i>2026</i> {EDIT}</li>'), rows(f'<li><input type="checkbox" aria-label="Paid"> NAME {EDIT}</li>'),
-], ids=["a list", "one text", "buttons in a box", "two lists", "one text and a box", "all in a box", "a label", "a box to tick"])
+    rows(f"<li>NAME<!-- -->: <!-- -->4<!-- -->% {EDIT}</li>"), rows(f"<li>NAME: -$200 {EDIT}<button>\u00d7</button><a href='#x' aria-label='Delete NAME'>x</a></li>"),
+], ids=["a list", "one text", "buttons in a box", "two lists", "one text and a box", "all in a box", "a label", "a box to tick", "as React writes it", "an amount and an icon"])
 async def test_the_item_that_the_step_names_has_the_button(page: Any, body: str) -> None:
     """Seen in a draft: `button "Pin q3 alpha"` in the item "q3 alpha", and a "Pin" in each item. Less is guessed than without the item."""
     await page.set_content(HEAD + body + SAYS)
@@ -234,9 +235,14 @@ async def test_the_item_that_the_step_names_has_the_button(page: Any, body: str)
     # "Milk (oat)" and "Milk, oat" are other items than "Milk", and an app whose "Add" does nothing has only them.
     rows(ONE_TEXT, "Car loan (old)", "Home loan"), rows(ONE_TEXT, "Car loan, old", "Home loan"), rows(ONE_TEXT, "Car loan - old", "Home loan"),
     rows(f"<li>NAME: 4% <h4>Payment of May</h4><p>late</p>{EDIT}</li>"), rows(f"<li>NAME: 4% <form><input aria-label='Tag'>{EDIT}</form></li>"),
+    # The item is called something else, and "Car loan" is its kind, its folder or the beginning of its name.
+    *(rows(f"<li>NAME {EDIT}</li>", "Home loan", around=f"<ul><li>{one}{EDIT}</li>ROWS</ul>") for one in (
+        "<a href='#x'>Red one</a> <small>Car loan</small> ", "<button>Red one</button> Car loan ", "Car loan: old ", "<img alt='Red one'> Car loan ", "<h3><a href='#x'>Red one</a></h3><p>Car loan</p>",
+    )),
 ], ids=[
     "two such buttons", "another button", "no button", "a hidden one", "a payment in the item", "an entry in the item", "no such item", "two such items",
     "a longer name", "a longer name in a list", "a second one", "one that speaks of it", "a word in brackets", "a word after a comma", "a word after a dash", "an entry right in the item", "a form in the item",
+    "a link beside it", "a button beside it", "a word after a colon", "a picture with a name", "a title that is a link",
 ])
 async def test_in_doubt_nothing_in_the_item_is_pressed(page: Any, body: str) -> None:
     await page.set_content(HEAD + body + SAYS)

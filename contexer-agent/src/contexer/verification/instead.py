@@ -52,47 +52,60 @@ async def control_in_its_row(page: Page, loc: Locator, item: PWLocator | None = 
 
     ``item`` is the element that ``loc`` says it is ``within``.
     """
-    found: list[tuple[PWLocator, str, RowName]] = []
+    found: list[tuple[PWLocator, str, str, RowName]] = []
     for name, row in _readings(loc):
         controls = (item or page.locator(row.selector())).get_by_role(cast(Any, loc.role), name=name, exact=True)
         if await controls.count():
-            found.append((controls, f'nothing is called "{loc.name}": the {loc.role} "{name}" in the row "{row.name}" was used', row))
+            found.append((controls, name, f'nothing is called "{loc.name}": the {loc.role} "{name}" in the row "{row.name}" was used', row))
     if len(found) != 1 or await found[0][0].count() != 1:  # two readings, or two such controls in the row
         return None
-    control, how, row = found[0]
+    control, name, how, row = found[0]
     if await owns(row, control):
         return control, how
     if item is None or loc.within is None or loc.within.role not in _ITEMS or (await resolve(page, row)).state == "one":
         return None
-    return (control, how) if await _stands_in(item, control, row.name) else None
+    return (control, how) if await _stands_in(item, control, name, row.name) else None
 
 
 # What a list is made of. The "Cancel" of a dialog "Order" shuts the dialog.
 _ITEMS = ("listitem", "row", "article", "option", "treeitem")
 
-# Beside its buttons and links, alone or in a box of their own, the item says one text, and that is the name or begins with it and
-# a colon: "Milk (oat)" and "Milk, oat" are other items. Or the item is labelled with the name. A field makes a form of it.
-_SAYS_ONE_TEXT_JS = r"""(item, name) => {
+# Beside its buttons and links, alone or in a box of their own, the item says one text, and that is the name or begins with it, a
+# colon and a number: "Milk (oat)", "Milk, oat" and "Milk: oat" are other items. Or the item is labelled with the name. A field makes
+# a form of it. What else is there says only what it does: "Milk" beside a link "Oat drink" is the kind of that item, and not its name.
+_SAYS_ONE_TEXT_JS = r"""(item, [name, control]) => {
   const bare = (text) => (text || "").replace(/\s+/g, " ").trim().toLowerCase();
   if (item.querySelector("textarea, input:not([type=checkbox]):not([type=radio]):not([type=hidden])")) return false;
   if (bare(item.getAttribute("aria-label")) === bare(name)) return true;
+  const CONTROLS = "a, button, [role=button], [role=link]";
+  const PICTURES = "img[alt]:not([alt='']), [role=img][aria-label]";
+  const called = (node) => bare(node.getAttribute("aria-label") || node.textContent + " " + [...node.querySelectorAll(PICTURES)].map((one) => one.alt || one.ariaLabel).join(" "));
+  const DOES = /^(?:(?:edit|change|rename|delete|remove|archive|unarchive|restore|open|view|show|hide|details|more|less|done|complete|undo|un?pin|pin|un?star|star|move|move up|move down|up|down|copy|duplicate|share)(?: (?:it|this))?|[^\p{L}\p{N}]*)$/u;
+  const others = [...item.querySelectorAll(CONTROLS)].map(called).filter((said) => said !== bare(control));
+  if (!others.every((said) => DOES.test(said.endsWith(" " + bare(name)) ? said.slice(0, -bare(name).length - 1) : said))) return false;
+  if (item.querySelector("select") || [...item.querySelectorAll(PICTURES)].some((one) => !one.closest(CONTROLS))) return false;
   const said = (node) => {
-    if (node.nodeType !== 1) return node.nodeType === 3 ? bare(node.textContent) : "";
-    if (node.matches("a, button, select, script, style, [role=button], [role=link]")) return "";
-    return bare([...node.childNodes].map(said).join(" "));
+    if (node.nodeType !== 1) return node.nodeType === 3 ? node.textContent : "";
+    if (node.matches(CONTROLS + ", script, style")) return "";
+    return " " + [...node.childNodes].map(said).join("") + " ";
   };
-  const texts = [...item.childNodes].map(said).filter(Boolean);
-  return texts.length === 1 && texts[0].startsWith(bare(name)) && /^ ?(?::|$)/.test(texts[0].slice(bare(name).length));
+  const texts = [""];  // pieces of text that follow each other are one: that is how React writes "{name}: {rate}%"
+  for (const node of item.childNodes) {
+    if (node.nodeType === 1) texts.push(said(node), "");
+    else texts[texts.length - 1] += said(node);
+  }
+  const [text, ...rest] = texts.map(bare).filter(Boolean);
+  return !rest.length && !!text && text.startsWith(bare(name)) && /^ ?(?:: ?[^\p{L}\p{N}\s]{0,3} ?\p{N}|$)/u.test(text.slice(bare(name).length));
 }"""
 
 
-async def _stands_in(item: PWLocator, control: PWLocator, name: str) -> bool:
-    """Whether ``control`` is right in ``item``, or in a box right in it, and nothing there but the item can be what it is for:
-    "Car loan: 4% [Edit]", where no line is the name of the row (``rows.py: owns``)."""
+async def _stands_in(item: PWLocator, control: PWLocator, called: str, name: str) -> bool:
+    """Whether ``control``, which is ``called`` so, is right in ``item``, or in a box right in it, and nothing there but the item can
+    be what it is for: "Car loan: 4% [Edit]", where no line is the name of the row (``rows.py: owns``)."""
     right_in = item.locator("xpath=./* | ./*/*").and_(control)  # one question: the page may draw the item anew between two
     if await right_in.count() != 1:
         return False
     try:
-        return bool(await item.evaluate(_SAYS_ONE_TEXT_JS, name, timeout=ASK_TIMEOUT_MS))
+        return bool(await item.evaluate(_SAYS_ONE_TEXT_JS, [name, called], timeout=ASK_TIMEOUT_MS))
     except OutOfTime:  # it is gone meanwhile
         return False
