@@ -449,7 +449,8 @@ async def _replay_failing(
     passed alone. No turn is due for a check a rule doubts (``doubt.py``), so that one does not keep it from being proven.
     An earlier check that fails is held against the attempt, which may be undone for it. One that had passed and now fails while
     all that went wrong is a server that stalled (``CheckResult.only_stalled``) is replayed once more alone, and judged on that:
-    seen live, the server was slow again in this very replay, and a coding turn rewrote what was right (#423). One that passed on data nobody
+    seen live, the server was slow again in this very replay, and a coding turn rewrote what was right (#423). Not where a check after
+    it stored something that nobody puts back: the page may have been wrong too, and on other data it is another page. One that passed on data nobody
     put back (``_data_put_back``) stays failed too when another check stored something since: it may fail only on the data it
     first ran on. With nothing stored by another, that data is what it passed on.
 
@@ -504,7 +505,10 @@ async def _replay_failing(
         passed_before = {label for label, r in _verdicts(result).items() if r.verdict == "verified"}
         with_all = await _replay_only(ctx, n, every)
         slow = {label for label in passed_before & with_all.keys() if (seen := with_all[label].check_result) and not seen.passed and not seen.limited and seen.only_stalled()}
-        once_more = await _replay_only(ctx, n, slow) if slow else {}
+        stays = {label for label in slow if not _data_put_back(ctx, label)}
+        slow -= {label for label in stays if _stored(with_all, label, after=True)}
+        replayed = await _replay_only(ctx, n, slow) if slow else {}
+        once_more = {label: row for label, row in replayed.items() if label not in stays or not _stored(replayed, label, after=False)}
         for label, now in with_all.items():
             if label in alone and now.verdict == "verified":
                 was = failed[label]

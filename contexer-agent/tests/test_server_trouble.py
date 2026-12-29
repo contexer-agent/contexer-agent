@@ -716,6 +716,20 @@ async def test_a_page_the_change_makes_hang_still_fails(tmp_path: Path, replayed
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("extra", ["", RESET], ids=["no reset", "a reset"])
+async def test_a_stall_is_no_excuse_where_another_check_changed_the_data(tmp_path: Path, extra: str) -> None:
+    """The page showed one row too many next to a late answer. A pass on data another check changed since says nothing of that."""
+    project, contracts = _app(tmp_path, extra)
+    lost = _broke("an empty page", BROKEN)
+    script = {"keeps": {2: lost, 3: lost}, "greets": {2: _broke("one row too many", LATE)}}
+    ran = await _run(project, contracts, script, rounds=0, stores={"keeps"})
+
+    held = _check(_result(ran.outcome, 1), GREETS)
+    assert held.passed is bool(extra) and held.flaky is bool(extra)
+    assert ran.outcome.terminal == ("succeeded" if extra else "failed_checks"), ran.outcome.reason
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("trouble", [[BROKEN], [BROKEN, STALL], []])
 async def test_a_check_that_broke_on_anything_but_a_stall_is_not_asked_again(tmp_path: Path, trouble: list[str]) -> None:
     project, contracts = _app(tmp_path)
