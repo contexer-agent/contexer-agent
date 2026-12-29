@@ -1957,7 +1957,12 @@ class CheckRunner:
         """
         looks, clicked = _Looks(step, timeout), self._clicked.pop(page, False)
         while True:
-            target, matched = await looks.wait(page)
+            try:
+                target, matched = await looks.wait(page)
+            except _NotDone as exc:
+                if looks.came and may_be_in_a_row(step):
+                    raise _NeverCame(str(exc)) from exc
+                raise
             at = await _where(looks.target, matched)  # read now: after the action the page may be another one
             if found is None:
                 self._read_names(page, target, looks.left())
@@ -3557,7 +3562,8 @@ async def _in_its_row(page: Page, step: Step) -> tuple[PWLocator, str] | None:
     try:
         if await (await _found(page, step.target)).count() or await _locate(page, step.target, hidden=True).count():
             return None
-        return await control_in_its_row(page, step.target)
+        scope, _why, _missing = await _within(page, step.target)
+        return await control_in_its_row(page, step.target, cast("PWLocator", scope) if step.target.within is not None else None) if scope is not None else None
     except Exception as exc:  # noqa: BLE001 - the page hangs or is being replaced: it told nothing, and the step fails as it did
         logger.debug("No row looked for %s: %s", step.describe(), _short(exc))
         return None
