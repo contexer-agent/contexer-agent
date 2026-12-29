@@ -233,7 +233,8 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
 def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
     """The flags of ``check`` that count against an answer. That the page has no such item does not: the goal may ask for one, and
     a new check that says what the row reads then was thrown away for it. The person has that flag. Nor does an order the items
-    may have already: with two items every such check has that flag, however they are added (#367)."""
+    may have already (#367): a third item settles it (#579), but a check with two proves the order in one of the two kinds of
+    list, and the person has the flag, which says what is missing."""
     found = check_flags(check, description, seen=seen, goal=goal, others=others)
     return [flag for flag in found if not flag.endswith(NOT_AN_ITEM) and ORDER_ALREADY not in flag]
 

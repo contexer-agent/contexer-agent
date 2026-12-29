@@ -611,7 +611,7 @@ class Expectation(BaseModel):
                 return f"{bound} × {target} in each {self.within.alone().removeprefix('any ')}"
             return f"{bound} × {target}"
         if self.before is not None:
-            return f"{target} before {self.before.describe()}"
+            return f"{target} stands before {self.before.describe()}"
         if self.kind == "order":
             read = f'attribute "{self.attribute}" of {target}' if self.attribute else target
             return f"{read} in {self.direction} order by {self.by}"
@@ -1068,7 +1068,9 @@ _MAX_OTHER_CHARS = 240
 NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
 SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
 SAME_AT_FIRST = "the page the check came from said the same before the steps"
-UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
+# And that of an `order` with `before`, on a board that can be read in two ways (before.py, #579).
+NO_FIRST = "the screen does not tell which of them comes first"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST, NO_FIRST)
 
 
 # How much of a text the page said is shown in a line about where it stands.

@@ -103,7 +103,7 @@ Rules (a program flags a check that breaks many of these):
   or a total of saved records. Exact counts stay right for state kept in the page.
 - Begin those names with a neutral tag, a letter and a digit no other check uses, as in "q7 alpha". They share
   no word with the goal and are never the criterion id: a count of "Starred" in the task "starred-item" counts its name.
-- To prove "X comes first": add three items, act on the one added second and expect it "before" each of the other two,
+- To prove "X comes first": add three items, make only the one added second X and expect it "before" each of the other two,
   in two expectations, not a sorted list. No list has it there already, whichever end new items go to.
 - A check starts from the project's default data unless it names other starting data the project lists:
   {"data": "no-reports", "steps": [...], "expect": [...]}. Use only a name you were given, and only for a behaviour

@@ -532,9 +532,11 @@ with the wrong count.
 
 `before` compares where two items stand on the screen, and nothing they say.
 Each side has to name one item. To check "pinned entries come first", add three
-entries, pin the one you added second, and expect it before each of the other
+entries, pin only the one you added second, and expect it before each of the other
 two. With two entries the check can pass on an app that sorts nothing, because
-one of them is always on top already.
+one of them is always on top already. If your app shows a pinned entry twice,
+under "Pinned" and under "All", say which one you mean with a `within` that
+names the list.
 
 `no_errors` fails on an uncaught exception, on an error the page's own script
 logs, and on a 5xx answer (or a request that failed outright) from the app's

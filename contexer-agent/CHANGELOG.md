@@ -7,8 +7,10 @@
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
-  items, act on the one added second and expect it before each of the other two, which no list does by itself. What
-  counts is what a person sees first on the screen, also when css moves an item. A check that proves less, with two items
+  items, pin only the one added second and expect it before each of the other two, which no list does by
+  itself. What counts is what a person sees first on the screen, also when css moves an item. A list dealt out to columns
+  side by side is read by rows, and where those do not tell which is first the check is left to you. A message such as
+  "Pinned q7 two" is not taken for the item. A check that proves less, with two items
   or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. Contracts you
   approved keep their approval.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks

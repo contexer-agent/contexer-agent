@@ -607,8 +607,8 @@ With `before` an `order` names two items and says which comes first (#579):
 {"role": "listitem", "name": "q7 one"}}`. Where they stand is all that is
 compared, so `by`, `direction` and `attribute` fail validation beside it, and
 so do `before` on another kind and a `before` that is the target itself. The
-line a person approves is `listitem "q7 two" before listitem "q7 one"`. Both
-may have a `within`; one written beside the target is the place of both. Each
+line a person approves is `listitem "q7 two" stands before listitem "q7 one"`.
+Both may have a `within`; one written beside the target is the place of both. Each
 of the two has to be one element that a person can see, found as the element
 of a `within` is: one called exactly that is taken before one that holds the
 name, and several are refused. It retries like the others, and says what it
@@ -618,6 +618,17 @@ visible: text "q7 one" (it is not displayed (display: none))`, `listitem "q7
 two" matched 2 elements on the page; each side of "before" has to name one`,
 `... is inside ...: neither stands before the other`, and `... are the same
 element`.
+
+What the app says about an item is not the item. Some draw a message ("Pinned
+q7 two") as a list item too, so of several elements those in a live region are
+left out (`aria-live` but for `off`, or the role `status`, `alert` or `log`).
+One that is only there is not taken while the other item is on the page itself:
+`listitem "q7 two" is only in a message on the page (a live region), which is
+not the item itself`. When both are only there, the list itself is read out as
+it changes, and nothing is left out. Two limits, both fail with `matched 2
+elements`: a message that is no live region, and an app that shows a pinned item
+twice, under "Pinned" and under "All". For the second, give the target a `within`
+that names the list, or the item `under` that heading.
 
 Before is what a person reads first on the screen (`verification/before.py`):
 the higher one, and of two on one line the one further left, or further right
@@ -629,10 +640,25 @@ it comes before it`). Compared are the boxes of the two children of the
 nearest element that holds both. The document's order decides where the
 screen gives no one answer: one box lies over the other, or the one is higher
 and the other further left outside a grid or a flex box, as in a list set in
-columns. An `order` with `by` still reads the document's order, because
+columns. It decides too when one of the two, or a part of the page that holds
+it, stays in sight as the rest is scrolled (`position: sticky`).
+
+A board that deals one list out to columns side by side is read by rows. Read
+one column after the other, the middle one of three came before both others in
+an app that sorts nothing, whenever those two were in a column on its right. A
+column is part of such a board when it holds nothing but cards; one with a title
+or a name, or that is a list, is read as a whole, so pinned ones in a column on
+the left are first. With cards of different heights the board can be read in two
+ways: by which card
+of its column each is, and by which starts higher. For cards placed by script
+the two ways are the screen and the document. Where they differ, code cannot
+tell: the expectation fails in doubt (section 9) and says `... stand in columns
+side by side, and the screen does not tell which of them comes first`.
+
+An `order` with `by` still reads the document's order, because
 approved contracts were written with that.
 
-"Pinned ones come first" is proved with three items: act on the one added
+"Pinned ones come first" is proved with three items: pin only the one added
 second, and expect it before each of the other two. A list that nothing sorts
 has it before one of them and after the other, whichever end new items go to
 (`tests/test_one_item_before_another.py` runs it on an app that keeps its rows).
@@ -2359,8 +2385,8 @@ aside: the repair prompt names it and does not show it, the Diagnoser is told
 of it and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
 The other failures get their repair turns as before. A `changed` that cannot
-be told (#420, section 6) is set aside only when nothing else of its check
-plainly failed. When every failure
+be told (#420, section 6), and an `order` that a board of columns does not tell
+(#579), are set aside only when nothing else of the check plainly failed. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
 "the check may be one no correct page can pass" (with "or the app did not do
 it" for a fact the replay saw), the fact, and what to do

@@ -293,7 +293,7 @@ def test_it_does_not_go_back_and_the_model_is_not_told_to_write_two() -> None:
     """Two that each order every item fail a right app that keeps its rows. One check with three items needs no second one (#579)."""
     assert not [note for note in notes(GOAL, [("only", "Pinned entries come first", LAST)]) if ORDER_ALREADY in note.flag]
     told = " ".join(CHECK_DSL_GUIDE.split())
-    assert "two checks" not in told and "add three items, act on the one added second" in told
+    assert "two checks" not in told and "add three items, make only the one added second X" in told
 
 
 def _shows(control: str, item: str, *steps: dict[str, Any]) -> Check:

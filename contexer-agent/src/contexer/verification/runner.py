@@ -38,7 +38,7 @@ from contexer.observer.network import (
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
 from contexer.verification import says, sight
-from contexer.verification.before import stands_before
+from contexer.verification.before import MESSAGE, stands_before
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
@@ -2171,13 +2171,25 @@ async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
 
 
 async def _one_before_another(page: Page, first: Locator, second: Locator, patience: Patience) -> tuple[bool, str]:
-    """An ``order`` with ``before`` (#579): each of the two is ONE element in sight, looked up as the element of a ``within`` is."""
+    """An ``order`` with ``before`` (#579): each of the two is ONE element in sight, looked up as the element of a ``within`` is.
+
+    What the app says about an item ("Pinned q7 two") is not the item, also where it is drawn as one of a list: it is left
+    out, and not taken when only the other item is on the page itself. When neither is, the list is read out as it changes.
+    """
     found: list[PWLocator] = []
+    said: list[Locator] = []
+    itself = page.locator(f":not(:is({MESSAGE}), :is({MESSAGE}) *)")
     for loc in (first, second):
         scope, problem, missing = await _within(page, loc, patience)
         if scope is None:
             return False, f"{_MISSING}: {problem}" if missing else problem
-        matched = await _scopes(scope, loc)
+        read = await _as_read(scope, loc, among=itself)
+        matched: list[PWLocator] = []
+        for named in (_locate_exact(scope, read), _locate(scope, read)):
+            if named is not None and not matched:
+                matched = await _visible(named.and_(itself))
+        if not matched and (matched := await _scopes(scope, loc)):
+            said.append(loc)
         if not matched:
             return False, f"{_MISSING}: no {loc.describe()} on the page"
         if not await matched[0].is_visible():
@@ -2186,6 +2198,8 @@ async def _one_before_another(page: Page, first: Locator, second: Locator, patie
         if len(matched) > 1:
             return False, f'{loc.describe()} matched {len(matched)} elements on the page; each side of "before" has to name one'
         found.append(matched[0])
+    if len(said) == 1:
+        return False, f"{said[0].describe()} is only in a message on the page (a live region), which is not the item itself"
     return await stands_before(first, found[0], second, found[1], patience.ms)
 
 
@@ -2673,7 +2687,7 @@ async def _says_in_pieces(page: Page, loc: Locator) -> bool:
     return any(_spelling(loc.name, pieces) is not None for pieces in read)
 
 
-async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> Locator:
+async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, among: PWLocator | None = None) -> Locator:
     """``loc``, with how the page spells its name when the words sit in neighbouring elements (#313).
 
     ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
@@ -2681,15 +2695,18 @@ async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False
     the name finds nothing as it is: the elements of the role are read piece by piece, and the first that
     says the name gives the spelling ``_locate`` then looks for. The spelling is of the name alone, so the
     item is still the one found after its button or its badge changes. Elements spelled the same stay several.
-    ``page`` may be the element ``loc`` is looked for in (#415).
+    ``page`` may be the element ``loc`` is looked for in (#415). With ``among``, only what is one of those is read.
     Raises when the page cannot be read: it changed under the read, and the caller's wait tries again, or it
     never can be (#462). That the name is not there would be a proof for `hidden`.
     """
     if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
         return loc
-    if await _locate(page, loc, hidden=hidden).count() > 0:
+    named, of_role = _locate(page, loc, hidden=hidden), page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None)
+    if among is not None:
+        named, of_role = named.and_(among), of_role.and_(among)
+    if await named.count() > 0:
         return loc
-    read = await says.pieces(page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None), loc.role, reads="all" if hidden else "seen")
+    read = await says.pieces(of_role, loc.role, reads="all" if hidden else "seen")
     for pieces in read:
         spelled = _spelling(loc.name, pieces)
         if spelled is not None:

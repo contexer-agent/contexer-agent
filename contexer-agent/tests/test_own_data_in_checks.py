@@ -412,7 +412,7 @@ def test_the_guide_asks_for_a_neutral_tag_and_says_how_to_prove_first() -> None:
         flat = " ".join(told.split())
         assert "include the criterion id" not in flat
         assert "no word with the goal" in flat and '"q7 alpha"' in flat and "never the criterion id" in flat
-        assert "act on the one added second" in flat and "sorts first in the alphabet" not in flat  # no alphabet is needed (#579)
+        assert "make only the one added second X" in flat and "sorts first in the alphabet" not in flat  # no alphabet is needed (#579)
 
 
 # -- during a run ------------------------------------------------------------------------------------------------
