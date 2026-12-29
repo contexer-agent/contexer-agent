@@ -29,13 +29,16 @@ from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, s
 from contexer.cli.restyle_view import print_restyle, refuse_a_bad_look
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.coverage import hollow_checks
 from contexer.contract.history import approved_in_last_commit, contracts_at
 from contexer.contract.lint import FLAG_LABEL, contract_flags, contract_gaps
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
+    ONLY_LOADS,
     UNCHECKED_HEADING,
     UNOBSERVABLE_HEADING,
     cannot_observe,
+    numbered,
     unobservable_parts,
 )
 from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, Narrowed
@@ -424,7 +427,7 @@ async def run_verification(
                 analyzer = GoalAnalyzer(llm_provider=llm or compiler_llm(project))
                 with console.status("[dim]Compiling the goal into executable checks...[/dim]"):
                     drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context, ui_snapshot=grounding.ui_snapshot)
-                not_tested = goal_not_tested(drafted, analyzer.last_error) or (grounding.warning if grounding.held else None)
+                not_tested = goal_not_tested(drafted, analyzer.last_error, judged) or (grounding.warning if grounding.held else None)
                 print_drafted_from(console, grounding.pages, grounding.warning)
                 print_drafted_by(console, analyzer)
                 if not drafted.nothing_tests_the_goal():  # such a draft is not written, as `contract draft` writes none
@@ -763,10 +766,10 @@ def _rate_limited(reason: str | None) -> bool:
     return bool(reason) and ("rate limit" in str(reason).lower() or "429" in str(reason) or "free-models-per-day" in str(reason))
 
 
-def goal_not_tested(contract: Contract, why: str | None) -> str | None:
+def goal_not_tested(contract: Contract, why: str | None, judged: str = "advisory") -> str | None:
     """Why a pass of ``contract``, just drafted from a goal, would say nothing about the goal. None when its checks test it.
 
-    Two rules meet here, and each ends with the next command. No model drafted the checks (``source`` is
+    Two rules meet here, and each ends with the next command. No model drafted the checks that run (``source`` is
     ``rules``; ``why`` is the analyzer's ``last_error``): the one check that gates is that the page loads,
     whatever the goal. Or a model did and nothing in the app shows what the goal asks
     (``Contract.nothing_tests_the_goal``): what is left is the same page load.
@@ -774,7 +777,10 @@ def goal_not_tested(contract: Contract, why: str | None) -> str | None:
     if contract.nothing_tests_the_goal():
         return cannot_observe(contract.unobservable_lines(), "No contract was saved.")
     if contract.source != "rules":
-        return None
+        # A model wrote no check that can run for a part of the goal, and what gates is the same page load (#538).
+        fits = contract.why_it_fits_every_goal(judged)
+        again = "Next: run this again, or choose a stronger model with `contexer setup`."
+        return f"[{contract.id}] {fits}, which does not prove the goal. {again}" if fits else None
     if why == NO_DRAFTING_MODEL:
         because, then = f": {why}", "`contexer setup` to choose a model, then run this again"
     elif _rate_limited(why):
@@ -787,6 +793,40 @@ def goal_not_tested(contract: Contract, why: str | None) -> str | None:
         f"[{contract.id}] no model drafted checks for this goal{because}. What ran came from fixed rules and "
         f"does not prove the goal. Next: {then}."
     )
+
+
+def refuse_what_tests_no_goal(console: Console, contract: Contract, store: ContractStore) -> None:
+    """Before an approval: end the command when no check of ``contract`` tests its goal, else say so where only a person can tell.
+
+    Fixed rules write one check that runs, a page load, for whatever goal: approved, it was a PASS for a feature that does not
+    exist (#538). A model or a person that wrote no more than that may have meant it.
+    """
+    from contexer.cli.test_cli import CHECKS_BY_HAND
+
+    path, why, then = store.path_for(contract.id), "", ""
+    if contract.unobservable and contract.nothing_tests_the_goal():
+        why, then = unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN
+    elif contract.nothing_tests_the_goal():  # nobody said that the app cannot show it: the check may only be too weak
+        found = hollow_checks([(c.description, c.check) for c in contract.criteria])
+        why = f"no check shows what it says it does: {numbered(contract.unobservable_lines())}. Why: {'; '.join(dict.fromkeys(found.values()))}"
+        then = (
+            f"in {path}, have it expect what the page shows when that is true ({CHECKS_BY_HAND}). "
+            "What nothing in the app shows is work to do without Contexer."
+        )
+    elif fits := contract.why_it_fits_every_goal(judged_policy(store.project_dir, None)):
+        why, then = fits, a_check_for_the_goal(path)
+    if why:
+        term.error(console, "Not approved", why, then, 2)
+        raise typer.Exit(code=2)
+    if contract.only_loads_the_page():
+        term.note(console, "warn", ONLY_LOADS)
+
+
+def a_check_for_the_goal(path: Path) -> str:
+    """What a person can do about a contract at ``path`` that would be the same for whatever goal."""
+    from contexer.cli.test_cli import CHECKS_BY_HAND
+
+    return f"add a check for the goal to {path} ({CHECKS_BY_HAND}), or draft it again with a stronger model (`contexer setup` chooses one)."
 
 
 def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
@@ -1080,6 +1120,7 @@ def contract_approve(
         term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
     before = _load_or_exit(store, contract_id)
     refuse_a_bad_look(console, before, store.path_for(contract_id))
+    refuse_what_tests_no_goal(console, before, store)
     if before.narrowed:  # said before the approval that settles it
         print_readings(console, before.narrowed)
         console.print()
@@ -1112,11 +1153,18 @@ def contract_draft(
     """Compile a goal into a draft contract grounded in the running app's UI."""
     console = Console()
     refuse_unapproved_steps(console, url, allow_remote)  # the draft is tried on the app before anyone has read it
+    drafting = compiler_llm(project_dir)
+    if drafting is None:  # as `run` stops: what fixed rules write proves nothing of a goal (#538)
+        from contexer.cli.test_cli import CHECKS_BY_HAND, GET_A_MODEL
+
+        next_step = f"run {GET_A_MODEL}; then run this again. How to write the checks yourself, without a model: {CHECKS_BY_HAND}"
+        term.error(console, "Nothing was drafted", "no model is configured, so nothing can draft checks from the goal", next_step, 2)
+        raise typer.Exit(code=2)
     _live_servers(console, project_dir, url, ask=True)
     store = ContractStore(project_dir)
     cid = contract_id or store.unique_id(goal)
 
-    analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
+    analyzer = GoalAnalyzer(llm_provider=drafting)
 
     try:
         with (
@@ -1144,6 +1192,8 @@ def contract_draft(
     warn_if_weak_draft(console, contract, analyzer.last_error)
     console.print()
     then = f"review it, then contexer contract approve {contract.id}"
+    if contract.why_it_fits_every_goal(judged_policy(project_dir, None)):  # which refuses it as it is
+        then = f"add a check for the goal to it, then contexer contract approve {contract.id}"
     behind = None if signed_out else ended_on_the_sign_in(_tried_results(preview), goal)
     if behind is not None:  # the app sent the browser on only after the page was read (#407)
         term.note(console, "warn", f"Every check ended on the sign-in page: {escape(behind.why)}.")

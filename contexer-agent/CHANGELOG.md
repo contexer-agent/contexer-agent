@@ -154,11 +154,19 @@
   half a second. A page that is busy for longer at a time, as one that draws a chart on a slow computer, was never read, and
   the check failed with "Timeout 500ms exceeded". A look that got no answer is now followed by one that waits longer.
   And a dropdown that the page draws while its text is read no longer lets a check pass on an option that is only offered.
+- **A text that is in the page and never shown no longer passes a check (#565).** When nothing that fits the target of a
+  `text` expectation was in sight, the first one in the page was read, and the browser gives all the words of an element
+  that is not drawn. An app that always has "Saved" in its page and never shows it passed. Such a text now counts as not there,
+  and the reason says what hides it. A check that a text changes also no longer fails a right app whose message was in the
+  page before, hidden. A check you approved can fail now where it passed: then the app does not show that text.
 - **A step on a page that is slow to answer does what it does on a quick one (#556).** What a row says, whether a box is ticked
   and whether a button can be used were each asked with half a second for the answer, and no answer was taken for one. A click
   on "Edit" in the row "Car loan" then failed a right app with "the action did not complete", and a row that says more
   after an edit was not found again. A question without an answer is now asked again with more time, up to 4 s. What came
   of a click on a box is also read when the step's time is over by then. A button that does nothing still fails.
+- **On a slow page Contexer no longer says "under no heading" of an element that is under one (#570).** Where each of several
+  elements of one name stands, and what an item is called, had 0.3 and 0.5 s to be read. They have 2 s now, and of a place
+  that could not be read nothing is said.
 - **A button shows the word your goal has, not the long name a check finds it by (#512).** Seen live: the goal asked for an
   "Edit" button on each loan, the checks press "Edit Car loan" to tell the rows apart, and the coding agent wrote all of that
   on the button. The coding task now says which word to show and which name goes in `aria-label`.
@@ -223,6 +231,16 @@
   showed how. [Write the checks yourself](docs/usage.md#write-the-checks-yourself) has a contract for the demo's app that
   runs as it stands, with the commands to approve and verify it. `contexer doctor` and `contexer run` name that page when no
   model is configured, and both READMEs link the [guide for someone new](docs/guide.md).
+- **Without a model, the steps Contexer prints no longer end in a PASS for nothing (#538).** `contract draft` wrote a draft
+  whose one check was that the page loads, named `contract approve` as the next step, and `verify` then said "PASS: 1
+  verified" for a feature the app did not have. It now stops before the app starts, saves nothing, and names `contexer setup`
+  and the page about writing checks yourself. A contract of fixed rules that only loads the page is approved by nobody any
+  more: not by `contract approve`, not by a yes or `--yes` in `run`, and not by `/contexer approve` on an issue. Nor is one
+  where a weak model wrote no check that can run for a part of the goal, so that the page load Contexer adds was all that
+  ran; with `[gate] judged = "block"` it is, because a judge decides that part. One that was approved earlier starts no run.
+  `verify` and `replay` still pass it, so that no gate turns red with an update, and say that the pass says nothing about
+  the goal. Where a page load can be the whole goal, a line beside the checks says that this is all they show. And a check
+  you wrote that is too weak for what it says is no longer called a goal "a browser check cannot observe".
 - **What `contexer doctor` tells you to write into `contexer.toml` works as it stands (#540).** After `contexer init` it
   said "Add [app] start = ...", and done to the letter that gave a second `[app]` table, or a command without quotes. It
   now says where the line goes in the file you have, with a command that fits your project where its files show one
@@ -231,6 +249,30 @@
   in one line, and an `app` event of `run --json` has the advice beside it, as `advice`. A table that is there twice, and a
   text without quotes, are named in words with their lines: it was "Cannot declare ('app',) twice" and "Invalid value". The
   text itself is not repeated, as it can be a password.
+- **A check that fails and then passes on another check's data is not called passed any more (#366).** In a project with no
+  `[app] reset`, a list page that crashes while nothing is stored was replayed after a later check had added a row, passed on
+  it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another
+  check saved something does not count: the check stays failed, says so, and the result names `[app] reset`. The same holds in
+  `contexer run` for a check that passes after a turn that changed no file, also when the crash showed as a button that was
+  not there, or a 429 came in between; when nothing else still fails, the run ends there and names the check and
+  `[app] reset`. A second coding model you set has its turn first. A run that succeeds after a repair says
+  when its checks began with what earlier attempts had saved. A GraphQL query does not count as something saved.
+- **What this changes for a right page that is slow once, in a project with no `[app] reset` (#366).** An answer your server
+  still owes the page is waited for before the second replay, at most 20 s in one check and 60 s in a run. A check that misses
+  its target again is replayed a last time after all the others when none of them saved anything since, and is flaky when it
+  passes, as before. When another check did save something it stays failed: with a page whose answer comes in pieces, that
+  polls, or whose data is on another host, that is new. Set `[app] reset` to avoid it. A button that is really missing costs
+  one more replay. Static sites and projects with a reset are judged as before.
+- **An earlier check that stalled once is no failure of the attempt when nothing was saved since (#366).** With no `[app] reset`,
+  one that failed once and passed alone always counted as broken, "on the data the other checks left", and cost a repair or an
+  undone attempt. It counts as flaky now, unless another check saved something in between.
+- **An order check that passes when nothing is sorted is flagged, also in a list that shows the newest item first (#367).**
+  Seen live: for "pinned entries are listed before the others" a check added two entries and pinned the second. The guestbook
+  lists the newest first, so the order was there before the pin, and an app with no sorting was proven 6 of 6. The flag knew
+  only lists that add at the end, and only an order over a role, not over a test id. It says what settles it: a second check
+  that adds the entries the other way round, when each of the two orders only the entries it added. An app that does not sort
+  fails one of them and a right app passes both, also one that keeps its rows. Such a pair gets no flag, and an order limited
+  to a check's own tag (`listitem "q7"`) is no longer said to pass in no correct app.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

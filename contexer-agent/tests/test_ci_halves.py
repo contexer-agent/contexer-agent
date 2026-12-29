@@ -1,7 +1,8 @@
-"""CI runs the suite on Linux in three parts, side by side. Together they are the whole suite, and each test is in one.
+"""CI runs the suite on Linux in three parts and on Windows in two, side by side. Together the parts of a system are the
+whole suite, and each test is in one.
 
 One job took 40 to 44 minutes on 2026-12-25 and was cancelled at its limit of 45 with every test passed, and so was one
-of two halves three days later (#561). The danger of a split is a test that is in no part: the run is green and nobody
+of two halves three days later (#561). On Windows the whole suite was cancelled the same way twice on 2026-12-28. The danger of a split is a test that is in no part: the run is green and nobody
 sees that it never ran.
 """
 
@@ -39,13 +40,14 @@ def test_a_part_that_is_none_is_refused_and_runs_nothing(part: str) -> None:
         part_of([1, 2, 3], part)
 
 
-def test_pytest_collects_each_test_in_one_part() -> None:
+@pytest.mark.parametrize("system", ["ubuntu", "windows"])
+def test_pytest_collects_each_test_in_one_part(system: str) -> None:
     def collected(*part: str) -> list[str]:
         command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", f"tests/{HERE.name}", *part]
         listed = subprocess.run(command, cwd=HERE.parents[1], capture_output=True, text=True, encoding="utf-8", timeout=120, check=True)
         return [line for line in listed.stdout.splitlines() if "::" in line]
 
-    whole, *parts = collected(), *(collected("--part", part) for part in _linux_parts())
+    whole, *parts = collected(), *(collected("--part", part) for part in _parts(system))
     assert all(parts) and sorted(test for part in parts for test in part) == sorted(whole)
 
 
@@ -53,17 +55,19 @@ def _test_job() -> dict[str, Any]:
     return yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["test"]
 
 
-def _linux_parts() -> list[str]:
-    return [machine["part"] for machine in _test_job()["strategy"]["matrix"]["include"] if machine["os"].startswith("ubuntu")]
+def _parts(system: str) -> list[str | None]:
+    """What the machines of ``system`` run, in their order; None is the whole suite."""
+    return [machine.get("part") for machine in _test_job()["strategy"]["matrix"]["include"] if machine["os"].startswith(system)]
 
 
-def test_ci_runs_every_part_on_linux_and_the_whole_suite_elsewhere() -> None:
+def test_ci_runs_every_part_on_linux_and_windows_and_the_whole_suite_on_macos() -> None:
     job = _test_job()
     machines = job["strategy"]["matrix"]["include"]
 
-    assert _linux_parts() == ["1/3", "2/3", "3/3"]
+    assert _parts("ubuntu") == ["1/3", "2/3", "3/3"]
+    assert _parts("windows") == ["1/2", "2/2"]
+    assert _parts("macos") == [None]
     assert machines[0]["name"] == "Tests"  # who waits for the tests waits for that name
-    assert not any("part" in machine for machine in machines if not machine["os"].startswith("ubuntu"))
     assert len({machine["name"] for machine in machines}) == len(machines)
     assert job["strategy"]["fail-fast"] is False  # one part that fails does not end the others
 
@@ -73,4 +77,4 @@ def test_ci_hands_the_part_to_pytest_and_lints_and_types_on_each_system() -> Non
     assert "${{ matrix.part && format('--part {0}', matrix.part) || '' }}" in re.sub(r"\s+", " ", steps["Tests"]["run"])
     # Once for each system: the first part and the machines that run no part.
     for name in ("Lint", "Type check"):
-        assert steps[name]["if"] == "!matrix.part || matrix.part == '1/3'"
+        assert steps[name]["if"] == "!matrix.part || startsWith(matrix.part, '1/')"

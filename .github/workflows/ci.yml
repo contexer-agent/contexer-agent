@@ -52,9 +52,16 @@ jobs:
             name: Tests (third part)
             browser: true
             part: 3/3
+          # The whole suite took 28 to 44 minutes here on 2026-12-28, by how fast the machine was, and 2 of 20 runs
+          # were cancelled at the limit with no test failed.
           - os: windows-latest
             name: Tests (Windows, no browser)
             browser: false
+            part: 1/2
+          - os: windows-latest
+            name: Tests (Windows, second part)
+            browser: false
+            part: 2/2
           # Intel, not macos-latest: on 2026-12-24 GitHub was short of Apple silicon machines and cancelled
           # this job again and again after 15 minutes in the queue, which reads as a failed test. These
           # tests are Python alone. The clean install below still runs on Apple silicon after each merge.
@@ -96,10 +103,10 @@ jobs:
           python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()" \
             || python -m playwright install-deps chromium
       - name: Lint
-        if: "!matrix.part || matrix.part == '1/3'"
+        if: "!matrix.part || startsWith(matrix.part, '1/')"
         run: python -m ruff check src tests
       - name: Type check
-        if: "!matrix.part || matrix.part == '1/3'"
+        if: "!matrix.part || startsWith(matrix.part, '1/')"
         # The interpreter is named so the checker resolves imports from this environment, whatever the
         # editor settings in pyrightconfig.json say. Each system checks the code written for it.
         run: python -m pyright --pythonpath "$(python -c 'import sys; print(sys.executable)')" src

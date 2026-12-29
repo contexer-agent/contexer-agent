@@ -872,6 +872,12 @@ into.
   settle, then evaluate expectations. A missing or hidden target makes the
   check `blocked` with an ARIA snapshot of what the page offered; a target
   that was there but did not respond is a refutation.
+- A `text` is what a person sees (`says.SEEN_TEXT_JS`, #565): an element that has
+  words and is not drawn (`hidden`, `display: none`, a closed dialog) counts as
+  one that is not there, before the steps too, with the reason "present but not
+  visible". Whether it is drawn and what it says is one question, so a page that
+  draws its list anew in between has no hidden text read. `value`, `attribute`
+  and `css` are read of an element that is not drawn as well.
 - What `changed` compares with (`_first_texts`, #420) is read right before the
   first step that is no `goto`, `wait` or answer to a dialog; when a check has
   no such step, after its last `goto`. Only a check with a `changed` waits for
@@ -1151,6 +1157,44 @@ into.
   (`in_doubt`: `held_before`, `not_told`, section 9) is not quoted, only that it needs a person, why, and its
   requests: a coding agent that reads of it changes a page that may be right. Signatures come from the result
   alone, so the same two failures in the other order are the same failure to Triage.
+- A second replay that passes on data that was left (#366, `CheckRunner._replay`). A check that missed
+  its target got its second replay after all the others (#261), so a list page that crashed while nothing
+  was stored passed on the row a later check had added, was `flaky`, and counted. The rule is
+  `gate/session.py: data_stays`, the one the replays of a run use too (section 9): no `[app] reset`, and
+  not a static site alone. `VerificationSession.verify` sets it on the runner; a runner that nobody told
+  works as before. Under it a pass counts only when no other check stored anything between the two
+  replays, by a count (`_stored`) that goes up with every replay that sent something which can store
+  (`observer/network.py: may_store`, by the method, to any host: many apps save in a hosted database; a
+  POST whose body is a GraphQL query with its text and no `mutation` in it only reads) and
+  with every `[app.data]` command, also the one before a second replay. The browser tells of a request from the page's own thread: a page that
+  sent a save and was busy after it had stored a row that no event ever named, also not at the close. So
+  each open page is asked one question at the end of its check (`_all_told`, at most the action timeout),
+  and one that gives no answer counts as one that may have stored something. The requests are read once the
+  context is closed. A save that an earlier check sent and the server stores later is not seen: a page that
+  was left never says how its request ended. Otherwise the first replay is the result, `passed_on_left_data` is set,
+  `other_replay` says it, and the first replay's files are put back. A check with `data` of its own begins
+  from that and is judged as before. Two smaller costs were not taken. No pass without a reset at all: a
+  page that is late once in an app that stores nothing would fail. And what the check itself stored in its
+  first replay: a right app that is late once in a check that sends any POST (a login, a search)
+  would fail and pay for a repair. So a page that crashes until its own check has stored something still
+  passes as flaky. To keep a row out of the way in the first place, a check that missed its target is
+  replayed at once under this rule, unless one before it failed on the same target.
+  At once is too soon for an app that is slow once: with a data route that was compiled for 7 s at
+  its first request, a right app missed the same button twice and failed, where a replay after all the others had found it. So while the app's own server owes the page of
+  the first replay an answer (`observer/network.py: Unanswered.owed`), that page stays open
+  (`_until_answered`), at most `ANSWER_WAIT` (20 s) in one check and `ANSWER_WAITS` (60 s) in all the
+  replays of one runner, which is one `contexer run`. With nothing open there is no wait. A request that
+  never ends, as a long poll, is not told from a slow one and costs the 20 s once for each check that
+  misses its target. Nor is a right app seen that is late with nothing of its own server open: a body that
+  comes after its headers, a page that polls, data from another host. So a check that was replayed at once
+  and missed again gets a third replay in `_settle_held`, last of all, when `_stored` is what it was after
+  its second replay and no other check misses the same target still. There is none when the app had stopped
+  the second replay: that was made again already, or could not be (#295). A pass is `flaky`, worth what it was
+  when each such check waited for the others. When another check stored something no third replay is made
+  and the check stays failed, also in a right app that was only slow: that is the price of the rule, and a
+  reset avoids it. A target that is not there costs that one replay more.
+  `gate/decision.py` says what a person can set in a caveat and not in a reason: a repair prompt
+  holds the reasons, and `contexer.toml` is not the coding agent's to change.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
   ended at the `[auth]` url (same site and path, by the address alone) has
@@ -1729,7 +1773,19 @@ and a drafted check that names data the project lacks is sent back once.
   `--json` (`cli/gate_cli.py: goal_not_tested`, `gate/decision.py:
   goal_not_proven`). The same holds when a model drafted and nothing is left
   that tests the goal (`Contract.nothing_tests_the_goal`); that draft is not
-  saved.
+  saved. With no model configured, `contract draft` and `run "GOAL"` stop before
+  the app starts and save nothing. Where a draft of fixed rules is there all the
+  same, because the model could not be reached, nobody approves it while all it
+  replays is a page load, and the same holds where a model wrote no check that
+  can run for a part of the goal, so that the page load the rules add is all that
+  runs (`Contract.why_it_fits_every_goal`; not with `judged = "block"`, where a
+  judge decides that part): not `contract approve`, not a yes in `run`
+  (`cli/gate_cli.py: refuse_what_tests_no_goal`, `graph/nodes.py: approve`), and
+  not `/contexer approve` on an issue. A person adds a check for the goal, or
+  drafts again. One that an earlier version approved starts no run; the gate
+  still passes it and says that the pass says nothing about the goal
+  (`gate/decision.py`). A page load that a model or a person wrote can be the
+  goal: a line beside the checks says that it is all they show (`ONLY_LOADS`).
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.
@@ -3128,9 +3184,29 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the top`), does not deny it ("last, not first"), and the goal speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
   by name`, `A–Z`).
-  An order the items already have as they are added is flagged as well
-  (`order_already_flags`): it passes with a control that does nothing. It
-  does not go back, because in a list that puts new items first it is right.
+  An order the items may have before the press is flagged as well
+  (`order_already_flags`): it passes with a control that does nothing.
+  Seen live (#367): two entries, the second pinned, in a guestbook that
+  lists the newest first, and an app with no sorting was verified 6 of 6.
+  With two items the order is always there in one of two kinds of list,
+  one that puts new items last or one that puts them first, and the check
+  does not say which the app has. So the flag names the kind, and it is
+  not said when another check of the contract is the same one with its items
+  added the other way round (`_settles`): a list that is not sorted fails one
+  of the two, and a right app passes both. The same one: the steps, the data
+  and the sign-in differ in nothing but the names. And each has to order only
+  the items it added, `{"role": "listitem", "name": "q8"}` with the tag no
+  other check of the contract types: over every item, a right app that keeps
+  its rows fails the second check on the rows of the first. The drafting
+  model is not told to write the two yet: that wording needs a try with a
+  real model first. Over a test id or css, as in the check seen live, the
+  flag also says that it holds if what such an element reads begins with the
+  item's name, because the check does not tell; no two such checks settle it.
+  Three items and the middle one do not do it: where the two
+  that are left alone stand is the app's own affair, so an order over all
+  three fails a right app in one kind of list. The flag does not go back
+  and does not count against what comes back (`sendback.py: _faults`),
+  since every such check has it alone.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
   changes it. Neither a model nor code puts another name in its place. A
@@ -4999,10 +5075,13 @@ flowchart LR
   earlier check always and for one of the goal when nothing else is left to repair (a turn is due
   anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
   in that replay is a failure of the attempt.
-  A pass counts only when the check's data was put back before it (`_data_put_back`): by
-  `[app] reset`, by the check's own `data`, or because the app is a static site alone. A list
+  A pass counts when the check's data was put back before it (`_data_put_back`, by
+  `gate/session.py: data_stays`): by `[app] reset`, by the check's own `data`, or because the
+  app is a static site alone. Without that it counts when no other check stored anything since this
+  one failed (`_others_stored`, by `CheckResult.wrote`): a stall of a right app that only reads cost a
+  repair, and was said to have passed on data nobody had left. A list
   page that answers 500 while nothing is stored passes once a later check has stored a row,
-  alone and with the others, and the crash is in the code. Without the reset such a check
+  alone and with the others, and the crash is in the code. Such a check
   stays failed, says "passed when replayed on the data the other checks left", and goes to a
   repair with its 500 and its log.
   State `replayed` holds the checks this attempt replayed, the sentence for the prompt, the
@@ -5010,7 +5089,22 @@ flowchart LR
   and statuses in `server_trouble`, without the seconds, because a page says the same after
   a real 500 and after a stall), and the checks whose failure went away on data nobody put
   back, by a pass or by another failure, quoted or not, which a run that succeeds names in a
-  caveat. A check a person corrects or removes leaves that list (`_left_as_corrected`). A check
+  caveat. So are those the runner itself refused (`passed_on_left_data`, #366). A check that
+  passes after a turn that changed no file is `flaky` (`_flaky_on_the_same_files`), but not
+  when nothing puts the data back and another check stored something since it failed: it is then
+  put back as it had failed (`_that_count`), also when it passed only on a second try. It had failed too when
+  a step did not find its target, which is how a page that crashed often looks (its verdict is `unverified`); not
+  when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`). A check the app stopped
+  in this attempt is asked about once more when it was replayed after the others (`_replay_not_checked`): a 429
+  in between hid the failure. That looks one attempt back, so a 429 for the whole of an attempt still hides it.
+  When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
+  (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
+  nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is
+  in the code. The first turn does not end it, since the coding agent was not told yet what
+  failed. And a run that succeeds in attempt 2 or later
+  says in a caveat that its checks began with what earlier attempts stored
+  (`began_on_left_data`); it decides nothing, because the repair may well be right.
+  A check a person corrects or removes leaves that list (`_left_as_corrected`). A check
   is replayed once in an attempt, and not at all when it fails as it did on the replay in the
   attempt before: an app that really answers 500 pays for one restart and one replay for the
   same failure, and again when its path holds a new id. Each replay
@@ -6208,7 +6302,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, and one of two halves reached it again three days later (#561), so Ubuntu runs it in three parts on three machines (`Tests`, `Tests (second part)` and `Tests (third part)`, `pytest --part 1/3`). The macOS job took 34 to 42 minutes on 2026-12-27 and has a limit of 75 |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, and one of two halves reached it again three days later (#561), so Ubuntu runs it in three parts on three machines (`Tests`, `Tests (second part)` and `Tests (third part)`, `pytest --part 1/3`). On 2026-12-28 2 of 20 Windows jobs were cancelled the same way, so Windows runs it in two (`Tests (Windows, no browser)` and `Tests (Windows, second part)`). The macOS job took 34 to 42 minutes on 2026-12-27 and has a limit of 75 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 

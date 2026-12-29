@@ -31,6 +31,7 @@ evidence for whoever reads a failure and never fails a check.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections.abc import Callable
@@ -249,6 +250,8 @@ MAX_WRITES = 5
 _WAITED_FOR = ("document", "fetch", "xhr", "script", "stylesheet")
 _READS = ("GET", "HEAD", "OPTIONS")
 _BY_SCRIPT = ("fetch", "xhr")
+# What a dev server's own overlay asks it: Next.js has the source of a stack trace looked up by a POST.
+_OF_THE_DEV_SERVER = "/__nextjs"
 _DRAWN_FROM = (*_BY_SCRIPT, "script")
 # How Chromium says the server was not there or went away. Its other failures (a CORS refusal, a blocked request)
 # are the browser's decision, and an app that is started again gets the same.
@@ -547,6 +550,12 @@ class Unanswered:
             for request, at in sent[:MAX_WRITES]
         ]
 
+    def owed(self, app_url: str) -> bool:
+        """Whether the app's own server has not answered something the page asked as it is open now, or the page that comes next (#366)."""
+        asked = [request.url for request, at in self._open.items() if at >= self._opened]
+        asked += [self._coming[0].url] if self._on_its_way() and self._coming is not None else []
+        return any(_own(url, app_url) for url in asked)
+
     def open(self) -> set[Any]:
         """Those that have no answer now: what a page still waits for may change it by itself (#508)."""
         return set(self._open)
@@ -554,6 +563,41 @@ class Unanswered:
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""
         return any(since <= at <= until and request.method in _READS for request, at in self._open.items())
+
+
+def may_store(method: str, url: str = "", kind: str = "", body: bytes | None = None) -> bool:
+    """Whether a request can have changed what is stored, on whatever server: a hosted database is where many apps save (#366).
+
+    By its method, and a POST whose ``body`` is a GraphQL query by that; any other query that is sent as a POST is not told from
+    a change, and counts. Left out, though they may change something: a GET, a beacon, and what goes over a socket, which is no
+    request. A request that a stub answers (``[checks.routes]``) reaches no server: the runner does not ask about it.
+    """
+    if method in _READS or kind == "ping" or urlsplit(url).path.startswith(_OF_THE_DEV_SERVER):
+        return False
+    return not (method == "POST" and _is_a_graphql_query(body))
+
+
+# How a GraphQL document that only reads begins, after its comments. A `query` can be a search for "shoes" or a SQL statement.
+_GRAPHQL_READS = re.compile(r"\s*(?:\{|(?:query|subscription|fragment)\b)")
+_MAX_QUERY_BYTES = 200_000
+
+
+def _is_a_graphql_query(body: bytes | None) -> bool:
+    """Whether ``body`` is GraphQL that only reads: a JSON object, or a list of them, each with the text of its query and no
+    ``mutation`` in it. One that only names what it runs (``operationName``, a persisted query) does not say what that does."""
+    if not body or len(body) > _MAX_QUERY_BYTES:
+        return False
+    try:
+        sent = json.loads(body)
+    except (ValueError, RecursionError):  # not JSON, not text, or nested without end: a page can send anything
+        return False
+    texts = [one.get("query") if isinstance(one, dict) else None for one in (sent if isinstance(sent, list) else [sent])]
+    return bool(texts) and all(isinstance(text, str) and _only_reads(text) for text in texts)
+
+
+def _only_reads(document: str) -> bool:
+    first = next((line for line in document.splitlines() if line.strip() and not line.lstrip().startswith("#")), "")
+    return _GRAPHQL_READS.match(first) is not None and "{" in document and "mutation" not in document
 
 
 class AnswerTo:

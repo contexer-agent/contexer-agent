@@ -30,7 +30,7 @@ from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.tools import project_secrets, sign_in_secrets
 from contexer.cli import run_cli, run_resources
-from contexer.cli.gate_cli import compiler_llm, preview_draft
+from contexer.cli.gate_cli import compiler_llm, judged_policy, preview_draft
 from contexer.cli.live_server import settle_live_servers
 from contexer.cli.run_cli import (
     RUN_AGENTS,
@@ -51,7 +51,7 @@ from contexer.cli.run_cli import (
 from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
-from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
+from contexer.contract.models import INSTEAD_OF_A_RUN, ONLY_LOADS, unchecked_line, unobservable_line
 from contexer.contract.reading import Narrowed, left_open_lines, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
@@ -106,6 +106,15 @@ _NO_CHECK_TESTS_IT = (
     "No check is left that tests this issue: it is about something a browser check cannot observe, and a build "
     f"would be refused. {INSTEAD_OF_A_RUN[0].upper()}{INSTEAD_OF_A_RUN[1:]}"
 )
+
+
+def _only_a_page_load(contract: Contract, judged: str) -> str:
+    """The note under an issue's draft whose checks show only that the page loads, or ''."""
+    if fits := contract.why_it_fits_every_goal(judged):
+        return f"{fits[0].upper()}{fits[1:]}, so a build of them is refused. Add a check for what the issue asks, or reply `/contexer draft` to try again."
+    return ONLY_LOADS if contract.only_loads_the_page() else ""
+
+
 HandOverOption = typer.Option(
     None,
     "--hand-over",
@@ -201,6 +210,8 @@ def draft(
                 note = _NO_CHECK_TESTS_IT
             elif not any(c.check for c in contract.criteria):
                 note = "No check could be drafted that a browser can run. Say more concretely what should happen, then reply `/contexer draft`."
+            else:
+                note = _only_a_page_load(contract, judged_policy(project, None))
             left = Handover(
                 command="draft", issue=number, contract=contract, preview=preview, drafted_by=_model_name(model), note=note,
                 intent=result.spec, questions=list(result.questions),
@@ -217,9 +228,12 @@ def draft(
             note = ""
             if contract.source == "rules":
                 reason = f" ({analyzer.last_error})" if analyzer.last_error else ""
-                note = f"The model returned no usable checks{reason}, so these come from simple rules. Edit them, or reply `/contexer draft` later."
+                refused = " and show only that the page loads: a build of them is refused" if contract.why_it_fits_every_goal() else ""
+                note = f"The model returned no usable checks{reason}, so these come from simple rules{refused}. Edit them, or reply `/contexer draft` later."
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
+            else:
+                note = _only_a_page_load(contract, judged_policy(project, None))
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
         # `publish` cuts the note at 600 characters, so first whether the checks are of use, then that they are of another
         # page than the issue's (#342), then a live server: drafting tried steps on it, and a build will (#406).
@@ -298,6 +312,9 @@ def build(
                     f"The checks changed after @{by} approved them, so that approval does not cover what is here now. "
                     "Read the current draft, then reply `/contexer approve` again."
                 )
+            if fits := contract.why_it_fits_every_goal(config.gate.judged):  # as `contexer contract approve` refuses it
+                then = "Add a check for what the issue asks to the checks in that comment, or reply `/contexer draft` to have them written again."
+                _stop(console, client, number, f"{fits[0].upper()}{fits[1:]}. Nothing was built. {then}", 2, hand_over)
             plan = plan_handoff(project)
             for warning in plan.warnings:
                 console.print(f"[yellow]{escape(warning)}[/]")

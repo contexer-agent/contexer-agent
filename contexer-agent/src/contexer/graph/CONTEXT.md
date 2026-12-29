@@ -51,7 +51,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
   found at the end is `tampered`.
 - A check the app stopped (429, signed out) is no regression, gets no repair (`facts.py: only_not_checked`), and
   is replayed once before a run ends on it. A taken port or no browser ends a run too.
-- Failing checks are replayed once before a repair; a pass there counts only on data that was put back.
+- Failing checks are replayed once before a repair; a pass on what others stored since does not count.
 - Of a never passed contract, `ctx.others` has what works.
 
 ## Tests
