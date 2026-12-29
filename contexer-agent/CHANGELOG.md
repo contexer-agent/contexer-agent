@@ -256,7 +256,8 @@
 - **A page beside a Go, PHP, Python or Node server is no longer served without it when there is no `package.json`
   (#559).** The checks judged a page whose server never ran, so a right app failed and the coding agent was sent to
   repair it. Now the file is named (`main.go has ListenAndServe, which is for a server`) with an example of the start
-  line. So are a chat on `ws`, a server for Deno or Bun, Python's own sockets and a function in `api/`. A page with only styles, scripts, pictures, texts and tools beside it starts without a question as before.
+  line. So are a chat on `ws`, a server for Deno or Bun, Python's own sockets, a function in `api/`, and a server of files that
+  shows `index.html` for every address. A page with only styles, scripts, pictures, texts and tools beside it starts without a question as before.
 - **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
   the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
   "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
@@ -330,7 +331,8 @@
   it was added. "The goal puts what is acted on first" was said of "open tasks are shown first, then the completed ones", of
   "new tasks are shown first" beside a "Complete task" button, and of a "Pin" that is pressed twice. Such a warning also goes
   to the model for the one correction a draft gets, so a good check could become a worse one. Both are now said only when the
-  goal says in plain words what the filter keeps or what comes first. A goal in other words gets no such warning.
+  goal says in plain words what the filter keeps, or that all marked items come first. A goal in other words gets no such
+  warning, nor does one that reports a fault ("when I complete a task, it goes to the top").
 - **`--yes` no longer stops at a check that presses "Undo" in the row it just deleted (#568).** Beside a check that expects the
   row to be gone, Contexer said that no app can pass both. One that shows "Undo" there for a moment passes both. A "Cancel order" there still stops it. You are still
   told of the two.
@@ -361,7 +363,8 @@
   "Save loan" of another form then.
 - **A step that presses "Pin q3 alpha" in the item "q3 alpha" finds the "Pin" there (#589).** One of six drafts named
   every button this way, and all of its checks failed an app that is right, with a "Pin" in each item. The evidence says
-  what was pressed. With two such buttons in the item, none, or another name, the step fails as before.
+  what was pressed. With two such buttons in the item, none, or another name, the step fails as before. So it does where the
+  name may be the kind of the item: "Milk" beside a link "Oat drink".
 - **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
   has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
   performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even

@@ -139,9 +139,11 @@ _TEMPLATE_FOLDERS = frozenset({"_data", "_includes", "_layouts", "_posts", "_sas
 
 _SERVES = re.compile(r"\bcreate(?:Secure)?Server\s*\(|\.listen\s*\(|\bexpress\s*\(|\bBun\.serve\b|\bDeno\.serve\b|\bwebServer\b")
 _DRIVES_A_BROWSER = re.compile(r"""["'](?:@playwright/test|playwright(?:-core)?|puppeteer(?:-core)?)["']""")
+_ON_A_PAGE = re.compile(r"\b(?:document|localStorage)\.\w")
 _FOLDERS_OF_FUNCTIONS = re.compile(r"(?:api|functions|netlify)/", re.IGNORECASE)
 _A_FUNCTION = re.compile(
-    r"\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]{0,80})?\(\s*req|\bexport\s+(?:async\s+function|function|const)\s+(?:handler|onRequest\w*|GET|POST|PUT|PATCH|DELETE)\b"
+    r"\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]{0,80})?\(\s*req|\bexport\s+(?:async\s+function|function|const)\s+(?:handler|onRequest\w*)\b"
+    r"|\bexport\s+(?:async\s+function|function|const)\s+(?:GET|POST|PUT|PATCH|DELETE)\s*(?:=\s*(?:async\s*)?)?\(\s*(?:\)|\{|_?req|_?ctx|_?context|_?event)"
     r"|\b(?:exports\.handler|module\.exports)\s*=\s*(?:async\s*)?(?:function\b[^(]{0,80})?\("
 )
 _OF_A_REGISTRY = re.compile(r"(?:npm|jsr):/?|https://(?:deno\.land/(?:x/)?|esm\.sh/)")
@@ -170,7 +172,7 @@ _IMPORT = re.compile(
 )
 _REQUIRE = re.compile(r"""\brequire\s*\(\s*["']([^"'\n]+)["']""")
 _NODE = re.compile(r"\bprocess\.(?:env|argv|exit)\b|\bmodule\.exports\b|\b__dirname\b")
-_FOR_BOTH = re.compile(r"\btypeof\s+(?:module|exports|define|require|process)\b")  # a library for Node and the browser asks which it is in
+_FOR_BOTH = re.compile(r"\btypeof\s+(?:module|exports|define|require|process)\b|\bwindow\.\w+\s*\|\|")  # a library for Node and the browser asks which it is in
 _ASKS = re.compile(r"\bfetch\s*\(|\bXMLHttpRequest\b|\bEventSource\s*\(|\bWebSocket\s*\(|\bsendBeacon\s*\(|\baxios\b|\$\.(?:ajax|get|post|getJSON)\s*\(")
 _ASKED = re.compile(
     r"""(?:\b(?:fetch|EventSource|WebSocket|sendBeacon)\s*\(|\baxios(?:\.\w+)?\s*\(|\$\.(?:get|post|getJSON)\s*\(|\.open\s*\(\s*["']\w+["']\s*,)\s*(["'`])(.*?)\1([^;]{0,200})"""
@@ -478,7 +480,8 @@ def _server_of_node(path: str, name: str, text: str) -> str:
         return "starts a server"
     if used := [package for package in loaded if package not in _SERVERS_OF_NODE] if not _FOR_BOTH.search(text) else []:
         return f"uses `{used[0]}`, which is for a server"
-    return "answers requests at a host for such functions" if _FOLDERS_OF_FUNCTIONS.match(path) and _A_FUNCTION.search(text) else ""
+    is_function = _FOLDERS_OF_FUNCTIONS.match(path) and _A_FUNCTION.search(text) and not _ON_A_PAGE.search(text)
+    return "answers requests at a host for such functions" if is_function else ""
 
 
 def _imported(text: str) -> list[str]:

@@ -1,11 +1,12 @@
 """What a goal says in plain words of the mark a control gives an item: which items a filter keeps, and which come first.
 
 "Pin" makes pinned entries. "Pinned entries are listed before the others" says where they go, and "Pinned only" what is left.
-A flag that no correct app passes a check stands on such a sentence, and it makes the drafting model replace the check. So a
-sentence is read only in the few forms below, word for word, and any other says nothing. Two versions that looked for the words
-and listed the exceptions told right checks that they were wrong: "First add a 'Star' button", "for the first time", "Overdue
-tasks come first" beside "Complete task", "the books I have not read" beside "Mark as read". What is lost is a flag on a wrong
-check whose goal says it in other words; such a check fails in the replay, and a person sees why.
+A flag that no correct app passes a check stands on such a sentence, and it makes the drafting model replace the check. So one
+that is read wrongly costs a right check, and one that is not read costs a hint: the check fails in the replay, and a person sees
+why. Of an order only this is read: a sentence of its own, with no condition, that says of all marked items that they come first.
+What happens to one item ("when I pin an entry, it goes to the top") is how people report a fault too, so it says nothing, and a
+goal that speaks of a fault or of staying in place says nothing at all. Four reviews found right checks that were called
+impossible by versions that read more.
 """
 
 from __future__ import annotations
@@ -18,24 +19,9 @@ _GIVES = frozenset("mark set make flag tag toggle add give put".split())
 _BESIDE = frozenset("a an the as to my your is it this".split())
 # A control with one of these takes something away, or moves an item, or has an opposite that a goal can mean instead.
 _NO_MARK = frozenset(
-    "not no never undo remove delete clear move show hide list view open edit save cancel close new out low lower less down up reopen restore vote".split()
+    "select attach assign expand collapse skip next check uncheck not no never undo remove delete clear move show hide list view open edit save cancel close new out low lower less down up reopen restore vote".split()
 )
-_STATE = "\0"  # stands for the word of a sentence that names the mark
-
-_DETERMINERS = frozenset("a an the that this each every any one its my".split())
-_BE = frozenset(
-    "is are be stay stays remain remains come comes go goes appear appears get gets should must will shall always then also still now show shown "
-    "listed displayed placed kept put moved move jump rise float sit sits up right all".split()
-)
-_MOVES = frozenset("move moves put puts bring brings send sends".split())
-_LISTS = frozenset("show shows list lists display displays put puts keep keeps with".split())
-_AGAIN = frozenset("it they them".split())
-_NOT = frozenset("to left due not never no nothing nobody without instead rather unless except recently last latest newest oldest most least more fewest highest lowest".split())
-_ON_THE_WAY = _DETERMINERS | _BE | _MOVES | _AGAIN | frozenset("button control so to which and with on in for clicking pressing can when i".split())
-# What may follow "first" or "the top", where that is a place in the list: not "the first time", "the top of the 'Finished' list".
-_AND_THEN = frozenset("and then in on so when while with even also again after until followed".split())
-_WHOLE = frozenset("list page table screen".split())
-_OTHERS = frozenset("others other rest remaining everything".split())
+_MARK = "§"  # stands before the word of a sentence that names the mark, and "§=" where that is the word itself
 
 _WORD = re.compile(r"[a-z0-9]+(?:['’-][a-z0-9]+)*|[.!?;:,()\n]", re.IGNORECASE)
 _ENDS = frozenset(".!?;:,()\n")
@@ -60,7 +46,7 @@ def form_of(key: str, word: str) -> bool:
 
 
 def _read(text: str, mark: Sequence[str]) -> list[str]:
-    """The words of ``text`` and its marks of punctuation, with one sign for a word, or words side by side, that name all of ``mark``."""
+    """The words of ``text`` and its marks of punctuation, with one word and a sign for those side by side that name all of ``mark``."""
     found: list[str] = []
     words = [word.lower() for word in _WORD.findall(text)]
     at = 0
@@ -69,7 +55,7 @@ def _read(text: str, mark: Sequence[str]) -> list[str]:
         while end < len(words) and any(form_of(key, words[end]) for key in mark):
             end += 1
         if end > at and all(any(form_of(key, word) for word in words[at:end]) for key in mark):
-            found.append(_STATE + ("" if words[at:end] == list(mark) else "ed"))
+            found.append(f"{_MARK}{'=' if words[at:end] == list(mark) else ''}{words[end - 1]}")
             at = end
         else:
             found.append(words[at])
@@ -77,118 +63,109 @@ def _read(text: str, mark: Sequence[str]) -> list[str]:
     return found
 
 
-def _clauses(words: Sequence[str]) -> list[list[str]]:
+def _clauses(words: Sequence[str]) -> list[str]:
+    """The parts between two marks of punctuation, each as its words with a space between."""
     found: list[list[str]] = [[]]
     for word in words:
         if word in _ENDS:
             found.append([])
         else:
             found[-1].append(word)
-    return [clause for clause in found if clause]
+    return [" ".join(clause) for clause in found if clause]
 
 
-def _place(clause: Sequence[str], at: int) -> int:
-    """How many words from ``at`` on say that something stands before the rest: "first", "at the top", "before the others". 0: none."""
-    rest = list(clause[at:])
-    if rest[0] == "first":
-        return 1 if len(rest) == 1 or rest[1] in _AND_THEN else 0
-    if rest[0] in ("before", "above"):
-        others = next((n for n, word in enumerate(rest[1:], 1) if word not in ("the", "all", "any", "every", "of")), None)
-        return others + 1 if others is not None and (rest[others] in _OTHERS or re.fullmatch(r"un\w+", rest[others])) else 0
-    if rest[0] in ("at", "to", "on"):
-        end = next((n for n, word in enumerate(rest[1:], 1) if word not in ("the", "very")), None)
-        if end is None or rest[end] != "top":
-            return 0
-        after = rest[end + 1 :]
-        if after[:1] == ["of"]:  # of all of the list, and not of a part of the page that has a name
-            whole = [word for word in after[1:] if word not in ("the", "my", "its")]
-            return end + 1 if whole and (whole[0] in _WHOLE or len(whole) == 1 or whole[1] in _AND_THEN) else 0
-        return end + 1 if not after or after[0] in _AND_THEN else 0
-    return 0
+# -- how a goal puts the marked items first --------------------------------------------------------------------------
+
+# What an item is called here: a word for several, and none for a part of the page and no verb.
+_THINGS = (
+    r"(?!(?:tab|filter|button|label|heading|count|counter|total|number|box|checkbox|column|section|list|view|badge|icon|toggle|option|menu|form|field|statistic|stat|step)e?s\b"
+    r"|(?:is|was|has|does|goes|gets|comes|puts|shows|lists|moves|always|stays|appears|needs|makes|keeps|opens|jumps|scrolls|sorts|this|its)\b)(?:[\w'-]*[^\Ws]s|people)"
+)
+_LISTS = "show|shows|list|lists|display|displays|put|puts|keep|keeps"
+_ARE = r"(?:(?:are|be|to be|stay|come|go|get|appear|should|must|will|shall|always|also|still|shown|listed|displayed|placed|kept|put|moved|move|up|right) )"
+# To the end of the part, or on with what is no other place, time or condition: not "first in the sidebar" or "at the top when it is on".
+_PLACE = (
+    r"(?:first|(?:at|to|on) (?:the )?(?:very )?top(?: of (?:the |my |its )?(?:list|page|table|screen))?"
+    r"|(?:before|above) (?:(?:the|all|any|every|of) )*(?:others?|rest|remaining|everything(?: else)?|un\w+)(?: (?:ones|\w+s))?)(?= (?:and|with|so|even|also|again|followed)\b|$)"
+)
+# "Pinned" and "favourites" say what an item is, and so does "fragile" where the goal has "mark it as fragile". "Comments" and "order
+# items" are other things than what was commented on or ordered.
+_STATES = frozenset("done urgent important favourite favorite favourites favorites".split())
+_MARKED = rf"{_MARK}(?!=)[\w'-]+ed"
+_LEAD = r"(?:(?:and|so|that|also|i|want|would|like|always|the|all|any|every|each|my) )*"
 
 
-def _begins_with_the_marked(clause: Sequence[str], at: int) -> bool:
-    """"First the pinned entries", "show first the pinned ones", with nothing after it."""
-    if clause[at] != "first" or not all(word in _LISTS or word in _BE for word in clause[:at]):
-        return False
-    after = [word for word in clause[at + 1 :] if word not in _BE and word != "the"]
-    return bool(after) and after[0] == f"{_STATE}ed" and (len(after) < 3 or after[1] in _AND_THEN or after[2] in _AND_THEN)
+def _forms(bare: bool) -> tuple[re.Pattern[str], ...]:
+    """Each is compared with a part of a sentence from its beginning on. ``bare``: whether the mark's own word is a state too."""
+    marked = rf"(?:{_MARKED}|{_MARK}=[\w'-]+)" if bare else rf"(?:{_MARKED}|{_MARK}=[\w'-]+ed)"
+    those = rf"(?:{marked} {_THINGS}|{_MARK}=?(?:[\w'-]*ed|favou?rites))"
+    return tuple(
+        re.compile(form)
+        for form in (
+            # Pinned entries are listed first; urgent tasks are at the top; favourites come first.
+            rf"{_LEAD}{those} {_ARE}+{_PLACE}",
+            # Show the pinned ones first; put pinned entries before the others.
+            rf"{_LEAD}(?:{_LISTS}) {_LEAD}{those} {_PLACE}",
+            # Entries that I pinned come first; tasks marked as urgent are at the top; tasks with a note are shown first.
+            rf"{_LEAD}{_THINGS} (?:(?:that|which|i|you|we|they|are|were|have|had|been|got|get|marked|as|with|a|an) )+{_MARK}=?[\w'-]+ {_ARE}+{_PLACE}",
+            # First the pinned entries, then the rest.
+            rf"(?:(?:{_LISTS}|and) )*first (?:(?:come|go|are|show|list) )?(?:(?:the|all|my) )*{those}(?= (?:and|with|followed)\b|$)",
+        )
+    )
 
 
-def _marked_ones_stand(clause: Sequence[str], at: int) -> bool:
-    """"Pinned entries are listed", "entries that I pinned come", "show the pinned ones", right before the place at ``at``."""
-    end = at
-    while end and clause[end - 1] in _BE and at - end < 6:
-        end -= 1
-    for state in range(end - 1, max(end - 4, -1), -1):
-        word = clause[state]
-        if word.startswith(_STATE):
-            before = clause[max(0, state - 2) : state]
-            lists = clause[: state - 1] if clause[state - 1 : state] == ["the"] else clause[:state]
-            # Not "star entries first", which says what to do first, nor "a counter of starred entries at the top".
-            plain = end < at or (lists[-1] in _LISTS if lists else word != _STATE)
-            return plain and not _NOT & set(before) and not any(b.endswith(("n't", "n’t")) for b in before)
-        if word in _ON_THE_WAY or word in ("or", "but", "of", "than", "by", "who", "where"):
-            return False
-    return False
+_FORMS = {bare: _forms(bare) for bare in (True, False)}
+# "... with a 'Pin' button and pinned entries come first": a sentence goes on after one of these. Not in "the number of open and done tasks".
+_GOES_ON_WITH = re.compile(r" (?=(?:and|so) )")
+_COUNTS = re.compile(r"\b(?:of|for|between|both|number|count|total|how)\b")
+# In the same sentence: it does not hold always, or not of all, or it is not so.
+_NOT_ALWAYS = re.compile(
+    r"\b(?:when|if|while|until|till|unless|once|after|only|except|without|not|never|no|nothing|cannot|instead|rather|otherwise|whether|sometimes|wrong|wrongly)\b|n['’]t\b"
+)
+# Anywhere in the goal: what is said to be so may be what is wrong, or where an item stands is said in another way too.
+_A_FAULT = re.compile(
+    r"\b(?:bugs?|fix(?:es|ed)?|wrong|wrongly|annoying|confusing|actual|expected|currently|at the moment|right now|for now|stops?|stay(?:s|ed)?|remains?|leaves?|jumps?"
+    r"|(?:keep|keeps|kept) (?:it|its|them|their|the)|places?|positions?|where (?:it|they|the)|problem|issue|mistake|unwanted|no longer|any ?more"
+    r"|(?:remove|undo|change|revert|drop|fix) (?:that|this|it)|(?:it|they|this|that|these) (?:should|must|may|do|does|can|is|are|was|were)(?: not|n['’]t))\b",
+    re.IGNORECASE,
+)
 
 
-def _only_on_the_way(words: Sequence[str]) -> bool:
-    """Whether ``words``, after the one for the mark, name one item and nothing that could be what comes first instead."""
-    free = 1  # "pin entries so they ..."; after "a" or "the" two words: "on an active task"
-    for word in words:
-        if word in _DETERMINERS:
-            free = 2
-        elif word.startswith(_STATE) or word in _ON_THE_WAY:
-            free = 0 if word in _ON_THE_WAY else free
-        elif free:
-            free -= 1
-        else:
-            return False
-    return True
+def _said_in(clause: str, bare: bool) -> str | None:
+    """What is left of ``clause`` without the words that put the marked items first; None when it does not."""
+    starts = [0] + [found.end() for found in _GOES_ON_WITH.finditer(clause) if not _COUNTS.search(clause[: found.start()])]
+    for start in starts:
+        for form in _FORMS[bare]:
+            if found := form.match(clause, start):
+                return clause[:start] + clause[found.end() :]
+    return None
 
 
-def _is_moved(clause: Sequence[str], at: int, before: Sequence[str]) -> bool:
-    """"'Pin' moves the entry", "pin an entry so that it is listed", "pin an entry" right before "to the top" at ``at``; ``before``
-    is the part of the goal before this one, for "When I pin an entry, it goes to the top"."""
-    start = next((n for n in range(at - 1, -1, -1) if clause[n].startswith(_STATE)), None)
-    way = list(clause[start + 1 : at]) if start is not None else list(clause[:at])
-    if start is None:
-        while way and way[0] in ("and", "then", "so", "that"):
-            del way[0]
-        last = next((n for n in range(len(before) - 1, -1, -1) if before[n].startswith(_STATE)), None)
-        if last is None or not way or way[0] not in _AGAIN or not _only_on_the_way(before[last + 1 :]):
-            return False
-    if _NOT & set(way) or not _only_on_the_way(way):
-        return False
-    verb = next((n for n in range(len(way) - 1, -1, -1) if way[n] in _MOVES), None)
-    if verb is not None:
-        moved = [word for word in way[verb + 1 :] if word != "up"]
-        if not moved:  # "it moves", "it is moved"
-            return bool(verb) and way[verb - 1] in (*_AGAIN, "is", "are", "gets")
-        return moved[0] in _AGAIN or len(moved) == 1 or (len(moved) == 2 and moved[0] in _DETERMINERS)  # not "the open tasks"
-    end = len(way)
-    while end and way[end - 1] in _BE:
-        end -= 1
-    if end < len(way) and end and way[end - 1] in _AGAIN:
-        return True
-    return start is not None and clause[start] == _STATE and clause[at] == "to" and not _ON_THE_WAY - _DETERMINERS & set(way)
+# A goal that puts the marked ones at the other end somewhere, or anything but "the others", is not read as one that puts them first.
+_OTHER_END = re.compile(r"\b(?:last|bottom|end|below|under|beneath|underneath|foot|lowest)\b")
+_THE_OTHERS = re.compile(r"\b(?:others?|rest|remaining|un\w+)\b")
 
 
-def _first_said(goal: str, control: str) -> tuple[bool, list[list[str]]]:
-    """Whether a part of ``goal`` puts what ``control`` marks before the rest, and the other parts."""
+def _first_said(goal: str, control: str) -> tuple[bool, list[str]]:
+    """Whether a sentence of ``goal`` puts what ``control`` marks before the rest, and what else the goal says."""
     mark = mark_of(control)
     if not mark:
         return False, []
-    clauses = _clauses(_read(goal, mark))
-    said = [
-        any(
-            _begins_with_the_marked(clause, at) or (_place(clause, at) and (_marked_ones_stand(clause, at) or _is_moved(clause, at, clauses[n - 1] if n else [])))
-            for at in range(len(clause))
-        )
-        for n, clause in enumerate(clauses)
-    ]
-    return any(said), [clause for clause, puts in zip(clauses, said, strict=True) if not puts]
+    text = " ".join(_read(goal, mark))
+    bare = control.lower().split()[0] in _GIVES or _STATES.issuperset(mark) or re.search(rf"\b(?:as|is|are) (?:an? )?{_MARK}=", text) is not None
+    found, others = False, list[str]()
+    for sentence in re.split(r"[.!?;\n]", text):
+        clauses = _clauses(sentence.split())
+        said = [_said_in(clause, bare) for clause in clauses]
+        left = [clause if rest is None else rest for clause, rest in zip(clauses, said, strict=True)]
+        others += left
+        if all(rest is None for rest in said) or any(_NOT_ALWAYS.search(clause) for clause in left):
+            continue
+        # "Then the rest", and not "attached files are shown first, then the message".
+        found = found or all(_THE_OTHERS.search(clause) for clause in left if re.match(r"(?:and )?then\b", clause))
+    if any(_OTHER_END.search(clause) and not _THE_OTHERS.search(clause) for clause in others) or _A_FAULT.search(" ".join(others)):
+        return False, others
+    return found, others
 
 
 # A goal that speaks of an order of its own in any way ("in order of name", "keep the order they had", "listed by name", "A–Z")
@@ -215,12 +192,13 @@ _ANY_PLACE = frozenset(
 def says_no_other_place(goal: str, control: str) -> bool:
     """Whether ``goal`` puts what ``control`` marks first and says nothing else of where an item stands."""
     said, others = _first_said(goal, control)
-    return said and _SORTED_BY.search(goal) is None and not any(_ANY_PLACE & set(clause) for clause in others)
+    return said and _SORTED_BY.search(goal) is None and not any(_ANY_PLACE & set(clause.split()) for clause in others)
 
 
 _ONLY = frozenset("only just show shows the all my those".split())
 _LINKS = frozenset("that which who are is were was have has had been i you we they with a an the my marked as got get having".split())
-_GOES_ON = frozenset("and when while if in on until so after once as from".split())
+_NOT = frozenset("to left due not never no nothing nobody without instead rather unless except recently last latest newest oldest most least more fewest highest lowest".split())
+_GOES_ON = frozenset("and when while if so".split())
 
 
 def keeps_marked(kept: str, control: str) -> bool:
@@ -231,7 +209,7 @@ def keeps_marked(kept: str, control: str) -> bool:
     while words and words[0] in _ONLY:
         del words[0]
     words = [word for word in words if word != "only"]
-    state = next((n for n, word in enumerate(words) if word.startswith(_STATE)), None)
+    state = next((n for n, word in enumerate(words) if word.startswith(_MARK)), None)
     if state is None:
         return False
     links = words[:state] if words[0] in _LINKS else words[1:state]  # after a word for the items: "tasks that are"
@@ -240,4 +218,11 @@ def keeps_marked(kept: str, control: str) -> bool:
     if not all(word in _LINKS or (word == "to" and links[n - 1 : n] == ["added"]) or word == "added" for n, word in enumerate(links)):
         return False
     after = words[state + 1 :]
-    return not after or after[0] in _GOES_ON or len(after) == 1 or after[1] in _GOES_ON
+    word = words[state].lstrip(f"{_MARK}=")
+    if word.endswith("s") and word not in _STATES and not {"with", "have", "has", "had", "got", "having"} & set(links):
+        return False  # "only the comments": what "Comment" writes, and not what it was pressed in
+    if not after or after[0] in _GOES_ON:
+        return True
+    if words[state].startswith(f"{_MARK}=") and mark != ["done"] and control.lower().split()[0] not in _GIVES:
+        return False  # "review comments" beside "Review", "order items" beside "Order": what the control does, and no state
+    return re.fullmatch(_THINGS, after[0]) is not None and (len(after) == 1 or after[1] in _GOES_ON)  # not "the star rating"
