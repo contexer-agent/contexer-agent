@@ -51,6 +51,8 @@ PAGES = {
         show(await send("/api/add", $("#name").value)); busy = false; };""",
     "asks for something that never comes": 'fetch("/api/never"); ' + ADDS,
     "sends something that is never answered": 'fetch("/api/never", {method: "POST", body: "1"}); ' + ADDS,
+    "tells somebody of each press": """$("#save").addEventListener("click", () => fetch("/api/never", {method: "POST", body: "1"}));
+        """ + ADDS,
 }
 
 
@@ -176,13 +178,23 @@ async def test_what_gets_no_answer_costs_its_limit_twice_in_a_run(notes: _Server
     monkeypatch.setattr(runner_module, "READ_BEFORE_TYPING", 2.0)
     monkeypatch.setattr(CheckRunner, "_let_it_set_fields", timed)
     notes.takes, runner = 0.0, CheckRunner(replay_failed=False)
-    runner.save_timeout = 2.0
+    runner.save_timeout = 60.0  # what the page sent before the check did anything is no save of it
     for _ in range(3):
         result = await _play(notes, page, ADDS_TWO, runner=runner)
         assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
 
     # Once in a check, whatever number of fields it sets, and in no check after the second.
     assert [seconds >= 2.0 for seconds in waited] == [True, False, True, False, False, False], waited
+
+
+async def test_a_save_of_the_check_has_longer_than_a_poll(notes: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page sends two requests at each press, and one of them never has an answer: that one is the check's as well."""
+    monkeypatch.setattr(runner_module, "READ_BEFORE_TYPING", 0.0)
+    notes.takes, runner = 1.0, CheckRunner(replay_failed=False)
+    runner.save_timeout = 4.0
+    for _ in range(3):
+        result = await _play(notes, "tells somebody of each press", ADDS_TWO, runner=runner)
+        assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
 
 
 async def test_a_page_that_hangs_or_is_left_is_not_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,4 +204,4 @@ async def test_a_page_that_hangs_or_is_left_is_not_waited_for(monkeypatch: pytes
         raise RuntimeError("Execution context was destroyed")
 
     page = SimpleNamespace(on=lambda *_a: None, evaluate=evaluate, is_closed=lambda: False, main_frame=object())
-    await CheckRunner()._let_it_set_fields(page, Unanswered(page), set())  # type: ignore[arg-type]
+    await CheckRunner()._let_it_set_fields(page, Unanswered(page), [], set())  # type: ignore[arg-type]

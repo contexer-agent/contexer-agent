@@ -415,7 +415,7 @@ QUIET_TIMEOUT_MS = 3000
 # How long a check waits for the answer to what its steps made the page send, before it opens a page again or asks the
 # server itself (#460). Longer than a step: an app that is still saving is not done, however slow its server.
 SAVE_TIMEOUT = 10.0
-# How long a step that sets a field waits for what the page only reads (#584). Shorter: a poll can stay open for minutes.
+# How long a step that sets a field waits for what is no save of the check (#584). Shorter: a poll can stay open for minutes.
 READ_BEFORE_TYPING = 3.0
 _SETS_A_FIELD = ("fill", "select", "check", "uncheck")
 # A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
@@ -579,7 +579,7 @@ class CheckRunner:
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         self.save_timeout = SAVE_TIMEOUT
-        self._silent: Counter[tuple[str, str]] = Counter()  # how often an address gave no answer in the time a field waits for it
+        self._silent: Counter[tuple[str, str, bool]] = Counter()  # how often an address gave no answer in the time a field waits for it
         self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
@@ -1397,7 +1397,7 @@ class CheckRunner:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
                 if step.action in _SETS_A_FIELD:
-                    await self._let_it_set_fields(page, open_requests, given_up)
+                    await self._let_it_set_fields(page, open_requests, acted_at, given_up)
                 late, began = await self._page_is_here(page, open_requests), time.monotonic()
                 if late and step.action != "goto":
                     return finish(False, failed_step=f"{did} ({late})"), page
@@ -1593,7 +1593,7 @@ class CheckRunner:
             await asyncio.sleep(0.05)
         return ""
 
-    async def _let_it_set_fields(self, page: Page, sent: Unanswered, given_up: set[Any]) -> None:
+    async def _let_it_set_fields(self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any]) -> None:
         """Wait until the page has the answers it asked for and has dealt with them, before a step sets a field (#584).
 
         A page empties its field once an item is saved, and fills a form once its values are there: what a step set before
@@ -1604,14 +1604,14 @@ class CheckRunner:
         began, done = time.monotonic(), 0
         while done < 2 and not page.is_closed() and sent.coming() is None:
             spent, waits = time.monotonic() - began, False
-            for request, address in sent.asked().items():
-                if request in given_up or self._silent[address] > 1:
+            for request, asked in sent.asked(acted_at[0] if acted_at else math.inf).items():
+                if request in given_up or self._silent[asked] > 1:
                     continue
-                if spent < (READ_BEFORE_TYPING if request.method == "GET" else self.save_timeout):
+                if spent < (self.save_timeout if asked[-1] else READ_BEFORE_TYPING):
                     waits = True
                 else:
                     given_up.add(request)
-                    self._silent[address] += 1
+                    self._silent[asked] += 1
             if waits:
                 done = 0
                 await asyncio.sleep(0.02)

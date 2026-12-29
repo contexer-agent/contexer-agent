@@ -943,7 +943,7 @@ into.
   (`_let_it_set_fields`, #584). A page empties its field once an item is saved
   and fills a form once its values are there, and took away what was typed
   before that: a right app failed every check that adds two items. The time is
-  3 s for what only reads and 10 s for what writes. A request that used it up
+  10 s for what the check's own steps save and 3 s for the rest. A request that used it up
   costs it once in a check, and an address that did so twice is not waited for in
   the later ones, so a long poll does not slow a run down. A press is not held
   back: a check of two presses in a row is about an app that is busy.
