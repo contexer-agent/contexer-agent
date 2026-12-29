@@ -44,8 +44,8 @@ class RepositoryContext(BaseModel):
     dependencies: list[str] = Field(default_factory=list)
     scripts: dict[str, str] = Field(default_factory=dict)
     summary: str = ""
-    # True when the project has no server-side runtime (no Python project files, and no package.json but
-    # one whose tools only look at the files) and can be served as plain files.
+    # True when the project has no server-side runtime (no Python project files, no file that is a server's, and no
+    # package.json but one whose tools only look at the files) and can be served as plain files.
     is_static_site: bool = False
     # Why it cannot be; None when it can, or when nobody looked.
     more_than_files: MoreThanFiles | None = Field(default=None, exclude=True)

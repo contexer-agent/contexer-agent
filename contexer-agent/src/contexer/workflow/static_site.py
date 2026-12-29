@@ -1,9 +1,12 @@
-"""Whether a project with a package.json is plain files all the same: a page, and tools that check it (#541).
+"""Whether a project is plain files: a page, and with a package.json also tools that check it (#541).
 
 A wrong yes serves the wrong app, and every check then judges that; a wrong no is a question the person answers with one
 line in contexer.toml. So the files, the scripts and the dependencies are lists of what is known to be harmless, and one
 that is on no list is a no. A page or a script of the site is read too: one that asks its own address for something that is
 no file here needs a server, wherever that is kept.
+
+A folder with no package.json is its page, as ever, unless a file in it is a server's (#559): what is only not known, or asked for,
+is no reason there.
 
 In a run the page was served before, and there only a reason of the kind ``server`` counts (``appserver/app.py``): so that
 one is told from a name that only sounds like it, and from a server that a test starts for itself.
@@ -23,7 +26,7 @@ from urllib.parse import unquote
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.config.project import file_may_set
-from contexer.workflow.servers import may_serve, only_for_a_server, server_in
+from contexer.workflow.servers import hands_out_files, may_serve, only_for_a_server, server_in
 from contexer.workflow.workspaces import listed_above
 
 # Closed folders are never entered: node_modules can hold 100,000 files, and .contexer/runs sorts first.
@@ -135,6 +138,7 @@ _TEMPLATE_FOLDERS = frozenset({"_data", "_includes", "_layouts", "_posts", "_sas
 # -- what a page and a script say ----------------------------------------------------------------------------
 
 _SERVES = re.compile(r"\bcreate(?:Secure)?Server\s*\(|\.listen\s*\(|\bexpress\s*\(|\bBun\.serve\b|\bDeno\.serve\b|\bwebServer\b")
+_OF_A_RUNTIME = re.compile(r"\bBun\.serve\b|\bDeno\.serve\b")
 # A server of Bun, Deno or a worker is an object that whoever runs the file is given: it has a `fetch`, and that answers.
 _ITS_FETCH = re.compile(r"(?<![.\w$])fetch\s*(?:\(\s*[\w$\s,:<>{}]{0,200}\)\s*(?::[^{};]{0,80})?\{|:\s*(?:async\b|function\b|\())")
 _RESPONDS = re.compile(r"\bnew\s+Response\s*\(|\bResponse\.json\s*\(")
@@ -187,7 +191,7 @@ _MOST_READ_IN_ALL = 20_000_000
 
 
 def more_than_files(project: Path, known: Collection[str] = ()) -> MoreThanFiles | None:
-    """Why ``project`` cannot be served as it is; None when it can. A folder with no package.json is only its page, as ever.
+    """Why ``project`` cannot be served as it is; None when it can. With no package.json only a file that is a server's says so.
 
     Of several reasons the one that says the most: a server before a build, and what is only unknown last. ``known``: what
     ``servers_in`` found before a turn of a run, which is no reason now.
@@ -196,11 +200,10 @@ def more_than_files(project: Path, known: Collection[str] = ()) -> MoreThanFiles
         return MoreThanFiles("broken", "there is no index.html")
     python = [name for name in ("manage.py", "pyproject.toml", "requirements.txt") if (project / name).exists()]
     packaged = (project / "package.json").exists()
-    if not python and not packaged:
-        return None
     first: dict[Kind, MoreThanFiles] = {}
     # package.json first: where it names a server or a script that starts one, no file is read.
-    for reason in chain(_package_says(project) if packaged else (), _python_says(project, python), _files_say(project)):
+    says = chain(_package_says(project) if packaged else (), _python_says(project, python), _files_say(project))
+    for reason in says if python or packaged else _servers_beside(project):
         if reason.kind != "server" or reason.why not in known:
             first.setdefault(reason.kind, reason)
         if reason.kind == "broken" or "server" in first:
@@ -209,10 +212,14 @@ def more_than_files(project: Path, known: Collection[str] = ()) -> MoreThanFiles
 
 
 def servers_in(project: Path) -> list[str]:
-    """What serves in a project whose files are served all the same: one with no package.json, where nobody looked."""
+    """What is of the kind ``server`` in a project that is served all the same: one with no package.json whose page asks for it."""
     if (project / "package.json").exists() or not (project / "index.html").is_file():
         return []
     return [reason.why for reason in _files_say(project) if reason.kind == "server"]
+
+
+def _servers_beside(project: Path) -> Iterator[MoreThanFiles]:
+    return (reason for reason in _files_say(project, only_servers=True) if reason.kind == "server")
 
 
 def _python_says(project: Path, names: list[str]) -> Iterator[MoreThanFiles]:
@@ -282,8 +289,11 @@ class _File(NamedTuple):
     of_a_test: bool
 
 
-def _files_say(project: Path) -> Iterator[MoreThanFiles]:
-    """Names first, all of them: they are cheap, and one of a server settles it. Then what the files say, up to a limit."""
+def _files_say(project: Path, only_servers: bool = False) -> Iterator[MoreThanFiles]:
+    """Names first, all of them: they are cheap, and one of a server settles it. Then what the files say, up to a limit.
+
+    ``only_servers``: what a file serves is all that is asked, so no page and no script of one is looked through.
+    """
     to_read: list[_File] = []
     for here, folders, files in os.walk(project):
         folder = Path(here).relative_to(project)
@@ -300,10 +310,12 @@ def _files_say(project: Path) -> Iterator[MoreThanFiles]:
                 yield MoreThanFiles(kind, f"{file.path} {_SAID[kind]}")
             if Path(low).suffix in _PAGES | _CODE and not _HARMLESS.fullmatch(low) or may_serve(low):
                 to_read.append(file)
-    yield from _texts_say(project, sorted(to_read, key=lambda file: file.path.count("/")))  # a server is seldom far down
+    if only_servers:
+        to_read = [file for file in to_read if Path(file.name).suffix not in _PAGES]
+    yield from _texts_say(project, sorted(to_read, key=lambda file: file.path.count("/")), only_servers)  # a server is seldom far down
 
 
-def _texts_say(project: Path, files: list[_File]) -> Iterator[MoreThanFiles]:
+def _texts_say(project: Path, files: list[_File], only_servers: bool = False) -> Iterator[MoreThanFiles]:
     read = 0
     pages: list[tuple[str, str]] = []
     scripts: list[tuple[str, str]] = []
@@ -322,8 +334,10 @@ def _texts_say(project: Path, files: list[_File]) -> Iterator[MoreThanFiles]:
             if not of_a_test:
                 yield from _loads_what_is_missing(project, path, text)
         elif suffix not in _CODE:
-            if found := server_in(name, text):
+            if (found := server_in(name, text)) and not (only_servers and hands_out_files(name, text)):
                 yield MoreThanFiles("named" if of_a_test or _A_TEST.fullmatch(name) else "server", f"{path} has `{found}`, which is for a server")
+        elif only_servers and _serves(text) and not _starts_one(text):
+            continue  # `history.listen(` is a page's
         elif _serves(text):
             its_own = of_a_test or _A_TEST.fullmatch(name) or (_FOR_BOTH.search(text) and not _loads_a_server(text))
             yield MoreThanFiles("named" if its_own else "server", f"{path} starts a server")
@@ -332,6 +346,8 @@ def _texts_say(project: Path, files: list[_File]) -> Iterator[MoreThanFiles]:
         elif not of_a_test:  # a browser does not run it, so nothing but a server in it matters here
             names = [name for _, name, _ in _IMPORT.findall(text)] + _REQUIRE.findall(text)
             yield from (reason for reason in map(partial(_of_node, path), names) if reason.kind == "server")
+    if only_servers:
+        return
     yield from _pages_say(project, pages)
     inline = [(path, body, attributes) for path, text in pages for attributes, body in _inline_scripts(text)]
     mapped = _mapped(body for _, body, attributes in inline if _IMPORTMAP.search(attributes))
@@ -435,7 +451,16 @@ def _scripts_say(project: Path, scripts: list[tuple[str, str]], pages: list[tupl
 def _serves(text: str) -> bool:
     if _SERVES.search(text):
         return True
+    return _is_given_requests(text)
+
+
+def _is_given_requests(text: str) -> bool:
     return "export default" in text and _RESPONDS.search(text) is not None and _ITS_FETCH.search(text) is not None
+
+
+def _starts_one(text: str) -> bool:
+    """Whether what listens in a script is a server: it loads what one is made with, or is written for a runtime that has one."""
+    return _loads_a_server(text) or _OF_A_RUNTIME.search(text) is not None or _is_given_requests(text)
 
 
 def _loads_a_server(text: str) -> bool:

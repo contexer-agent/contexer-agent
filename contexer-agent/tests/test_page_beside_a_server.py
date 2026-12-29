@@ -1,0 +1,95 @@
+"""A folder with an index.html and no package.json is its page, unless a file beside it serves (#559).
+
+Served without its server, a right app fails its checks, and the coding agent is sent to repair code that is right. The
+other way round, a page with a script that builds a picture has to start without a question, as it always did: only a file
+that is a server's counts here, and not what the page asks for or what a name sounds like.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import httpx
+import pytest
+
+from contexer.appserver import AppStartError, open_app
+from contexer.workflow.inspector import RepositoryInspector
+
+PAGE = "<!doctype html><title>Shop</title><h1>Shop</h1><script type=module src='app.js'></script>"
+GO = 'package main\nimport "net/http"\nfunc main() { http.ListenAndServe(":8080", nil) }'
+PYTHON = "from http.server import BaseHTTPRequestHandler, HTTPServer\n\nclass Api(BaseHTTPRequestHandler):\n    def do_GET(self): ...\n\nHTTPServer(('127.0.0.1', 8000), Api).serve_forever()\n"
+NODE = "const http = require('http')\nhttp.createServer((q, r) => r.end('x')).listen(4000)"
+# Hands out the files of the folder and nothing else, which is what Contexer does too.
+A_LOOK = "import http.server\n\nclass Fresh(http.server.SimpleHTTPRequestHandler):\n    def end_headers(self): ...\n\nhttp.server.HTTPServer(('', 8000), Fresh).serve_forever()\n"
+
+# The file, what the message says of it, and the example it gives.
+SERVERS: dict[str, tuple[dict[str, str], str, str]] = {
+    "go": ({"main.go": GO}, "main.go has `ListenAndServe`", "go run ."),
+    "go further down": ({"cmd/web/main.go": GO}, "cmd/web/main.go has `ListenAndServe`", "start ="),
+    "php": ({"api.php": "<?php echo json_encode([]);"}, "api.php is for a server", "php -S"),
+    "python": ({"server.py": PYTHON}, "server.py has `", "server.py"),
+    "flask in one file": ({"app.py": "from flask import Flask\napp = Flask(__name__)"}, "app.py has `", "flask --app app run"),
+    "files, and an answer of its own": ({"serve.py": A_LOOK.replace("end_headers(self)", "do_POST(self)")}, "serve.py has `", "serve.py"),
+    "ruby": ({"app.rb": "require 'sinatra'"}, "app.rb has `sinatra`", "ruby app.rb"),
+    "node": ({"server.js": NODE}, "server.js starts a server", "node server.js"),
+    "node by import": ({"server.mjs": "import express from 'express'\nconst app = express()\napp.listen(3000)"}, "server.mjs starts a server", "node server.mjs"),
+    "bun": ({"server.js": "Bun.serve({ fetch: () => new Response('x') })"}, "server.js starts a server", "server.js"),
+    "a Procfile": ({"Procfile": "web: ./run"}, "Procfile is for a server", "start ="),
+}
+
+ONLY_A_PAGE: dict[str, dict[str, str]] = {
+    "styles, pictures and texts": {"css/site.css": "h1{}", "a.svg": "<svg/>", "data.json": "{}", "README.md": "run `python -m http.server`", "LICENSE": "x"},
+    "a tool in python": {"tools/build.py": "# for flask pages too\nimport json, pathlib\nprint('built')"},
+    "a tool beside the page": {"build.py": "import pathlib", "deploy.sh": "python3 -m http.server", "Makefile": "all:\n\tpython build.py"},
+    "a tool of node": {"tools/pictures.mjs": "import fs from 'node:fs'\nfs.readFileSync('a')"},
+    "a look at the folder": {"serve.py": A_LOOK},
+    "go for the browser": {"main.go": 'package main\nimport "syscall/js"\nfunc main() { js.Global() }', "go.mod": "module x", "main.wasm": ""},
+    "a test's server": {"tests/server.py": PYTHON, "test_page.py": "import http.server"},
+    "a router": {"app.js": "import { history } from './history.js'; history.listen(draw)", "history.js": "export const history = { listen(f) { f() } }"},
+    "a library": {"vendor/a.js": "!function(e,t){'object'==typeof module?module.exports=t():e.a=t()}(window,function(){history.listen(f)})"},
+    "a page that asks another site": {"app.js": "fetch('https://api.example.com/items')"},
+    "a page that asks for what is not there": {"app.js": "fetch('/api/tasks')"},  # its server is not in this folder: as before
+    "a build that is only named": {"src/main.ts": "let a: number = 1", "Dockerfile": "FROM nginx", "notes.xyz": ""},
+    "what is not the project's": {"node_modules/a/server.js": NODE, ".venv/lib/server.py": PYTHON},
+}
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    folder = tmp_path / "shop"
+    _write(folder, {"index.html": PAGE, "app.js": "export const a = 1"})
+    return folder
+
+
+def _write(project: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("files, why, example", SERVERS.values(), ids=SERVERS)
+def test_a_page_beside_its_server_is_not_served_without_it(files: dict[str, str], why: str, example: str, project: Path) -> None:
+    _write(project, files)
+    assert not RepositoryInspector().inspect(project).is_static_site
+    with pytest.raises(AppStartError, match=re.escape(why)) as refused, open_app(project):
+        pass
+    assert "contexer.toml" in refused.value.advice and example in refused.value.advice
+
+
+@pytest.mark.parametrize("files", ONLY_A_PAGE.values(), ids=ONLY_A_PAGE)
+def test_a_page_with_only_what_belongs_to_it_is_served_as_before(files: dict[str, str], project: Path) -> None:
+    _write(project, files)
+    with open_app(project) as app:
+        assert app.kind == "static" and "<h1>Shop</h1>" in httpx.get(app.url, timeout=10).text
+
+
+def test_a_server_that_a_turn_puts_beside_the_page_ends_the_attempt(project: Path) -> None:
+    with open_app(project) as app:
+        _write(project, {"tools/build.py": "import json"})
+        app.files_changed = True
+        assert not app.is_stale()
+        _write(project, {"server.py": PYTHON})
+        assert app.is_stale()
+        with pytest.raises(AppStartError, match=r"server\.py has "):
+            app.restart()

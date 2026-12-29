@@ -234,6 +234,10 @@
     is, when every other file is one a page can use, what the page loads is there, and no page or script asks for something
     that is no file there, such as `/api/tasks`. With anything else Contexer asks for the start command as before, now with
     an example.
+- **A page beside a Go, PHP, Python or Node server is no longer served without it when there is no `package.json`
+  (#559).** The checks judged a page whose server never ran, so a right app failed and the coding agent was sent to
+  repair it. Now the file is named (`main.go has ListenAndServe, which is for a server`) with an example of the start
+  line. A page with only styles, scripts, pictures, texts and tools beside it starts without a question as before.
 - **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
   the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
   "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
