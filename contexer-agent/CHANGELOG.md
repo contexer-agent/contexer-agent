@@ -311,6 +311,9 @@
   it was added. "The goal puts what is acted on first" was said of "open tasks are shown first, then the completed ones", of
   "new tasks are shown first" beside a "Complete task" button, and of a "Pin" that is pressed twice. Such a warning also goes
   to the model for the one correction a draft gets, so a good check could become a worse one.
+- **`--yes` no longer stops at a check that presses "Undo" in the row it just deleted (#568).** Beside a check that expects the
+  row to be gone, Contexer said that no app can pass both. One that shows "Undo" there for a moment passes both. You are still
+  told of the two.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

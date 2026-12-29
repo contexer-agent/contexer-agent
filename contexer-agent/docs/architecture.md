@@ -2948,7 +2948,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Copied", an "Undo", also inside the item that was made, and a message that
   names it. A review found eight such pairs that a right app passed, and a
   list of what lasts a moment never ends. Whether a box is ticked is a flag
-  too, as a server can take a tick back. *May prove too little, or fail an app
+  too, as a server can take a tick back. So is an "Undo", "Restore" or "Cancel"
+  pressed in the row the step before it took away: a right app can show it there
+  for a moment (#568). *May prove too little, or fail an app
   that is right*: every other flag. A step inside an item a filter hides and
   an order against the goal are among them, although their words say that no
   correct app passes: both read words of the goal, and a review found right

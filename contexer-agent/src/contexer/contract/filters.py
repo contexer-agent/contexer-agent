@@ -58,6 +58,9 @@ PAIRS = (("add", "remove"), ("archive", "restore"), ("enable", "disable"))
 # A control named for taking something back: "Undo applied" after "Mark applied", "Remove pin" after "Pin".
 TAKES_BACK = ("undo", "remove", "delete")
 
+# What a row that was just deleted may offer for a moment.
+_BRINGS_BACK = re.compile(r"(?:undo|restore|recover|cancel|bring back|put back)\b", re.IGNORECASE)
+
 _PRESSES = ("click", "check", "uncheck")
 # Steps that need their element on the page.
 _ACTS = ("click", "check", "uncheck", "fill", "select", "hover", "upload", "press")
@@ -468,6 +471,10 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 # Steps that are alike are enough for a flag. "Exactly that one" is gone while a longer name is there, which the step may act on (#346).
                 same = _as_written(first.steps, _typed_id(first_id, first)) == _as_written(second.steps[: at - 1], _typed_id(second_id, second))
                 never = same and not expectation.exactly and _is_what_they_made(expectation, first.steps)
+                # "Undo" in the row that the last step took away: it is there for a moment, and gone after that (#568).
+                never = never and not (
+                    where == "inside" and step.action == "click" and _BRINGS_BACK.match(_name(step.target)) and _acts_on(first.steps[-1], expectation, theirs, theirs)
+                )
                 gaps.append(
                     Gap(
                         f'{ACROSS}[{first_id}] and [{second_id}] {CANNOT_BOTH}: after the same steps [{first_id}] expects '
