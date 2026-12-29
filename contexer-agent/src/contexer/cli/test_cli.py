@@ -48,7 +48,7 @@ from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
-from contexer.contract.reading import CLOSED_HEADING, Narrowed, smaller_choices
+from contexer.contract.reading import CLOSED_HEADING, Narrowed, smaller_choices, taken_out_line
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -774,6 +774,8 @@ class _Job:
         if assumed:
             term.section(self.console, "Assumptions", "taken without asking; correct one with --correct")
             term.bullets(self.console, [escape(a) for a in assumed])
+        if first.taken_out:
+            term.note(self.console, "info", escape(taken_out_line(first.taken_out)))
         if unchecked:
             # The drafts are where the Tester starts, so this is about the drafts: it may still find these on the page.
             term.section(self.console, UNCHECKED_HEADING.rstrip(":"), "no draft check expects these sentences")

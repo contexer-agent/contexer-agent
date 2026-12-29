@@ -26,6 +26,10 @@ goal would be tested differently. Code keeps the rest in its own hands:
 * after a correction only the checks the agent names are replaced or
   removed. The others are the same objects as before, and a check a replay
   confirmed cannot be removed by the agent at all;
+* after a correction the assumptions of before are numbered too, and the ones
+  the agent names are taken out and said. A choice between two readings of
+  the goal and what code says of a check have no number, so no answer can
+  take one out (``_Before.replaceable``);
 * the sentences the goal states in quotes are compared with what the checks
   expect (``contract/coverage.py``). The ones no check expects go back to the
   agent once, by name; what is still expected by nothing is reported as
@@ -58,7 +62,14 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from contexer.contract.coverage import hollow_checks, normalised, repeated_smoke_checks, unchecked_sentences
 from contexer.contract.drafted import mended
 from contexer.contract.models import Unchecked, Unobservable, slugify
-from contexer.contract.reading import Narrowed, is_answered, same_words, without_marks, without_unanswered
+from contexer.contract.reading import (
+    Narrowed,
+    is_answered,
+    same_words,
+    says_who_decided,
+    without_marks,
+    without_unanswered,
+)
 from contexer.contract.sendback import Drafted, Note, ask_text, notes, settle
 from contexer.contract.unused import UnusedField, find_unused
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
@@ -156,6 +167,11 @@ class IntentDraft(BaseModel):
     )
     checks: list[DraftCheck] = Field(default_factory=list)
     remove_checks: list[str] = Field(default_factory=list, description="Ids of draft checks a correction makes wrong.")
+    remove_assumptions: list[int] = Field(
+        default_factory=list,
+        description="Only after a correction: the numbers of the assumptions it makes wrong or one of `assumptions` replaces. "
+        "The person is shown each.",
+    )
     not_checkable: list[str] = Field(
         default_factory=list,
         description="Parts of the goal nothing in the running app shows, one line each. No check for these. "
@@ -191,6 +207,8 @@ class IntentResult:
     # Where the checks are for the smaller of two readings of the goal, by the agent's own mark: the new ones,
     # and every one it was told of that is not closed. One that is also in ``questions`` is here until it is answered.
     narrowed: list[Narrowed] = field(default_factory=list)
+    # Assumptions from before a correction that the agent took out. That is a model's choice, so a person is told which.
+    taken_out: list[str] = field(default_factory=list)
     # Draft checks that were still invalid after one correction: (id, why).
     dropped: list[tuple[str, str]] = field(default_factory=list)
     # Sentences the goal states in quotes that no check expects, after the agent was told of them once.
@@ -248,18 +266,19 @@ async def run_intent(
     another is sent back like an invalid one. ``None``: the names are not known here, and none is refused.
     """
     spec = stored or IntentSpec(id=slugify(goal), goal=goal.strip())
-    if correction and correction.strip():
-        spec = spec.with_correction(correction)
+    given = (correction or "").strip()
+    if given:
+        spec = spec.with_correction(given)
     existing = list(existing_checks)
     held = list(narrowed)
     result = IntentResult(spec=spec, checks=existing, narrowed=held)
     # Written down as assumed is not settled: read as settled, the next draft would build the smaller reading in silence.
     was_open = {reading.assumption() for reading in narrowed}
     settled_lines = [line for line in spec.assumptions if line not in was_open]
-    if assume and not (correction and correction.strip()):
+    if assume and not given:
         settled_lines = without_unanswered(settled_lines)
     spec = spec.model_copy(update={"assumptions": settled_lines})
-    before = _Before(held, [c.text for c in spec.corrections], spec.assumptions)
+    before = _Before(held, [c.text for c in spec.corrections], spec.assumptions, corrected=bool(given))
 
     agent = AgentSpec(
         name="intent",
@@ -289,10 +308,13 @@ async def run_intent(
     unasked = [q.reading() for q in new[:MAX_QUESTIONS]] if assume else []
     unasked += [r for r in result.narrowed if not r.chosen and not r.settled and r not in unasked and r not in asked_now]
     closed = {reading.chosen_line() for reading in held if reading not in result.narrowed}
+    named = [line for number, line in before.replaceable().items() if number in draft.remove_assumptions]
     assumptions = _merged(
-        [*(line for line in spec.assumptions if line not in closed), *(a.text for a in draft.assumptions if not a.narrows)],
+        [*(line for line in spec.assumptions if line not in closed and line not in named), *(a.text for a in draft.assumptions if not a.narrows)],
         [*(reading.assumption() for reading in unasked), *only_numbered],
     )
+    still = {same_words(line) for line in assumptions}  # one that is named and handed in again is not gone
+    result.taken_out = [line for line in named if same_words(line) not in still]
     result.spec = spec.model_copy(update={"behaviours": behaviours or spec.behaviours, "assumptions": assumptions})
 
     valid, invalid = _validated(draft.checks, data_names)
@@ -339,14 +361,14 @@ async def run_intent(
         result.dropped += [(check_id, why) for check_id, _raw, why in invalid if check_id not in answered and check_id not in told]
         valid += [check for check_id, (check, _address) in guessed.items() if check_id not in {c.id for c in fixed_valid}]
         still_guessed = [
-            f"The check '{c.id}' opens {address}, which is a guess: neither the goal nor the app's page gave that address."
+            f"The check '{c.id}' opens {address}, {_A_GUESS}."
             for c in valid
             if c.id in guessed and (address := _guessed_address(c.check, known))
         ]
         # Sent back for its address, the model may drop the step and open nothing at all. Seen live: the check
         # then looked for the page's heading on the home page, and the coding agent edited six files to put it there.
         still_guessed += [
-            f"The check '{c.id}' opens no page and follows no link, so it runs on the page the app shows first."
+            f"The check '{c.id}' {_OPENS_NOTHING}."
             for c in valid
             if c.id in guessed and not any(step.action in ("goto", "click") for step in c.check.steps)
         ]
@@ -379,7 +401,7 @@ async def run_intent(
             result.dropped += [(check_id, why) for check_id, _raw, why in not_valid]
             # Not sent back a second time: a check that opens an address nobody gave is kept, and the guess is said.
             guesses = [
-                f"The check '{c.id}' opens {address}, which is a guess: neither the goal nor the app's page gave that address."
+                f"The check '{c.id}' opens {address}, {_A_GUESS}."
                 for c in added
                 if known and (address := _guessed_address(c.check, known))
             ]
@@ -518,17 +540,23 @@ class _Shown:
         return parts
 
 
+# What code says of a draft check among the assumptions. An answer cannot take it out: it would hide the guess.
+_A_GUESS = "which is a guess: neither the goal nor the app's page gave that address"
+_OPENS_NOTHING = "opens no page and follows no link, so it runs on the page the app shows first"
+
+
 @dataclass(frozen=True)
 class _Before:
     """What the person was asked and what they said before this draft: numbered for the agent, and read again after it.
 
     ``held`` are the readings of the goal the draft before this one took, and ``said`` the person's corrections, an
-    answer to a question among them (``Narrowed.answered``).
+    answer to a question among them (``Narrowed.answered``). ``corrected``: this draft is for a correction just given.
     """
 
     held: list[Narrowed]
     said: list[str]
     assumptions: list[str]
+    corrected: bool = False
 
     def lines(self) -> list[str]:
         """The numbered list, and what to do with it; [] when there is nothing to number."""
@@ -557,6 +585,20 @@ class _Before:
                 "you do not name there stays as it is, and the person sees it beside your checks."
             )
         return lines
+
+    def replaceable(self) -> dict[int, str]:
+        """The assumptions a draft for a correction may take out, by number. The count goes on from ``lines``: no number means two things.
+
+        One without a number is not a model's to take back: a choice between two readings, and what code says of a check.
+        """
+        if not self.corrected:
+            return {}
+        own = [line for line in self.assumptions if not says_who_decided(line) and _A_GUESS not in line and _OPENS_NOTHING not in line]
+        return dict(enumerate(dict.fromkeys(own), len(self.held) + len(self.said) + 1))
+
+    def assumption_lines(self) -> list[str]:
+        numbers = {line: number for number, line in self.replaceable().items()}
+        return [f"{numbers[line]}. {line}" if line in numbers else f"- {line}" for line in self.assumptions]
 
     def about(self, question: Question) -> Narrowed | str | None:
         """What ``question`` asks again: a reading that is held, or something the person said; None for a new one.
@@ -686,7 +728,7 @@ def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updati
         if spec.corrections:
             parts += ["Corrections from the person (these override anything above):", *(f"- {c.text}" for c in spec.corrections)]
         if spec.assumptions:
-            parts += ["Assumptions taken without asking:", untrusted("assumptions", "\n".join(f"- {line}" for line in spec.assumptions))]
+            parts += ["Assumptions taken without asking:", untrusted("assumptions", "\n".join(before.assumption_lines()))]
     discussion = quoted_sources(shown.sources, only=("issue",))
     if discussion:
         parts += ["", "## The discussion on the issue", ISSUE_DISCUSSION_NOTE, *discussion[:-1]]
@@ -707,6 +749,11 @@ def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updati
             "correction says is wrong comes back whole with the same id, or is removed. A new check beside it corrects nothing. "
             "A check marked (confirmed) stays as it is: a new check with an id of its own says what the correction adds to it."
         )
+        if before.replaceable():
+            parts[-1] += (
+                " An assumption above that still holds stays: do not write it again. List in remove_assumptions the numbers of "
+                "those the correction makes wrong or one of yours replaces."
+            )
     else:
         parts.append("Write the behaviours and draft checks for this goal.")
     if assume:

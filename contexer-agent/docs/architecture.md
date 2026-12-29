@@ -5150,6 +5150,13 @@ flowchart LR
   by `workflow/criteria.py: _parse_check`, sent back once when invalid, then
   dropped and reported; after a correction only the checks the agent names
   are replaced or removed, and a check a replay confirmed cannot be removed.
+  The assumptions are numbered after a correction too, and the ones named in
+  `remove_assumptions` are taken out (#598). Their count goes on from that of
+  the readings and of what the person said, so a number means one thing. It
+  is a model's choice, so a line names each of them before the next approval
+  (`reading.py: taken_out_line`). A choice between two readings, a person's
+  answer and what code says of a check (a guessed address, "opens no page")
+  have no number: no answer can take them out.
   The tamper guard (`controller/run.py`) covers `intent/` as well as
   `contracts/`.
 - **Diagnoser** (`crew/diagnoser.py`). `fix_prompt(failures, brief)` writes

@@ -55,7 +55,7 @@ from contexer.contract.lint import approval_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.contract.otherfields import look as opens_it
 from contexer.contract.otherfields import way_in
-from contexer.contract.reading import Narrowed, smaller_choices
+from contexer.contract.reading import Narrowed, smaller_choices, taken_out_line
 from contexer.contract.store import open_readings, settled_readings
 from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
 from contexer.contract.unused import unused_lines
@@ -347,6 +347,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
+        if result.taken_out:  # said here, where they left the intent file, and so above the checks when they are shown again
+            ctx.event("strategy", taken_out_line(result.taken_out))
         criteria = _criteria(result.checks, existing)
         # What an earlier draft set aside stays on the list until a check is written for it.
         described = {c.description for c in criteria}

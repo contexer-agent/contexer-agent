@@ -331,6 +331,11 @@
 - **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
   descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
   It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **A correction can take out the assumptions it made wrong (#598).** Seen live: two corrections made 12 lines of 5 under
+  "Assumed without asking", with the same assumption three times in other words and one that the correction had just called
+  wrong. All of them went to the coding agent. The new draft can now take out those your correction made wrong or that it
+  words anew, and a line above the checks names each one it took out. What it does not name stays. A choice between two
+  readings of your goal, an answer you gave and an address that was guessed are never taken out this way.
 - **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
   that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
 - **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,

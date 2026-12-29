@@ -5,6 +5,7 @@ The scripted model stands in for a real one; the app, the browser and the replay
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -14,12 +15,19 @@ from typing import Any
 from urllib.parse import urlparse
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
+from contexer.appserver import RunningApp
 from contexer.cli import app as cli
+from contexer.cli.test_cli import _Job
 from contexer.contract import ContractStore
+from contexer.crew.budget import Budget
 from contexer.demo import create_demo_project, fixed_app_js
-from contexer.intent.store import IntentStore
+from contexer.evidence import RunDir
+from contexer.evidence.test_report import ExplorationResult
+from contexer.gate.session import VerificationSession
+from contexer.intent.store import IntentSpec, IntentStore
 from contexer.llm.chat import ToolCallingError
 from contexer.skills.store import SkillStore
 from tests.fakes import AgentScript, cached, calls, submit
@@ -465,6 +473,21 @@ def test_correct_records_the_correction_and_tests_again_with_it(demo: Path, scri
     assert "A completed task is struck through" in model.seen["intent"][0][1].content
     tester_task = model.seen["tester"][0][1].content
     assert "A completed task is struck through" in tester_task and "strikes it through" in tester_task
+
+
+@pytest.mark.anyio
+async def test_correct_says_which_assumption_the_new_draft_took_out(tmp_path: Path) -> None:
+    out, folder = io.StringIO(), RunDir.create(tmp_path)
+    session, app = VerificationSession(tmp_path, folder), RunningApp(url="http://127.0.0.1:9/", kind="static")  # never opened
+    result = ExplorationResult(intent=INTENT, outcome="could_not_test")
+    job = _Job(tmp_path, folder, session, app, None, Console(file=out, width=200), result, Budget(9999))
+    spec = IntentSpec(id="tasks", goal=INTENT, assumptions=["The list [b]starts empty"])
+    model = AgentScript(intent=[submit(behaviours=["Tasks can be added"], remove_assumptions=[2])])
+
+    spec, _checks = await job._understand(spec, [], model, "", "The list starts with one task", True)
+
+    assert spec.assumptions == []
+    assert "Of the assumptions, the new draft took out 1: «The list [b]starts empty»" in _plain(out.getvalue())
 
 
 def test_correct_with_no_intent_yet_explains_itself(demo: Path, scripted: Any) -> None:
