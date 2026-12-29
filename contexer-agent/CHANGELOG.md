@@ -280,6 +280,9 @@
   what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
   and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
   "Save loan" of another form then.
+- **A step that presses "Pin q3 alpha" in the item "q3 alpha" finds the "Pin" there (#589).** One of six drafts named
+  every button this way, and all of its checks failed an app that is right, with a "Pin" in each item. The evidence says
+  what was pressed. With two such buttons in the item, none, or another name, the step fails as before.
 - **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
   has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
   performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even

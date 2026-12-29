@@ -275,6 +275,10 @@ other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
 is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
 so neither is pressed. Nor is one while another page is on its way, or on one
 that came while the step looked: the step begins anew there, with all its time.
+A step can also say the item itself, `button "Pin q3 alpha"` in the listitem
+"q3 alpha" (#589). Then the name is read in one way only, the end of it has to be
+the item's whole name, and the control is looked for in that item. Where no line of
+the item is its name ("q3 alpha: hello"), the control has to stand right in it.
 What `changed` compares with is read again right before
 the press, because the page went on while the step waited. The evidence says
 what was pressed. An expectation is never read this way: "Edit Car loan" is

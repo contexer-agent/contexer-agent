@@ -196,6 +196,53 @@ async def test_two_steps_that_ran_out_of_time_say_the_same(page: Any) -> None:
     assert said == ["Locator.click: Timeout 1000ms exceeded."] * 2
 
 
+# -- the step that also says which item it is in (#589) ------------------------------------------------------------------
+
+IN_THE_ITEM = {**TARGET, "within": {"role": "listitem", "name": "Car loan"}}
+ONE_TEXT = f"<li>NAME: 4% {EDIT}</li>"  # as many small apps write a row
+
+
+async def _step_in_the_item(page: Any, target: dict[str, Any] = IN_THE_ITEM, seconds: float = 0.7) -> str:
+    step = Step.model_validate({"action": "click", "target": target})
+    try:
+        return await CheckRunner(action_timeout=seconds).perform(page, step, "http://127.0.0.1")
+    except Exception as exc:
+        return f"failed: {str(exc).splitlines()[0]}"
+
+
+@pytest.mark.parametrize("body", [
+    rows(LINE), rows(ONE_TEXT), rows(IN_A_BOX.replace("BUTTONS", EDIT + REMOVE)), rows(LINE, "Car loan", "Home loan", around="<ul>ROWS</ul><h2>Paid</h2><ul><li>Boat</li></ul>"),
+], ids=["a list", "one text", "buttons in a box", "two lists"])
+async def test_the_item_that_the_step_names_has_the_button(page: Any, body: str) -> None:
+    """Seen in a draft: `button "Pin q3 alpha"` in the item "q3 alpha", and a "Pin" in each item. Less is guessed than without the item."""
+    await page.set_content(HEAD + body + SAYS)
+    assert await _step_in_the_item(page) == 'nothing is called "Edit Car loan": the button "Edit" in the row "Car loan" was used'
+    assert await _log(page) == "Car loan 1"
+
+
+@pytest.mark.parametrize("body", [
+    rows(LINE.replace(EDIT, EDIT + EDIT)), rows(LINE.replace(">Edit<", ">Edit note<")), rows(LINE.replace(EDIT, "")), rows(LINE.replace("<button ", '<button style="display: none" ')),
+    rows(IN_AN_ITEM.replace("PART", f"<span>12/2026</span> <span>$200</span>{EDIT}")),
+    rows(f"<li>NAME: 4%<ul><li>12/2026 {EDIT}</li></ul></li>"), rows(LINE, "Boat loan", "Home loan"), rows(LINE, "Car loan", "Car loan"),
+], ids=["two such buttons", "another button", "no button", "a hidden one", "a payment in the item", "an entry in the item", "no such item", "two such items"])
+async def test_in_doubt_nothing_in_the_item_is_pressed(page: Any, body: str) -> None:
+    await page.set_content(HEAD + body + SAYS)
+    assert (await _step_in_the_item(page)).startswith("failed: ") and await _log(page) == "nothing"
+
+
+async def test_the_name_has_to_end_in_the_name_of_the_item(page: Any) -> None:
+    await page.set_content(HEAD + rows(LINE) + SAYS)
+    for other in ("Home loan", "loan"):  # one that is there, and one that is not the whole of the row's name
+        said = await _step_in_the_item(page, {**TARGET, "within": {"role": "listitem", "name": other}})
+        assert said.startswith("failed: ") and await _log(page) == "nothing", other
+
+
+async def test_a_button_of_the_whole_name_in_the_item_is_the_one_meant_however_late(page: Any) -> None:
+    await page.set_content(HEAD + rows(LINE) + SAYS)
+    await page.evaluate("() => { setTimeout(() => document.querySelector('li button').setAttribute('aria-label', 'Edit Car loan'), 700); }")
+    assert await _step_in_the_item(page, seconds=5.0) == "" and await _log(page) == "Car loan 1"
+
+
 # -- the check ---------------------------------------------------------------------------------------------------------
 
 # The names of the buttons, or only a total, come by themselves. No button does anything.
@@ -222,8 +269,8 @@ def app_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         yield server.url
 
 
-async def _checked(url: str, page: str, *expect: dict[str, Any], first: float = 0.4) -> CheckResult:
-    check = {"steps": [{"action": "goto", "value": f"/{page}.html"}, {"action": "click", "target": TARGET}], "expect": list(expect)}
+async def _checked(url: str, page: str, *expect: dict[str, Any], first: float = 0.4, target: dict[str, Any] = TARGET) -> CheckResult:
+    check = {"steps": [{"action": "goto", "value": f"/{page}.html"}, {"action": "click", "target": target}], "expect": list(expect)}
     runner = CheckRunner(expect_timeout=first, replay_failed=False, settle_ms=50)
     [result] = await runner.run(url, [("one", Check.model_validate(check))])
     return result
@@ -241,6 +288,12 @@ async def test_the_result_says_what_was_pressed_and_an_expectation_goes_by_the_w
     assert not wrong.blocked and said in wrong.failure_report() and [o.passed for o in wrong.outcomes] == [False, False]
     masked = right.masked(lambda text: re.sub("Car loan", "[masked]", text))
     assert "Car loan" not in "".join(masked.used_instead) and masked.used_instead
+
+
+async def test_a_check_that_names_the_item_too_presses_it_and_says_so(app_url: str) -> None:
+    log = {"kind": "text", "target": {"test_id": "log"}, "equals": "Car loan 1"}
+    result = await _checked(app_url, "rows", log, first=2.0, target=IN_THE_ITEM)
+    assert result.passed and 'the button "Edit" in the row "Car loan" was used' in result.summary(), result.summary()
 
 
 async def test_one_that_cannot_be_pressed_fails_as_one_of_the_whole_name_would(app_url: str) -> None:
