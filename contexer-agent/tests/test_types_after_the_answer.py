@@ -27,6 +27,13 @@ from contexer.verification.runner import CheckRunner
 
 pytestmark = pytest.mark.anyio
 
+
+class _Sent(SimpleNamespace):
+    """A request without a browser: it is itself, as Playwright's is."""
+
+    __hash__ = object.__hash__
+
+
 HEAD = """<!doctype html><title>Notes</title><link rel="icon" href="data:,"><h1>Notes</h1>
 <label>Name <input id="name"></label> <button id="save">Save</button> <button id="edit">Edit</button>
 <label>Kind <select id="kind"><option>small</option><option>large</option></select></label>
@@ -316,6 +323,28 @@ async def test_what_gets_no_answer_costs_its_limit_twice_in_a_run(notes: _Server
 
     # Once in a check, whatever number of fields it sets, and only shortly in the checks after the second.
     assert [seconds >= 3.0 for seconds in waited] == [True, False, True, False, False, False], waited
+
+
+@pytest.mark.parametrize(("seen", "waited"), [(0, 20.0), (1, 2.0), (2, 1.0), (5, 1.0)])
+async def test_what_was_seen_twice_to_be_a_long_poll_is_waited_for_least(monkeypatch: pytest.MonkeyPatch, seen: int, waited: float) -> None:
+    """Seen once it may have been a slow save that was sent again. The clock here goes on only when the runner sleeps."""
+    now = [100.0]
+
+    async def sleeps(seconds: float) -> None:
+        now[0] += seconds
+
+    async def evaluate(_script: str, _given: Any) -> list[int]:
+        return [0, 0]
+
+    monkeypatch.setattr("contexer.verification.runner.time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr("contexer.verification.runner.asyncio.sleep", sleeps)
+    page = SimpleNamespace(on=lambda *_a: None, evaluate=evaluate, is_closed=lambda: False, main_frame=object())
+    sent, runner = Unanswered(page, lambda: now[0]), CheckRunner()  # type: ignore[arg-type]
+    poll = _Sent(method="POST", url="http://127.0.0.1/api/news", resource_type="fetch", post_data_buffer=b"{}")
+    sent._begins(poll)
+    runner.save_timeout, runner._long_polls[sent.like(poll)] = 20.0, seen
+    assert await runner._let_it_set_fields(page, sent, [100.0], set(), True) == ""  # type: ignore[arg-type]
+    assert waited <= now[0] - 100.0 < waited + 0.3
 
 
 async def test_a_save_of_the_check_has_longer_than_a_poll(notes: _Server) -> None:

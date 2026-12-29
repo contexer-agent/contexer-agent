@@ -239,6 +239,8 @@ async def test_a_request_sent_just_now_is_not_said_to_have_waited_long() -> None
     sent = Unanswered(cast(Any, page), clock=lambda: now[0])
 
     class Request:
+        post_data_buffer = None
+
         def __init__(self, method: str, path: str, kind: str = "fetch") -> None:
             self.method, self.url, self.resource_type = method, f"http://127.0.0.1:1{path}?token=abc", kind
 

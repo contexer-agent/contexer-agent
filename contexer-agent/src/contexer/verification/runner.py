@@ -1703,7 +1703,7 @@ class CheckRunner:
             for request, asked in sent.asked(acted_at[0] if acted_at else math.inf).items():
                 if request in given_up:
                     continue
-                long_poll = sent.like(request) in self._long_polls
+                long_poll = self._long_polls[sent.like(request)]
                 if asked in given_up or self._silent[asked] > 1 or (asked[-1] and long_poll):  # sent after a press, and no save
                     polled.append((request, {0: once_more, 1: 2 * _ONCE_MORE}.get(long_poll, _ONCE_MORE)))
                 elif now - began < (self.save_timeout if asked[-1] else self.field_timeout):
