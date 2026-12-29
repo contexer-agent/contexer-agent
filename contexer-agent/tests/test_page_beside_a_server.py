@@ -46,6 +46,25 @@ SERVERS: dict[str, tuple[dict[str, str], str, str]] = {
     "cgi": ({"cgi-bin/form.py": "#!/usr/bin/env python3\nimport cgi"}, "cgi-bin/form.py has `import cgi`", "start ="),
     "a function of a host": ({"api/hello.js": "export default function handler(req, res) { res.json({}) }"}, "api/hello.js answers requests", "start ="),
     "node, files and an answer of its own": ({"serve.mjs": FILES_OF_NODE.replace("fs.readFile", "if (q.method === 'POST') save(q); else fs.readFile")}, "serve.mjs starts a server", "node serve.mjs"),
+    "a count beside the files": ({"serve.mjs": FILES_OF_NODE.replace("fs.readFile", "q.url === '/count' ? r.end(String(++n)) : fs.readFile")}, "serve.mjs starts a server", "node serve.mjs"),
+    "a page that is filled in": ({"serve.mjs": FILES_OF_NODE.replace("r.end(d)", "r.end(String(d).replace('{{visits}}', ++n))")}, "serve.mjs starts a server", "node serve.mjs"),
+    "notes that are kept": ({"serve.mjs": FILES_OF_NODE.replace("fs.readFile", "q.url.startsWith('/add') ? add(q) : fs.readFile")}, "serve.mjs starts a server", "node serve.mjs"),
+    "express and a module": (
+        {"server.js": "const express = require('express')\nconst app = express()\napp.use(express.static('.'))\napp.use('/notes', require('./notes'))\napp.listen(3000)"},
+        "server.js starts a server",
+        "node server.js",
+    ),
+    "a chat on socket.io": (
+        {"server.js": "const app = require('express')()\nconst server = require('http').createServer(app)\nrequire('socket.io')(server)\napp.use(express.static('.'))\nserver.listen(3000)"},
+        "server.js starts a server",
+        "node server.js",
+    ),
+    "go, files and a socket": (
+        {"main.go": 'package main\nfunc main() {\n http.Handle("/", http.FileServer(http.Dir(".")))\n http.Handle("/ws", echo)\n http.ListenAndServe(":80", nil)\n}'},
+        "main.go has `http.Handle`",
+        "go run .",
+    ),
+    "a page in a server's text": ({"server.js": "const http = require('http')\nhttp.createServer((q, r) => r.end('<script>document.title = 1</script>')).listen(3000)"}, "server.js starts a server", "node server.js"),
     "a Procfile": ({"Procfile": "web: ./run"}, "Procfile is for a server", "start ="),
 }
 
@@ -56,6 +75,15 @@ ONLY_A_PAGE: dict[str, dict[str, str]] = {
     "a tool of node": {"tools/pictures.mjs": "import fs from 'node:fs'\nfs.readFileSync('a')"},
     "a look at the folder": {"serve.py": A_LOOK},
     "the same in node": {"serve.mjs": FILES_OF_NODE},
+    "one with types and a guard": {
+        "serve.js": "const http = require('http'), fs = require('fs'), path = require('path')\nconst types = { '.html': 'text/html' }\nhttp.createServer((req, res) => {\n"
+        "  const file = path.join(__dirname, req.url === '/' ? 'index.html' : req.url.replace(/\\?.*/, ''))\n  if (req.url.includes('..')) return res.writeHead(400).end()\n"
+        "  console.log(req.method, req.url)\n  fs.readFile(file, (err, data) => { if (err) { res.writeHead(404); return res.end('Not found') } res.end(data) })\n}).listen(8080)"
+    },
+    "live-server from a script": {"serve.js": "const live = require('live-server')\nlive.start({ port: 8181, root: '.', open: false })"},
+    "a page's own api folder": {"api/client.js": "export async function GET(path) { return (await fetch('https://x.example' + path)).json() }"},
+    "a page's own functions folder": {"functions/handler.js": "export function handler(event) { document.title = event.target.value }"},
+    "a library that looks for a socket": {"lib/peer.js": "var WS = window.WebSocket || require('ws')"},
     "the same in go": {"serve.go": 'package main\nimport "net/http"\nfunc main() { http.ListenAndServe(":8000", http.FileServer(http.Dir("."))) }'},
     "a tool that takes pictures": {"tools/shot.mjs": "import { chromium } from 'playwright'\nimport http from 'node:http'\nhttp.createServer(f).listen(0)"},
     "a word in a comment": {"plot.R": "# not shiny\nlibrary(ggplot2)", "build.rb": "# puts it on rails\nputs 1", "src/lib.rs": "// hyper fast\nuse wasm_bindgen::prelude::*;"},

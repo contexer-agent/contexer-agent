@@ -153,27 +153,31 @@ def _holds_name(text: str, item: str) -> bool:
     return bool(item) and re.search(rf"(?<!\w){re.escape(item)}(?!\w)", text) is not None
 
 
+_MAKES_ONE = re.compile(r"(?:add|new|create|open|save|submit|post|send|sign|write|\+)(?!\w)(?!.*\b(?:all|selected)\b)")
+
+
 def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal: str) -> bool:
     """Whether a step of ``before`` may have given the item ``scope`` the ``mark`` a filter keeps, though it was not pressed inside it.
 
     The item is named otherwise there ("Pin q7 one"; the item "Pinned q7 one"), or a field or a box that is named like what
     is kept was filled in outside any item, as an item is added. Not where another item was the last one acted in: what is
-    typed then is that one's, until the name of this one is typed.
+    typed then is that one's, until the name of this one is typed. A control outside the items that does not make one can be
+    for several of them ("Complete all", "Mark done" for those that are ticked), or for one that a css names.
     """
-    item, of_another = _name(scope), False
+    item, of_another, was_typed = _name(scope), False, False
     typed: list[str] = []
     for step in before:
         target = step.target
         if target is None or step.action not in _ACTS:
             continue
         inside = target.within if target.within is not None and target.within.role == scope.role else None
-        name = _name(target)
+        name, after_a_value, was_typed = _name(target), was_typed, step.action == "fill"
         if inside is not None:
             of_another = not (_holds_name(_name(inside), item) or _holds_name(item, _name(inside)))
             if not of_another and inside != scope:  # what was done inside the item as it is called here is read by ``_given``
                 return True
             continue
-        if _holds_name(name, item) and re.search("[a-z]{3}", name.replace(item, " ")):
+        if _holds_name(name, item) and (target.role in ("checkbox", "switch") or re.search("[a-z]{3}", name.replace(item, " "))):
             return True
         value = _folded(step.value or "")
         if step.action == "fill" and value:
@@ -183,6 +187,8 @@ def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal:
                 continue
         elif any(_holds_name(name, other) and not _holds_name(item, other) for other in typed):
             of_another = True  # "Pin q7 two"
+        elif step.action in _PRESSES and not after_a_value and not _holds_name(name, item) and not _MAKES_ONE.match(name) and not is_filter(target, goal):
+            return True
         said = f"{name} {_folded(target.placeholder or '')}" + (f" {value}" if step.action == "select" else "")
         if not of_another and not is_filter(target, goal) and any(form_of(key, word) for key in mark for word in re.findall(r"[a-z]+", said)):
             return True
@@ -193,12 +199,13 @@ def _is_beside_others(toggle: Locator) -> bool:
     return "only" in _name(toggle).split() or toggle.role in ("checkbox", "switch")
 
 
-def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]:
+def _walk(check: Check, goal: str, surely: bool = False) -> list[tuple[int, Step, dict[str, Locator]]]:
     """Each step with its place and the filters that are on when it runs; last, what is on when the expectations are read.
 
     A click switches a filter over, ``check`` turns it on and ``uncheck`` off. One of a row of them takes the place of the one
     before it, "Active" of "Completed", and "All" of any; two that say "only", or that are boxes, may be on together. After a
-    ``goto`` nothing is taken to be on: whether a page keeps its filter when it is opened again is the app's to say.
+    ``goto`` nothing is taken to be on: whether a page keeps its filter when it is opened again is the app's to say. ``surely``:
+    only what no step can have turned off. "All tasks", "Clear filter" and "Reset" do, and any other control outside the items may.
     """
     on: dict[str, Locator] = {}
     found: list[tuple[int, Step, dict[str, Locator]]] = []
@@ -206,7 +213,7 @@ def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]
         found.append((at, step, dict(on)))
         if step.action == "goto":
             on.clear()
-        elif step.action in _PRESSES and step.target is not None and _name(step.target) in ("all", "any", "everything", "show all"):
+        elif not surely and step.action in _PRESSES and step.target is not None and _name(step.target) in ("all", "any", "everything", "show all"):
             on = {name: toggle for name, toggle in on.items() if _is_beside_others(toggle)}
         elif step.action in _PRESSES and step.target is not None and is_filter(step.target, goal):
             name = _name(step.target)
@@ -215,6 +222,8 @@ def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]
                 on.pop(name, None)
             else:
                 on[name] = step.target
+        elif surely and step.action in _PRESSES and step.target is not None and step.target.within is None:
+            on.clear()
     found.append((len(check.steps), Step(action="wait", value="0"), dict(on)))  # what is on when the expectations are read
     return found
 
@@ -324,7 +333,7 @@ def hidden_item_flags(check: Check, goal: str) -> list[str]:
         return []  # other starting data may hold an item that already has the property
     flags: list[str] = []
     told: list[Locator] = []
-    for at, step, on in _walk(check, goal)[:-1]:
+    for at, step, on in _walk(check, goal, surely=True)[:-1]:
         scope = step.target.within if step.target is not None else None
         if not on or scope is None or step.action not in _ACTS or scope in told:
             continue

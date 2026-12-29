@@ -1024,11 +1024,14 @@ into.
   that comes by itself after a save what it asks for too. An answer is there when
   all of it is. A request that used its time up costs it once in a check, and
   after two checks no more in the run: its address is polled. One that was open for
-  all of that time and is no save of the check is a long poll: it brings news and is
-  sent again at once, so after a press the next one has 1 s. Parts of an address that
-  hold a digit count as the same one: some libraries poll at an address of the visit.
-  An answer that is not whole 1 s after it began comes word by word, and is not waited
-  for: a chat shows "Answering" meanwhile. A list can be read by the request that polls it, so what the
+  2 s and was sent again as soon as it had its answer (0.5 s, the same body) is a long
+  poll: after a press the next one has 2 s, and 1 s once that was seen twice. A list
+  that is slow the first time, as from a server that has just started, is read again
+  after a save and can look the same once. Parts of an address that hold a digit count as the same one: some libraries
+  poll at an address of the visit. An answer that is not whole 1 s after it began and
+  is of a kind that is streamed (plain text, a line of JSON each, bytes) comes word by
+  word, and is not waited for: a chat shows "Answering" meanwhile. JSON is read when
+  all of it is there, however late. A list can be read by the request that polls it, so what the
   page sent there from a press until it had dealt with the last other answer is still
   waited for. The next
   attempt of a run begins anew, since its app may be repaired. After a press, timers
@@ -1540,8 +1543,10 @@ use), and `result`.
    `package.json` either it is served unless a file in it is a server's
    (`main.go`, `api.php`, `server.py`, `server.js`, by what is in it:
    `workflow/servers.py`); a script that builds a picture, a Dockerfile, a
-   test's server and a Python file that only hands out the folder
-   (`SimpleHTTPRequestHandler`) are no reason, nor is what the page asks for.
+   test's server and a program that only hands out the folder
+   (`hands_out_files`: Python, Node, Go) are no reason, nor is what the page asks for.
+   One that counts, fills a page in, names an address or loads more than files need
+   does more than that, and in doubt it does.
    Beside a `package.json` every script and dependency in it, every file and every
    folder has to be on a list of what is known to be harmless
    (`workflow/static_site.py: more_than_files`): tools that look at files,
@@ -3284,19 +3289,22 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Active only" keeps what an item is before anything is pressed and
   is left alone. *Only plain sentences are read* (`contract/marks.py`, #551): what a
   filter keeps, or what comes first, has to be said in one of a few forms
-  that are compared word for word ("the starred tasks", "entries with a
-  note", "the tasks that are done"). Two versions looked for the words and
-  listed the exceptions, and the review of each found some twenty right
-  checks that were said to pass in no correct app ("the books I have not
-  read" beside "Mark as read", "waiting for approval" beside "Approve"). A
+  that are compared from the beginning of a part of a sentence ("the starred
+  tasks", "entries with a note", "the tasks that are done"). Three versions
+  looked for the words and listed the exceptions, and the review of each found
+  twenty and more right checks that were said to pass in no correct app ("the
+  books I have not read" beside "Mark as read", "the number of done tasks is
+  shown at the top" beside "Done"). So a plain sentence can go unread too
+  ("high priority tasks are shown first"). A
   wrong flag costs more than one that is missing: the drafting model
   replaces the check, and a wrong check that is let through fails in the
   replay, where a person sees why. A control whose name does not say what it
   makes, or that has an opposite ("Low priority", "Unpin"), is not read. One
-  of a row of filters takes the place of the one before it, and "All" of
-  any (`_walk`). Nothing is said where the item may have it from a step that is
-  not inside it (`_may_have`, #551): a "Note" that was filled in as the
-  item was added, or a "Pin q7 one" pressed outside it. That one is a flag of the check and counts in `N
+  of a row of filters takes the place of the one before it, and a press that
+  is no filter ("All tasks", "Reset") may have turned any off (`_walk`). Nothing
+  is said where the item may have it from a step that is not inside it
+  (`_may_have`, #551): a "Note" that was filled in as the item was added, a
+  "Pin q7 one" pressed outside it, or a button for several ("Mark all"). That one is a flag of the check and counts in `N
   checks are flagged`. *Nothing read while it is on*:
   expectations are read after the last step, so a filter some check
   turns on needs a check that ends with it on and expects one element

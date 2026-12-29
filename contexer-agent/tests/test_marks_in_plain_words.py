@@ -21,6 +21,31 @@ from contexer.verification.checks import Check
 Raw = dict[str, Any]
 
 SOMETHING_ELSE_IS_FIRST = [
+    # The third review: the mark stands in the sentence, and something else is what comes first.
+    ("Completed tasks move to the bottom. The number of completed tasks is shown at the top.", "Complete"),
+    ("The done count is shown at the top.", "Done"),
+    ("Show done tasks newest first, below the open ones.", "Mark as done"),
+    ("Starred mails are shown with the newest first.", "Star"),
+    ("The cart is always shown at the top of the page.", "Add to cart"),
+    ("'Duplicate' adds a copy to the top of the list.", "Duplicate"),
+    ("Clicking 'Duplicate' puts a copy at the top.", "Duplicate"),
+    ("'Reply' puts my answer at the top.", "Reply"),
+    ("Clicking 'Complete' scrolls to the top.", "Complete"),
+    ("When I complete a task, a message appears at the top.", "Complete"),
+    ("When I complete a task, the next one moves to the top.", "Complete"),
+    ("A progress bar for completed tasks is shown at the top.", "Complete"),
+    ("The number of open and completed tasks is shown at the top.", "Complete"),
+    ("A 'Starred' tab is shown first, then 'All'.", "Star"),
+    ("The 'Done only' checkbox is at the top of the page.", "Done"),
+    ("Pinned notes have a pin icon at the top.", "Pin"),
+    ("When a card is blocked, it shows the reason first.", "Block"),
+    ("Closed bugs are shown last, open bugs first.", "Close"),
+    ("Pinned notes come first in the archive. In the list the pinned notes are at the end.", "Pin"),
+    ("'Skip' brings the next card to the top.", "Skip"),
+    ("'Buy' puts an order at the top of the orders.", "Buy"),
+    # Said, and in a form that is not read.
+    ("High priority tasks are shown first.", "High priority"),
+    ("'Pin' moves an entry to the top of the guestbook.", "Pin"),
     ("Clicking 'Complete' puts the open tasks first.", "Complete"),
     ("Unread letters are shown before the others.", "Mark unread"),
     ("First pin entries, then star them.", "Pin"),
@@ -57,6 +82,11 @@ SOMETHING_ELSE_IS_FIRST = [
     ("Pinned entries are listed first, by name.", "Pin"),
 ]
 THE_MARKED_ARE_FIRST = [
+    ("Entries have a 'Pin' button and pinned entries come first.", "Pin"),
+    ("Pinned entries are at the top, the others below.", "Pin"),
+    ("Clicking 'Pin' puts the entry first.", "Pin"),
+    ("Pinning an entry moves it to the top.", "Pin"),
+    ("When a note is pinned, it goes to the top of the list.", "Pin"),
     ("First the pinned entries, then the rest.", "Pin"),
     ("Show first the pinned entries.", "Pin"),
     ("'Pin' marks an entry, and it moves to the top.", "Pin"),
@@ -85,13 +115,15 @@ THE_MARKED_ARE_FIRST = [
     ("Show urgent tasks first.", "Make urgent"),
     ("Tasks marked as important are listed at the top.", "Mark as important"),
     ("Entries that I starred are shown above the rest.", "Star"),
-    ("High priority tasks are shown first.", "High priority"),
     ("Show the starred ones first, then the rest.", "Star"),
-    ("'Pin' moves an entry to the top of the guestbook.", "Pin"),
     ("Tasks with a note are shown first.", "Add note"),
     ("Pinned entries always stay at the very top of the list.", "Pin"),
 ]
 KEPT = [
+    ("the star rating", "Star", False),
+    ("the review comments", "Review", False),
+    ("order items", "Order", False),
+    ("the done tasks", "Done", True),
     ("read only", "Mark as read", True),
     ("to read", "Mark as read", False),
     ("the books I have not read", "Mark as read", False),
@@ -221,8 +253,17 @@ def test_one_of_a_row_of_filters_takes_the_place_of_the_other() -> None:
     steps = [*_add(A, B), _press("Complete", A), _press("Completed")]
     seen = {"kind": "visible", "target": _item(B)}
     assert _said(goal, [*steps, _press("Complete", B)], seen) == [HIDDEN_BY_FILTER]
-    for other in ("All", "Active"):
-        assert _said(goal, [*steps, _press(other), _press("Complete", B)], seen) == []
+    for other in ("All", "Active", "All tasks", "Show all tasks", "Clear filter", "Reset"):
+        assert _said(goal, [*steps, _press(other), _press("Complete", B)], seen) == [], other
+
+
+def test_a_control_for_several_items_may_have_given_this_one_the_mark() -> None:
+    goal = "'Done only' shows only the done tasks. 'Done' marks one."
+    ticked = {"action": "check", "target": {"role": "checkbox", "name": A}}
+    for first in ([_press("Mark all")], [ticked], [ticked, _press("Mark done")], [{"action": "click", "target": {"css": "li:first-child button.done"}}]):
+        assert _said(goal, [*_add(A, B), *first, _press("Done only"), _press("Done", A)]) == [], first
+    for new in ("Add", "New task"):  # these only make one
+        assert _said(goal, [_press(new), *_add(A), _press("Done only"), _press("Done", A)]) == [HIDDEN_BY_FILTER], new
 
 
 def test_the_field_of_the_name_gives_no_mark() -> None:

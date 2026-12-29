@@ -603,7 +603,7 @@ class CheckRunner:
         self.save_timeout = SAVE_TIMEOUT
         self.field_timeout = READ_BEFORE_TYPING
         self._silent: Counter[tuple[str, str, bool]] = Counter()  # how often an address gave no answer in the time a field waits for it
-        self._long_polls: set[tuple[str, str]] = set()  # where one request had none for all of that time: it is answered when there is news
+        self._long_polls: Counter[tuple[str, str, int]] = Counter()  # how often one was sent again as soon as it had news (``Unanswered.news``)
         self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
@@ -667,7 +667,7 @@ class CheckRunner:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
         self._beside = [check for _cid, check in checks]
         total = len(checks)
-        self._silent, self._long_polls = Counter(), set()  # the app can be another one than in the last run: repaired
+        self._silent, self._long_polls = Counter(), Counter()  # the app can be another one than in the last run: repaired
         try:
             async with chromium(self.headless) as browser:
                 name, version = _identity(browser)
@@ -1691,26 +1691,26 @@ class CheckRunner:
         only have been compiled), its address is one that is polled. A list can be read by the request that polls it, so of those
         only what was sent after the press is waited for, until the page had dealt with the last answer of the others. After a
         press the page's short timers are waited for too, those that it has by then: one that polls makes the next as one ends.
-        One that was open for all of that time is a long poll: it brings news and is sent again at once, so the next is hardly waited for.
+        A long poll brings news and is sent again at once, so the next one is hardly waited for: longer when that was seen only once.
         """
         began, settled = time.monotonic(), 0.0  # when the page had dealt with the answers of all that is not polled
         pressed_at, once_more = (acted_at[-1], self.field_timeout) if acted_at else (0.0, _ONCE_MORE)
         done, made, timed = 0, None, 0.0
         while done < 2 and not page.is_closed() and sent.coming() is None:
             now, waits, polled = time.monotonic(), False, list[tuple[Any, float]]()
+            while sent.news:
+                self._long_polls[sent.news.pop()] += 1
             for request, asked in sent.asked(acted_at[0] if acted_at else math.inf).items():
                 if request in given_up:
                     continue
-                long_poll = asked[:2] in self._long_polls
+                long_poll = sent.like(request) in self._long_polls
                 if asked in given_up or self._silent[asked] > 1 or (asked[-1] and long_poll):  # sent after a press, and no save
-                    polled.append((request, _ONCE_MORE if long_poll else once_more))
+                    polled.append((request, {0: once_more, 1: 2 * _ONCE_MORE}.get(long_poll, _ONCE_MORE)))
                 elif now - began < (self.save_timeout if asked[-1] else self.field_timeout):
                     waits, settled = True, 0.0
                 else:
                     self._silent[asked] += 1
                     given_up.update((request, asked))
-                    if not asked[-1] and sent.sent_between(request, 0.0, now - self.field_timeout):
-                        self._long_polls.add(asked[:2])
             if pressed and settled:
                 waits = waits or any(now - settled < limit and sent.sent_between(request, pressed_at, settled) for request, limit in polled)
             if not waits:

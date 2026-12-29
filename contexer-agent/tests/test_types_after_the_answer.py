@@ -65,6 +65,11 @@ PAGES = {
     "is told so at an address of its own": '(async () => { for (;;) await send("/api/visit/" + Math.random().toString(36).slice(2) + "7/news", ""); })(); ' + ADDS,
     "writes its answer word by word": """$("#save").onclick = async () => { const li = document.createElement("li"); li.textContent = "Answering"; $("#name").value = "";
         $("#list").append(li); await (await fetch("/api/words", {method: "POST", body: "1"})).text(); li.textContent = "Answered"; };""",
+    # Its first answer is slow, as of a server that has just started. That makes no long poll of it.
+    "reads its list again when it is saved": """const list = () => send("/api/notes"); list().then(show); $("#save").onclick = () => off(async () => {
+        await send("/api/add", $("#name").value); show(await list()); $("#name").value = ""; });""",
+    "asks for all at one address": """const ask = (body) => send("/api/graph", body); ask({list: true}).then(show); $("#save").onclick = () => off(async () => {
+        show(await ask({add: $("#name").value})); $("#name").value = ""; });""",
     "tells somebody of each press": """$("#save").addEventListener("click", () => fetch("/api/never", {method: "POST", body: "1"}));
         """ + ADDS,
 }
@@ -113,6 +118,11 @@ class _App(BaseHTTPRequestHandler):
                 time.sleep(0.2)
             self.close_connection = True
             return
+        if self.path in ("/api/notes", "/api/graph"):
+            time.sleep(1.2 if self.server.asked else 3.2)
+            self.server.asked = True
+            rows.extend(value for key, value in json.loads(body or b"{}").items() if key == "add")
+            return self._says(json.dumps(rows).encode())
         if self.path == "/api/pressed":
             self.server.pressed.set()
         elif self.path == "/api/add" and self.server.until_pressed:
@@ -140,7 +150,7 @@ class _Server(ThreadingMixIn, HTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _App)
         self.page, self.takes, self.body_takes = "", 0.3, 0.0
-        self.hangs = self.until_pressed = False
+        self.hangs = self.until_pressed = self.asked = False
         self.rows: list[str] = []
         self.over, self.pressed, self.saved = threading.Event(), threading.Event(), threading.Condition()
 
@@ -234,8 +244,16 @@ async def test_the_page_a_script_opens_after_a_save_fills_its_form_first(notes: 
     assert result.passed and notes.rows == ["q1 new"], notes.rows
 
 
-async def test_an_answer_that_comes_in_parts_is_an_answer_when_all_of_it_is_there(notes: _Server) -> None:
-    notes.takes, notes.body_takes = 0.0, 0.5
+@pytest.mark.parametrize("page", ["reads its list again when it is saved", "asks for all at one address"])
+async def test_one_slow_answer_makes_no_long_poll_of_an_address(notes: _Server, page: str) -> None:
+    """The next one to it was hardly waited for, in the whole run: the second item was typed while the first was saved."""
+    result = await _play(notes, page, ADDS_TWO)
+    assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
+
+
+@pytest.mark.parametrize("seconds", [0.5, 1.6])
+async def test_an_answer_that_comes_in_parts_is_an_answer_when_all_of_it_is_there(notes: _Server, seconds: float) -> None:
+    notes.takes, notes.body_takes = 0.0, seconds
     result = await _play(notes, "empties the field when it is saved", ADDS_TWO)
     assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
 

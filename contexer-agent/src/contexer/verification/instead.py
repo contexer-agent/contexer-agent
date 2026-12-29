@@ -70,8 +70,8 @@ async def control_in_its_row(page: Page, loc: Locator, item: PWLocator | None = 
 # What a list is made of. The "Cancel" of a dialog "Order" shuts the dialog.
 _ITEMS = ("listitem", "row", "article", "option", "treeitem")
 
-# Beside its buttons and links, alone or in a box of their own, the item says one text, and that begins with the name and does
-# not go on with a word or a number ("Car loan 2"). Or the item is labelled with the name. A field makes a form of it.
+# Beside its buttons and links, alone or in a box of their own, the item says one text, and that is the name or begins with it and
+# a colon: "Milk (oat)" and "Milk, oat" are other items. Or the item is labelled with the name. A field makes a form of it.
 _SAYS_ONE_TEXT_JS = r"""(item, name) => {
   const bare = (text) => (text || "").replace(/\s+/g, " ").trim().toLowerCase();
   if (item.querySelector("textarea, input:not([type=checkbox]):not([type=radio]):not([type=hidden])")) return false;
@@ -82,7 +82,7 @@ _SAYS_ONE_TEXT_JS = r"""(item, name) => {
     return bare([...node.childNodes].map(said).join(" "));
   };
   const texts = [...item.childNodes].map(said).filter(Boolean);
-  return texts.length === 1 && texts[0].startsWith(bare(name)) && !/^ ?[\p{L}\p{N}]/u.test(texts[0].slice(bare(name).length));
+  return texts.length === 1 && texts[0].startsWith(bare(name)) && /^ ?(?::|$)/.test(texts[0].slice(bare(name).length));
 }"""
 
 
