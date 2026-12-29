@@ -704,7 +704,7 @@ def _its_own_words(draft: IntentDraft, mask: Callable[[str], str]) -> IntentDraf
     """``draft`` with every sentence of the agent about its choices masked, on one line, and saying nothing of who decided."""
 
     def line(text: str, limit: int = ONE_LINE) -> str:
-        return one_line(without_marks(mask(text)), limit)
+        return one_line(without_marks(one_line(mask(text), limit)), limit)  # as it will be read: two spaces hid the words
 
     return draft.model_copy(
         update={
