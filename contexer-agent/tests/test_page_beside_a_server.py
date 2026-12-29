@@ -64,6 +64,39 @@ SERVERS: dict[str, tuple[dict[str, str], str, str]] = {
         "main.go has `http.Handle`",
         "go run .",
     ),
+    **{
+        name: ({"serve.mjs": text}, "serve.mjs starts a server", "node serve.mjs")
+        for name, text in {
+            # An address of the page's own shows the page there, and nothing on a server of files.
+            "the page for every address": FILES_OF_NODE.replace("fs.readFile('.' + q.url", "fs.readFile(fs.existsSync('.' + q.url) ? '.' + q.url : 'index.html'"),
+            "the page where a file is missing": FILES_OF_NODE.replace("r.end(d)", "e ? fs.createReadStream('index.html').pipe(r) : r.end(d)"),
+            "answers in a table": "const routes = { '/count': (r) => r.end(`${++n}`) }\n" + FILES_OF_NODE.replace("fs.readFile", "routes[q.url] ? routes[q.url](r) : fs.readFile"),
+            "an address by its form": FILES_OF_NODE.replace("fs.readFile", "/^.count/.test(q.url) ? r.end(`${++n}`) : fs.readFile"),
+            "an address by its end": FILES_OF_NODE.replace("fs.readFile", "q.url.endsWith('count') ? r.end(`${++n}`) : fs.readFile"),
+            "what is sent, by another name": FILES_OF_NODE.replace("fs.readFile", "{ const { method } = q; if (method === 'POST') keep(q); fs.readFile").replace("r.end(d))", "r.end(d)) }"),
+            "a password for the page": FILES_OF_NODE.replace("fs.readFile", "!q.headers.authorization ? r.writeHead(401).end() : fs.readFile"),
+            "what a page with threads needs": FILES_OF_NODE.replace("fs.readFile", "r.setHeader('Cross-Origin-Embedder-Policy', 'require-corp') && fs.readFile"),
+        }.items()
+    },
+    **{
+        name: ({"server.js": f"const express = require('express')\nconst app = express()\n{line}\napp.use(express.static('.'))\napp.listen(3000)"}, "server.js starts a server", "node server.js")
+        for name, line in {
+            "express, notes at an address": "app.use('/notes', (q, r) => r.json(notes))",
+            "express, a folder at an address": "app.use('/shop', express.static('.'))",
+            "express, a count of visits": "app.use((q, r, next) => { r.cookie('visits', ++n); next() })",
+            "express, the page for every address": "app.use((q, r) => r.sendFile(path.join(__dirname, 'index.html')))",
+        }.items()
+    },
+    "a server of files with one page": ({"serve.mjs": "import sirv from 'sirv'\nimport http from 'node:http'\nhttp.createServer(sirv('.', { single: true })).listen(3000)"}, "serve.mjs starts a server", "node serve.mjs"),
+    "python, files and a socket": ({"server.py": "import http.server, websockets\n" + A_LOOK + "websockets.serve(chat, '', 8765)\n"}, "server.py has `", "server.py"),
+    "python, a list of its own": ({"serve.py": A_LOOK.replace("end_headers(self)", "list_directory(self, path)")}, "serve.py has `", "serve.py"),
+    "python, the page for every address": ({"serve.py": A_LOOK.replace("end_headers(self)", "send_error(self, code, *a)")}, "serve.py has `", "serve.py"),
+    "python, what a page with threads needs": ({"serve.py": A_LOOK.replace("end_headers(self): ...", "end_headers(self): self.send_header('Cross-Origin-Opener-Policy', 'same-origin')")}, "serve.py has `", "serve.py"),
+    "go, a page that is filled in": (
+        {"main.go": 'package main\nvar files = http.FileServer(http.Dir("."))\nfunc (p *page) ServeHTTP(w http.ResponseWriter, r *http.Request) { t.Execute(w, p.n) }\nfunc main() { http.ListenAndServe(":80", &page{}) }'},
+        "main.go has `",
+        "go run .",
+    ),
     "a page in a server's text": ({"server.js": "const http = require('http')\nhttp.createServer((q, r) => r.end('<script>document.title = 1</script>')).listen(3000)"}, "server.js starts a server", "node server.js"),
     "a Procfile": ({"Procfile": "web: ./run"}, "Procfile is for a server", "start ="),
 }
@@ -80,6 +113,9 @@ ONLY_A_PAGE: dict[str, dict[str, str]] = {
         "  const file = path.join(__dirname, req.url === '/' ? 'index.html' : req.url.replace(/\\?.*/, ''))\n  if (req.url.includes('..')) return res.writeHead(400).end()\n"
         "  console.log(req.method, req.url)\n  fs.readFile(file, (err, data) => { if (err) { res.writeHead(404); return res.end('Not found') } res.end(data) })\n}).listen(8080)"
     },
+    "the page for the folder": {"serve.mjs": FILES_OF_NODE.replace("'.' + q.url", "q.url.endsWith('/') ? '.' + q.url + 'index.html' : '.' + q.url")},
+    "the page for the first address": {"serve.mjs": "import http from 'node:http'\nimport fs from 'node:fs'\nhttp.createServer((q, r) => {\n  let file = '.' + q.url\n  if (file === './') {\n    file = './index.html'\n  }\n  fs.readFile(file, (e, d) => r.end(d))\n}).listen(8000)"},
+    "a look that opens the browser": {"serve.py": "import os, sys, webbrowser\nfrom functools import partial\n" + A_LOOK},
     "live-server from a script": {"serve.js": "const live = require('live-server')\nlive.start({ port: 8181, root: '.', open: false })"},
     "a page's own api folder": {"api/client.js": "export async function GET(path) { return (await fetch('https://x.example' + path)).json() }"},
     "a page's own functions folder": {"functions/handler.js": "export function handler(event) { document.title = event.target.value }"},
