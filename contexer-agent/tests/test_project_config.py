@@ -166,9 +166,9 @@ def _look(tmp_path: Path, text: str) -> LookSettings:
     return load_project_config(tmp_path).look
 
 
-def test_how_the_pages_look_is_reported_at_three_widths_when_nothing_is_set(tmp_path: Path) -> None:
+def test_how_the_pages_look_is_measured_at_three_widths_and_repaired_when_nothing_is_set(tmp_path: Path) -> None:
     look = load_project_config(tmp_path).look
-    assert (look.mode, look.widths, look.allow, look.linked_pages) == ("report", list(DEFAULT_WIDTHS), [], 0)
+    assert (look.mode, look.widths, look.allow, look.linked_pages) == ("repair", list(DEFAULT_WIDTHS), [], 0)
     # The commands pass the project's mode on (tests/test_look_cli.py). A run that is given none measures nothing.
     assert RunSettings().look == "off"
 
