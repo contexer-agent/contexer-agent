@@ -115,7 +115,7 @@ async def test_a_page_that_is_busy_all_the_time(app: str, expect: dict[str, Any]
 async def test_a_dropdown_that_comes_while_a_text_is_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contains: str, passes: bool
 ) -> None:
-    """Whether the element has a closed dropdown is one question, and its text another: the page can draw one in between.
+    """Whether the element has a closed dropdown was one question, and its text another: the page can draw one in between.
 
     What it only offers was then read as shown, and a wrong app passed. The longer an answer may take, the likelier that is.
     """
@@ -130,7 +130,7 @@ const draw = () => { if (!row.querySelector("select")) row.innerHTML += " <selec
 
     async def and_then_it_draws(self: Locator, script: str, *args: Any, **options: Any) -> Any:
         said = await ask(self, script, *args, **options)
-        if script == says.TEXT_JS:
+        if script in (says.TEXT_JS, says.SEEN_TEXT_JS):
             await self.page.evaluate("draw()")
         return said
 

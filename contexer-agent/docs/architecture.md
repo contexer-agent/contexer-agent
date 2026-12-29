@@ -872,6 +872,12 @@ into.
   settle, then evaluate expectations. A missing or hidden target makes the
   check `blocked` with an ARIA snapshot of what the page offered; a target
   that was there but did not respond is a refutation.
+- A `text` is what a person sees (`says.SEEN_TEXT_JS`, #565): an element that has
+  words and is not drawn (`hidden`, `display: none`, a closed dialog) counts as
+  one that is not there, before the steps too, with the reason "present but not
+  visible". Whether it is drawn and what it says is one question, so a page that
+  draws its list anew in between has no hidden text read. `value`, `attribute`
+  and `css` are read of an element that is not drawn as well.
 - What `changed` compares with (`_first_texts`, #420) is read right before the
   first step that is no `goto`, `wait` or answer to a dialog; when a check has
   no such step, after its last `goto`. Only a check with a `changed` waits for
