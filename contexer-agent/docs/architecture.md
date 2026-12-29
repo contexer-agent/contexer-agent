@@ -1923,6 +1923,8 @@ and a drafted check that names data the project lacks is sent back once.
   still passes it and says that the pass says nothing about the goal
   (`gate/decision.py`). A page load that a model or a person wrote can be the
   goal: a line beside the checks says that it is all they show (`ONLY_LOADS`).
+  So does one beside checks that fixed rules made of the words the goal has in
+  quotes (`only_finds_quoted_words`, #571): "Bill" can be on the page already.
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.

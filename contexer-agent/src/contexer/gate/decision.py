@@ -181,6 +181,8 @@ def decide(
         elif outcome.status != "draft" and (fits := outcome.contract.why_it_fits_every_goal(judged_policy)):
             # Approved by a version that still did. Its gate stays green with an update, and says what that is worth (#538).
             caveats.insert(0, f"[{cid}] A pass of it says nothing about its goal: {fits}. Add a check for the goal, and approve it again.")
+        elif outcome.contract.only_finds_quoted_words():
+            caveats.insert(0, f"[{cid}] {outcome.contract.what_little_it_shows()}")
 
     if not_put_back:  # beside the reasons: a repair prompt reads those, and contexer.toml is not the coding agent's
         caveats.append(f"{', '.join(not_put_back)} failed, and passed on a later replay, on data that other checks may have changed. {PUT_IT_BACK}")

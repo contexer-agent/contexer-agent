@@ -35,7 +35,6 @@ from contexer.contract.history import approved_in_last_commit, contracts_at
 from contexer.contract.lint import FLAG_LABEL, contract_flags, contract_gaps
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
-    ONLY_LOADS,
     UNCHECKED_HEADING,
     UNOBSERVABLE_HEADING,
     cannot_observe,
@@ -818,10 +817,13 @@ def refuse_what_tests_no_goal(console: Console, contract: Contract, store: Contr
     elif fits := contract.why_it_fits_every_goal(judged_policy(store.project_dir, None)):
         why, then = fits, a_check_for_the_goal(path)
     if why:
+        if contract.status == "approved":  # by an earlier version: `contexer contract list` goes on showing it as approved (#571)
+            stands = "Its earlier approval stands: `contexer verify` goes on running it, and its pass says nothing about the goal"
+            why = f"{why.rstrip('.')}. {stands}"
         term.error(console, "Not approved", why, then, 2)
         raise typer.Exit(code=2)
-    if contract.only_loads_the_page():
-        term.note(console, "warn", ONLY_LOADS)
+    if little := contract.what_little_it_shows():
+        term.note(console, "warn", escape(little))
 
 
 def a_check_for_the_goal(path: Path) -> str:
@@ -831,11 +833,13 @@ def a_check_for_the_goal(path: Path) -> str:
     return f"add a check for the goal to {path} ({CHECKS_BY_HAND}), or draft it again with a stronger model (`contexer setup` chooses one)."
 
 
-def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
+def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None, project_dir: Path | None = None) -> None:
     """Say loudly when a draft did not come from the model, and why, before anyone approves it."""
     if contract.source != "rules":
         return
     executable = sum(1 for c in contract.criteria if c.check)
+    if reason is None and project_dir is not None and compiler_llm(project_dir) is None:  # an earlier draft, and no model is there (#571)
+        reason = NO_DRAFTING_MODEL
     why = f"Why: {reason}\n" if reason else ""
     hint = "Retry"
     if reason and "free-models-per-day" in reason:

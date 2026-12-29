@@ -553,7 +553,7 @@ class GraphController:
             "unused_fields": contract.unused_lines(),
             "unchecked": contract.unchecked_lines(),
             "not_checked": contract.unobservable_lines(),
-            "only_loads": contract.only_loads_the_page(),
+            "shows_little": contract.what_little_it_shows(),
             "no_app": "",
             "source": contract.source,
             "changed": False,

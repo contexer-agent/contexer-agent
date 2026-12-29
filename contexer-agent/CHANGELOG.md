@@ -318,6 +318,10 @@
 - **`--yes` no longer stops at a check that presses "Undo" in the row it just deleted (#568).** Beside a check that expects the
   row to be gone, Contexer said that no app can pass both. One that shows "Undo" there for a moment passes both. A "Cancel order" there still stops it. You are still
   told of the two.
+- **Without a model, a word that a goal has in quotes is no silent pass any more (#571).** For `The "Bill" page also shows
+  the tip alone` fixed rules check that "Bill" is on the page, which it is before anything is built. `contexer contract
+  approve`, a run, an issue and the gate now say what such a check is worth. `contexer run --contract` says "No model is
+  configured" where that is the reason, and the refusal of a contract that an earlier version approved says what its approval means.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

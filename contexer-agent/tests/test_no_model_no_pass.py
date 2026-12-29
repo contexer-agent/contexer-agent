@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from contexer.cli import app as cli
 from contexer.cli import gate_cli, run_cli
 from contexer.contract import Contract, ContractStore
+from contexer.contract.models import ONLY_LOADS
 from contexer.controller import RunSettings
 from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome
@@ -211,7 +212,7 @@ def test_the_gate_still_passes_it_and_says_what_the_pass_is_worth(contract: Cont
 @pytest.mark.parametrize("only", [True, False])
 def test_a_run_says_beside_its_checks_that_they_only_load_the_page(only: bool) -> None:
     out = io.StringIO()
-    request = {"kind": "approve", "contract_id": "tip", "checks": ["[c1] The page loads"], "only_loads": only}
+    request = {"kind": "approve", "contract_id": "tip", "checks": ["[c1] The page loads"], "shows_little": ONLY_LOADS if only else ""}
     answer = run_cli._asker(Console(file=out, width=400, color_system=None), SimpleNamespace(stop=lambda: None), True)(request)
     assert answer["approve"] is True and (NOTHING_ELSE in " ".join(out.getvalue().split())) is only
 
@@ -227,7 +228,7 @@ async def test_the_run_loop_tells_it_to_whoever_approves(project: Path) -> None:
     drafts = submit(behaviours=["The page loads without errors"], checks=[{"id": "loads", "description": "The page loads without errors", "check": LOADS}])
     model = AgentScript(intent=[drafts, submit(checks=[])])
     outcome = await GraphController(project, RecordingAgent([]), RunSettings(), runner=fast_runner(), model=model, ask=no).run_goal("The page loads without errors")
-    assert [request["only_loads"] for request in asked] == [True], outcome.reason
+    assert [request["shows_little"] for request in asked] == [ONLY_LOADS], outcome.reason
 
 
 @pytest.mark.anyio
@@ -259,3 +260,50 @@ def test_a_yes_in_a_run_approves_no_such_draft_either(project: Path, monkeypatch
     assert code == 2 and "Not approved" in said and "no check of it was written for the goal" in said, said
     [stored] = ContractStore(project).list()
     assert stored.status == "draft" and "Built" not in (project / "index.html").read_text(encoding="utf-8")
+
+
+# -- a word the goal has in quotes (#571) ------------------------------------------------------------------
+
+QUOTED = 'The "Bill" page also shows the tip alone'
+
+
+def _by_rules(goal: str = QUOTED) -> Contract:
+    return Contract.from_analysis(GoalAnalyzer(llm_provider=None)._dynamic_rule_analysis(goal), "tip")
+
+
+def test_a_word_that_the_page_says_already_is_no_silent_pass(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`verify` with a goal saved such a draft. "Bill" is on the page before anything is built."""
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: None)
+    ContractStore(project).save(_by_rules())
+    code, said = _invoke("contract", "approve", "tip", "--dir", str(project), "--by", "ada")
+    assert code == 0 and "No model wrote these checks" in said and '"Bill"' in said and "nothing tests it" in said
+    rows = [CriterionResult(criterion_id=c.id, description=c.description, passed=True, method="assertion" if c.check else "judgment") for c in _by_rules().criteria]
+    outcome = ContractOutcome(contract=ContractStore(project).load("tip"), verification=VerificationResult(passed=True, criteria_results=rows))
+    assert any('"Bill"' in line and "pass where the page says that already" in line for line in decide([outcome]).caveats)
+
+
+def test_nothing_is_said_of_checks_that_a_person_or_a_model_wrote() -> None:
+    drafted = _by_rules()
+    assert drafted.only_finds_quoted_words() == ["Bill"]
+    added = drafted.model_copy(update={"criteria": [*drafted.criteria, *_contract(SHOWS_THE_TIP).criteria]})
+    for other in (added, drafted.model_copy(update={"source": "llm"}), drafted.model_copy(update={"source": "user"}), _contract(SHOWS_THE_TIP, source="rules")):
+        assert other.what_little_it_shows() == ""
+
+
+def test_a_run_on_such_a_draft_says_that_there_is_no_model(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: None)
+    ContractStore(project).save(_by_rules())
+    turns = project / "turns.json"
+    turns.write_text("[]", encoding="utf-8")
+    code, said = _invoke("run", "--contract", "tip", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--yes")
+    assert code == 2 and "No model is configured" in said and "did not return usable checks" not in said, said
+
+
+def test_the_refusal_of_an_approved_one_says_what_its_approval_means(project: Path) -> None:
+    store = ContractStore(project)
+    store.save(_contract(LOADS, source="rules"))
+    code, said = _invoke("contract", "approve", "tip", "--dir", str(project))
+    assert code == 2 and "earlier approval" not in said
+    store.approve("tip", by="ada")
+    code, said = _invoke("contract", "approve", "tip", "--dir", str(project))
+    assert code == 2 and "Its earlier approval stands" in said and "says nothing about the goal" in said
