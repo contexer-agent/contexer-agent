@@ -11,22 +11,23 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `build.py` | `build_graph()`: nodes, edges, checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
-| `found_code.py` | Asks the code as found: a check that fails, a page |
+| `found_code.py` | Asks the code as found: a failing check, a page |
+| `saved_meanwhile.py` | What was saved in that time |
 | `look.py`, `look_record.py` | How pages look: no verdict |
 | `restyle.py` | Is what was approved to go gone? (0008) |
 | `untouched_rows.py` | The page before turn one |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
-| `facts.py` | Questions about the state and results |
+| `facts.py` | Questions about state and results |
 | `endings.py` | A run cut short: stopped, crashed |
 | `state.py` | `LoopState`: plain data in the checkpoint |
-| `context.py` | `RunContext`: the live objects a checkpoint cannot hold |
+| `context.py` | `RunContext`: live objects, in no checkpoint |
 | `turn_events.py` | A turn as events |
 | `cut_off.py` | A cut-off turn: `turn.json`, continuing it |
 | `kept_secrets.py` | Copies of secret files |
-| `baseline_reuse.py` | What earlier runs say: passes, a check not judged |
-| `resume_point.py` | Where a resume continues; a run killed on found code |
-| `doubt.py` | A check a rule doubts gets no repair; the agent's doubt is shown |
-| `other_fields.py` | After a pass: form fields no check changes |
+| `baseline_reuse.py` | What earlier runs say of a check |
+| `resume_point.py` | Where a resume continues; a kill on found code |
+| `doubt.py` | A doubted check gets no repair; the agent's doubt is shown |
+| `other_fields.py` | Form fields no check changes |
 | `out_of_sight.py` | Messages outside the window |
 
 ## Inputs
@@ -36,8 +37,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 ## Outputs
 
-- `cli/` and `bench/` start a run through `GraphController`. It returns a `RunOutcome` and writes `run.json`
-  and the report.
+- `cli/` and `bench/` start a run through `GraphController`: a `RunOutcome`, `run.json` and the report.
 
 ## Rules
 
@@ -61,4 +61,4 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
 `tests/test_commands_before.py`, `tests/test_check_*.py`, `tests/test_kept_attempt.py`,
 `tests/test_stale_server.py`, `tests/test_server_trouble.py`, `tests/test_outlived_service.py`,
-`tests/test_false_regression.py`, `tests/test_left_to_a_person.py`. Reference: `docs/architecture.md`.
+`tests/test_false_regression.py`, `tests/test_left_to_a_person.py`, `tests/test_saved_meanwhile.py`. Reference: `docs/architecture.md`.

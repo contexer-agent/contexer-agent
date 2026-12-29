@@ -2050,6 +2050,22 @@ the attempt (`ask_the_found_code`):
   cannot be, the run ends on that and names `contexer restore RUN --attempt N`.
   A database that a program opened in the meantime is named with that command,
   and the run goes on.
+- **What was saved in that time** (`graph/saved_meanwhile.py`, #418): before the
+  attempt's files go back, each file is compared with `<run>/0` and
+  `<run>/asked`. One that is as in neither was written since. It is kept in
+  `<run>/during-asked` first: the code as it was found, with only such files in
+  it. A new file then stays, and no later restore of the run removes it
+  (`ShadowRepo.made_meanwhile`, read from that snapshot's message, so a resume and
+  `contexer restore` know it too), unless the attempt has a file at that path or
+  in its way. Any other is as in the attempt again, also one that was deleted,
+  and one line names it with `contexer restore RUN --during-asked`, which brings
+  back those files alone. Whether a person or the app wrote a file cannot be told,
+  and the line says so. What the snapshots leave out is not in question: logs,
+  build folders, what git ignores, files that hold secrets. Nor is a lock file
+  when no `package.json` was saved: the install made for the question writes it.
+  With nothing saved there is no line and no snapshot. Limits: a check that was
+  replayed while somebody edited that code is believed all the same, and a file
+  that is saved in the moment between that look and the restore is lost.
 - **Who else asks**: a run that replaces how the pages look opens a few of them on
   that code, by the same function (`on_the_found_code`; decision 0008). It starts
   the app again on the attempt's files at once, for the build that start makes.
@@ -2062,8 +2078,9 @@ the attempt (`ask_the_found_code`):
   first snapshot would be the old code, and what the attempt made would be in
   no diff and in no file. The message names the ways out: put the files back,
   resume that run, `contexer restore RUN --attempt 0` to go on without its
-  work, or delete `asking.json` to go on from the files as they are. A restore
-  also removes files made since, and `--undo` brings them back.
+  work, or delete `asking.json` to go on from the files as they are. The restore
+  and the resume keep what was saved since the code was put in, after the kill
+  too, as the run itself does.
   "As the kill left them" is read from the files the attempt changed,
   each as in `<run>/0`, or some as in `<run>/asked` when the kill came while
   they were being replaced. What the app wrote while the checks ran is not
@@ -4207,7 +4224,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   replacement ref does not change what a restore writes back.
 
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/asked` (the
-attempt's files while the code as it was found is asked), `<run>/stopped`,
+attempt's files while the code as it was found is asked), `<run>/during-asked`
+(what was saved in that time), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
 
 A snapshot holds a local database only when the project's `.gitignore` takes it

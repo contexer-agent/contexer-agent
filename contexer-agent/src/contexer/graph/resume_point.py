@@ -136,9 +136,9 @@ def settle_left_asking(project: Path, resumed: str = "", *, look_only: bool = Fa
         other = f"Run {resumed} would go on from that code" if resumed else "A new run would take that code for the project's own"
         raise FilesNotPutBack(
             f"{asking_line(project, run)} {other}, so it is not started. To go on with run {run} instead: "
-            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`. That also removes files "
-            f"made since, as the restore above does, and `contexer restore {run} --undo` brings them back. To go on from the files as "
-            f"they are now, delete {CONTEXER_DIR}/{RUNS_DIR}/{run}/{ASKING_FILE}."
+            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`. Each of these keeps files "
+            f"made since, and names those it puts back. To go on from the files as they are now, delete "
+            f"{CONTEXER_DIR}/{RUNS_DIR}/{run}/{ASKING_FILE}."
         )
     if look_only:
         return ""
