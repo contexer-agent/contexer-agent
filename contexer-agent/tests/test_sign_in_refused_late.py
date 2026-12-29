@@ -426,6 +426,9 @@ LOADS_THE_MESSAGE = """const a = await post("/after/0.3/api/login", { password: 
 ASKS_WHO_IT_IS = """await post("/after/0.2/api/taken", { password: pw() }); const who = await fetch("/after/2/api/who"); who.ok ? signedIn() : no();"""
 THEN_A_SESSION = """const a = await post("/after/1.5/api/checked", { password: pw() }); if (!a.ok) return no();
 await fetch("/after/0.5/session"); signedIn();"""
+# What a page does with the password before it sends it, or while it asks a person to wait (#590).
+HASHES = """for (let i = 0; i < 14; i++) { const until = performance.now() + 50; while (performance.now() < until); await sleep(0); }"""
+HASHES_IN_ONE = "await sleep(150); { const until = performance.now() + 1600; while (performance.now() < until); } await sleep(60);"
 FORM = """main.innerHTML = '<form method="post" action="/after/2/form"><label>Password <input name="password" type="password"></label><button>Sign in</button></form>';"""
 # What a second reviewer tried, with shorter times. In each of them what the app says of the password comes late, or after something else.
 WAYS = {
@@ -433,6 +436,9 @@ WAYS = {
     "a challenge first": on('await post("/api/challenge");' + sends("/after/2/api/login")),
     "providers, a token, the password": on('await fetch("/after/0.5/providers"); await fetch("/after/0.5/csrf");' + sends("/after/0.5/api/login")),
     "the same, quicker": on('await fetch("/after/0.2/providers"); await fetch("/after/0.2/csrf");' + sends("/after/0.5/api/login")),
+    "a token, a moment, the password": on('await fetch("/after/0.2/csrf"); await sleep(700);' + sends("/after/0.5/api/login")),
+    "a challenge, a moment, the password": on('await post("/after/0.3/api/challenge"); await sleep(700);' + sends("/after/0.5/api/login")),
+    "a token, a password hashed in pieces": on('await fetch("/after/0.2/csrf");' + HASHES + sends("/after/0.5/api/login")),
     "who it is, said late": on(ASKS_WHO_IT_IS),
     "the session comes after the answer": on(THEN_A_SESSION),
     "dots that move": on(DOTS),
@@ -459,6 +465,21 @@ async def test_however_the_app_asks_a_refusal_is_one_and_a_sign_in_keeps_its_ses
         return
     with pytest.raises(SignInError, match="Wrong password"):
         await runner.sign_in(shop.url, "/", flow(WRONG, password="wrong"))
+
+
+async def test_a_sign_in_that_has_its_answer_does_not_wait_for_a_password(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time in which a page may still send it is ten minutes here (#590)."""
+    monkeypatch.setattr(runner_module, "_SENT_WITHIN_MS", 600_000)
+    monkeypatch.setattr(runner_module, "QUIET_TIMEOUT_MS", 600_000)
+    shop.more = TOKEN_FIRST
+    with anyio.fail_after(60):
+        assert cookies(await CheckRunner().sign_in(shop.url, "/", flow(SHOP))) == ["session"]
+
+
+async def test_a_page_that_stands_still_before_it_sends_the_password_is_waited_for(shop: Shop) -> None:
+    """The look at it is as slow as the page, and says nothing of the time before (#590)."""
+    shop.more = on('await fetch("/after/0.2/csrf");' + HASHES_IN_ONE + sends("/after/0.5/api/login"))
+    assert cookies(await CheckRunner().sign_in(shop.url, "/", flow(SHOP))) == ["session"]
 
 
 @pytest.mark.parametrize("expect", [SHOP, SIGN_OUT], ids=["on every page", "only signed in"])

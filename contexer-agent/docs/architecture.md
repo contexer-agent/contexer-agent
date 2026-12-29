@@ -1308,7 +1308,12 @@ while none that writes was answered. An answer counts from its first byte, befor
 the page's script can send the next request. What follows, and what is still open
 once a write has its answer, gets `QUIET_TIMEOUT_MS` (it may say who is signed
 in, or be of a tracker), so a hashed password that is sent only after a challenge
-was answered has no more than that. A read of what the page asked for before the
+was answered has no more than that. The wait is over 0.3 s after the answer to
+the request with the password. Until one was answered it takes 1 s with nothing
+under way: the answer can be a token's, and the page may need a moment, to hash
+the password for example, before it sends it (#590). A look at the page that took
+0.3 s says nothing of the time before it, in which the page could not send
+anything either. A read of what the page asked for before the
 step is a poll and gets nothing. The wait ends when another page comes. With no
 answer in time to the request with the password the sign-in failed, unless
 another expectation can still tell; any other request that has none may be a
