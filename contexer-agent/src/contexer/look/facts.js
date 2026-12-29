@@ -32,7 +32,7 @@ async (options) => {
   const computed = (el, which) => getComputedStyle(real(el), which);
   const root = document.documentElement;
   const body = document.body;
-  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [], texts: [], unread: [] };
+  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, frames_left_out: 0, own_frames: 0, problems: [], used: [], decor: [], texts: [], unread: [], open_items: [] };
   if (!root || !body) return facts;
   const FRAME = 24; // px: a smaller one, or one nobody sees, holds nothing for a person
   if (options.framed) {
@@ -1559,6 +1559,138 @@ async (options) => {
           add("eyebrow", el, { colour: fill && fill[3] > UNSEEN ? fill : null, size: Math.max(0, ...lines.map((e) => px(e.s.fontSize))), aside: !centred || isLink });
         }
       }
+    }
+  }
+
+  // -- the open item of a menu ------------------------------------------------------------------------------------
+
+  // `aria-current` tells a screen reader which page is open. Whoever looks at the page has to see it: that item is not to
+  // look the same as another one beside it. How each item looks is told, as a number; `compare.py` asks whether it stood out
+  // before because it was open.
+  {
+    const OPEN = "[aria-current=page], [aria-current=true], [aria-current=step], [aria-current=location], [role=tab][aria-selected=true]";
+    const ENTRY = `a[href], button, [role=tab], [role=menuitem], [role=link], ${OPEN}`;
+    const MOST_MENUS = 60, MOST_ITEMS = 40, MOST_TOLD = 300, STEPS = 4; // from a link to its menu: an item, a wrapper or two
+    const entries = seen.filter((e) => e.el.matches(ENTRY));
+    const heldBy = new Map(); // an ancestor -> the entries in it
+    for (const { el } of entries) {
+      for (let n = up(el), i = 0; n && n !== root && i < STEPS; n = up(n), i++) heldBy.has(n) ? heldBy.get(n).push(el) : heldBy.set(n, [el]);
+    }
+    // The child of `n` that an entry is in. Of one with very many children nobody asks.
+    const itemsOf = memo((n) => {
+      const held = heldBy.get(n), items = new Map();
+      if (held.length > MOST_ITEMS * 4) return [];
+      for (const el of held) {
+        let item = el;
+        while (up(item) !== n) item = up(item);
+        items.has(item) ? items.get(item).push(el) : items.set(item, [el]);
+      }
+      return [...items].map(([item, those]) => ({ item, held: those }));
+    });
+    const menuOf = new Map(); // an entry -> its menu: the nearest ancestor with another item
+    for (const { el } of entries) {
+      for (let n = up(el), i = 0; n && n !== root && i < STEPS; n = up(n), i++) {
+        const held = heldBy.get(n);
+        if (held.length === 1 || (held.length <= MOST_ITEMS * 4 && itemsOf(n).length < 2)) continue;
+        menuOf.set(el, n);
+        break;
+      }
+    }
+    const opensHere = ({ held }) => held.find((el) => el.matches(OPEN));
+    // The last part of the way to a page is that page, however it looks.
+    const isWay = (menu) => [menu, up(menu), up(menu) && up(up(menu))].some((n) => n && /crumb/i.test(`${n.id} ${n.getAttribute("class")} ${n.getAttribute("aria-label")}`));
+
+    const visible = (colour) => paint(colour)[3] > UNSEEN;
+    const lined = (s) => SIDES.map((side) => (/none|hidden/.test(s[`border${side}Style`]) || !px(s[`border${side}Width`]) || !visible(s[`border${side}Color`]) ? "" : `${s[`border${side}Width`]} ${s[`border${side}Color`]}`)).join();
+    const filled = (s) => (visible(s.backgroundColor) ? s.backgroundColor : "") + (s.backgroundImage === "none" ? "" : s.backgroundImage + s.backgroundSize);
+    // Turned or scaled, not moved: by how much is a matter of how long its words are.
+    const turned = (s) => {
+      if (s.transform === "none") return s.scale;
+      const m = new DOMMatrixReadOnly(s.transform);
+      return [m.a, m.b, m.c, m.d].map(short).join() + s.scale;
+    };
+    // What is drawn of a box: "" when nothing is. Not how large it is, which the words decide.
+    const drawnOf = (s) => {
+      const parts = [filled(s), lined(s).replace(/^,+$/, ""), s.boxShadow === "none" ? "" : s.boxShadow];
+      if (s.outlineStyle !== "none" && px(s.outlineWidth) && visible(s.outlineColor)) parts.push(`${s.outlineWidth} ${s.outlineColor}`);
+      return parts.some(Boolean) ? [...parts, s.borderRadius].join("|") : "";
+    };
+    const inkOf = (s) => [s.color, s.fontWeight, s.fontStyle, s.fontSize, s.fontFamily, s.fontVariationSettings, s.textTransform, s.letterSpacing, s.textShadow].join("|");
+    const layerOf = (el) =>
+      layersBehind(el)
+        .map((s) => {
+          const words = s.content.replace(/^["']|["']$/g, "").trim();
+          const box = px(s.width) > 0 && px(s.height) > 0 ? drawnOf(s) : "";
+          return words || box ? [words, words && inkOf(s), box, box && s.height, turned(s), s.opacity].join("|") : "";
+        })
+        .join();
+    // The signs around its words: a dot, an arrow. A drawing is another one for each item.
+    const signs = (text) => ((/^[^\p{L}\p{N}\p{Extended_Pictographic}]+/u.exec(text) || [""])[0] + "|" + (/[^\p{L}\p{N}\p{Extended_Pictographic}]+$/u.exec(text) || [""])[0]).replace(/\s+/g, "");
+    const partsOfItem = memo((item) =>
+      [entryOf.get(item), ...(placeIn.has(item) ? seenIn(item) : [])]
+        .filter(Boolean)
+        .map((e) => {
+          const { el, s } = e;
+          let underline = "";
+          if (e.lines.length) for (let n = el; n; n = n === item ? null : up(n)) if (styleOf(n).textDecorationLine !== "none") underline += styleOf(n).textDecorationLine + styleOf(n).textDecorationColor;
+          const words = e.lines.length ? [inkOf(s), underline, signs(e.text)].join("|") : "";
+          const picture = PICTURES.has(e.tag) ? [e.tag, s.color, s.fill, s.stroke, s.strokeWidth].join("|") : "";
+          const all = [words, picture, drawnOf(s), layerOf(el)];
+          return all.some((part) => part.replace(/,/g, "")) ? [...all, short(e.opacity), s.transform, s.translate, s.scale, s.filter].join("/") : "";
+        })
+        .filter(Boolean),
+    );
+    // What its pictures show, which is another thing for each item: only the same item is compared by it.
+    const drawingOf = (item) => (placeIn.has(item) ? [entryOf.get(item), ...seenIn(item)] : []).filter((e) => PICTURES.has(e.tag)).map((e) => (e.tag === "img" ? e.el.currentSrc : e.el.innerHTML).slice(0, 4000)).join();
+    // How many there are in it beside its words: a dot, a number, a picture. Not one around all of the words.
+    const elementsIn = (item) => (placeIn.has(item) ? seenIn(item).filter((e) => e.el.textContent.trim() !== item.textContent.trim()).length : 0);
+    // A number made from it. The look of an item is long, and holds what the page wrote.
+    const short32 = (text) => {
+      let n = 2166136261;
+      for (let i = 0; i < text.length; i++) n = Math.imul(n ^ text.charCodeAt(i), 16777619);
+      return (n >>> 0).toString(36);
+    };
+    const lookOf = memo((item) => partsOfItem(item).join("\n"));
+    // One mark for the whole menu, laid under or behind the open item by a script: it stands in no item.
+    const slidesTo = (menu, items) => {
+      const around = up(menu) && up(menu) !== root ? up(menu) : menu;
+      const marks = (placeIn.has(around) ? seenIn(around) : []).filter((e) => !e.lines.length && drawnOf(e.s) && !items.some(({ item }) => within(item, e.el) || within(e.el, item))).map((e) => boxOf(e.el));
+      const near = ({ item }) => {
+        const own = boxOf(item);
+        return marks.some((b) => {
+          const x = (b.l + b.r) / 2, y = (b.t + b.b) / 2;
+          return b.w <= own.w * 1.6 && b.h <= own.h * 1.6 && x >= own.l && x <= own.r && y >= own.t - 12 && y <= own.b + 12;
+        });
+      };
+      const under = items.filter(near);
+      return under.length < items.length ? under : []; // what every item has marks none
+    };
+    // Something drawn by the menu itself on a part of it can be the mark, and nobody can say of which item.
+    const drawsOnItself = (menu) =>
+      [menu, up(menu)].some((n) => {
+        if (!n || n === root || n === body) return false;
+        const s = styleOf(n), { w, h } = boxOf(n);
+        const layers = layersBehind(n).some((l) => laidOver(l) && drawnOf(l) && px(l.width) < w * 0.9 && px(l.height) <= h);
+        return layers || (s.backgroundImage !== "none" && !listed(s.backgroundSize).every((size) => WHOLE.test(size)));
+      });
+
+    const all = [...new Set(menuOf.values())].map((menu) => [menu, itemsOf(menu)]).filter(([menu, items]) => items.length > 1 && items.length <= MOST_ITEMS && !isWay(menu));
+    const ordered = [...all.filter(([, items]) => items.some(opensHere)), ...all.filter(([, items]) => !items.some(opensHere))].slice(0, MOST_MENUS);
+    for (const [menu, items] of ordered) {
+      const under = slidesTo(menu, items), itself = drawsOnItself(menu);
+      const told = [];
+      for (const one of items) {
+        const open = opensHere(one), entry = open || one.held[0];
+        if (menuOf.get(entry) !== menu) continue; // a whole menu, beside something else
+        const others = items.filter((other) => other !== one && !opensHere(other));
+        if (!others.length) continue;
+        const shown = itself || under.includes(one) || others.every((other) => lookOf(other.item) !== lookOf(one.item));
+        // Two others that look the same and are built as it is say how an item looks that is not open.
+        const built = others.filter((other) => elementsIn(other.item) === elementsIn(one.item)).map((other) => lookOf(other.item));
+        const look = lookOf(one.item) + (under.includes(one) ? "\nunder a mark" : "");
+        told.push({ entry, said: !!open, shown, alike: new Set(built).size < built.length, look: short32(look), drawing: short32(drawingOf(one.item)) });
+      }
+      if (told.some((one) => one.said || one.shown)) for (const { entry, ...one } of told.slice(0, MOST_TOLD - facts.open_items.length)) facts.open_items.push({ element: describe(entry), ...one });
     }
   }
 
