@@ -252,7 +252,7 @@ async def test_a_request_sent_just_now_is_not_said_to_have_waited_long() -> None
     assert sent.writes(9.0) == ["PUT /second had no answer after 0.1 s"]
     assert sent.reads(9.0, 10.0) and not sent.reads(0.0, 9.0) and not sent.reads(9.95, 10.0)
     heard["requestfailed"](first)
-    heard["response"](SimpleNamespace(request=second))
+    heard["response"](SimpleNamespace(request=second, headers={}))
     assert sent.writes(0.0) == []
 
 

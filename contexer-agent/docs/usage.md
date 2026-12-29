@@ -1101,7 +1101,8 @@ Before a step types, chooses or ticks something, the check waits until the page 
 the answers it asked for, as a person would: many pages empty a field once an item is
 saved, or fill a form once its values are there. It waits at most 10 seconds
 for what the check's own steps save and 3 for anything else. An address that gave no
-answer twice in a run is not waited for again. Two presses in a row are not held back.
+answer in two checks counts as polled and no longer costs that time. Two presses in a row, and two
+steps in a row that set the same field, are not held back.
 
 A check that opens a page again, or asks the server itself, first waits until the
 app has the answer to what the steps before it saved, at most 10 seconds. If a

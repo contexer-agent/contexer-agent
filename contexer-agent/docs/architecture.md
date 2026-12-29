@@ -949,10 +949,21 @@ into.
   (`_let_it_set_fields`, #584). A page empties its field once an item is saved
   and fills a form once its values are there, and took away what was typed
   before that: a right app failed every check that adds two items. The time is
-  10 s for what the check's own steps save and 3 s for the rest. A request that used it up
-  costs it once in a check, and an address that did so twice is not waited for in
-  the later ones, so a long poll does not slow a run down. A press is not held
-  back: a check of two presses in a row is about an app that is busy.
+  10 s for what the check's own steps save and 3 s for the rest, and for a page
+  that comes by itself after a save what it asks for too. An answer is there when
+  all of it is. A request that used its time up costs it once in a check, and
+  after two checks no more in the run: its address is polled, and a long poll does
+  not slow a run down. A list can be read by the request that polls it, so what the
+  page sent there from a press until it had dealt with the last other answer is still
+  waited for. The next
+  attempt of a run begins anew, since its app may be repaired. After a press, timers
+  of the page of at most 0.6 s are waited for once: an app with no server plays with
+  one that it saves.
+  Not held back is a press (two in a row are a check of an app that is busy), nor a
+  step that sets the field the step before it set: a late answer to the first
+  letters of a search is what such a check finds. What is no longer found is an app
+  that is only wrong when two items are added, or two filters set, faster than it
+  answers; that needs a check of two presses.
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
   step and before what is expected, and it is there when all of its HTML is: a

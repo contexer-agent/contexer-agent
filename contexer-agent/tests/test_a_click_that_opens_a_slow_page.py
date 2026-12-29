@@ -219,14 +219,14 @@ async def test_a_step_whose_page_leaves_while_it_looks_is_tried_on_the_next(slow
     perform, left = CheckRunner._perform, list[str]()
 
     async def leaves(self: CheckRunner, page: Any, step: Any, base_url: str) -> None:
-        if step.action == "fill" and not left:
+        if step.action == "press" and not left:
             await asyncio.sleep(0.6)  # the page that the step before opens is on its way by now
             left.append(page.url)
             raise RuntimeError("Locator.count: Execution context was destroyed, most likely because of a navigation")
         await perform(self, page, step, base_url)
 
     monkeypatch.setattr(CheckRunner, "_perform", leaves)
-    result = await _run(slow(1.5), LATER, MONTH, expect={"kind": "value", "target": {"label": "Month"}, "equals": "May"})
+    result = await _run(slow(1.5), LATER, ENTER_MONTH, expect={"kind": "visible", "target": {"role": "heading", "name": "Saved"}})
     assert left and result.passed, result.summary()
 
 
@@ -337,7 +337,11 @@ def test_from_when_a_look_is_about_the_page_that_is_open() -> None:
     assert not sent.came_since(4.1)  # the end of a page that was here before
 
 
-ASKED = SimpleNamespace(resource_type="document", frame="main", method="GET", url="http://app/next")
+class _Request(SimpleNamespace):
+    __hash__ = object.__hash__  # as the driver's own: each is another one
+
+
+ASKED = _Request(resource_type="document", frame="main", method="GET", url="http://app/next")
 
 
 def _on_its_way() -> tuple[Unanswered, Callable[[float, str, Any], None], list[float]]:
@@ -356,7 +360,7 @@ def _on_its_way() -> tuple[Unanswered, Callable[[float, str, Any], None], list[f
 def test_a_page_whose_answer_has_ended_is_on_its_way_until_it_is_open() -> None:
     """On a busy computer the browser opens it a while after its last byte. A look in between was the verdict on the page before."""
     sent, at, now = _on_its_way()
-    other = SimpleNamespace(resource_type="fetch", frame="main", method="GET", url="http://app/list")
+    other = _Request(resource_type="fetch", frame="main", method="GET", url="http://app/list")
     for event, what in (("response", SimpleNamespace(request=other, status=204)), ("requestfailed", other), ("requestfinished", other)):
         at(1.1, event, what)  # of the page that is left
     now[0] = 6.5
