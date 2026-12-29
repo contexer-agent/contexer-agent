@@ -7,6 +7,7 @@ Seen live: the goal said that each loan has an "Edit" button, the draft wrote `b
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ import pytest
 
 from contexer.browser.launch import chromium
 from contexer.browser.tools import BrowserSession
+from contexer.verification import instead
 from contexer.verification.checks import Check, CheckResult, Locator, Step
 from contexer.verification.instead import control_in_its_row
 from contexer.verification.runner import CheckRunner
@@ -212,7 +214,9 @@ async def _step_in_the_item(page: Any, target: dict[str, Any] = IN_THE_ITEM, sec
 
 @pytest.mark.parametrize("body", [
     rows(LINE), rows(ONE_TEXT), rows(IN_A_BOX.replace("BUTTONS", EDIT + REMOVE)), rows(LINE, "Car loan", "Home loan", around="<ul>ROWS</ul><h2>Paid</h2><ul><li>Boat</li></ul>"),
-], ids=["a list", "one text", "buttons in a box", "two lists"])
+    rows(f"<li><span>NAME: 4%</span><div>{EDIT}{REMOVE}</div></li>"), rows(f"<li><div>NAME (4%) {EDIT}</div></li>"),
+    rows(f'<li aria-label="NAME"><i>4%</i> <i>2026</i> {EDIT}</li>'), rows(f'<li><input type="checkbox" aria-label="Paid"> NAME, 4% {EDIT}</li>'),
+], ids=["a list", "one text", "buttons in a box", "two lists", "one text and a box", "all in a box", "a label", "a box to tick"])
 async def test_the_item_that_the_step_names_has_the_button(page: Any, body: str) -> None:
     """Seen in a draft: `button "Pin q3 alpha"` in the item "q3 alpha", and a "Pin" in each item. Less is guessed than without the item."""
     await page.set_content(HEAD + body + SAYS)
@@ -224,10 +228,44 @@ async def test_the_item_that_the_step_names_has_the_button(page: Any, body: str)
     rows(LINE.replace(EDIT, EDIT + EDIT)), rows(LINE.replace(">Edit<", ">Edit note<")), rows(LINE.replace(EDIT, "")), rows(LINE.replace("<button ", '<button style="display: none" ')),
     rows(IN_AN_ITEM.replace("PART", f"<span>12/2026</span> <span>$200</span>{EDIT}")),
     rows(f"<li>NAME: 4%<ul><li>12/2026 {EDIT}</li></ul></li>"), rows(LINE, "Boat loan", "Home loan"), rows(LINE, "Car loan", "Car loan"),
-], ids=["two such buttons", "another button", "no button", "a hidden one", "a payment in the item", "an entry in the item", "no such item", "two such items"])
+    # The only item that has the name in it is another one. A check that deletes "Milk" passed by deleting "Oat Milk".
+    rows(ONE_TEXT, "Used Car loan", "Home loan"), rows(LINE, "Used Car loan", "Home loan"), rows(ONE_TEXT, "Car loan 2", "Home loan"),
+    rows(ONE_TEXT, "Bank: see Car loan", "Home loan"),
+    rows(f"<li>NAME: 4% <h4>Payment of May</h4><p>late</p>{EDIT}</li>"), rows(f"<li>NAME: 4% <form><input aria-label='Tag'>{EDIT}</form></li>"),
+], ids=[
+    "two such buttons", "another button", "no button", "a hidden one", "a payment in the item", "an entry in the item", "no such item", "two such items",
+    "a longer name", "a longer name in a list", "a second one", "one that speaks of it", "an entry right in the item", "a form in the item",
+])
 async def test_in_doubt_nothing_in_the_item_is_pressed(page: Any, body: str) -> None:
     await page.set_content(HEAD + body + SAYS)
     assert (await _step_in_the_item(page)).startswith("failed: ") and await _log(page) == "nothing"
+
+
+@pytest.mark.parametrize(("name", "body"), [
+    ("Order", '<div role="dialog" aria-label="Order"><p>1 pizza</p><button>Edit</button><button>OK</button></div>'),
+    ("Draft", '<form aria-label="Draft" onsubmit="return false"><p>Hello</p><button>Edit</button></form>'),
+    ("Notes", '<section aria-label="Notes"><input aria-label="New"><button>Edit</button><ul><li>a</li></ul></section>'),
+])
+async def test_a_dialog_or_a_form_is_no_item(page: Any, name: str, body: str) -> None:
+    """Its "Cancel" shuts the dialog "Order", and cancels no order."""
+    await page.set_content(HEAD + body + SAYS)
+    within = {"role": {"Order": "dialog", "Draft": "form", "Notes": "region"}[name], "name": name}
+    said = await _step_in_the_item(page, {"role": "button", "name": f"Edit {name}", "within": within})
+    assert said.startswith("failed: ") and await _log(page) == "nothing"
+
+
+async def test_an_item_that_goes_while_it_is_read_holds_no_step_up(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def gone(*_asked: Any) -> bool:
+        await page.evaluate("() => document.querySelector('li').remove()")
+        return False
+
+    monkeypatch.setattr(instead, "owns", gone)
+    monkeypatch.setattr(instead, "ASK_TIMEOUT_MS", 500, raising=False)
+    await page.set_content(HEAD + rows(ONE_TEXT) + SAYS)
+    page.set_default_timeout(20_000)
+    began = time.monotonic()
+    assert (await _step_in_the_item(page)).startswith("failed: ")
+    assert time.monotonic() - began < 15
 
 
 async def test_the_name_has_to_end_in_the_name_of_the_item(page: Any) -> None:

@@ -278,7 +278,11 @@ that came while the step looked: the step begins anew there, with all its time.
 A step can also say the item itself, `button "Pin q3 alpha"` in the listitem
 "q3 alpha" (#589). Then the name is read in one way only, the end of it has to be
 the item's whole name, and the control is looked for in that item. Where no line of
-the item is its name ("q3 alpha: hello"), the control has to stand right in it.
+the item is its name ("q3 alpha: hello"), what is found has to be an item of a list
+whose one text begins with that name and goes on with no word or number, or that is
+labelled with it, with the control right in it or in a box of its own, and no field:
+a check finds an item by a part of its text, and one that deletes "Milk" would
+pass by deleting "Oat Milk". The "Cancel" of a dialog "Order" is no "Cancel order".
 What `changed` compares with is read again right before
 the press, because the page went on while the step waited. The evidence says
 what was pressed. An expectation is never read this way: "Edit Car loan" is
