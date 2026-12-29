@@ -1004,8 +1004,9 @@ approved stays as it is and results speak of its names. What is in your app's da
 has the other ones, as screenshots and traces show; `own_names` in `--json` has
 those of the last replay. In a check you write yourself, use a tag of the same
 shape: a small letter, a digit, a letter, a digit, a letter. A check is played as
-it is written when it has no such tag or `data` of its own, when another check or
-a stub has the same tag, and when a selector of it says a place, such as
+it is written when it has no such tag or `data` of its own, when a stub has the
+tag, when one check looks for an item that another one with the same tag typed, and
+when a selector of it says a place, such as
 `li:first-child`. There a second run can still fail on, or pass on, what the first
 one left. The added items are never removed: only a reset does that.
 

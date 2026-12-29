@@ -139,6 +139,19 @@ async def test_a_check_that_acts_on_what_it_added_passes_each_time_on_kept_rows(
 
 
 @pytest.mark.anyio
+async def test_checks_that_all_have_one_tag_pass_each_time_on_kept_rows(notes: _Server) -> None:
+    # The guide gives a tag as an example, and two of three drafts of a cheap model used that one in every check.
+    named = _check(
+        {"action": "fill", "target": {"role": "textbox", "name": "Name"}, "value": "q8k3v alpha"}, _add("q8k3v alpha")[1], DONE,
+        expect=[{"kind": "text", "target": _item("q8k3v alpha"), "contains": "(done)"}],
+    )  # fmt: skip
+    other = _check(*_add("q8k3v delta"), expect=[{"kind": "count", "target": _item("q8k3v delta"), "min": 1, "max": 1}])
+    for _ in range(3):
+        for result in await _play(notes, MARKS, named, other):
+            assert result.passed and not result.flaky, result.summary()
+
+
+@pytest.mark.anyio
 async def test_an_app_that_no_longer_adds_does_not_pass_on_what_was_left(notes: _Server) -> None:
     [before] = await _play(notes, ADDS)
     notes.adds = False
@@ -230,9 +243,49 @@ def test_a_check_that_may_mean_something_else_is_played_as_it_is_written(check: 
     assert was == {} and own is check
 
 
-def test_a_tag_that_another_check_or_a_stub_speaks_of_stays() -> None:
-    looks = _check({"action": "fill", "target": {"label": "Search"}, "value": "q9m2x gamma"}, expect=[{"kind": "visible", "target": _item("q9m2x gamma")}])
-    assert _names(ADDS, MARKS)[1] and _names(ADDS, looks)[1] == {} and _names(ADDS, stubs='{"rows": ["q9m2x gamma"]}')[1] == {}
+SEES = [{"kind": "visible", "target": _item("q9m2x gamma")}]
+SEARCH = {"action": "fill", "target": {"label": "Search"}}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _check({"action": "goto", "value": "/"}, expect=SEES),
+        _check({**SEARCH, "value": "q9m2x gamma"}, expect=SEES),
+        _check({**SEARCH, "value": "q9m2x"}, expect=[{"kind": "count", "target": {"role": "listitem"}, "min": 1, "max": 1}]),
+        _check(*_add("q9m2x delta"), {"action": "click", "target": {"role": "button", "name": "Done", "within": _item("q9m2x gamma")}}, expect=[{"kind": "visible", "target": _item("q9m2x delta")}]),
+        _check(*_add("q9m2x delta"), {"action": "goto", "value": "/notes/q9m2x-gamma"}, expect=[{"kind": "visible", "target": {"text": "Notes"}}]),
+        _check({"action": "request", "value": "POST /api/add?name=q9m2x-zeta"}, expect=[{"kind": "visible", "target": _item("q9m2x zeta")}]),
+    ],
+    ids=["looks for it", "searches for it", "searches for its tag", "acts on it beside its own", "opens its page", "adds one without typing"],
+)  # fmt: skip
+def test_a_tag_stays_when_another_check_speaks_of_what_it_did_not_type(other: Check) -> None:
+    assert _names(ADDS, other)[1] == {} and _names(other, ADDS)[1] == {}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        MARKS,
+        _check(*_add("q9m2x delta"), expect=[{"kind": "visible", "target": _item("q9m2x delta")}]),
+        _check(*_add("q9m2x gamma"), {"action": "goto", "value": "/notes/q9m2x-gamma"}, expect=[{"kind": "visible", "target": {"text": "Q9M2X GAMMA"}}]),
+        _check({"action": "fill", "target": {"role": "textbox", "name": "Name *"}, "value": "q9m2x gamma"}, _add("")[1], expect=SEES),
+        _check(*_add("q9m2x delta"), *_add("q9m2x zeta"), expect=[{"kind": "count", "target": _item("q9m2x"), "min": 2, "max": 2}]),
+        _check({"action": "fill", "target": {"label": "Tag"}, "value": "q9m2x urgent"}, _add("")[1], expect=[{"kind": "visible", "target": {"text": "q9m2x urgent"}}]),
+    ],
+    ids=["another tag", "an item of its own", "one of the same name", "the field named otherwise", "all of its own", "another kind of item"],
+)  # fmt: skip
+def test_checks_with_one_tag_have_names_of_their_own_when_each_types_what_it_speaks_of(other: Check) -> None:
+    assert _names(ADDS, other)[1] and _names(other, ADDS)[1]
+
+
+def test_what_a_check_says_of_its_own_item_is_its_own_affair_beside_a_check_with_no_tag() -> None:
+    odd = _check(*_add("q9m2x gamma"), expect=[{"kind": "visible", "target": {"text": "No. 7: q9m2x, gamma ray"}}, {"kind": "visible", "target": {"text": "id q9m2x"}}])
+    assert _names(odd, MARKS)[1]
+
+
+def test_a_tag_that_a_stub_has_stays() -> None:
+    assert _names(ADDS)[1] and _names(ADDS, stubs='{"rows": ["q9m2x gamma"]}')[1] == {}
 
 
 # -- what is said of it, and read from it ------------------------------------------------------------------------------
