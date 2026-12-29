@@ -88,7 +88,14 @@ from contexer.verification.drawn import (
 )
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
-from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
+from contexer.verification.near import (
+    FOR_A_SENTENCE_MS,
+    NOT_VISIBLE,
+    describe_missing,
+    places,
+    why_not_visible,
+    with_places_cut,
+)
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
@@ -2006,7 +2013,7 @@ class CheckRunner:
             unanswered = actual.startswith("error:") and patience.grows_after(actual)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
-            gone = gone + 1 if passed and actual.startswith(_MISSING) else 0
+            gone = gone + 1 if passed and actual.startswith((_MISSING, NOT_VISIBLE)) else 0
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
                 continue
@@ -2079,6 +2086,9 @@ class CheckRunner:
                 passed, untold = _compare(exp, None, before)
                 return passed, _MISSING + untold
             value = await self._read(page, exp, scope, patience.ms)
+            if value is None and exp.kind == "text":  # nobody sees it, so it is as good as not there (#565)
+                passed, untold = _compare(exp, None, before)
+                return passed, NOT_VISIBLE + untold
             said, home = before.at_home
             if value is not None and value == said and re.split("[?#]", page.url)[0] == re.split("[?#]", home)[0]:
                 # A Save that stores nothing leads back to the list too. With another query it may be a search's answer.
@@ -2099,13 +2109,7 @@ class CheckRunner:
         if exp.kind == "value" and (scope is None or scope is page):
             el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
         if exp.kind == "text":
-            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)  # not what a closed dropdown in it only offers (#413)
-            if chosen is not None:
-                return chosen
-            shown = await el.inner_text(timeout=timeout)
-            # Asked again, for the page may have drawn a dropdown in between: `shown` then has all that it offers (#549).
-            chosen = await el.evaluate(says.TEXT_JS, timeout=timeout)
-            return shown if chosen is None else chosen
+            return await el.evaluate(says.SEEN_TEXT_JS, timeout=timeout)  # None: it says something, and is not drawn
         if exp.kind == "value":
             return await el.input_value(timeout=timeout)
         if exp.kind == "attribute":
@@ -2170,7 +2174,9 @@ class CheckRunner:
                     raise ScopeNotOne(problem, missing=False)
                 target = await _as_read(scope, exp.target) if scope is not None else exp.target
                 if scope is not None and await _locate(scope, target).count():
-                    return await self._read(page, exp.model_copy(update={"target": target}), scope, patience.ms)
+                    value = await self._read(page, exp.model_copy(update={"target": target}), scope, patience.ms)
+                    if value is not None or exp.kind != "text":
+                        return value
             except Exception as exc:
                 if patience.grows_after(_short(exc)):
                     continue
@@ -3301,7 +3307,8 @@ def _expects_gone(exp: Expectation) -> bool:
 async def _called(el: PWLocator, loc: Locator) -> str:
     """What an element is called, as a check would name it: ``button "Unsave A"``. Text from the page: one short line."""
     try:
-        name = " ".join(masked_first(str(await el.evaluate(_NAME_SCRIPT, timeout=500))).split())
+        said = str(await el.evaluate(_NAME_SCRIPT, timeout=FOR_A_SENTENCE_MS)) if await el.count() else ""
+        name = " ".join(masked_first(said).split())
     except Exception:  # noqa: BLE001 - the element went away: its role still says what it was
         name = ""
     return f'{loc.role} "{name[:_NAME_CHARS]}"' if name else f"{loc.role} with another name"
