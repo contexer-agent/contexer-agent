@@ -49,6 +49,7 @@ from typing import Literal
 from contexer.contract.filters import opposed
 from contexer.contract.owndata import NO_APP_PASSES, held_by_own_name
 from contexer.verification.checks import (
+    NO_FIRST,
     NOTHING_BEFORE,
     SAME_AT_FIRST,
     SAME_SINCE,
@@ -94,6 +95,7 @@ _IN_SHORT = {
     NOTHING_BEFORE: "the page may be right: nothing to compare with was read before the steps",
     SAME_SINCE: "the page may be right: the steps changed nothing in what one of them brought up",
     SAME_AT_FIRST: "the page may be right: it said the same before the steps",
+    NO_FIRST: "the page may be right: its columns do not tell which of the two items comes first",
 }
 
 
@@ -315,8 +317,8 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     ``never_said`` is settled before this is asked (``CheckResult.page_said_as_found``), for all that failed.
 
     ``not_told`` is seen by the runner too (``CheckResult.not_told``, ``ExpectationOutcome.not_told``), and one is
-    enough whatever else failed: nothing of such a check is shown to the coding agent. Of what only ``changed`` cannot
-    tell (``UNTOLD``), nothing else may have failed (``CheckResult.in_doubt``).
+    enough whatever else failed: nothing of such a check is shown to the coding agent. Of what only a ``changed`` or an
+    ``order`` cannot tell (``UNTOLD``), nothing else may have failed (``CheckResult.in_doubt``).
     """
     failed = [o for o in result.outcomes if not o.passed]
     why = result.in_doubt()

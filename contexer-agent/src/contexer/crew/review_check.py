@@ -157,7 +157,7 @@ def _named(check: Check) -> list[Locator]:
     ``button "Add note" in article "Card 1"`` names two elements. A check drafted from the approved ones may
     put two of their elements together (the same button, in another card they name); it may name no third.
     """
-    found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.within)]
+    found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.before, e.within)]
     named = [t for t in found if t is not None]
     return [t.model_copy(update={"within": None}) for t in named] + [t.within for t in named if t.within is not None]
 

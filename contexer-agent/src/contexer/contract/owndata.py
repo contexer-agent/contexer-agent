@@ -19,6 +19,10 @@ Each repair turn spent on such a check changes code that was right. Two rules, r
 - ``order_already_flags``: one the items may have as they are added, in a list that puts new items last or in one that puts
   them first (#367). It proves nothing there. Two checks that add them in opposite ways, each ordering only the items it
   added, prove it for both.
+
+An order that names two items, one ``before`` the other (#579), is read by the same two rules and needs no alphabet: of three
+items the one added in the middle is before both of the others in neither kind of list. ``undone_order_flags``: one of two
+items that have no mark any more, which only says where the app puts new ones.
 """
 
 from __future__ import annotations
@@ -27,18 +31,28 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import acted_on, alike_words
+from contexer.contract.filters import acted_on, alike_words, taken_back
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
 NO_APP_PASSES = "is counted too and no correct app passes this"
-NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
+NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7k3v alpha"'
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
 ORDER_ALREADY = "the items may be in that order before the step"
+ORDER_UNSAID = "the goal does not say where those go"
+ORDER_LEFT_OUT = (
+    "Leave this order out. That it was taken back is what the item then says: expect the control that does it to be in the item again, or the "
+    'one that takes it back to be gone from it, each with "within" the item'
+)
 ORDER_ASK = (
-    "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
-    "other alone, so that ascending order is what the goal asks for; add them so that they are not in that order before the step. "
-    "Keep this order expectation as it is, and press the same control"
+    "no correct app can pass this order. Add three items, act on the one added second with the same control, and leave the other two "
+    'alone. In place of this order expect it before each of them, in two expectations: {"kind": "order", "target": <the one acted on>, '
+    '"before": <one of the others>}. How the names sort says nothing then, and no list has it before both by itself'
+)
+# What settles an order that may be there already.
+MIDDLE_OF_THREE = (
+    "to settle it, add a third item, act on the one added in the middle, and expect it before each of the other two: "
+    '{"kind": "order", "target": <that one>, "before": <another>}'
 )
 
 
@@ -161,27 +175,81 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
     """An order by text no correct app shows: it wants an item left alone before one the goal puts first (#322).
 
     Read only where the order is over the items themselves (the role the steps act inside), because only then is
-    what is compared the text that begins with the item's name.
+    what is compared the text that begins with the item's name. One with ``before`` says which two it means.
     """
     acted = [(scope, control) for scope, control in acted_on(check) if scope.role and scope.name and _puts_first(goal, control)]
     found: list[tuple[Expectation, str]] = []
     for expectation in check.expect:
         target = expectation.target
+        if target is not None and expectation.before is not None:
+            second = _acted_as(expectation.before, acted)
+            if second is not None and _acted_as(target, acted) is None and _an_item(check, target, second[0]):
+                found.append((expectation, _against_the_goal(expectation, _called(target), _called(expectation.before))))
+            continue
         if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
             continue
         first = [scope for scope, _control in acted if scope.role == target.role]
         for scope in first:
             left = next((name for name in _left_alone(check, scope, first) if _wanted_before(name, scope.name or "", expectation)), None)
             if left is not None:
-                found.append(
-                    (
-                        expectation,
-                        f'"{expectation.describe()}" wants "{left}" before "{scope.name}", but the steps act on the second and leave '
-                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this unless that was done to the first one before; "
-                        "act on the item that sorts first instead",
-                    )
-                )
+                found.append((expectation, _against_the_goal(expectation, left, scope.name or "")))
                 break
+    return found
+
+
+def _against_the_goal(expectation: Expectation, left: str, acted: str) -> str:
+    return (
+        f'"{expectation.describe()}" wants "{left}" before "{acted}", but the steps act on the second and leave '
+        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this unless that was done to the first one before; "
+        "expect the item acted on before the others instead"
+    )
+
+
+def _called(item: Locator) -> str:
+    return item.name or item.text or ""
+
+
+def _acted_as(item: Locator, acted: Sequence[tuple[Locator, str]]) -> tuple[Locator, str] | None:
+    """The one of ``acted`` (an element a control was pressed in, and that control) that ``item`` names; None when it names none."""
+    said = _called(item)
+    alike = [(scope, control) for scope, control in acted if said and item.role in (None, scope.role)]
+    same = [one for one in alike if _folded(one[0].name or "") == _folded(said)]
+    return next(iter(same or [one for one in alike if _starts(one[0].name or "", said) or _starts(said, one[0].name or "")]), None)
+
+
+def _typed_at(check: Check, item: Locator) -> int | None:
+    """The step that types the name of ``item``: all of it before the start of it, for a search may be given the tag alone."""
+    said, found = _called(item), None
+    for at, step in enumerate(check.steps):
+        typed = (step.value or "").strip()
+        if step.action != "fill" or not typed or not said or not (_starts(said, typed) or _starts(typed, said)):
+            continue
+        fits = (_folded(typed) == _folded(said), _starts(said, typed), len(typed))
+        if found is None or fits > found[0]:
+            found = fits, at
+    return found[1] if found is not None else None
+
+
+def _an_item(check: Check, item: Locator, scope: Locator) -> bool:
+    """Whether ``item`` is one of the list ``scope`` is in, as far as the check says. "Above the heading" is another place."""
+    return item.role == scope.role or _typed_at(check, item) is not None
+
+
+def _newer(check: Check, goal: str) -> dict[str, list[tuple[Expectation, bool | None]]]:
+    """The control a goal puts items first with -> each expectation of ``check`` that has one it was pressed in ``before`` one left
+    alone, and whether the first of the two is the newer. An item no step types was there before those that are typed. None:
+    that cannot be told."""
+    acted = [(scope, control) for scope, control in acted_on(check) if scope.name and _puts_first(goal, control)]
+    found: dict[str, list[tuple[Expectation, bool | None]]] = {}
+    for expectation in check.expect:
+        first, second = expectation.target, expectation.before
+        moved = _acted_as(first, acted) if first is not None else None
+        if first is None or second is None or moved is None or _acted_as(second, acted) is not None:
+            continue
+        one, other = _typed_at(check, first), _typed_at(check, second)
+        known = _an_item(check, second, moved[0]) and (one, other) != (None, None)
+        newer = (-1 if one is None else one) > (-1 if other is None else other)
+        found.setdefault(moved[1], []).append((expectation, newer if known else None))
     return found
 
 
@@ -237,19 +305,32 @@ def _but_for_its_names(check: Check, order: Expectation, added: Sequence[str]) -
 def order_already_flags(check: Check, goal: str, beside: Sequence[Check] = ()) -> list[str]:
     """An order the items may have before anything is done to them: such a check passes with a control that does nothing (#322, #367).
 
-    Not said when one of ``beside``, the other checks of the contract, does the same and adds the items the other way round: a
-    list that is not sorted then fails one of the two, whichever end it puts new items at. Each has to order only its own items:
-    in an app that keeps its rows a right one fails when the order is over what the other added too.
+    Not said of a check that has an item acted on ``before`` an older one and one ``before`` a newer one (#579): a list with the
+    newest first fails the one, and a list with the newest last the other. Nor when one of ``beside``, the other checks of the
+    contract, does the same and adds the items the other way round: a list that is not sorted then fails one of the two,
+    whichever end it puts new items at. Each has to order only its own items: in an app that keeps its rows a right one fails
+    when the order is over what the other added too.
     """
     found: list[str] = []
+    named = _newer(check, goal)
+    settled = {control for control, told in named.items() if {True, False} <= {newer for _e, newer in told}}
+    for control, told in named.items():
+        if control in settled or any(newer is None for _e, newer in told):
+            continue
+        (expectation, newer), more = told[0], len(told) - 1
+        one, other = (_called(item) for item in (expectation.target, expectation.before) if item is not None)
+        found.append(
+            f'"{expectation.describe()}": {ORDER_ALREADY}. "{one}" is added {"after" if newer else "before"} "{other}", so where new items go '
+            f'{"first" if newer else "last"} this passes even if "{control}" moves nothing'
+            f"{f' (and {more} more like it in this check)' if more else ''}; {MIDDLE_OF_THREE}"
+        )
     for control, (expectation, added, new_first) in _holds_unmoved(check, goal).items():
-        if any(_settles(check, other, control, goal, beside) for other in beside if other is not check):
+        if control in settled or any(_settles(check, other, control, goal, beside) for other in beside if other is not check):
             continue
         reads = "" if expectation.target is not None and expectation.target.role else ", if what it reads begins with that name"
         found.append(
             f'"{expectation.describe()}": {ORDER_ALREADY}. "{added[0]}" is added first, so where new items go {"first" if new_first else "last"} '
-            f'this passes even if "{control}" moves nothing{reads}; a second check that adds them the other way round settles it, '
-            "when each of the two orders only the items it added"
+            f'this passes even if "{control}" moves nothing{reads}; {MIDDLE_OF_THREE}'
         )
     return found
 
@@ -261,6 +342,44 @@ def _settles(check: Check, other: Check, control: str, goal: str, beside: Sequen
         return False
     alike = _but_for_its_names(check, one[0], one[1]) == _but_for_its_names(other, two[0], two[1])
     return alike and _only_its_own(one[0], one[1], check, beside) and _only_its_own(two[0], two[1], other, beside)
+
+
+# A goal that says where a new item goes, or what is newest, decides the order of two that have no mark.
+_NEW_ONES = re.compile(r"\b(?:new\w*|latest|recent\w*|old(?:er|est)|added|created)\b", re.IGNORECASE)
+
+
+def undone_order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
+    """An order of two items that have no mark when it is read, one of them because a step took it back (#579).
+
+    "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. Not said
+    where the goal has an order of its own, nor of an item something else was done to.
+    """
+    if _SORTED_BY.search(goal) or _NEW_ONES.search(goal):
+        return []
+    acted, back = acted_on(check), taken_back(check)
+    found: list[tuple[Expectation, str]] = []
+    for expectation in check.expect:
+        first, second = expectation.target, expectation.before
+        if first is None or second is None or _acted_as(first, acted) or _acted_as(second, acted):
+            continue
+        undone = _acted_as(second, back) or _acted_as(first, back)
+        if undone is None or not all(_acted_as(item, back) or (_an_item(check, item, undone[0]) and not _named_in_a_step(check, item)) for item in (first, second)):
+            continue
+        one, other = _typed_at(check, first), _typed_at(check, second)
+        if (one, other) != (None, None):
+            fails = "last" if (-1 if one is None else one) > (-1 if other is None else other) else "first"
+            found.append((expectation, (
+                f'"{expectation.describe()}": "{undone[1]}" takes back what was done to "{undone[0].name}", so this is the order new items '
+                f"have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails"
+            )))  # fmt: skip
+    return found
+
+
+def _named_in_a_step(check: Check, item: Locator) -> bool:
+    """Whether a step that types nothing names ``item``: something may have been done to it."""
+    said = _folded(_called(item))
+    targets = [step.target for step in check.steps if step.action != "fill" and step.target is not None]
+    return any(said in _folded(_called(at)) for target in targets for at in (target, target.within) if at is not None)
 
 
 def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:
@@ -275,7 +394,8 @@ def _left_alone(check: Check, scope: Locator, acted: Sequence[Locator]) -> list[
     A name that an item acted on holds too, as the tag "q7" of an order over the check's own items, is no other item.
     """
     names = [scope.name or "" for scope in acted]
-    places = [t for e in check.expect for t in (e.target, e.within, e.target.within if e.target is not None else None)]
+    places = [t for e in check.expect for t in (e.target, e.before, e.within)]
+    places += [t.within for t in places if t is not None]
     places += [step.target.within for step in check.steps if step.target is not None]
     found = [t.name for t in places if t is not None and t.role == scope.role and t.name]
     found = [name for name in found if not any(_folded(name) in _folded(held) for held in names)]
@@ -288,14 +408,23 @@ def _starts(name: str, typed: str) -> bool:
 
 
 def keeps_the_order(old: Check, new: Check, goal: str) -> bool:
-    """Whether ``new`` still proves the order ``old`` was flagged for: the same expectation, over an item the same
-    control was pressed in and one that it adds and leaves alone."""
+    """Whether ``new`` still proves the order ``old`` was flagged for: an item the same control was pressed in is expected
+    ``before`` one that the check adds and leaves alone, or the same order by text is, over two such items."""
     for expectation, _flag in order_flags(old, goal):
-        role = expectation.target.role if expectation.target is not None else None
-        controls = {control for scope, control in acted_on(old) if scope.role == role and _puts_first(goal, control)}
-        pressed = [scope for scope, control in acted_on(new) if scope.role == role and scope.name and control in controls]
+        role = expectation.target.role if expectation.target is not None and expectation.before is None else None
+        controls = {control for scope, control in acted_on(old) if role in (None, scope.role) and _puts_first(goal, control)}
+        pressed = [scope for scope, control in acted_on(new) if role in (None, scope.role) and scope.name and control in controls]
         # The one left alone is typed by the check: one that is only named may not be on the page.
+        if _puts_before(new, pressed):
+            continue
         left = [name for scope in pressed for name in _left_alone(new, scope, pressed) if any(_starts(name, value) for value in _typed(new))]
-        if expectation not in new.expect or not left:
+        if expectation.before is not None or expectation not in new.expect or not left:
             return False
     return True
+
+
+def _puts_before(check: Check, pressed: Sequence[Locator]) -> bool:
+    """Whether ``check`` expects one of ``pressed`` before an item that it adds and that is none of them."""
+    acted = [(scope, "") for scope in pressed]
+    pairs = [(e.target, e.before) for e in check.expect if e.target is not None and e.before is not None]
+    return any(_acted_as(one, acted) and not _acted_as(other, acted) and _typed_at(check, other) is not None for one, other in pairs)

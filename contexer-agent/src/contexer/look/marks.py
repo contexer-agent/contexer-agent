@@ -9,9 +9,10 @@ a mark. It is gone only when the value stands nowhere in the new code but where 
 items, is sent or switched, or decides what a press does. In doubt it is there still: a false alarm costs a coding turn and
 holds back a good pull request.
 
-What this does not see, on purpose: a mark that only a style sheet lost; a condition with no item in it (``urgent ? ...`` in a
-component of its own); ``this.urgent`` of Handlebars; a mark that a helper or a component lost behind its name; which item is
-open, when the variable that said so went too. And it cannot know that a text beside the mark says the same ("+20%" in green).
+What this does not see, on purpose: a mark that only a style sheet lost (of a menu's open item ``compare.py`` tells it); a
+condition with no item in it (``urgent ? ...`` in a component of its own); ``this.urgent`` of Handlebars; a mark that a
+helper or a component lost behind its name; which item is open, when the variable that said so went too. And it cannot know
+that a text beside the mark says the same ("+20%" in green).
 """
 
 from __future__ import annotations

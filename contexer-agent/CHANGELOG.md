@@ -4,6 +4,16 @@
 
 ### Added
 
+- **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
+  it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
+  by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
+  items, pin only the one added second and expect it before each of the other two, which no list does by
+  itself. What counts is what a person sees first on the screen, also when css moves an item. A list dealt out to columns
+  side by side is read by rows, and where those do not tell which is first the check is left to you. A message such as
+  "Pinned q7 two" is not taken for the item. A check that proves less, with two items
+  or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. So is one that
+  expects an order of two items after "Unpin": where the app puts new items decides that, and the goal does not say it.
+  Contracts you approved keep their approval.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's
@@ -50,14 +60,20 @@
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
   Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
+- **A menu that stops showing which page is open is named (#563).** `aria-current` says it to a screen reader and to nobody who
+  looks at the page. So the open link or tab is compared with the others on the page itself: colour, weight, line, fill, border and
+  what is drawn in it or beside it. When it stood out before
+  the change because it was open, and does not now, it goes back to the coding agent. A button that is always filled, or a dot for
+  new mail, is no such mark.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
   The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
   request's draft state. An app that is started only for this is stopped again and what its start wrote is taken back;
-  no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
-  one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
-  in the run folder.
+  no dependency is installed for it, and no page is opened after a `429`. What is broken or looks generated,
+  and is new for certain, starts the one repair turn a review may start, which is undone when a check breaks:
+  that is one more coding turn when something is found. `[look] mode = "report"` only tells you, and `"off"`
+  measures nothing. No model is called or shown a picture; the pictures are in the run folder.
 - **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
   opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
   then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
@@ -138,6 +154,18 @@
 
 ### Fixed
 
+- **In an app that keeps its data, a check no longer meets the items its own last run added (#585).** Without an
+  `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
+  since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
+  attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
+  place. The contract is not changed and results have its names. A contract you have already approved is played as before.
+- **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
+  item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
+  and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any
+  usual speed of the server, and the coding agent was asked to repair a right app. Before a step that types, chooses or ticks
+  something, the check now waits until the page has its answers, at most 10 s for what the check saved and 3 s for the rest,
+  and for a short timer with which an app without a server plays that it saves. Two presses in a row are played as fast as
+  before, and so is a field that is typed into twice in a row.
 - **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
   page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
   page that was right and showed the text. The page is now looked at once more.

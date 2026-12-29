@@ -70,6 +70,8 @@ def test_a_link_and_a_control_that_is_only_expected() -> None:
     assert told(contract(goal, [press("Open Oslo", "link")])) == ['- show "Open", aria-label "Open Oslo"']
     there = {"kind": "visible", "target": {"role": "link", "name": "Open Oslo"}}
     assert told(contract(goal, [], [there])) == ['- show "Open", aria-label "Open Oslo"']
+    first = {"kind": "order", "target": there["target"], "before": {"role": "link", "name": "Open Rome"}}  # both of an order are looked for (#579)
+    assert told(contract(goal, [], [first])) == ['- show "Open", aria-label "Open Oslo" or "Open Rome"']
 
 
 @pytest.mark.parametrize(

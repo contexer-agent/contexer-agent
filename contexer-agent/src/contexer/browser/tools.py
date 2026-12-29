@@ -153,6 +153,9 @@ class _Expect(BaseModel):
         None, description="For kind=order: what every element the target matches is compared by. Default text."
     )
     direction: Literal["ascending", "descending"] | None = Field(None, description="For kind=order. Default ascending.")
+    before: TargetArg | None = Field(
+        None, description="For kind=order: the target is one item and stands before this other one on the page, whatever they say. No by or direction then."
+    )
 
 
 class _Reset(BaseModel):
@@ -331,9 +334,9 @@ class BrowserSession:
             return await self._brought_back(page)
         if fields.get("changed") is not None:
             return "Error: `changed` compares with a value from before the steps, which a live check does not have. Use equals, contains or matches."
-        if isinstance(fields.get("target"), str) or isinstance(fields.get("within"), str):
+        if any(isinstance(fields.get(named), str) for named in ("target", "before", "within")):
             return _TARGET_HELP
-        for named in ("target", "within"):
+        for named in ("target", "before", "within"):
             if isinstance(fields.get(named), (dict, BaseModel)):
                 fields[named] = _plain(fields[named])
         if fields.get("kind") == "count" and fields.get("equals") is not None and fields.get("min") is None and fields.get("max") is None:

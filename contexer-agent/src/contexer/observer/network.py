@@ -32,6 +32,7 @@ evidence for whoever reads a failure and never fails a check.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable
@@ -455,6 +456,7 @@ class Unanswered:
     def __init__(self, page: Page, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._open: dict[Any, float] = {}
+        self._in_parts: dict[Any, float] = {}  # those whose answer has begun, and is not all here
         self._page, self._opened = page, 0.0
         self._coming: tuple[Any, float] | None = None  # the page asked for in place of this one, until it is here
         self._told: float | None = None  # when the answer to that request had ended
@@ -477,6 +479,7 @@ class Unanswered:
 
     def _ends(self, request: Any) -> None:
         self._open.pop(request, None)
+        self._in_parts.pop(request, None)
 
     def _ends_for_good(self, request: Any) -> None:
         """The browser opens the page some time after its last byte: until then it is still on its way."""
@@ -520,7 +523,10 @@ class Unanswered:
         return _request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS], at
 
     def _begins_to_answer(self, response: Any) -> None:
+        sent = None if response.request.resource_type == "document" else self._open.get(response.request)
         self._answered(response.request)
+        if sent is not None and "event-stream" not in response.headers.get("content-type", ""):
+            self._in_parts[response.request] = sent
         if self._is_coming(response.request) and response.status in (204, 205):  # no content: the page stays as it is
             self._opens_nothing()
 
@@ -559,6 +565,19 @@ class Unanswered:
     def open(self) -> set[Any]:
         """Those that have no answer now: what a page still waits for may change it by itself (#508)."""
         return set(self._open)
+
+    def asked(self, acted_at: float) -> dict[Any, tuple[str, str, bool]]:
+        """What the page as it is open now still waits for: each request -> its method, its address without the query, and
+        whether it can be a save of the check with no answer: it writes, and was sent at ``acted_at`` or later. The page reads an
+        answer when all of it is there, so one that has only begun is waited for too."""
+        return {
+            request: (request.method, re.split("[?#]", request.url)[0], request in self._open and at >= acted_at and request.method not in _READS)
+            for request, at in [*self._open.items(), *self._in_parts.items()]
+            if at >= self._opened
+        }
+
+    def sent_between(self, request: Any, since: float, until: float) -> bool:
+        return since <= self._open.get(request, self._in_parts.get(request, math.inf)) <= until
 
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""

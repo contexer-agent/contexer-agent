@@ -60,7 +60,7 @@ class RunSettings(BaseModel):
     command_timeout: float = DEFAULT_COMMAND_TIMEOUT
     # How the pages look, measured before the first turn and after each attempt ([look] mode; graph/look.py): "off",
     # "report" (said beside the result) or "repair" (one turn for it, undone when a check breaks). Never a verdict.
-    # Off here, "report" in contexer.toml: the commands pass that on, and a caller that sets nothing has nothing measured.
+    # Off here, "repair" in contexer.toml: the commands pass that on, and a caller that sets nothing has nothing measured.
     look: LookMode = "off"
     # Step caps for Contexer's own agents, by name ("diagnoser", "reviewer"); the agent's default when absent.
     agent_steps: dict[str, int] = Field(default_factory=dict)

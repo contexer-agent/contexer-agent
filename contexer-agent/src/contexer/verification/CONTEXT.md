@@ -10,8 +10,10 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult` |
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
+| `before.py` | Which of two comes first |
 | `under.py` | The item under a heading |
 | `grown.py` | That item when it says more after a step |
+| `ownnames.py` | New names for what a check adds |
 | `drawn.py` | Clicks on hidden boxes; waits |
 | `opened.py` | Of several, the last to come |
 | `formfields.py` | The open form's fields |
@@ -19,7 +21,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `instead.py` | "Edit Car loan" as the "Edit" in that row |
 | `says.py` | What an element says to a person |
 | `readfacts.py` | Reads the rows and form fields of a page |
-| `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
+| `verifier.py` | Runs one goal's criteria, judges those with no check |
 | `sight.py` | How far off the last press's answer is |
 | `near.py` | The closest elements to a target not found |
 | `left_data.py` | What earlier checks may have saved |
@@ -32,13 +34,13 @@ Replays checks in a browser and holds the check language. Group: Proof
 ## Inputs
 
 - A `Check` or a contract, the app's address, `[auth]` and `[checks]` from `config/project.py`.
-- `browser/launch.py` starts Chromium; `observer/` records errors and failed requests.
+- `browser/launch.py` starts Chromium; `observer/` records errors.
 
 ## Outputs
 
 - `gate/`, `browser/`, `graph/`, `crew/` and `cli/` call `CheckRunner`. Lower packages may import `checks.py`
   and `models.py`.
-- A run gives `CheckResult` rows: what each expectation saw, a screenshot.
+- `CheckResult`s and screenshots.
 
 ## Rules
 

@@ -1351,3 +1351,10 @@ def test_many_states_of_one_page_are_paired_in_seconds() -> None:
     begun = time.process_time()
     findings(before, after)
     assert time.process_time() - begun < SECONDS
+
+
+def test_an_item_of_a_check_is_the_same_one_in_the_next_replay() -> None:
+    """Where the data stays, each replay gives what it adds a tag of its own (verification/ownnames.py, #585)."""
+    before = _looks(_look(problems=[_bad("low-contrast", _el("Delete q8k3v alpha"), "2.9:1")], after="notes/crit-1"))
+    after = _looks(_look(problems=[_bad("low-contrast", _el("Delete q8b7d alpha"), "2.9:1")], after="notes/crit-1"))
+    assert findings(before, after) == findings(before, before)

@@ -64,11 +64,11 @@ _ACTS = ("click", "check", "uncheck", "fill", "select", "hover", "upload", "pres
 _FILTER_ROLES = ("checkbox", "switch", "button", "radio", "tab")
 _SHOWS_ONLY = r"(?:shows?|lists?|displays?|keeps?|leaves?)\s+(?:just|only)\b"
 _QUOTE = r"""["'`“”‘’]?"""
-# A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7"), as a
+# A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7k3v"), as a
 # word of what the check types. A slug with a digit in it may be a date or a version, and is only a tag as an id.
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
 _WORDY_SLUG = re.compile(r"[a-z]+(?:-[a-z]+){2,}")
-_SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}")
+_SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}|[a-z]\d[a-z]\d[a-z]")
 
 
 @dataclass(frozen=True)
@@ -208,6 +208,16 @@ def acted_on(check: Check) -> list[tuple[Locator, str]]:
         if scope is not None and step.action in _PRESSES and scope not in [s for s, _name_ in found] and _given(check.steps, scope):
             found.append((scope, _name(step.target)))
     return found
+
+
+def taken_back(check: Check) -> list[tuple[Locator, str]]:
+    """Each item a control was pressed inside and nothing of that stands, with the name of the last control pressed there."""
+    last: list[tuple[Locator, str]] = []
+    for step in check.steps:
+        scope = step.target.within if step.target is not None else None
+        if scope is not None and step.action in _PRESSES:
+            last = [*((s, name) for s, name in last if s != scope), (scope, _name(step.target))]
+    return [(scope, name) for scope, name in last if not _given(check.steps, scope)]
 
 
 def alike_words(one: str, other: str) -> bool:

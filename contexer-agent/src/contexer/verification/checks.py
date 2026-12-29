@@ -411,6 +411,9 @@ class Expectation(BaseModel):
     # `attribute`, that attribute of each element is read in place of its text.
     by: OrderBy | None = None
     direction: OrderDirection | None = None
+    # `order` only: the target is ONE item then, and stands before this other one, whatever the two say (#579). None
+    # in a contract without it, which keeps its hash.
+    before: Locator | None = None
     # `count` only: the count is taken inside every element this matches, and must hold in each of them. For
     # every other kind, where the target is belongs to the target (`Locator.within`: the ONE element it is
     # in), and a `within` written here is moved there. A count's is kept here and nowhere else: one written in
@@ -485,10 +488,15 @@ class Expectation(BaseModel):
                 raise ValueError("'order' takes no equals, contains, matches or changed: it compares the items with each other")
             if self.min is not None or self.max is not None:
                 raise ValueError("min and max belong to 'count', not to 'order'")
-            self.by = self.by or "text"
-            self.direction = self.direction or "ascending"
+            if self.before is not None:
+                self._one_before_another(self.before)
+            else:
+                self.by = self.by or "text"
+                self.direction = self.direction or "ascending"
         elif self.by is not None or self.direction is not None:
             raise ValueError(f"'by' and 'direction' belong to 'order': a '{self.kind}' expectation has no use for them")
+        elif self.before is not None:
+            raise ValueError(f"'before' belongs to 'order': a '{self.kind}' expectation has no use for it")
         self.exactly = self.exactly or None
         if self.exactly and not (self.kind == "hidden" and self.target is not None and self.target.role and self.target.name and self.target.within is None):
             raise ValueError("'exactly' belongs to a 'hidden' expectation of a role and a name on the whole page")
@@ -509,9 +517,20 @@ class Expectation(BaseModel):
             raise ValueError(f"a '{self.kind}' expectation has no use for {named}, so that would not be checked: {hint}")
         return self
 
+    def _one_before_another(self, before: Locator) -> None:
+        """Two items and nothing else: where they stand is all that is looked at."""
+        if self.by is not None or self.direction is not None or self.attribute is not None:
+            raise ValueError("'before' puts one item before another: it takes no 'by', 'direction' or 'attribute', which compare what a whole list says")
+        before.refuse_under()
+        if before == self.target:
+            raise ValueError("'before' names the target itself: it takes the other item, the one that comes after")
+        if self.target is not None and self.target.role and (self.target.role, self.target.within) == (before.role, before.within):
+            if not (self.target.name and before.name):
+                raise ValueError(f"a {before.role} with no name is every {before.role} there: 'before' takes two items, so give each of them its name")
+
     def _one_place_for_within(self) -> None:
-        """A count's ``within`` is its own, every other kind's is its target's; given in both places it is refused."""
-        inner = self.target.within if self.target is not None else None
+        """A count's ``within`` is its own, every other kind's is its target's, and that of ``before`` too; given in both places it is refused."""
+        inner = (self.target.within if self.target is not None else None) or (self.before.within if self.before is not None else None)
         if self.within is not None and inner is not None:
             raise ValueError("'within' is given twice: beside the target and in it. Say it once")
         if self.within is not None and self.within.within is not None:
@@ -522,6 +541,8 @@ class Expectation(BaseModel):
         elif self.within is not None:
             if self.target is None:
                 raise ValueError(f"'within' says where the target is: a '{self.kind}' expectation has no target")
+            if self.before is not None:
+                self.before = self.before.model_copy(update={"within": self.within})
             self.target, self.within = self.target.model_copy(update={"within": self.within}), None
 
     @property
@@ -592,6 +613,8 @@ class Expectation(BaseModel):
             if self.within is not None:
                 return f"{bound} × {target} in each {self.within.alone().removeprefix('any ')}"
             return f"{bound} × {target}"
+        if self.before is not None:
+            return f"{target} stands before {self.before.describe()}"
         if self.kind == "order":
             read = f'attribute "{self.attribute}" of {target}' if self.attribute else target
             return f"{read} in {self.direction} order by {self.by}"
@@ -1048,7 +1071,9 @@ _MAX_OTHER_CHARS = 240
 NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
 SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
 SAME_AT_FIRST = "the page the check came from said the same before the steps"
-UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST)
+# And that of an `order` with `before`, on a board that can be read in two ways (before.py, #579).
+NO_FIRST = "the screen does not tell which of them comes first"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST, NO_FIRST)
 
 
 # How much of a text the page said is shown in a line about where it stands.
@@ -1143,6 +1168,9 @@ class CheckResult(BaseModel):
     # What the steps made the page send that had no answer yet when the check opened a page again, or asked the server
     # itself (#460): "POST /api/loans had no answer after 10.2 s". What the app made of it is not known.
     left_unanswered: list[str] = Field(default_factory=list)
+    # The tags this replay gave what it adds, where nothing puts the app's data back: the approved one -> the one that is in
+    # the data now (ownnames.py, #585). Every other text here has the approved one.
+    own_names: dict[str, str] = Field(default_factory=dict)
     # Why the page was not done when the check judged that something is not on it (#325): "GET /api/items had no answer
     # after 10.1 s". It may have been drawn later. Empty when the page was done, and when the check judges no such thing.
     not_done: str = ""

@@ -218,7 +218,7 @@ def _families(checks: Sequence[tuple[str, Check]], seen: str | None) -> dict[tup
 
 
 def _targets(check: Check) -> list[Locator]:
-    found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.within)]
+    found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.before, e.within)]
     found += [t.within for t in found if t is not None]  # the element a target is inside is named too (#308)
     return [t for t in found if t is not None]
 
@@ -575,8 +575,7 @@ def _has(text: str, value: str) -> bool:
 
 def _said_by(expectation: Expectation) -> list[str]:
     """The texts ``expectation`` names, folded, numbers without commas: of its element and of what it compares with."""
-    target = expectation.target
-    named = (target.text, target.name) if target is not None else ()
+    named = [text for target in (expectation.target, expectation.before) if target is not None for text in (target.text, target.name)]
     return [_as_typed(text) for text in (*named, expectation.equals, expectation.contains) if text and text.strip()]
 
 
@@ -910,7 +909,7 @@ def _edits(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     named = [
         t
         for _id, check in checks
-        for t in (*(s.target for s in check.steps), *(e.target for e in check.expect if not _is_gone(e)))
+        for t in (*(s.target for s in check.steps), *(t for e in check.expect if not _is_gone(e) for t in (e.target, e.before)))
         if t is not None and t.role in _EDIT_ROLES and _EDIT_NAME.search(t.name or t.text or "")
     ]
     said = named[0].alone() if named else in_goal

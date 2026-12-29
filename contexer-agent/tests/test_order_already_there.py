@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from typing import Any
 
 import pytest
@@ -173,7 +174,12 @@ def _keeps_its_rows(*, newest_first: bool, sorts: bool) -> Iterator[str]:
 
         def log_message(self, *_args: Any) -> None: ...
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Quick(ThreadingHTTPServer):  # the library's own bind looks the computer's name up, which can take half a minute
+        def server_bind(self) -> None:
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+    server = Quick(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -211,7 +217,8 @@ def test_one_check_alone_is_flagged_for_the_kind_of_list_it_passes_in() -> None:
     assert "where new items go last" in last and '"q7 alpha" is added first' in last and 'even if "pin" moves nothing' in last
     [[first]] = _flags(only=_pins_alpha("q2 gamma", "q2 delta", pinned="q2 delta")).values()
     assert "where new items go first" in first and '"q2 gamma" is added first' in first
-    assert "a second check that adds them the other way round" in first and "each of the two orders only the items it added" in first
+    # Two checks that add them in opposite ways still settle it. Three items in one check are simpler to write (#579).
+    assert "add a third item, act on the one added in the middle, and expect it before each of the other two" in first
 
 
 @pytest.mark.parametrize("over", [{"test_id": "entry"}, {"css": "#list li"}], ids=["a test id", "css"])
@@ -283,10 +290,10 @@ def test_nothing_is_said_where_no_list_has_the_order_already_or_the_goal_names_a
 
 
 def test_it_does_not_go_back_and_the_model_is_not_told_to_write_two() -> None:
-    """Two that each order every item fail a right app that keeps its rows, and no model was tried yet with words that say whose."""
+    """Two that each order every item fail a right app that keeps its rows. One check with three items needs no second one (#579)."""
     assert not [note for note in notes(GOAL, [("only", "Pinned entries come first", LAST)]) if ORDER_ALREADY in note.flag]
     told = " ".join(CHECK_DSL_GUIDE.split())
-    assert "two checks" not in told and "add two items, act on the one that sorts first in the alphabet" in told
+    assert "two checks" not in told and "add three items, make only the one added second X" in told
 
 
 def _shows(control: str, item: str, *steps: dict[str, Any]) -> Check:

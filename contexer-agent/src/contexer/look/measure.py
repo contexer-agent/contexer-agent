@@ -523,6 +523,7 @@ def _add(facts: dict[str, Any], inside: dict[str, Any]) -> None:
             same.update(count=same["count"] + one["count"], by_browser=same["by_browser"] and one["by_browser"])
     facts["problems"] += inside["problems"]
     facts["decor"] += inside["decor"]
+    facts["open_items"] += inside["open_items"]
     facts["texts"] = list(dict.fromkeys([*facts["texts"], *inside["texts"]]))[:MOST_TEXTS]
     facts["unread"] = [*facts["unread"], *inside["unread"]][:MOST_TEXTS]  # those of the page keep their numbers
     facts["truncated"] |= inside["truncated"]
@@ -821,8 +822,8 @@ def _cleaner() -> Callable[[dict[str, Any]], dict[str, Any]]:
         return {**named, "classes": [cut for one in given["classes"][:_CLASSES] if (cut := text(one, _CLASS))], "framed": given["framed"]}
 
     def clean(facts: dict[str, Any]) -> dict[str, Any]:
-        for part in ("problems", "used", "decor"):
-            for item in facts[part]:
+        for part in ("problems", "used", "decor", "open_items"):
+            for item in facts.get(part, ()):
                 item["element"] = element(item["element"])
                 if item.get("card"):
                     item["card"] = element(item["card"])

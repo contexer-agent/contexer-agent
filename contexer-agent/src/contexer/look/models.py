@@ -34,6 +34,7 @@ BrokenRule = Literal[
     "small-target",  # under 24 x 24 px with no room around it (WCAG 2.2 AA, 2.5.8)
     "broken-image",  # an image that did not load
     "hidden-focus",  # nothing shows which control the keyboard is on (WCAG 2.2 AA, 2.4.7)
+    "lost-mark",  # the open item of a menu looked different from the others before the change, and does not now
 ]
 # A value the app did not use before.
 DriftRule = Literal["new-colour", "new-font", "new-size", "new-radius", "new-shadow"]
@@ -66,6 +67,7 @@ BROKEN: tuple[str, ...] = (
     "low-contrast",
     "small-target",
     "hidden-focus",
+    "lost-mark",
 )
 SLOP: tuple[str, ...] = (
     "gradient-text",
@@ -166,6 +168,17 @@ class Decor(BaseModel):
     group: int = 1  # emoji-icon, icon-tile, nested-card, filled-control, feature-card, hover-move: how many alike stand together
 
 
+class OpenItem(BaseModel):
+    """A link or a tab beside others, of a menu in which one says that it is open or looks different from the others."""
+
+    element: Element
+    said: bool = False  # by `aria-current` or `aria-selected`, which nobody sees who looks at the page
+    shown: bool = False  # none of the others looks the same
+    alike: bool = False  # two of the others look the same as each other, and are built as it is
+    look: str = ""  # a number made from its colours, lines, fills and weights
+    drawing: str = ""  # a number made from what its pictures show
+
+
 class PageFacts(BaseModel):
     """One page at one width, after it settled."""
 
@@ -189,6 +202,7 @@ class PageFacts(BaseModel):
     used: list[Used] = Field(default_factory=list)
     decor: list[Decor] = Field(default_factory=list)
     texts: list[str] = Field(default_factory=list)  # what stands on the page to read, each text once, masked and cut like a name
+    open_items: list[OpenItem] = Field(default_factory=list)  # of its menus and tabs, as the page stands
 
 
 class Heading(BaseModel):
