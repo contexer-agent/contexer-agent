@@ -166,6 +166,7 @@ def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal:
     """
     item, of_another, was_typed = _name(scope), False, False
     typed: list[str] = []
+    added = any(step.action == "fill" and _holds_name(item, _folded(step.value or "")) for step in before)
     for step in before:
         target = step.target
         if target is None or step.action not in _ACTS:
@@ -187,8 +188,10 @@ def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal:
                 continue
         elif any(_holds_name(name, other) and not _holds_name(item, other) for other in typed):
             of_another = True  # "Pin q7 two"
-        elif step.action in _PRESSES and not after_a_value and not _holds_name(name, item) and not _MAKES_ONE.match(name) and not is_filter(target, goal):
-            return True
+        elif step.action in _PRESSES and not after_a_value and not _holds_name(name, item) and not is_filter(target, goal):
+            # One the check adds: a press before that cannot be for it. One it does not add may be made, with its mark, by any press.
+            if any(_holds_name(item, value) for value in typed) and not _MAKES_ONE.match(name) if added else not typed or not _MAKES_ONE.match(name):
+                return True
         said = f"{name} {_folded(target.placeholder or '')}" + (f" {value}" if step.action == "select" else "")
         if not of_another and not is_filter(target, goal) and any(form_of(key, word) for key in mark for word in re.findall(r"[a-z]+", said)):
             return True
@@ -196,7 +199,7 @@ def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal:
 
 
 def _is_beside_others(toggle: Locator) -> bool:
-    return "only" in _name(toggle).split() or toggle.role in ("checkbox", "switch")
+    return toggle.role in ("checkbox", "switch") or ("only" in _name(toggle).split() and toggle.role not in ("radio", "tab"))
 
 
 def _walk(check: Check, goal: str, surely: bool = False) -> list[tuple[int, Step, dict[str, Locator]]]:
@@ -205,7 +208,8 @@ def _walk(check: Check, goal: str, surely: bool = False) -> list[tuple[int, Step
     A click switches a filter over, ``check`` turns it on and ``uncheck`` off. One of a row of them takes the place of the one
     before it, "Active" of "Completed", and "All" of any; two that say "only", or that are boxes, may be on together. After a
     ``goto`` nothing is taken to be on: whether a page keeps its filter when it is opened again is the app's to say. ``surely``:
-    only what no step can have turned off. "All tasks", "Clear filter" and "Reset" do, and any other control outside the items may.
+    only what no step can have turned off. "All tasks", "Clear filter" and "Reset" do, and any other control outside the items may,
+    another filter too.
     """
     on: dict[str, Locator] = {}
     found: list[tuple[int, Step, dict[str, Locator]]] = []
@@ -217,12 +221,13 @@ def _walk(check: Check, goal: str, surely: bool = False) -> list[tuple[int, Step
             on = {name: toggle for name, toggle in on.items() if _is_beside_others(toggle)}
         elif step.action in _PRESSES and step.target is not None and is_filter(step.target, goal):
             name = _name(step.target)
-            on = {other: toggle for other, toggle in on.items() if other == name or _is_beside_others(toggle) or _is_beside_others(step.target)}
+            beside = not surely and _is_beside_others(step.target)
+            on = {other: toggle for other, toggle in on.items() if other == name or beside or (not surely and _is_beside_others(toggle))}
             if step.action == "uncheck" or (step.action == "click" and name in on):
                 on.pop(name, None)
             else:
                 on[name] = step.target
-        elif surely and step.action in _PRESSES and step.target is not None and step.target.within is None:
+        elif surely and step.action in {*_PRESSES, "press", "select"} and step.target is not None and step.target.within is None:
             on.clear()
     found.append((len(check.steps), Step(action="wait", value="0"), dict(on)))  # what is on when the expectations are read
     return found

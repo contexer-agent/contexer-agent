@@ -1,11 +1,12 @@
 """What a goal says in plain words of the mark a control gives an item: which items a filter keeps, and which come first.
 
 "Pin" makes pinned entries. "Pinned entries are listed before the others" says where they go, and "Pinned only" what is left.
-A flag that no correct app passes a check stands on such a sentence, and it makes the drafting model replace the check. So a
-sentence is read only in the few forms below, word for word, and any other says nothing. Two versions that looked for the words
-and listed the exceptions told right checks that they were wrong: "First add a 'Star' button", "for the first time", "Overdue
-tasks come first" beside "Complete task", "the books I have not read" beside "Mark as read". What is lost is a flag on a wrong
-check whose goal says it in other words; such a check fails in the replay, and a person sees why.
+A flag that no correct app passes a check stands on such a sentence, and it makes the drafting model replace the check. So one
+that is read wrongly costs a right check, and one that is not read costs a hint: the check fails in the replay, and a person sees
+why. Of an order only this is read: a sentence of its own, with no condition, that says of all marked items that they come first.
+What happens to one item ("when I pin an entry, it goes to the top") is how people report a fault too, so it says nothing, and a
+goal that speaks of a fault or of staying in place says nothing at all. Four reviews found right checks that were called
+impossible by versions that read more.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ _GIVES = frozenset("mark set make flag tag toggle add give put".split())
 _BESIDE = frozenset("a an the as to my your is it this".split())
 # A control with one of these takes something away, or moves an item, or has an opposite that a goal can mean instead.
 _NO_MARK = frozenset(
-    "not no never undo remove delete clear move show hide list view open edit save cancel close new out low lower less down up reopen restore vote".split()
+    "select attach assign expand collapse skip next check uncheck not no never undo remove delete clear move show hide list view open edit save cancel close new out low lower less down up reopen restore vote".split()
 )
 _MARK = "§"  # stands before the word of a sentence that names the mark, and "§=" where that is the word itself
 
@@ -73,76 +74,70 @@ def _clauses(words: Sequence[str]) -> list[str]:
     return [" ".join(clause) for clause in found if clause]
 
 
-# -- the forms in which a goal puts the marked items first ----------------------------------------------------------
-# Each is compared with a part of a sentence from its beginning on: "pinned entries are shown at the top" and not "the number of
-# pinned entries is shown at the top".
+# -- how a goal puts the marked items first --------------------------------------------------------------------------
 
 # What an item is called here: a word for several, and none for a part of the page and no verb.
 _THINGS = (
-    r"(?!(?:tab|filter|button|label|heading|count|counter|total|number|box|checkbox|column|section|list|view|badge|icon|toggle|option|menu|form|field|statistic|stat)e?s\b"
+    r"(?!(?:tab|filter|button|label|heading|count|counter|total|number|box|checkbox|column|section|list|view|badge|icon|toggle|option|menu|form|field|statistic|stat|step)e?s\b"
     r"|(?:is|was|has|does|goes|gets|comes|puts|shows|lists|moves|always|stays|appears|needs|makes|keeps|opens|jumps|scrolls|sorts|this|its)\b)(?:[\w'-]*[^\Ws]s|people)"
 )
-_THING = r"(?!(?:form|copy|message|counter|count|number|page|view|dialog|banner|cursor|cart|total|tab|filter|list|heading|button|next|first|last|new|newest|other)\b)[\w'-]+"
-_A = r"(?:(?:the|a|an|that|this|each|every|any|my) )?"
-_LISTS = "show|shows|list|lists|display|displays|put|puts|keep|keeps|make|makes"
-_ARE = r"(?:(?:are|be|to be|stay|remain|come|go|get|appear|should|must|will|shall|always|then|also|still|now|shown|listed|displayed|placed|kept|put|moved|move|jump|rise|float|sit|up|right) )"
-_IS = r"(?:(?:is|be|stays|remains|comes|goes|gets|appears|should|must|will|shall|always|then|also|still|now|shown|listed|displayed|placed|kept|put|moved|moves|jumps|rises|floats|sits|up|right|show up|shows up) )"
+_LISTS = "show|shows|list|lists|display|displays|put|puts|keep|keeps"
+_ARE = r"(?:(?:are|be|to be|stay|come|go|get|appear|should|must|will|shall|always|also|still|shown|listed|displayed|placed|kept|put|moved|move|up|right) )"
+# To the end of the part, or on with what is no other place, time or condition: not "first in the sidebar" or "at the top when it is on".
 _PLACE = (
-    r"(?:(?:first|(?:at|to|on) (?:the )?(?:very )?top(?: of (?:the |my |its )?(?:list|page|table|screen))?)(?= (?:and|then|in|on|so|when|while|with|even|also|again|after|until|followed)\b|$)"
-    r"|(?:before|above) (?:(?:the|all|any|every|of) )*(?:others?|rest|remaining|everything|un\w+)\b)"
+    r"(?:first|(?:at|to|on) (?:the )?(?:very )?top(?: of (?:the |my |its )?(?:list|page|table|screen))?"
+    r"|(?:before|above) (?:(?:the|all|any|every|of) )*(?:others?|rest|remaining|everything(?: else)?|un\w+)(?: (?:ones|\w+s))?)(?= (?:and|with|so|even|also|again|followed)\b|$)"
 )
-_MARKED, _BARE = rf"{_MARK}(?!=)[\w'-]+", rf"{_MARK}=[\w'-]+"
-_ALONE = rf"{_MARK}=?[\w'-]*(?:s|ed)"  # "favourites", "the pinned"
-_LEAD = r"(?:(?:and|then|so|that|also|with|i|want|would|like|always|the|all|any|every|each|my) )*"
-_FORMS = tuple(
-    re.compile(form)
-    for form in (
-        # Pinned entries are listed first; urgent tasks are at the top; favourites come first.
-        rf"{_LEAD}(?:(?:{_MARKED}|{_BARE}) {_THINGS}|{_ALONE}) {_ARE}+{_PLACE}",
-        # Show the pinned ones first; pinned entries before the others.
-        rf"{_LEAD}(?:{_LISTS}) {_LEAD}(?:(?:{_MARKED}|{_BARE}) {_THINGS}|{_ALONE}) {_PLACE}",
-        rf"{_LEAD}(?:{_MARKED} {_THINGS}|{_ALONE}) {_PLACE}",
-        # Entries that I pinned come first; tasks marked as urgent are at the top; notes with a star go first.
-        rf"{_LEAD}(?:(?:{_LISTS}) {_LEAD})?{_THINGS} (?:(?:that|which|i|you|we|they|are|were|have|had|been|got|get|marked|as|with|a|an) )+{_MARK}=?[\w'-]+ {_ARE}+{_PLACE}",
-        # First the pinned entries, then the rest.
-        rf"(?:(?:{_LISTS}|and|then) )*first (?:(?:come|go|are|show|list) )?(?:(?:the|all|my) )*(?:{_MARKED} {_THINGS}|{_ALONE})(?= (?:and|then|in|on|so|when|while|with|followed)\b|$)",
-        # 'Pin' moves the entry to the top; the "Pin" button puts it first; pinning an entry moves it to the top.
-        rf"(?:(?:the|a|an|and|then|so|that|also|clicking|pressing|with|on|button) )*{_MARK}=?[\w'-]+ (?:button )?(?:move|moves) (?:it|them|{_A}{_THING}) (?:up )?{_PLACE}",
-        rf"(?:(?:the|a|an|and|then|so|that|also|clicking|pressing|with|on|button) )*{_MARK}=?[\w'-]+ (?:button )?(?:put|puts|bring|brings|send|sends) (?:it|them|the {_THING}) (?:up )?{_PLACE}",
-        rf"(?:(?:the|a|an|and|then|so|that|also|clicking|pressing) )*{_MARK}=?[\w'-]+ (?:on )?(?:(?:the|a|an|that|this|each|every|any|my) (?:[\w'-]+ )?{_THING}) (?:moves|puts|brings|sends) it (?:up )?{_PLACE}",
-        # Add a "Pin" button that moves the entry to the top.
-        rf"(?:[\w'-]+ )*{_BARE} button (?:that|which|to) moves? (?:it|them|{_A}{_THING}) (?:up )?{_PLACE}",
-        # When I open the page the pinned entries come first.
-        rf"(?:when|if|after|once) (?:[\w'-]+ )*the {_MARKED} {_THINGS} {_ARE}+{_PLACE}",
+# "Pinned" and "favourites" say what an item is, and so does "fragile" where the goal has "mark it as fragile". "Comments" and "order
+# items" are other things than what was commented on or ordered.
+_STATES = frozenset("done urgent important favourite favorite favourites favorites".split())
+_MARKED = rf"{_MARK}(?!=)[\w'-]+ed"
+_LEAD = r"(?:(?:and|so|that|also|i|want|would|like|always|the|all|any|every|each|my) )*"
+
+
+def _forms(bare: bool) -> tuple[re.Pattern[str], ...]:
+    """Each is compared with a part of a sentence from its beginning on. ``bare``: whether the mark's own word is a state too."""
+    marked = rf"(?:{_MARKED}|{_MARK}=[\w'-]+)" if bare else rf"(?:{_MARKED}|{_MARK}=[\w'-]+ed)"
+    those = rf"(?:{marked} {_THINGS}|{_MARK}=?(?:[\w'-]*ed|favou?rites))"
+    return tuple(
+        re.compile(form)
+        for form in (
+            # Pinned entries are listed first; urgent tasks are at the top; favourites come first.
+            rf"{_LEAD}{those} {_ARE}+{_PLACE}",
+            # Show the pinned ones first; put pinned entries before the others.
+            rf"{_LEAD}(?:{_LISTS}) {_LEAD}{those} {_PLACE}",
+            # Entries that I pinned come first; tasks marked as urgent are at the top; tasks with a note are shown first.
+            rf"{_LEAD}{_THINGS} (?:(?:that|which|i|you|we|they|are|were|have|had|been|got|get|marked|as|with|a|an) )+{_MARK}=?[\w'-]+ {_ARE}+{_PLACE}",
+            # First the pinned entries, then the rest.
+            rf"(?:(?:{_LISTS}|and) )*first (?:(?:come|go|are|show|list) )?(?:(?:the|all|my) )*{those}(?= (?:and|with|followed)\b|$)",
+        )
     )
-)
-# One item is marked, "pin an entry" or "an entry is pinned", and then "it": in the same part or in the next one.
-_ONE_IS = rf"(?:with (?:a|the) {_BARE} button|{_MARK}=?[\w'-]+(?: (?:marks )?(?:it|{_A}{_THING}))?|{_A}{_THING} (?:is|gets|was|has been) {_MARK}=?[\w'-]+)"
-_THEN_IT = rf"(?:(?:and|then|so|that|also) )*(?:it|they) {_IS}+{_PLACE}"
-_ONE_IS_LAST, _THEN_IT_IS = re.compile(rf"(?:^|.* ){_ONE_IS}$"), re.compile(_THEN_IT)
-_ONE_THEN_IT = re.compile(rf"(?:^|.*? ){_ONE_IS} {_THEN_IT}")
-_TO_THE_TOP = re.compile(
-    rf"(?:^|.*? )(?:{_BARE} (?:it|them|(?:the|a|an|that|this|each|every|any|my) {_THING})|(?:me|to|can) {_BARE} {_THINGS}) to (?:the )?(?:very )?top"
-    r"(?: of (?:the |my |its )?(?:list|page|table|screen))?(?= (?:and|so|when|while|with)\b|$)"
-)
-_NEGATED = re.compile(r"\b(?:not|never|no|nothing|nobody|without|instead|rather|unless|except|cannot)\b|n['’]t\b")
+
+
+_FORMS = {bare: _forms(bare) for bare in (True, False)}
 # "... with a 'Pin' button and pinned entries come first": a sentence goes on after one of these. Not in "the number of open and done tasks".
-_GOES_ON_WITH = re.compile(r" (?=(?:and|so|then|but|where|while) )")
+_GOES_ON_WITH = re.compile(r" (?=(?:and|so) )")
 _COUNTS = re.compile(r"\b(?:of|for|between|both|number|count|total|how)\b")
+# In the same sentence: it does not hold always, or not of all, or it is not so.
+_NOT_ALWAYS = re.compile(
+    r"\b(?:when|if|while|until|till|unless|once|after|only|except|without|not|never|no|nothing|cannot|instead|rather|otherwise|whether|sometimes|wrong|wrongly)\b|n['’]t\b"
+)
+# Anywhere in the goal: what is said to be so may be what is wrong, or where an item stands is said in another way too.
+_A_FAULT = re.compile(
+    r"\b(?:bugs?|fix(?:es|ed)?|wrong|wrongly|annoying|confusing|actual|expected|currently|at the moment|right now|for now|stops?|stay(?:s|ed)?|remains?|leaves?|jumps?"
+    r"|(?:keep|keeps|kept) (?:it|its|them|their|the)|places?|positions?|where (?:it|they|the)|problem|issue|mistake|unwanted|no longer|any ?more"
+    r"|(?:remove|undo|change|revert|drop|fix) (?:that|this|it)|(?:it|they|this|that|these) (?:should|must|may|do|does|can|is|are|was|were)(?: not|n['’]t))\b",
+    re.IGNORECASE,
+)
 
 
-def _said_in(clause: str, before: str) -> str | None:
-    """What is left of ``clause`` without the words that put the marked items first; None when it does not. ``before`` is the
-    part of the goal before it, for "When I pin an entry, it goes to the top"."""
+def _said_in(clause: str, bare: bool) -> str | None:
+    """What is left of ``clause`` without the words that put the marked items first; None when it does not."""
     starts = [0] + [found.end() for found in _GOES_ON_WITH.finditer(clause) if not _COUNTS.search(clause[: found.start()])]
     for start in starts:
-        for form in _FORMS:
+        for form in _FORMS[bare]:
             if found := form.match(clause, start):
                 return clause[:start] + clause[found.end() :]
-    if found := _THEN_IT_IS.match(clause):
-        return clause[found.end() :] if _ONE_IS_LAST.match(before) and not _NEGATED.search(before) else None
-    if (found := _ONE_THEN_IT.match(clause) or _TO_THE_TOP.match(clause)) and not _NEGATED.search(found[0]):
-        return clause[found.end() :]
     return None
 
 
@@ -152,16 +147,25 @@ _THE_OTHERS = re.compile(r"\b(?:others?|rest|remaining|un\w+)\b")
 
 
 def _first_said(goal: str, control: str) -> tuple[bool, list[str]]:
-    """Whether a part of ``goal`` puts what ``control`` marks before the rest, and what else it says."""
+    """Whether a sentence of ``goal`` puts what ``control`` marks before the rest, and what else the goal says."""
     mark = mark_of(control)
     if not mark:
         return False, []
-    clauses = _clauses(_read(goal, mark))
-    said = [_said_in(clause, clauses[n - 1] if n else "") for n, clause in enumerate(clauses)]
-    others = [clause if left is None else left for clause, left in zip(clauses, said, strict=True)]
-    if any(_OTHER_END.search(clause) and not _THE_OTHERS.search(clause) for clause in others):
+    text = " ".join(_read(goal, mark))
+    bare = control.lower().split()[0] in _GIVES or _STATES.issuperset(mark) or re.search(rf"\b(?:as|is|are) (?:an? )?{_MARK}=", text) is not None
+    found, others = False, list[str]()
+    for sentence in re.split(r"[.!?;\n]", text):
+        clauses = _clauses(sentence.split())
+        said = [_said_in(clause, bare) for clause in clauses]
+        left = [clause if rest is None else rest for clause, rest in zip(clauses, said, strict=True)]
+        others += left
+        if all(rest is None for rest in said) or any(_NOT_ALWAYS.search(clause) for clause in left):
+            continue
+        # "Then the rest", and not "attached files are shown first, then the message".
+        found = found or all(_THE_OTHERS.search(clause) for clause in left if re.match(r"(?:and )?then\b", clause))
+    if any(_OTHER_END.search(clause) and not _THE_OTHERS.search(clause) for clause in others) or _A_FAULT.search(" ".join(others)):
         return False, others
-    return any(left is not None for left in said), others
+    return found, others
 
 
 # A goal that speaks of an order of its own in any way ("in order of name", "keep the order they had", "listed by name", "A–Z")
@@ -194,7 +198,7 @@ def says_no_other_place(goal: str, control: str) -> bool:
 _ONLY = frozenset("only just show shows the all my those".split())
 _LINKS = frozenset("that which who are is were was have has had been i you we they with a an the my marked as got get having".split())
 _NOT = frozenset("to left due not never no nothing nobody without instead rather unless except recently last latest newest oldest most least more fewest highest lowest".split())
-_GOES_ON = frozenset("and when while if in on until so after once as from".split())
+_GOES_ON = frozenset("and when while if so".split())
 
 
 def keeps_marked(kept: str, control: str) -> bool:
@@ -214,6 +218,9 @@ def keeps_marked(kept: str, control: str) -> bool:
     if not all(word in _LINKS or (word == "to" and links[n - 1 : n] == ["added"]) or word == "added" for n, word in enumerate(links)):
         return False
     after = words[state + 1 :]
+    word = words[state].lstrip(f"{_MARK}=")
+    if word.endswith("s") and word not in _STATES and not {"with", "have", "has", "had", "got", "having"} & set(links):
+        return False  # "only the comments": what "Comment" writes, and not what it was pressed in
     if not after or after[0] in _GOES_ON:
         return True
     if words[state].startswith(f"{_MARK}=") and mark != ["done"] and control.lower().split()[0] not in _GIVES:
