@@ -59,14 +59,20 @@
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
   Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
+- **A menu that stops showing which page is open is named (#563).** `aria-current` says it to a screen reader and to nobody who
+  looks at the page. So the open link or tab is compared with the others on the page itself: colour, weight, line, fill, border and
+  what is drawn in it or beside it. When it stood out before
+  the change because it was open, and does not now, it goes back to the coding agent. A button that is always filled, or a dot for
+  new mail, is no such mark.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
   The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
   request's draft state. An app that is started only for this is stopped again and what its start wrote is taken back;
-  no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
-  one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
-  in the run folder.
+  no dependency is installed for it, and no page is opened after a `429`. What is broken or looks generated,
+  and is new for certain, starts the one repair turn a review may start, which is undone when a check breaks:
+  that is one more coding turn when something is found. `[look] mode = "report"` only tells you, and `"off"`
+  measures nothing. No model is called or shown a picture; the pictures are in the run folder.
 - **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
   opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
   then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
