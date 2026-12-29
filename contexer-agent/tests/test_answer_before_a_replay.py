@@ -324,7 +324,7 @@ def test_only_the_apps_own_server_and_the_page_as_it_is_open_now_are_waited_for(
     assert not owed()
     of_the_api = asks("http://127.0.0.1:8000/rows")  # its API on another port is the app's own server too
     assert owed()
-    heard["response"](SimpleNamespace(request=of_the_api, status=200))
+    heard["response"](SimpleNamespace(request=of_the_api, status=200, headers={}))
     assert not owed()
     asks("http://localhost:3000/rows")
     comes = asks("http://localhost:3000/next", "document")
