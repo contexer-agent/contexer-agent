@@ -306,6 +306,11 @@
   that adds the entries the other way round, when each of the two orders only the entries it added. An app that does not sort
   fails one of them and a right app passes both, also one that keeps its rows. Such a pair gets no flag, and an order limited
   to a check's own tag (`listitem "q7"`) is no longer said to pass in no correct app.
+- **Two warnings about a drafted check no longer say that no app can pass one that a right app passes (#551).** "A filter that
+  works hides it" was said of "Active", which shows the tasks that are *not* completed, and of an entry that got its note as
+  it was added. "The goal puts what is acted on first" was said of "open tasks are shown first, then the completed ones", of
+  "new tasks are shown first" beside a "Complete task" button, and of a "Pin" that is pressed twice. Such a warning also goes
+  to the model for the one correction a draft gets, so a good check could become a worse one.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote

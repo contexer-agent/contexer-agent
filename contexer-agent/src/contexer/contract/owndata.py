@@ -31,7 +31,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import acted_on, alike_words, taken_back
+from contexer.contract.filters import AS_ADDED, acted_on, pressed_again, says_state, taken_back
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
@@ -154,19 +154,30 @@ _SORTED_BY = re.compile(
     r"|\bby\s+(?:\w+\s+){0,2}(?:name|title|author|date|time|day|age|priority|number|size|price|rating)s?\b",
     re.IGNORECASE,
 )
-_SAID_AGAIN = re.compile(r"\b(it|they|them|these|those|ones)\b", re.IGNORECASE)
+_SAID_AGAIN = re.compile(r"\b(it|they|them|these|those)\b", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
+_CLAUSE = re.compile(r"[,:]\s+|\s+(?=followed by\b)")
 
 
 def _puts_first(goal: str, control: str) -> bool:
-    """Whether a sentence of ``goal`` says that what ``control`` was pressed on comes first: "pinned entries are listed before the others"."""
+    """Whether a sentence of ``goal`` says that what ``control`` was pressed on comes first: "pinned entries are listed before the others".
+
+    What comes first is read from the words before "first", in the same part of the sentence, or from those after it where
+    there are none. "Open tasks are shown first, then the completed ones" puts what nothing was done to first.
+    """
     if _SORTED_BY.search(goal):
         return False
     before = ""
     for sentence in _SENTENCE.split(goal):
-        about = f"{before} {sentence}" if _SAID_AGAIN.search(sentence) else sentence
-        if _FIRST.search(sentence) and not _NOT_FIRST.search(sentence) and alike_words(control, about):
-            return True
+        if not _NOT_FIRST.search(sentence):
+            for clause in _CLAUSE.split(sentence):
+                first = _FIRST.search(clause)
+                if first is not None:
+                    about = clause[: first.end()] if clause[: first.start()].strip() else clause
+                    about = f"{before} {about}" if _SAID_AGAIN.search(clause) else about
+                    if not AS_ADDED.search(about) and says_state(control, about, goal):
+                        return True
+                before = f"{before} {clause}"
         before = sentence
     return False
 
@@ -177,6 +188,8 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
     Read only where the order is over the items themselves (the role the steps act inside), because only then is
     what is compared the text that begins with the item's name. One with ``before`` says which two it means.
     """
+    if pressed_again(check):
+        return []
     acted = [(scope, control) for scope, control in acted_on(check) if scope.role and scope.name and _puts_first(goal, control)]
     found: list[tuple[Expectation, str]] = []
     for expectation in check.expect:
@@ -311,6 +324,8 @@ def order_already_flags(check: Check, goal: str, beside: Sequence[Check] = ()) -
     whichever end it puts new items at. Each has to order only its own items: in an app that keeps its rows a right one fails
     when the order is over what the other added too.
     """
+    if pressed_again(check):
+        return []
     found: list[str] = []
     named = _newer(check, goal)
     settled = {control for control, told in named.items() if {True, False} <= {newer for _e, newer in told}}
@@ -354,7 +369,7 @@ def undone_order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]
     "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. Not said
     where the goal has an order of its own, nor of an item something else was done to.
     """
-    if _SORTED_BY.search(goal) or _NEW_ONES.search(goal):
+    if _SORTED_BY.search(goal) or _NEW_ONES.search(goal) or pressed_again(check):
         return []
     acted, back = acted_on(check), taken_back(check)
     found: list[tuple[Expectation, str]] = []

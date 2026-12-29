@@ -3270,7 +3270,12 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Starred only", "Add note" and "With notes only"; for a filter
   without `only` in its name, the words the goal says it shows): an
   "Active only" keeps what an item is before anything is pressed and
-  is left alone. That one is a flag of the check and counts in `N
+  is left alone. So is one that keeps "the tasks that are not completed",
+  "still open" or "unread" ones (`AS_ADDED`), and a word for the item
+  is not read as its state ("Complete task" and "shows only the tasks
+  I own"). Nothing is said where the item may have it from a step that is
+  not inside it (`_may_have`, #551): a "Note" that was filled in as the
+  item was added, or a "Pin q7 one" pressed outside it. That one is a flag of the check and counts in `N
   checks are flagged`. *Nothing read while it is on*:
   expectations are read after the last step, so a filter some check
   turns on needs a check that ends with it on and expects one element
@@ -3312,7 +3317,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   control gives a place in the list (`first`, `before the others`, `to
   the top`), does not deny it ("last, not first"), and the goal speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
-  by name`, `A–Z`). An order that names two items is flagged by the same
+  by name`, `A–Z`). What comes first is read from the words before
+  `first` in that part of the sentence: "open tasks are shown first, then
+  the completed ones" puts what was completed last (#551). A control that
+  is pressed twice in one item may have taken it back, and no order is
+  flagged in such a check. An order that names two items is flagged by the same
   rule when it wants the one left alone `before` the one acted on.
   An order the items may have before the press is flagged as well
   (`order_already_flags`): it passes with a control that does nothing.

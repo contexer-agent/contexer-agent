@@ -63,7 +63,7 @@ _PRESSES = ("click", "check", "uncheck")
 _ACTS = ("click", "check", "uncheck", "fill", "select", "hover", "upload", "press")
 _FILTER_ROLES = ("checkbox", "switch", "button", "radio", "tab")
 _SHOWS_ONLY = r"(?:shows?|lists?|displays?|keeps?|leaves?)\s+(?:just|only)\b"
-_QUOTE = r"""["'`“”‘’]?"""
+_QUOTE = r"""["'`“”‘’]"""
 # A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7k3v"), as a
 # word of what the check types. A slug with a digit in it may be a date or a version, and is only a tag as an id.
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
@@ -117,12 +117,21 @@ def is_filter(target: Locator | None, goal: str) -> bool:
         return False
     if "only" in name.split():
         return True
+    return re.search(rf"{_named(name)}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}", goal, re.IGNORECASE) is not None
+
+
+def _named(name: str) -> str:
+    """A pattern for ``name`` in a goal, in quotes or not: "Done" is not named by 'Hide done'."""
     said = re.escape(name).replace(r"\ ", r"\s+")
-    return re.search(rf"{_QUOTE}{said}{_QUOTE}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}", goal, re.IGNORECASE) is not None
+    return rf"(?:{_QUOTE}{said}{_QUOTE}|(?<![\w-]){said})"
 
 
 # Words of a filter's name, or of what the goal says it shows, that say nothing of what it keeps.
 _PLAIN = frozenset("only with show shows just the all and that which have has are not".split())
+# What an item is before anything is done to it: "not completed", "still to do", "without a note", "open", "unread".
+AS_ADDED = re.compile(
+    r"\b(?:not|never|no|without|still|yet|open|new|newest|active|pending|incomplete|un(?!til\b|der\b|its?\b)\w+)\b|\w+n['’]t\b", re.IGNORECASE
+)
 
 
 def _words(text: str) -> set[str]:
@@ -135,27 +144,77 @@ def _alike(one: str, other: str) -> bool:
     return shared == min(len(one), len(other)) or shared >= 4
 
 
-def _kept_by(toggle: Locator, goal: str) -> set[str]:
-    """The words for what ``toggle`` keeps: of its own name, and where that says nothing, of what the goal says it shows."""
-    name = _name(toggle)
-    words = _words(name)
-    if "only" not in name.split():
-        said = re.escape(name).replace(r"\ ", r"\s+")
-        shown = re.search(rf"{_QUOTE}{said}{_QUOTE}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}\s+((?:[\w'-]+[ \t]*){{1,6}})", goal, re.IGNORECASE)
-        words = _words(shown.group(1)) if shown else set()
-    return words
+def says_state(control: str, text: str, goal: str) -> bool:
+    """Whether ``text`` names what ``control`` makes of an item: "completed tasks" for "Complete task".
+
+    Not by the word for the item: "new tasks" is no state that "Complete task" makes. A word is taken for that where the goal
+    uses it so ("tasks", "a task"), unless ``text`` says that an item has one ("with a note") or has no other word.
+    """
+    words, said = _words(control), _words(text)
+
+    def is_the_item(word: str, other: str) -> bool:
+        if len(words) == 1 or len(said) == 1 or other not in (word, f"{word}s", f"{word}es"):
+            return False
+        if re.search(rf"\b(?:with|ha(?:s|ve|ving))\s+(?:\w+\s+){{0,2}}{re.escape(other)}\b", text, re.IGNORECASE):
+            return False
+        return re.search(rf"\b(?:an?|the|each|every)\s+{re.escape(word)}\b|\b{re.escape(word)}e?s\b", goal, re.IGNORECASE) is not None
+
+    return any(_alike(word, other) and not is_the_item(word, other) for word in words for other in said)
+
+
+def _kept_by(toggle: Locator, goal: str) -> str:
+    """What ``toggle`` keeps, in the words of its own name, or of what the goal says it shows; '' where that is what an item is as
+    it is added ("the tasks that are not completed"), or not said."""
+    kept = _name(toggle)
+    if "only" not in kept.split():
+        shown = re.search(rf"{_named(kept)}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}\s+((?:[\w'’-]+[ \t]*){{1,6}})", goal, re.IGNORECASE)
+        kept = shown.group(1) if shown else ""
+    return "" if AS_ADDED.search(kept) else kept
 
 
 def _made_by_a_press(check: Check, toggle: Locator, goal: str) -> bool:
     """Whether a control ``check`` presses is named like what ``toggle`` keeps: the state is made by pressing it."""
     kept = _kept_by(toggle, goal)
-    pressed = {
-        word
-        for step in check.steps
-        if step.action in _PRESSES and step.target is not None and not is_filter(step.target, goal)
-        for word in _words(_name(step.target))
-    }
-    return any(_alike(word, other) for word in pressed for other in kept)
+    pressed = [step.target for step in check.steps if step.action in _PRESSES and step.target is not None and not is_filter(step.target, goal)]
+    return any(says_state(_name(target), kept, goal) for target in pressed)
+
+
+def _holds_name(text: str, item: str) -> bool:
+    return bool(item) and re.search(rf"(?<!\w){re.escape(item)}(?!\w)", text) is not None
+
+
+def _may_have(before: Sequence[Step], scope: Locator, kept: str, goal: str) -> bool:
+    """Whether a step of ``before`` may have given the item ``scope`` what a filter keeps, though it was not pressed inside it.
+
+    The item is named otherwise there ("Pin q7 one"; the item "Pinned q7 one"), or a field or a box that is named like what
+    is kept was filled in outside any item, as an item is added. Not where another item was the last one acted in: what is
+    typed then is that one's, until the name of this one is typed.
+    """
+    item, of_another = _name(scope), False
+    typed: list[str] = []
+    for step in before:
+        target = step.target
+        if target is None or step.action not in _ACTS:
+            continue
+        inside = target.within if target.within is not None and target.within.role == scope.role else None
+        name = _name(target)
+        if inside is not None:
+            of_another = not (_holds_name(_name(inside), item) or _holds_name(item, _name(inside)))
+            if not of_another and inside != scope:  # what was done inside the item as it is called here is read by ``_given``
+                return True
+            continue
+        if _holds_name(name, item) and _words(name.replace(item, " ")):
+            return True
+        value = _folded(step.value or "")
+        if step.action == "fill" and value:
+            typed.append(value)
+            of_another = of_another and not _holds_name(item, value)
+        elif any(_holds_name(name, other) and not _holds_name(item, other) for other in typed):
+            of_another = True  # "Pin q7 two"
+        said = f"{name} {_folded(target.placeholder or '')}" + (f" {value}" if step.action == "select" else "")
+        if not of_another and not is_filter(target, goal) and says_state(said, kept, goal):
+            return True
+    return False
 
 
 def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]:
@@ -220,9 +279,10 @@ def taken_back(check: Check) -> list[tuple[Locator, str]]:
     return [(scope, name) for scope, name in last if not _given(check.steps, scope)]
 
 
-def alike_words(one: str, other: str) -> bool:
-    """Whether a word of ``one`` is a form of a word of ``other``: "Pin" and "pinned entries are listed first"."""
-    return any(_alike(word, of_other) for word in _words(one) for of_other in _words(other))
+def pressed_again(check: Check) -> bool:
+    """Whether ``check`` clicks one control of an item twice, or four times: whether that takes it back is the app's to say."""
+    clicks = [(step.target.within, _name(step.target)) for step in check.steps if step.action == "click" and step.target is not None and step.target.within is not None]
+    return any(clicks.count(one) % 2 == 0 for one in clicks)
 
 
 def hidden_item_flags(check: Check, goal: str) -> list[str]:
@@ -238,7 +298,7 @@ def hidden_item_flags(check: Check, goal: str) -> list[str]:
         if is_filter(step.target, goal) or _given(check.steps[:at], scope):
             continue
         toggle = next((t for t in on.values() if _made_by_a_press(check, t, goal)), None)
-        if toggle is None:
+        if toggle is None or _may_have(check.steps[:at], scope, _kept_by(toggle, goal), goal):
             continue  # it may keep what an item is before anything is pressed: "Active only"
         told.append(scope)
         flags.append(
