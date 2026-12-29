@@ -21,8 +21,8 @@ Each repair turn spent on such a check changes code that was right. Two rules, r
   added, prove it for both.
 
 An order that names two items, one ``before`` the other (#579), is read by the same two rules and needs no alphabet: of three
-items the one added in the middle is before both of the others in neither kind of list. ``undone_order_flags``: one of two
-items that have no mark any more, which only says where the app puts new ones.
+items the one added in the middle is before both of the others in neither kind of list. ``undecided_orders``: one of two
+items that have no mark, or none any more, which only says where the app puts new ones.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import AS_ADDED, acted_on, pressed_again, says_state, taken_back
+from contexer.contract.filters import AS_ADDED, acted_on, pressed_again, pressed_beside_items, says_state, taken_back
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
@@ -44,6 +44,7 @@ ORDER_LEFT_OUT = (
     "Leave this order out. That it was taken back is what the item then says: expect the control that does it to be in the item again, or the "
     'one that takes it back to be gone from it, each with "within" the item'
 )
+ORDER_OF_OTHERS = "Leave this order out, or expect the item that was acted on before each of the two"
 ORDER_ASK = (
     "no correct app can pass this order. Add three items, act on the one added second with the same control, and leave the other two "
     'alone. In place of this order expect it before each of them, in two expectations: {"kind": "order", "target": <the one acted on>, '
@@ -363,30 +364,33 @@ def _settles(check: Check, other: Check, control: str, goal: str, beside: Sequen
 _NEW_ONES = re.compile(r"\b(?:new\w*|latest|recent\w*|old(?:er|est)|added|created)\b", re.IGNORECASE)
 
 
-def undone_order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
-    """An order of two items that have no mark when it is read, one of them because a step took it back (#579).
+def undecided_orders(check: Check, goal: str) -> list[tuple[Expectation, str, str]]:
+    """An order of two items that have no mark when it is read, with its flag and what the model is asked for (#579).
 
-    "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. Not said
-    where the goal has an order of its own, nor of an item something else was done to.
+    "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. So
+    with two that nothing was done to: "the others stay as they were". Not said where the goal has an order of its own, nor of
+    an item something else was done to, nor of two untouched ones after a press that may have moved them.
     """
     if _SORTED_BY.search(goal) or _NEW_ONES.search(goal) or pressed_again(check):
         return []
     acted, back = acted_on(check), taken_back(check)
-    found: list[tuple[Expectation, str]] = []
+    found: list[tuple[Expectation, str, str]] = []
     for expectation in check.expect:
         first, second = expectation.target, expectation.before
         if first is None or second is None or _acted_as(first, acted) or _acted_as(second, acted):
             continue
         undone = _acted_as(second, back) or _acted_as(first, back)
-        if undone is None or not all(_acted_as(item, back) or (_an_item(check, item, undone[0]) and not _named_in_a_step(check, item)) for item in (first, second)):
+        if undone is None and (first.role != second.role or pressed_beside_items(check)):
+            continue
+        beside = undone[0] if undone is not None else first
+        if not all(_acted_as(item, back) or (_an_item(check, item, beside) and not _named_in_a_step(check, item)) for item in (first, second)):
             continue
         one, other = _typed_at(check, first), _typed_at(check, second)
         if (one, other) != (None, None):
             fails = "last" if (-1 if one is None else one) > (-1 if other is None else other) else "first"
-            found.append((expectation, (
-                f'"{expectation.describe()}": "{undone[1]}" takes back what was done to "{undone[0].name}", so this is the order new items '
-                f"have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails"
-            )))  # fmt: skip
+            why = f'"{undone[1]}" takes back what was done to "{undone[0].name}"' if undone is not None else "nothing is done to either"
+            flag = f'"{expectation.describe()}": {why}, so this is the order new items have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails'
+            found.append((expectation, flag, ORDER_LEFT_OUT if undone is not None else ORDER_OF_OTHERS))
     return found
 
 

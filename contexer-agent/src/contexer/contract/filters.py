@@ -247,14 +247,12 @@ def ends_filtered(check: Check, goal: str) -> bool:
     return bool(_walk(check, goal)[-1][2])
 
 
-def _given(before: Sequence[Step], scope: Locator) -> bool:
-    """Whether a step of ``before`` did something inside ``scope`` that no later one of them took back."""
+def _stands(done: Sequence[tuple[str, str]]) -> bool:
+    """Whether something of ``done``, the controls and actions of one item in turn, was not taken back by a later one."""
     standing: list[str] = []
-    for step in before:
-        if step.target is None or step.target.within != scope or step.action not in _ACTS:
-            continue
-        name = _name(step.target) if step.action in _PRESSES else ""  # typed into: done to it, and no name says what
-        undone = next((n for n in reversed(standing) if name and (takes_back(n, name) or (n == name and step.action == "uncheck"))), None)
+    for control, action in done:
+        name = control if action in _PRESSES else ""  # typed into: done to it, and no name says what
+        undone = next((n for n in reversed(standing) if name and (takes_back(n, name) or (n == name and action == "uncheck"))), None)
         if undone is not None:
             standing.remove(undone)
         else:
@@ -262,30 +260,85 @@ def _given(before: Sequence[Step], scope: Locator) -> bool:
     return bool(standing)
 
 
-def acted_on(check: Check) -> list[tuple[Locator, str]]:
-    """Each item a control was pressed inside and not taken back, with the name of the first control pressed there."""
-    found: list[tuple[Locator, str]] = []
+def _given(before: Sequence[Step], scope: Locator) -> bool:
+    """Whether a step of ``before`` did something inside ``scope`` that no later one of them took back."""
+    inside = [step for step in before if step.target is not None and step.target.within == scope and step.action in _ACTS]
+    return _stands([(_name(step.target), step.action) for step in inside])
+
+
+def _without_item(control: str, item: str) -> str:
+    """The name of a control without that of its item: "pin" of "pin q7 one", so a word of the item is not taken for what it does."""
+    left = re.sub(rf"(?<!\w){re.escape(item)}(?!\w)", " ", control) if item else control
+    return " ".join(left.split()).strip(" :,-–—\"'“”()")
+
+
+def _done_to_items(check: Check) -> list[tuple[Locator, str, str]]:
+    """What each step does to an item: the item, the name of the control without the item's, and the action.
+
+    Inside the item, or outside any with a control that is named with it: "Pin q7 one", for a "q7 one" that the check typed
+    and that it names with a role somewhere, or that an order over a role is about.
+    """
+    typed = {_folded(step.value) for step in check.steps if step.action == "fill" and step.value and step.value.strip()}
+    targets = [step.target for step in check.steps if step.target is not None]
+    places = [target.within for target in targets if target.within is not None]
+    places += [at for e in check.expect for at in (e.target, e.before, e.within) if at is not None]
+    named = {_folded(at.name): at for at in reversed(places) if at.role and at.name and _folded(at.name) in typed}
+    listed = next((e.target.role for e in check.expect if e.kind == "order" and e.target is not None and e.target.role), None)
+    items = {name: named.get(name) or Locator(role=listed, name=name) for name in typed if name in named or listed}
+    done: list[tuple[Locator, str, str]] = []
     for step in check.steps:
-        scope = step.target.within if step.target is not None else None
-        if scope is not None and step.action in _PRESSES and scope not in [s for s, _name_ in found] and _given(check.steps, scope):
-            found.append((scope, _name(step.target)))
+        if step.target is None or step.action not in _ACTS:
+            continue
+        control = _name(step.target)
+        if step.target.within is not None:
+            done.append((step.target.within, _without_item(control, _name(step.target.within)) or control, step.action))
+        elif step.action in _PRESSES:
+            item = max((name for name in items if _holds_name(control, name) and _without_item(control, name)), key=len, default=None)
+            if item is not None:
+                done.append((items[item], _without_item(control, item), step.action))
+    return done
+
+
+def acted_on(check: Check) -> list[tuple[Locator, str]]:
+    """Each item a control was pressed for and not taken back, with the name of the first control pressed there."""
+    done = _done_to_items(check)
+    found: list[tuple[Locator, str]] = []
+    for scope, control, action in done:
+        if action in _PRESSES and scope not in [s for s, _control in found] and _stands([(c, a) for s, c, a in done if s == scope]):
+            found.append((scope, control))
     return found
 
 
 def taken_back(check: Check) -> list[tuple[Locator, str]]:
-    """Each item a control was pressed inside and nothing of that stands, with the name of the last control pressed there."""
+    """Each item a control was pressed for and nothing of that stands, with the name of the last control pressed there."""
+    done = _done_to_items(check)
     last: list[tuple[Locator, str]] = []
-    for step in check.steps:
-        scope = step.target.within if step.target is not None else None
-        if scope is not None and step.action in _PRESSES:
-            last = [*((s, name) for s, name in last if s != scope), (scope, _name(step.target))]
-    return [(scope, name) for scope, name in last if not _given(check.steps, scope)]
+    for scope, control, action in done:
+        if action in _PRESSES:
+            last = [*((s, name) for s, name in last if s != scope), (scope, control)]
+    return [(scope, name) for scope, name in last if not _stands([(c, a) for s, c, a in done if s == scope])]
 
 
 def pressed_again(check: Check) -> bool:
     """Whether ``check`` clicks one control of an item twice, or four times: whether that takes it back is the app's to say."""
-    clicks = [(step.target.within, _name(step.target)) for step in check.steps if step.action == "click" and step.target is not None and step.target.within is not None]
+    clicks = [(scope, control) for scope, control, action in _done_to_items(check) if action == "click"]
     return any(clicks.count(one) % 2 == 0 for one in clicks)
+
+
+def pressed_beside_items(check: Check) -> bool:
+    """Whether ``check`` presses something, after the last name it types, that is neither what adds the items nor for one item.
+
+    It may have moved them: "Turn round". What adds them is what was pressed right after a name was typed.
+    """
+    fills = [at for at, step in enumerate(check.steps) if step.action == "fill"]
+    adds = [check.steps[at + 1].target for at in fills if at + 1 < len(check.steps)]
+    items = [scope for scope, _control, _action in _done_to_items(check)]
+    for step in check.steps[fills[-1] + 1 if fills else 0 :]:
+        if step.action in ("goto", "wait", "fill") or step.target in adds:
+            continue
+        if step.target is None or not (step.target.within is not None or any(_holds_name(_name(step.target), _name(item)) for item in items)):
+            return True
+    return False
 
 
 def hidden_item_flags(check: Check, goal: str) -> list[str]:

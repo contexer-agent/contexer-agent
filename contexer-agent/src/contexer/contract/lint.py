@@ -88,7 +88,7 @@ from contexer.contract.owndata import (
     order_already_flags,
     order_flags,
     own_name_flags,
-    undone_order_flags,
+    undecided_orders,
 )
 from contexer.contract.plainrow import item_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
@@ -157,7 +157,7 @@ def check_flags(
     absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
     absent += item_flags(check, seen)
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)]  # owndata.py
-    absent += order_already_flags(check, goal, beside) + [flag for _e, flag in undone_order_flags(check, goal)]
+    absent += order_already_flags(check, goal, beside) + [flag for _e, flag, _ask in undecided_orders(check, goal)]
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
         return ([] if honest else [ONLY_NO_ERRORS]) + absent

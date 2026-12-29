@@ -3354,13 +3354,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   item of that list (`before` a heading). The flag does not go back
   and does not count against what comes back (`sendback.py: _faults`),
   since every such check has it alone.
-  *An order after the mark was taken back* (`undone_order_flags`): "Unpin the
-  entry, and it stands after the other". Neither has the mark then, so the order
-  is the one new items have. All of three drafts of a cheap model had such a
-  check, and it fails a right app that puts new items last. Nothing is said when
+  *An order of two items with no mark* (`undecided_orders`): "Unpin the
+  entry, and it stands after the other", or "the other two stay as they were".
+  The order is the one new items have. Five of six drafts of a cheap model had
+  such a check, and it fails a right app that puts new items at the other end.
+  A button outside the items that is named with one ("Pin q7 one") is read as
+  pressed in it, here and in the flags above, and the item's name is no word of
+  what the button does. Nothing is said when
   the goal speaks of an order of its own or of new, recent or old items, when one
-  of the two still has a mark, or when a step names the other one. It goes back,
-  and the order may be left out when something else says that the mark is gone.
+  of the two still has a mark, when a step names the other one, or when something
+  else was pressed that may have moved two that nothing was done to. It goes back,
+  and the order may be left out when the check still reads something.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
   changes it. Neither a model nor code puts another name in its place. A

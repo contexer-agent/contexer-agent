@@ -654,6 +654,72 @@ def test_such_an_order_goes_back_and_may_be_left_out_for_what_says_it_was_taken_
     assert after({"kind": "visible", "target": {"role": "heading", "name": "Guestbook"}}) == kept  # what could fail is still wanted
 
 
+def _by_name(control: str, name: str) -> Raw:
+    return {"action": "click", "target": {"role": "button", "name": f"{control} {name}"}}
+
+
+def _named_with_it(*added: str, pressed: tuple[tuple[str, str], ...], before: tuple[tuple[str, str], ...], more: tuple[Raw, ...] = ()) -> Check:
+    steps = [*_pins(*added).model_dump(exclude_none=True)["steps"], *(_by_name(control, name) for control, name in pressed), *more]
+    return Check.model_validate({"steps": steps, "expect": [*(_before(*pair) for pair in before), {"kind": "no_errors"}]})
+
+
+ONE, TWO, THREE = "q7 one", "q7 two", "q7 three"
+
+
+def test_a_button_named_with_its_item_is_read_as_pressed_in_it() -> None:
+    """Two of three drafts press "Pin q7k3v hotel", and no flag about an order was said of them."""
+    two = _named_with_it(ONE, TWO, pressed=(("Pin", TWO),), before=((TWO, ONE),))
+    [flag] = _said(two, ORDER_ALREADY)
+    assert 'even if "pin" moves nothing' in flag and "where new items go first" in flag
+    assert _said(_named_with_it(ONE, TWO, THREE, pressed=(("Pin", TWO),), before=((TWO, ONE), (TWO, THREE))), ORDER_ALREADY) == []
+    [flag] = _said(_named_with_it(ONE, TWO, pressed=(("Pin", TWO),), before=((ONE, TWO),)), ORDER_AGAINST_GOAL)
+    assert "steps act on the second" in flag
+    [flag] = _said(_named_with_it(ONE, TWO, pressed=(("Pin", TWO), ("Unpin", TWO)), before=((ONE, TWO),)), ORDER_UNSAID)
+    assert '"unpin" takes back what was done to "q7 two"' in flag
+    assert _said(_named_with_it(ONE, TWO, pressed=(("Pin", TWO), ("Pin", TWO)), before=((ONE, TWO),)), "") == []  # a toggle, or not
+    alphabet = {"kind": "order", "target": {"role": "listitem"}}
+    by_text = two.model_dump(exclude_none=True) | {"expect": [alphabet, {"kind": "no_errors"}]}
+    assert _said(Check.model_validate(by_text), ORDER_AGAINST_GOAL)
+
+
+def test_the_name_of_an_item_says_nothing_of_what_a_button_does() -> None:
+    """An entry called "q7 first" is not what the goal puts first because "Pin q7 first" has that word."""
+    stars = "Let me star an entry with a 'Star' button. Urgent entries are listed first."
+    for pressed in (_by_name("Star", "q7 urgent"), _press("Star q7 urgent", "q7 urgent")):
+        steps = [*_pins("q7 plain", "q7 urgent").model_dump(exclude_none=True)["steps"], pressed]
+        assert _said(Check.model_validate({"steps": steps, "expect": [_before("q7 plain", "q7 urgent")]}), ORDER_AGAINST_GOAL, stars) == []
+
+
+def test_an_order_of_two_that_nothing_was_done_to_is_where_new_items_go() -> None:
+    """Seen in two of three drafts: "the other two stay in their order", juliet before lima. The newest first is right too."""
+    pinned = _named_with_it(ONE, TWO, THREE, pressed=(("Pin", TWO),), before=((TWO, ONE), (ONE, THREE)))
+    [flag] = _said(pinned, ORDER_UNSAID)
+    assert flag.startswith('"listitem "q7 one" stands before listitem "q7 three"": nothing is done to either') and "puts new items first fails" in flag
+    [flag] = _said(_pins(ONE, TWO, THREE, pinned=TWO, before=((THREE, ONE),)), ORDER_UNSAID)
+    assert "puts new items last fails" in flag
+    assert _said(pinned, ORDER_UNSAID, "Pinned entries come first. The others keep the order they had.") == []
+    # Something else was pressed after they were there: it may have moved them.
+    turned = _pins(ONE, TWO).model_dump(exclude_none=True)["steps"] + [{"action": "click", "target": {"role": "button", "name": "Turn round"}}]
+    assert _said(Check.model_validate({"steps": turned, "expect": [_before(TWO, ONE)]}), ORDER_UNSAID, "A 'Turn round' button turns the list round.") == []
+    reopened = _pins(ONE, TWO).model_dump(exclude_none=True)["steps"] + [{"action": "goto", "value": "/"}]
+    assert _said(Check.model_validate({"steps": reopened, "expect": [_before(TWO, ONE)]}), ORDER_UNSAID, "Entries are kept after a reload.")
+
+
+def test_the_order_of_the_others_goes_back_and_may_be_left_out() -> None:
+    wrong = _named_with_it(ONE, TWO, THREE, pressed=(("Pin", TWO),), before=((TWO, ONE), (ONE, THREE)))
+    draft = [("others", "The others stay as they were", wrong)]
+    [note] = [note for note in notes(GOAL, draft) if ORDER_UNSAID in note.flag]
+    assert "Leave this order out" in note.ask and "before each of the two" in note.ask and not note.rewrite
+
+    def after(*pairs: tuple[str, str]) -> Check:
+        answer = _named_with_it(ONE, TWO, THREE, pressed=(("Pin", TWO),), before=pairs)
+        return settle(GOAL, draft, [("others", "The others stay as they were", answer)])[0][2]
+
+    better = _named_with_it(ONE, TWO, THREE, pressed=(("Pin", TWO),), before=((TWO, ONE), (TWO, THREE)))
+    assert after((TWO, ONE), (TWO, THREE)) == better
+    assert after((TWO, THREE)) == wrong  # what was right is gone
+
+
 def test_an_alphabetical_order_against_the_goal_may_come_back_as_the_three_items() -> None:
     steps = _pins("q7 alpha", "q7 beta", pinned="q7 beta").steps
     wrong = Check.model_validate({"steps": steps, "expect": [{"kind": "order", "target": _item("q7")}, {"kind": "no_errors"}]})

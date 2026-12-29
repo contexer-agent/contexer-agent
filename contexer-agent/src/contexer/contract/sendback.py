@@ -20,8 +20,8 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
   others, and is taken when that leaves fewer such findings, no more flags than before, no gap that the
   old check covered, and a check that reads no fewer elements of the page.
-- An order of two items after the mark was taken back again (``owndata.py``, #579) may be left out: where new items go is
-  not in the goal. Something else has to say that it was taken back, or the check reads nothing.
+- An order of two items that have no mark, or none any more (``owndata.py``, #579), may be left out: where new items go is
+  not in the goal. Something else has to be expected then, or the check reads nothing.
 - An order against the goal (``owndata.py``, #322) needs other steps, as above, and must still prove it: the same
   control pressed in one item, another item left alone, and the first expected before the second (#579), or the same
   order expectation over the two.
@@ -88,10 +88,9 @@ from contexer.contract.openform import field_flags, form_flags, read_from_fields
 from contexer.contract.owndata import (
     ORDER_ALREADY,
     ORDER_ASK,
-    ORDER_LEFT_OUT,
     keeps_the_order,
     order_flags,
-    undone_order_flags,
+    undecided_orders,
 )
 from contexer.contract.plainrow import NOT_AN_ITEM, SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
 from contexer.contract.untouched import OtherValue, holds_still
@@ -196,7 +195,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
         found += [Note(check_id, flag, SAY_EXACTLY, against_the_page=True) for _expectation, flag in _which_one(check, seen, goal)]
         found += [Note(check_id, flag, READ_THE_FIELDS, in_a_field=True) for flag in field_flags(goal, check, seen)]
-        found += [Note(check_id, flag, ORDER_LEFT_OUT, undecided=True) for _e, flag in undone_order_flags(check, goal)]
+        found += [Note(check_id, flag, ask, undecided=True) for _e, flag, ask in undecided_orders(check, goal)]
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         found += rewrites
@@ -368,7 +367,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         in_fields = values_of_the_open_form(goal, old, seen)
         in_empty_lists = [e for e, flag in empty_lists(old, goal, seen) if (check_id, flag) in {(note.check_id, note.flag) for note in asked}]
-        undecided = [e for e, _flag in undone_order_flags(old, goal)]
+        undecided = [e for e, _flag, _ask in undecided_orders(old, goal)]
         nothing_lost = read_from_fields(in_fields, check, seen) and all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
