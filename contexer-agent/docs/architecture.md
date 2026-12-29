@@ -3280,10 +3280,19 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Starred only", "Add note" and "With notes only"; for a filter
   without `only` in its name, the words the goal says it shows): an
   "Active only" keeps what an item is before anything is pressed and
-  is left alone. So is one that keeps "the tasks that are not completed",
-  "still open" or "unread" ones (`AS_ADDED`), and a word for the item
-  is not read as its state ("Complete task" and "shows only the tasks
-  I own"). Nothing is said where the item may have it from a step that is
+  is left alone. *Only plain sentences are read* (`contract/marks.py`, #551): what a
+  filter keeps, or what comes first, has to be said in one of a few forms
+  that are compared word for word ("the starred tasks", "entries with a
+  note", "the tasks that are done"). Two versions looked for the words and
+  listed the exceptions, and the review of each found some twenty right
+  checks that were said to pass in no correct app ("the books I have not
+  read" beside "Mark as read", "waiting for approval" beside "Approve"). A
+  wrong flag costs more than one that is missing: the drafting model
+  replaces the check, and a wrong check that is let through fails in the
+  replay, where a person sees why. A control whose name does not say what it
+  makes, or that has an opposite ("Low priority", "Unpin"), is not read. One
+  of a row of filters takes the place of the one before it, and "All" of
+  any (`_walk`). Nothing is said where the item may have it from a step that is
   not inside it (`_may_have`, #551): a "Note" that was filled in as the
   item was added, or a "Pin q7 one" pressed outside it. That one is a flag of the check and counts in `N
   checks are flagged`. *Nothing read while it is on*:
@@ -3323,15 +3332,15 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   check typed is not flagged, nor one for words of it, as typed, that the
   goal does not use. *An order against the goal*: an order by text, over
   the role of the items the steps act inside, that wants an item left
-  alone before one acted on, when a sentence of the goal that names the
-  control gives a place in the list (`first`, `before the others`, `to
-  the top`), does not deny it ("last, not first"), and the goal speaks of
+  alone before one acted on, when the goal says in plain words that the
+  marked ones come first (`marks.py: puts_first`: "pinned entries are
+  listed before the others", "'Pin' moves the entry to the top", "when I
+  pin an entry, it is shown first") and speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
-  by name`, `A–Z`). What comes first is read from the words before
-  `first` in that part of the sentence: "open tasks are shown first, then
-  the completed ones" puts what was completed last (#551). A control that
+  by name`, `A–Z`). A control that
   is pressed twice in one item may have taken it back, and no order is
-  flagged in such a check. An order that names two items is flagged by the same
+  flagged in such a check. So may another one that was pressed in the same item
+  after it: "Reopen" after "Complete". An order that names two items is flagged by the same
   rule when it wants the one left alone `before` the one acted on.
   An order the items may have before the press is flagged as well
   (`order_already_flags`): it passes with a control that does nothing.
@@ -3368,11 +3377,15 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   such a check, and it fails a right app that puts new items at the other end.
   A button outside the items that is named with one ("Pin q7 one") is read as
   pressed in it, here and in the flags above, and the item's name is no word of
-  what the button does. Nothing is said when
-  the goal speaks of an order of its own or of new, recent or old items, when one
-  of the two still has a mark, when a step names the other one, or when something
-  else was pressed that may have moved two that nothing was done to. It goes back,
-  and the order may be left out when the check still reads something.
+  what the button does. It is said only where the goal puts the marked ones first and speaks of no
+  other place, of no order and of no new or old items, and where both items are added with
+  the same steps but for the name. A task that got its "Urgent" or its date in the form has its place
+  from that, and a "Total" row, an answer of the app or a comment below its post is no second item.
+  Nothing is said when one of the two still has a mark, or when something
+  else was pressed that may have moved them. It goes back,
+  and the order may be left out when the check still reads something: after "Unpin", in the item
+  that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. An order against
+  the goal may come back with the same steps and the two turned round.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
   changes it. Neither a model nor code puts another name in its place. A

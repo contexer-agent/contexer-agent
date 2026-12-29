@@ -360,7 +360,7 @@ def _typed_for_two(check: Check, verb: str) -> bool:
 
 def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bool:
     """Whether ``press`` alone is named like what the filter ``toggle`` keeps."""
-    return _made_by_a_press(check.model_copy(update={"steps": [check.steps[press.at]]}), toggle.target, goal)
+    return bool(_made_by_a_press(check.model_copy(update={"steps": [check.steps[press.at]]}), toggle.target, goal))
 
 
 def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None) -> list[Gap]:

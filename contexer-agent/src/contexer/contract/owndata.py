@@ -31,7 +31,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import AS_ADDED, acted_on, pressed_again, pressed_beside_items, says_state, taken_back
+from contexer.contract.filters import acted_on, marked, pressed_again, taken_back, touched
+from contexer.contract.marks import puts_first, says_no_other_place
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
@@ -140,49 +141,6 @@ def _own_name_flag(expectation: Expectation, target: Locator, said: str, item: s
     return f"{begins}: {claim}; {NEUTRAL if own else 'read an item whose name does not hold it'}"
 
 
-# A goal that says what is acted on goes before the rest: "first", "before the others", "move to the top". Not every
-# "before" or "top" is a place in the list: "ask before archiving", "shows a counter at the top".
-_FIRST = re.compile(
-    r"\bfirst\b|\b(?:before|above)\s+(?:(?:all|every\w*)\b|(?:the\s+|all\s+)*(?:others?|rest|remaining|un\w+ed)\b)"
-    r"|\b(?:mov|go|com|jump|ris|ros|float|stay|list|kept|pin|shown|displayed|placed)\w*\s+(?:\w+\s+){0,2}(?:to|at|on)\s+(?:the\s+)?(?:very\s+)?top\b",
-    re.IGNORECASE,
-)
-_NOT_FIRST = re.compile(r"\b(?:not|never|no longer|last|bottom|instead of|rather than)\b|n['’]t\b", re.IGNORECASE)
-# A goal that speaks of an order of its own in any way ("in order of name", "keep the order they had", "listed by
-# name", "A–Z") may want what the check wants: nothing is said then.
-_SORTED_BY = re.compile(
-    r"\balphabet\w*|\b(?:ascending|descending)\b|\ba\s*(?:-|–|—|to)\s*z\b|\b(?:sort|order|arrang|rank)\w*"
-    r"|\bby\s+(?:\w+\s+){0,2}(?:name|title|author|date|time|day|age|priority|number|size|price|rating)s?\b",
-    re.IGNORECASE,
-)
-_SAID_AGAIN = re.compile(r"\b(it|they|them|these|those)\b", re.IGNORECASE)
-_SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
-_CLAUSE = re.compile(r"[,:]\s+|\s+(?=followed by\b)")
-
-
-def _puts_first(goal: str, control: str) -> bool:
-    """Whether a sentence of ``goal`` says that what ``control`` was pressed on comes first: "pinned entries are listed before the others".
-
-    What comes first is read from the words before "first", in the same part of the sentence, or from those after it where
-    there are none. "Open tasks are shown first, then the completed ones" puts what nothing was done to first.
-    """
-    if _SORTED_BY.search(goal):
-        return False
-    before = ""
-    for sentence in _SENTENCE.split(goal):
-        if not _NOT_FIRST.search(sentence):
-            for clause in _CLAUSE.split(sentence):
-                first = _FIRST.search(clause)
-                if first is not None:
-                    about = clause[: first.end()] if clause[: first.start()].strip() else clause
-                    about = f"{before} {about}" if _SAID_AGAIN.search(clause) else about
-                    if not AS_ADDED.search(about) and says_state(control, about, goal):
-                        return True
-                before = f"{before} {clause}"
-        before = sentence
-    return False
-
-
 def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
     """An order by text no correct app shows: it wants an item left alone before one the goal puts first (#322).
 
@@ -191,20 +149,22 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
     """
     if pressed_again(check):
         return []
-    acted = [(scope, control) for scope, control in acted_on(check) if scope.role and scope.name and _puts_first(goal, control)]
+    acted = [(scope, control) for scope, control in marked(check) if scope.role and scope.name and puts_first(goal, control)]
+    undone = [scope for scope, _first, _last in taken_back(check)]
+    done = [scope for scope, _names in touched(check) if scope not in undone]
     found: list[tuple[Expectation, str]] = []
     for expectation in check.expect:
         target = expectation.target
         if target is not None and expectation.before is not None:
             second = _acted_as(expectation.before, acted)
-            if second is not None and _acted_as(target, acted) is None and _an_item(check, target, second[0]):
+            if second is not None and not any(_is_one(check, target, scope) for scope in done) and _an_item(check, target, second[0]):
                 found.append((expectation, _against_the_goal(expectation, _called(target), _called(expectation.before))))
             continue
         if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
             continue
         first = [scope for scope, _control in acted if scope.role == target.role]
         for scope in first:
-            left = next((name for name in _left_alone(check, scope, first) if _wanted_before(name, scope.name or "", expectation)), None)
+            left = next((name for name in _left_alone(check, scope, done) if _wanted_before(name, scope.name or "", expectation)), None)
             if left is not None:
                 found.append((expectation, _against_the_goal(expectation, left, scope.name or "")))
                 break
@@ -253,7 +213,7 @@ def _newer(check: Check, goal: str) -> dict[str, list[tuple[Expectation, bool | 
     """The control a goal puts items first with -> each expectation of ``check`` that has one it was pressed in ``before`` one left
     alone, and whether the first of the two is the newer. An item no step types was there before those that are typed. None:
     that cannot be told."""
-    acted = [(scope, control) for scope, control in acted_on(check) if scope.name and _puts_first(goal, control)]
+    acted = [(scope, control) for scope, control in acted_on(check) if scope.name and puts_first(goal, control)]
     found: dict[str, list[tuple[Expectation, bool | None]]] = {}
     for expectation in check.expect:
         first, second = expectation.target, expectation.before
@@ -288,7 +248,7 @@ def _holds_unmoved(check: Check, goal: str) -> dict[str, tuple[Expectation, list
             continue
         if not (target.role or target.test_id or target.css):
             continue  # a text or a label is that of one element, and has a flag of its own (lint.py)
-        acted = [(scope, control) for scope, control in acted_on(check) if scope.name and _puts_first(goal, control)]
+        acted = [(scope, control) for scope, control in acted_on(check) if scope.name and puts_first(goal, control)]
         acted = [(scope, control) for scope, control in acted if target.role is None or scope.role == target.role]
         for scope, control in acted[:1]:
             added = _added(check, scope)
@@ -360,45 +320,87 @@ def _settles(check: Check, other: Check, control: str, goal: str, beside: Sequen
     return alike and _only_its_own(one[0], one[1], check, beside) and _only_its_own(two[0], two[1], other, beside)
 
 
-# A goal that says where a new item goes, or what is newest, decides the order of two that have no mark.
-_NEW_ONES = re.compile(r"\b(?:new\w*|latest|recent\w*|old(?:er|est)|added|created)\b", re.IGNORECASE)
-
-
 def undecided_orders(check: Check, goal: str) -> list[tuple[Expectation, str, str]]:
     """An order of two items that have no mark when it is read, with its flag and what the model is asked for (#579).
 
     "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. So
-    with two that nothing was done to: "the others stay as they were". Not said where the goal has an order of its own, nor of
-    an item something else was done to, nor of two untouched ones after a press that may have moved them.
+    with two that nothing was done to: "the others stay as they were". Said only where the goal puts the marked ones first and
+    speaks of no other place, both items are added the same way, and nothing is pressed that may have moved them.
     """
-    if _SORTED_BY.search(goal) or _NEW_ONES.search(goal) or pressed_again(check):
+    if pressed_again(check):
         return []
-    acted, back = acted_on(check), taken_back(check)
+    back, done = taken_back(check), [scope for scope, _names in touched(check)]
+    others = any(says_no_other_place(goal, control) for _scope, control in marked(check))
     found: list[tuple[Expectation, str, str]] = []
     for expectation in check.expect:
         first, second = expectation.target, expectation.before
-        if first is None or second is None or _acted_as(first, acted) or _acted_as(second, acted):
+        if first is None or second is None or not _added_alike(check, first, second):
             continue
-        undone = _acted_as(second, back) or _acted_as(first, back)
-        if undone is None and (first.role != second.role or pressed_beside_items(check)):
+        undone = next((one for item in (second, first) for one in back if _is_one(check, item, one[0])), None)
+        if any(_is_one(check, item, scope) and scope not in [one[0] for one in back] for item in (first, second) for scope in done):
             continue
-        beside = undone[0] if undone is not None else first
-        if not all(_acted_as(item, back) or (_an_item(check, item, beside) and not _named_in_a_step(check, item)) for item in (first, second)):
+        if not (says_no_other_place(goal, undone[1]) if undone is not None else others):
             continue
-        one, other = _typed_at(check, first), _typed_at(check, second)
-        if (one, other) != (None, None):
-            fails = "last" if (-1 if one is None else one) > (-1 if other is None else other) else "first"
-            why = f'"{undone[1]}" takes back what was done to "{undone[0].name}"' if undone is not None else "nothing is done to either"
-            flag = f'"{expectation.describe()}": {why}, so this is the order new items have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails'
-            found.append((expectation, flag, ORDER_LEFT_OUT if undone is not None else ORDER_OF_OTHERS))
+        fails = "last" if (_typed_at(check, first) or 0) > (_typed_at(check, second) or 0) else "first"
+        why = f'"{undone[2]}" takes back what was done to "{undone[0].name}"' if undone is not None else "nothing is done to either"
+        flag = f'"{expectation.describe()}": {why}, so this is the order new items have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails'
+        found.append((expectation, flag, ORDER_LEFT_OUT if undone is not None else ORDER_OF_OTHERS))
     return found
 
 
-def _named_in_a_step(check: Check, item: Locator) -> bool:
-    """Whether a step that types nothing names ``item``: something may have been done to it."""
-    said = _folded(_called(item))
-    targets = [step.target for step in check.steps if step.action != "fill" and step.target is not None]
-    return any(said in _folded(_called(at)) for target in targets for at in (target, target.within) if at is not None)
+def _added_alike(check: Check, first: Locator, second: Locator) -> bool:
+    """Whether ``check`` adds both items with the same steps but for the name, and presses nothing after that but in items.
+
+    A "Total" that no step types is no item, an answer of the app is none either, and one that was added with "Urgent" ticked
+    or with another date has its place from that.
+    """
+    ways: list[list[tuple[object, ...]]] = []
+    ends: list[int] = []
+    for item in (first, second):
+        at = _typed_at(check, item)
+        end = next((n for n in range(at + 1, len(check.steps)) if check.steps[n].action in ("click", "press")), None) if at is not None else None
+        if at is None or end is None:
+            return False
+        begin = next((n + 1 for n in range(at - 1, -1, -1) if check.steps[n].action in ("click", "press", "goto")), 0)
+        ways.append([(s.action, s.target, None if n == at else s.value) for n, s in enumerate(check.steps[begin : end + 1], begin) if s.action != "wait"])
+        ends.append(end)
+    if ways[0] != ways[1] or ends[0] == ends[1]:
+        return False
+    adds = check.steps[ends[0]].target
+    of_items = [scope for scope, _names in touched(check)]
+    after = [step for step in check.steps[min(ends) :] if step.action not in ("goto", "wait", "fill") and step.target != adds]
+    return all(step.target is not None and (step.target.within in of_items or any(_said_in(step.target, scope) for scope in of_items)) for step in after)
+
+
+def _said_in(control: Locator, item: Locator) -> bool:
+    return bool(item.name) and re.search(rf"(?<!\w){re.escape(_folded(item.name or ''))}(?!\w)", _folded(_called(control))) is not None
+
+
+def _is_one(check: Check, item: Locator, scope: Locator) -> bool:
+    """Whether ``item`` is the element ``scope`` that a control was pressed in: "Milk" is not "Milk chocolate" where both are typed."""
+    one, other = _typed_at(check, item), _typed_at(check, scope)
+    return _acted_as(item, [(scope, "")]) is not None and (one is None or other is None or one == other)
+
+
+def turned_round(check: Check, goal: str) -> list[tuple[Expectation, Expectation]]:
+    """Each order of two items that stands against the goal, and the same with the two in the other places."""
+    pairs = [e for e, _flag in order_flags(check, goal) if e.before is not None]
+    return [(e, e.model_copy(update={"target": e.before, "before": e.target})) for e in pairs]
+
+
+def may_leave_out(old: Check, new: Check, goal: str) -> list[Expectation]:
+    """The undecided orders of ``old`` that ``new`` may be without: where something was taken back, only if ``new`` reads in that item.
+
+    "The entry is still there" says nothing of an "Unpin" that does nothing.
+    """
+    back = [scope for scope, _first, _last in taken_back(old)]
+    read_in = [at for e in new.expect for at in (e.within, e.target.within if e.target is not None else None) if at is not None]
+    free: list[Expectation] = []
+    for expectation, _flag, _ask in undecided_orders(old, goal):
+        undone = [scope for scope in back if any(item is not None and _is_one(old, item, scope) for item in (expectation.target, expectation.before))]
+        if all(any(_is_one(new, at, scope) for at in read_in) for scope in undone):
+            free.append(expectation)
+    return free
 
 
 def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:
@@ -431,7 +433,7 @@ def keeps_the_order(old: Check, new: Check, goal: str) -> bool:
     ``before`` one that the check adds and leaves alone, or the same order by text is, over two such items."""
     for expectation, _flag in order_flags(old, goal):
         role = expectation.target.role if expectation.target is not None and expectation.before is None else None
-        controls = {control for scope, control in acted_on(old) if role in (None, scope.role) and _puts_first(goal, control)}
+        controls = {control for scope, control in acted_on(old) if role in (None, scope.role) and puts_first(goal, control)}
         pressed = [scope for scope, control in acted_on(new) if role in (None, scope.role) and scope.name and control in controls]
         # The one left alone is typed by the check: one that is only named may not be on the page.
         if _puts_before(new, pressed):

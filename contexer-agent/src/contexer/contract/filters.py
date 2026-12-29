@@ -44,6 +44,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from contexer.contract.marks import form_of, keeps_marked, mark_of
 from contexer.verification.checks import Check, Expectation, Locator, Step
 
 # The start of every line that is about the checks together, so it is told from a flag about one check.
@@ -59,7 +60,10 @@ PAIRS = (("add", "remove"), ("archive", "restore"), ("enable", "disable"))
 TAKES_BACK = ("undo", "remove", "delete")
 
 # What a row that was just deleted may offer for a moment.
-_BRINGS_BACK = re.compile(r"(?:undo|restore|recover|cancel|bring back|put back)\b", re.IGNORECASE)
+_BRINGS_BACK = re.compile(
+    r"\W*(?:(?:undo|un-?delete|unarchive|restore|recover|cancel|revert|keep)(?:\s+(?:it|this|the|delet\w+|remov\w+|archiv\w+))*|(?:bring|put|take)\s+(?:\w+\s+)?back)\W*(?:\d+\s*s)?\W*",
+    re.IGNORECASE,
+)
 
 _PRESSES = ("click", "check", "uncheck")
 # Steps that need their element on the page.
@@ -129,65 +133,28 @@ def _named(name: str) -> str:
     return rf"(?:{_QUOTE}{said}{_QUOTE}|(?<![\w-]){said})"
 
 
-# Words of a filter's name, or of what the goal says it shows, that say nothing of what it keeps.
-_PLAIN = frozenset("only with show shows just the all and that which have has are not".split())
-# What an item is before anything is done to it: "not completed", "still to do", "without a note", "open", "unread".
-AS_ADDED = re.compile(
-    r"\b(?:not|never|no|without|still|yet|open|new|newest|active|pending|incomplete|un(?!til\b|der\b|its?\b)\w+)\b|\w+n['’]t\b", re.IGNORECASE
-)
-
-
-def _words(text: str) -> set[str]:
-    return {word for word in re.findall(r"[a-z]+", text.lower()) if len(word) >= 3 and word not in _PLAIN}
-
-
-def _alike(one: str, other: str) -> bool:
-    """Whether two words are forms of one: "star" and "starred", "note" and "notes", "apply" and "applied"."""
-    shared = next((n for n, (a, b) in enumerate(zip(one, other, strict=False)) if a != b), min(len(one), len(other)))
-    return shared == min(len(one), len(other)) or shared >= 4
-
-
-def says_state(control: str, text: str, goal: str) -> bool:
-    """Whether ``text`` names what ``control`` makes of an item: "completed tasks" for "Complete task".
-
-    Not by the word for the item: "new tasks" is no state that "Complete task" makes. A word is taken for that where the goal
-    uses it so ("tasks", "a task"), unless ``text`` says that an item has one ("with a note") or has no other word.
-    """
-    words, said = _words(control), _words(text)
-
-    def is_the_item(word: str, other: str) -> bool:
-        if len(words) == 1 or len(said) == 1 or other not in (word, f"{word}s", f"{word}es"):
-            return False
-        if re.search(rf"\b(?:with|ha(?:s|ve|ving))\s+(?:\w+\s+){{0,2}}{re.escape(other)}\b", text, re.IGNORECASE):
-            return False
-        return re.search(rf"\b(?:an?|the|each|every)\s+{re.escape(word)}\b|\b{re.escape(word)}e?s\b", goal, re.IGNORECASE) is not None
-
-    return any(_alike(word, other) and not is_the_item(word, other) for word in words for other in said)
-
-
 def _kept_by(toggle: Locator, goal: str) -> str:
-    """What ``toggle`` keeps, in the words of its own name, or of what the goal says it shows; '' where that is what an item is as
-    it is added ("the tasks that are not completed"), or not said."""
+    """What ``toggle`` keeps, in the words of its own name, or of what the goal says it shows; '' where neither says it."""
     kept = _name(toggle)
-    if "only" not in kept.split():
-        shown = re.search(rf"{_named(kept)}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}\s+((?:[\w'’-]+[ \t]*){{1,6}})", goal, re.IGNORECASE)
-        kept = shown.group(1) if shown else ""
-    return "" if AS_ADDED.search(kept) else kept
+    if "only" in kept.split():
+        return kept
+    shown = re.search(rf"{_named(kept)}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}\s+((?:[\w'’-]+[ \t]*){{1,9}})", goal, re.IGNORECASE)
+    return shown.group(1) if shown else ""
 
 
-def _made_by_a_press(check: Check, toggle: Locator, goal: str) -> bool:
-    """Whether a control ``check`` presses is named like what ``toggle`` keeps: the state is made by pressing it."""
+def _made_by_a_press(check: Check, toggle: Locator, goal: str) -> list[str]:
+    """The words for what ``toggle`` keeps, where that is what a control ``check`` presses makes of an item (``marks.py``)."""
     kept = _kept_by(toggle, goal)
     pressed = [step.target for step in check.steps if step.action in _PRESSES and step.target is not None and not is_filter(step.target, goal)]
-    return any(says_state(_name(target), kept, goal) for target in pressed)
+    return next((mark_of(_name(target)) for target in pressed if keeps_marked(kept, _name(target))), [])
 
 
 def _holds_name(text: str, item: str) -> bool:
     return bool(item) and re.search(rf"(?<!\w){re.escape(item)}(?!\w)", text) is not None
 
 
-def _may_have(before: Sequence[Step], scope: Locator, kept: str, goal: str) -> bool:
-    """Whether a step of ``before`` may have given the item ``scope`` what a filter keeps, though it was not pressed inside it.
+def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal: str) -> bool:
+    """Whether a step of ``before`` may have given the item ``scope`` the ``mark`` a filter keeps, though it was not pressed inside it.
 
     The item is named otherwise there ("Pin q7 one"; the item "Pinned q7 one"), or a field or a box that is named like what
     is kept was filled in outside any item, as an item is added. Not where another item was the last one acted in: what is
@@ -206,25 +173,32 @@ def _may_have(before: Sequence[Step], scope: Locator, kept: str, goal: str) -> b
             if not of_another and inside != scope:  # what was done inside the item as it is called here is read by ``_given``
                 return True
             continue
-        if _holds_name(name, item) and _words(name.replace(item, " ")):
+        if _holds_name(name, item) and re.search("[a-z]{3}", name.replace(item, " ")):
             return True
         value = _folded(step.value or "")
         if step.action == "fill" and value:
             typed.append(value)
             of_another = of_another and not _holds_name(item, value)
+            if _holds_name(item, value):  # the field for its name says "What needs to be done?", and gives it no mark
+                continue
         elif any(_holds_name(name, other) and not _holds_name(item, other) for other in typed):
             of_another = True  # "Pin q7 two"
         said = f"{name} {_folded(target.placeholder or '')}" + (f" {value}" if step.action == "select" else "")
-        if not of_another and not is_filter(target, goal) and says_state(said, kept, goal):
+        if not of_another and not is_filter(target, goal) and any(form_of(key, word) for key in mark for word in re.findall(r"[a-z]+", said)):
             return True
     return False
+
+
+def _is_beside_others(toggle: Locator) -> bool:
+    return "only" in _name(toggle).split() or toggle.role in ("checkbox", "switch")
 
 
 def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]:
     """Each step with its place and the filters that are on when it runs; last, what is on when the expectations are read.
 
-    A click switches a filter over, ``check`` turns it on and ``uncheck`` off. After a ``goto`` nothing is
-    taken to be on: whether a page keeps its filter when it is opened again is the app's to say.
+    A click switches a filter over, ``check`` turns it on and ``uncheck`` off. One of a row of them takes the place of the one
+    before it, "Active" of "Completed", and "All" of any; two that say "only", or that are boxes, may be on together. After a
+    ``goto`` nothing is taken to be on: whether a page keeps its filter when it is opened again is the app's to say.
     """
     on: dict[str, Locator] = {}
     found: list[tuple[int, Step, dict[str, Locator]]] = []
@@ -232,8 +206,11 @@ def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]
         found.append((at, step, dict(on)))
         if step.action == "goto":
             on.clear()
+        elif step.action in _PRESSES and step.target is not None and _name(step.target) in ("all", "any", "everything", "show all"):
+            on = {name: toggle for name, toggle in on.items() if _is_beside_others(toggle)}
         elif step.action in _PRESSES and step.target is not None and is_filter(step.target, goal):
             name = _name(step.target)
+            on = {other: toggle for other, toggle in on.items() if other == name or _is_beside_others(toggle) or _is_beside_others(step.target)}
             if step.action == "uncheck" or (step.action == "click" and name in on):
                 on.pop(name, None)
             else:
@@ -286,13 +263,14 @@ def _done_to_items(check: Check) -> list[tuple[Locator, str, str]]:
     listed = next((e.target.role for e in check.expect if e.kind == "order" and e.target is not None and e.target.role), None)
     items = {name: named.get(name) or Locator(role=listed, name=name) for name in typed if name in named or listed}
     done: list[tuple[Locator, str, str]] = []
-    for step in check.steps:
+    adds = [step.target for before, step in zip(check.steps, check.steps[1:], strict=False) if before.action == "fill" and step.action in _PRESSES]
+    for at, step in enumerate(check.steps):
         if step.target is None or step.action not in _ACTS:
             continue
         control = _name(step.target)
         if step.target.within is not None:
             done.append((step.target.within, _without_item(control, _name(step.target.within)) or control, step.action))
-        elif step.action in _PRESSES:
+        elif step.action in _PRESSES and not (at and check.steps[at - 1].action == "fill" and adds.count(step.target) > 1):  # "Add new task", beside a "new task"
             item = max((name for name in items if _holds_name(control, name) and _without_item(control, name)), key=len, default=None)
             if item is not None:
                 done.append((items[item], _without_item(control, item), step.action))
@@ -309,36 +287,35 @@ def acted_on(check: Check) -> list[tuple[Locator, str]]:
     return found
 
 
-def taken_back(check: Check) -> list[tuple[Locator, str]]:
-    """Each item a control was pressed for and nothing of that stands, with the name of the last control pressed there."""
-    done = _done_to_items(check)
-    last: list[tuple[Locator, str]] = []
-    for scope, control, action in done:
-        if action in _PRESSES:
-            last = [*((s, name) for s, name in last if s != scope), (scope, control)]
-    return [(scope, name) for scope, name in last if not _stands([(c, a) for s, c, a in done if s == scope])]
+def touched(check: Check) -> list[tuple[Locator, list[str]]]:
+    """Each item something was done to, and the names of the controls that were used for it, in turn."""
+    found: list[tuple[Locator, list[str]]] = []
+    for scope, control, _action in _done_to_items(check):
+        names = next((names for s, names in found if s == scope), None)
+        if names is None:
+            found.append((scope, names := []))
+        names.append(control)
+    return found
+
+
+def marked(check: Check) -> list[tuple[Locator, str]]:
+    """``acted_on`` where one control was used and no other: "Reopen" after "Complete" may take that back, and its name does not say it."""
+    alone = [scope for scope, names in touched(check) if len(set(names)) == 1]
+    return [(scope, control) for scope, control in acted_on(check) if scope in alone]
+
+
+def taken_back(check: Check) -> list[tuple[Locator, str, str]]:
+    """Each item a control was pressed for and nothing of that stands, with the names of the first and the last one pressed there."""
+    standing = [scope for scope, _control in acted_on(check)]
+    pressed = [(scope, control) for scope, control, action in _done_to_items(check) if action in _PRESSES]
+    found = [(scope, [control for s, control in pressed if s == scope]) for scope, _names in touched(check) if scope not in standing]
+    return [(scope, names[0], names[-1]) for scope, names in found if names]
 
 
 def pressed_again(check: Check) -> bool:
     """Whether ``check`` clicks one control of an item twice, or four times: whether that takes it back is the app's to say."""
     clicks = [(scope, control) for scope, control, action in _done_to_items(check) if action == "click"]
     return any(clicks.count(one) % 2 == 0 for one in clicks)
-
-
-def pressed_beside_items(check: Check) -> bool:
-    """Whether ``check`` presses something, after the last name it types, that is neither what adds the items nor for one item.
-
-    It may have moved them: "Turn round". What adds them is what was pressed right after a name was typed.
-    """
-    fills = [at for at, step in enumerate(check.steps) if step.action == "fill"]
-    adds = [check.steps[at + 1].target for at in fills if at + 1 < len(check.steps)]
-    items = [scope for scope, _control, _action in _done_to_items(check)]
-    for step in check.steps[fills[-1] + 1 if fills else 0 :]:
-        if step.action in ("goto", "wait", "fill") or step.target in adds:
-            continue
-        if step.target is None or not (step.target.within is not None or any(_holds_name(_name(step.target), _name(item)) for item in items)):
-            return True
-    return False
 
 
 def hidden_item_flags(check: Check, goal: str) -> list[str]:
@@ -353,8 +330,8 @@ def hidden_item_flags(check: Check, goal: str) -> list[str]:
             continue
         if is_filter(step.target, goal) or _given(check.steps[:at], scope):
             continue
-        toggle = next((t for t in on.values() if _made_by_a_press(check, t, goal)), None)
-        if toggle is None or _may_have(check.steps[:at], scope, _kept_by(toggle, goal), goal):
+        toggle, mark = next(((t, made) for t in on.values() if (made := _made_by_a_press(check, t, goal))), (None, []))
+        if toggle is None or _may_have(check.steps[:at], scope, mark, goal):
             continue  # it may keep what an item is before anything is pressed: "Active only"
         told.append(scope)
         flags.append(
@@ -480,6 +457,16 @@ def _acts_on(step: Step, expectation: Expectation, mine: Sequence[str], theirs: 
     return "inside" if inside else ""
 
 
+def _just_taken_away(check: Check, expectation: Expectation, tags: Sequence[str]) -> bool:
+    """Whether the last step of ``check`` is for the item that is gone then: in it, named with it ("Delete Milk"), or the "Yes, delete" after that."""
+    item = _name(expectation.target)
+    steps = list(check.steps)
+    if len(steps) > 1 and steps[-1].action == "click" and re.match(r"(?:yes|ok|confirm|delete|remove)\b", _name(steps[-1].target)):
+        if not _acts_on(steps[-1], expectation, tags, tags) and not _holds_name(_name(steps[-1].target), item):
+            del steps[-1]
+    return bool(_acts_on(steps[-1], expectation, tags, tags)) or (steps[-1].action in _PRESSES and _holds_name(_name(steps[-1].target), item))
+
+
 def _is_what_they_made(expectation: Expectation, steps: Sequence[Step]) -> bool:
     """Whether the target is what ``steps`` made: it has a role, and its name is a text that they typed.
 
@@ -526,7 +513,7 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
                 never = same and not expectation.exactly and _is_what_they_made(expectation, first.steps)
                 # "Undo" in the row that the last step took away: it is there for a moment, and gone after that (#568).
                 never = never and not (
-                    where == "inside" and step.action == "click" and _BRINGS_BACK.match(_name(step.target)) and _acts_on(first.steps[-1], expectation, theirs, theirs)
+                    where == "inside" and step.action == "click" and _BRINGS_BACK.fullmatch(_without_item(_name(step.target), _name(expectation.target))) and _just_taken_away(first, expectation, theirs)
                 )
                 gaps.append(
                     Gap(

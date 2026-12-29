@@ -237,7 +237,7 @@
 - **A page beside a Go, PHP, Python or Node server is no longer served without it when there is no `package.json`
   (#559).** The checks judged a page whose server never ran, so a right app failed and the coding agent was sent to
   repair it. Now the file is named (`main.go has ListenAndServe, which is for a server`) with an example of the start
-  line. A page with only styles, scripts, pictures, texts and tools beside it starts without a question as before.
+  line. So are a chat on `ws`, a server for Deno or Bun, Python's own sockets and a function in `api/`. A page with only styles, scripts, pictures, texts and tools beside it starts without a question as before.
 - **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
   the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
   "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
@@ -310,9 +310,10 @@
   works hides it" was said of "Active", which shows the tasks that are *not* completed, and of an entry that got its note as
   it was added. "The goal puts what is acted on first" was said of "open tasks are shown first, then the completed ones", of
   "new tasks are shown first" beside a "Complete task" button, and of a "Pin" that is pressed twice. Such a warning also goes
-  to the model for the one correction a draft gets, so a good check could become a worse one.
+  to the model for the one correction a draft gets, so a good check could become a worse one. Both are now said only when the
+  goal says in plain words what the filter keeps or what comes first. A goal in other words gets no such warning.
 - **`--yes` no longer stops at a check that presses "Undo" in the row it just deleted (#568).** Beside a check that expects the
-  row to be gone, Contexer said that no app can pass both. One that shows "Undo" there for a moment passes both. You are still
+  row to be gone, Contexer said that no app can pass both. One that shows "Undo" there for a moment passes both. A "Cancel order" there still stops it. You are still
   told of the two.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.

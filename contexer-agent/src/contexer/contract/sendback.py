@@ -89,7 +89,9 @@ from contexer.contract.owndata import (
     ORDER_ALREADY,
     ORDER_ASK,
     keeps_the_order,
+    may_leave_out,
     order_flags,
+    turned_round,
     undecided_orders,
 )
 from contexer.contract.plainrow import NOT_AN_ITEM, SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
@@ -367,11 +369,12 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         in_fields = values_of_the_open_form(goal, old, seen)
         in_empty_lists = [e for e, flag in empty_lists(old, goal, seen) if (check_id, flag) in {(note.check_id, note.flag) for note in asked}]
-        undecided = [e for e, _flag, _ask in undecided_orders(old, goal)]
+        undecided = may_leave_out(old, check, goal) if _read(check) else []
+        exchanged = [e for e, turned in turned_round(old, goal) if turned in check.expect]
         nothing_lost = read_from_fields(in_fields, check, seen) and all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
-            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists and e not in undecided
+            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists and e not in undecided and e not in exchanged
         )
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if in_fields:

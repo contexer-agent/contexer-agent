@@ -629,7 +629,7 @@ def test_an_order_that_the_goal_or_another_mark_decides_is_not() -> None:
     assert _said(_taken_back(BACK[0], before=("q7 two", "q7 one")), ORDER_UNSAID) == []  # it still is
     on_the_page = {"action": "click", "target": {"role": "button", "name": "Pin q7 two"}}
     assert _said(_taken_back(*BACK, before=("q7 two", "q7 one"), also=(on_the_page,)), ORDER_UNSAID) == []  # something was done to the other one
-    assert _said(_taken_back(*BACK, before=("Archive", "q7 one")), ORDER_UNSAID) != []  # an entry that was there: older than both
+    assert _said(_taken_back(*BACK, before=("Archive", "q7 one")), ORDER_UNSAID) == []  # no step adds it: it may have a place of its own
     heading = {"kind": "order", "target": {"role": "heading", "name": "Pinned"}, "before": _item("q7 one")}
     assert _said(wrong.model_copy(update={"expect": [_made(heading)]}), ORDER_UNSAID) == []
 
@@ -701,8 +701,8 @@ def test_an_order_of_two_that_nothing_was_done_to_is_where_new_items_go() -> Non
     # Something else was pressed after they were there: it may have moved them.
     turned = _pins(ONE, TWO).model_dump(exclude_none=True)["steps"] + [{"action": "click", "target": {"role": "button", "name": "Turn round"}}]
     assert _said(Check.model_validate({"steps": turned, "expect": [_before(TWO, ONE)]}), ORDER_UNSAID, "A 'Turn round' button turns the list round.") == []
-    reopened = _pins(ONE, TWO).model_dump(exclude_none=True)["steps"] + [{"action": "goto", "value": "/"}]
-    assert _said(Check.model_validate({"steps": reopened, "expect": [_before(TWO, ONE)]}), ORDER_UNSAID, "Entries are kept after a reload.")
+    reopened = pinned.model_dump(exclude_none=True)["steps"] + [{"action": "goto", "value": "/"}]
+    assert _said(Check.model_validate({"steps": reopened, "expect": [_before(ONE, THREE)]}), ORDER_UNSAID)
 
 
 def test_the_order_of_the_others_goes_back_and_may_be_left_out() -> None:
