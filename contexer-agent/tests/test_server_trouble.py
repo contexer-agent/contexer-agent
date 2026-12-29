@@ -682,6 +682,49 @@ async def test_a_check_that_breaks_when_all_are_replayed_is_a_failure_of_the_att
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("trouble", [STALL, LATE, "GET /api/loans no answer after 13.1 s"])
+async def test_a_check_that_passed_and_then_met_a_server_that_stalled_is_replayed_once_more(tmp_path: Path, trouble: str) -> None:
+    """Seen live (#423): the server was slow again while every check was replayed, a check that had passed failed on that, and a
+    coding turn of seven minutes rewrote how the page loads its data, which was right."""
+    project, contracts = _app(tmp_path)
+    lost = _broke("an empty page", BROKEN)
+    script = {"greets": {1: lost, 2: lost}, "keeps": {3: _broke("Loading your loans", trouble)}}
+    ran = await _run(project, contracts, script)
+
+    assert ran.outcome.terminal == "succeeded" and len(ran.prompts) == 1, ran.outcome.reason
+    assert ran.asked.count("keeps") == 4 and ran.asked.count("greets") == 4  # the baseline, the attempt, with every check, and once more
+    first = _result(ran.outcome, 1)
+    held = _check(first, KEEPS)
+    assert held.passed and held.flaky and "Loading your loans" in held.first_failure and trouble in held.first_failure
+    assert "passed, then failed once while the app's server stalled, then passed when replayed again" in held.flaky_line()
+    assert first.decision.flaky == [GREETS, KEEPS] and first.decision.regressions == {}
+    assert [m for m in ran.said if f"No coding turn is spent on {KEEPS}, {GREETS}: flaky." in m]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("replayed", [{3: _broke("Loading your loans", STALL), 4: _broke("Loading your loans", STALL)}, {3: _broke("Loading your loans", STALL), 4: _broke("not kept")}])
+async def test_a_page_the_change_makes_hang_still_fails(tmp_path: Path, replayed: dict[int, CheckResult]) -> None:
+    project, contracts = _app(tmp_path)
+    lost = _broke("an empty page", BROKEN)
+    ran = await _run(project, contracts, {"greets": {1: lost, 2: lost}, "keeps": replayed}, rounds=0)
+
+    first = _result(ran.outcome, 1)
+    # The baseline, the attempt, with every check, once more, and on the code as it was found.
+    assert ran.asked.count("keeps") == 5 and ran.outcome.terminal == "failed_checks" and first.decision.regressions == {KEEPS: 1}
+    assert _check(first, KEEPS).outcomes[0].actual == replayed[4].outcomes[0].actual  # judged on what it showed last
+    assert "passed in attempt 1, on the same files" in _check(first, KEEPS).other_line()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("trouble", [[BROKEN], [BROKEN, STALL], []])
+async def test_a_check_that_broke_on_anything_but_a_stall_is_not_asked_again(tmp_path: Path, trouble: list[str]) -> None:
+    project, contracts = _app(tmp_path)
+    lost = _broke("an empty page", BROKEN)
+    ran = await _run(project, contracts, {"greets": {1: lost, 2: lost}, "keeps": {3: _broke("not kept", *trouble)}}, rounds=0)
+    assert ran.asked.count("keeps") == 4 and ran.outcome.terminal == "failed_checks" and _result(ran.outcome, 1).decision.regressions == {KEEPS: 1}
+
+
+@pytest.mark.anyio
 async def test_an_earlier_check_and_the_goals_share_one_restart_and_one_replay(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)
     lost = _broke("an empty page", BROKEN)

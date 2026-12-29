@@ -5273,7 +5273,10 @@ flowchart LR
   A check that passes alone is not passed yet. Every check is replayed in order, for an
   earlier check always and for one of the goal when nothing else is left to repair (a turn is due
   anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
-  in that replay is a failure of the attempt.
+  in that replay is a failure of the attempt. When it had passed and a server that stalled is all that
+  went wrong there (`only_stalled`, no 5xx at once), it is replayed once more alone and judged on that (#423):
+  seen live, the server was slow in that replay too, and a coding turn of seven minutes rewrote how a page
+  loads its data, which was right. A page the change makes hang fails again.
   A pass counts when the check's data was put back before it (`_data_put_back`, by
   `gate/session.py: data_stays`): by `[app] reset`, by the check's own `data`, or because the
   app is a static site alone. Without that it counts when no other check stored anything since this

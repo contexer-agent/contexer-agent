@@ -157,6 +157,10 @@
 
 ### Fixed
 
+- **A check that passed is no longer sent for a repair because the app's server was slow in a second look (#423).** When one
+  failing check passes alone, every check is replayed to confirm it. A check that had passed and met a server that stalled in
+  that replay counted as failed, and a coding turn rewrote what was right. It is replayed once more alone now, and judged on
+  that. One that passes then is named flaky, with the request that was late. An error of the server stays a failure.
 - **An answer with one slip in its JSON no longer costs your correction (#600).** A model that answers through OpenCode or Claude
   Code and wrote `"no_errors": null` in the wrong place was told that its answer had none of the expected fields. It had, so it
   sent the same slip again until the agent gave up, and a correction typed at the approval changed nothing. It is now told where the
