@@ -22,7 +22,7 @@ from contexer.contract.coverage import required_texts
 from contexer.contract.gaps import _said_by
 from contexer.contract.keys import unknown_keys
 from contexer.contract.lint import check_flags, contract_flags, named_targets
-from contexer.contract.owndata import ORDER_AGAINST_GOAL, ORDER_ALREADY
+from contexer.contract.owndata import ORDER_AGAINST_GOAL, ORDER_ALREADY, ORDER_UNSAID
 from contexer.contract.plainrow import NOT_AN_ITEM, item_flags
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.crew.checkfacts import suspected
@@ -78,6 +78,8 @@ def test_it_reads_as_one_item_before_another_and_is_written_back_as_it_was() -> 
         (_before("a", "b", contains="a"), "'order' takes no equals, contains, matches or changed"),
         (_before("a", "b", min=1), "min and max belong to 'count'"),
         (_before("a", "a"), "'before' names the target itself"),
+        (_before("a", "b") | {"target": {"role": "listitem"}}, "a listitem with no name is every listitem"),
+        (_before("a", "b") | {"before": {"role": "listitem"}}, "a listitem with no name is every listitem"),
         ({"kind": "visible", "target": _item("a"), "before": _item("b")}, "'before' belongs to 'order': a 'visible' expectation has no use for it"),
         ({"kind": "no_errors", "before": _item("b")}, "'before' belongs to 'order'"),
         (_before("a", "b") | {"before": _item("b", under="Pinned")}, "it goes in the 'within' of the target"),
@@ -95,6 +97,12 @@ def test_a_place_said_beside_the_target_is_the_place_of_both() -> None:
     both = _made(_before("a", "b", within={"role": "list", "name": "Entries"}))
     assert both.describe() == 'listitem "a" in list "Entries" stands before listitem "b" in list "Entries"'
     assert both.within is None
+
+
+def test_a_role_alone_is_one_element_where_nothing_else_of_that_role_is_meant() -> None:
+    assert _made({"kind": "order", "target": {"role": "table"}, "before": {"role": "form"}}).describe() == "any table stands before any form"
+    first, rest = ({"role": "listitem", "within": {"role": "list", "name": name}} for name in ("Pinned", "Others"))
+    assert _made({"kind": "order", "target": first, "before": rest}).before is not None
 
 
 def test_a_contract_without_it_keeps_the_hash_it_was_approved_at() -> None:
@@ -591,6 +599,59 @@ def test_the_one_left_alone_before_the_one_the_goal_puts_first_is_flagged_and_go
     assert not answers(_pins(*three, pinned="q7 two", before=(("q7 two", "q7 one"),), control="Delete"))
     assert not answers(_pins(*three, pinned=three, before=(("q7 two", "q7 one"),)))  # nothing is left alone
     assert not answers(_pins("q7 two", pinned="q7 two", before=(("q7 two", "q7 one"),)))  # the other one may not be on the page
+
+
+def _taken_back(*pressed: tuple[str, str], before: tuple[str, str], also: tuple[Raw, ...] = ()) -> Check:
+    steps = [*_pins("q7 one", "q7 two").model_dump(exclude_none=True)["steps"], *(_press(control, name) for control, name in pressed), *also]
+    return Check.model_validate({"steps": steps, "expect": [_before(*before), {"kind": "no_errors"}]})
+
+
+BACK = (("Pin", "q7 one"), ("Unpin", "q7 one"))
+
+
+def test_an_order_after_the_mark_was_taken_back_is_said_to_be_where_new_items_go() -> None:
+    """All of three drafts expected the entry that was unpinned after the other, and an app that puts new ones last has it first."""
+    [flag] = _said(_taken_back(*BACK, before=("q7 two", "q7 one")), ORDER_UNSAID)
+    assert flag.startswith('"listitem "q7 two" stands before listitem "q7 one"": "unpin" takes back what was done to "q7 one"')
+    assert "a right app that puts new items last fails" in flag
+    [flag] = _said(_taken_back(*BACK, before=("q7 one", "q7 two")), ORDER_UNSAID)
+    assert "a right app that puts new items first fails" in flag
+    named = (("Pin q7 one", "q7 one"), ("Unpin q7 one", "q7 one"))
+    both = (("Pin", "q7 two"), ("Unpin", "q7 two"))
+    assert _said(_taken_back(*named, before=("q7 two", "q7 one")), ORDER_UNSAID) and _said(_taken_back(*BACK, *both, before=("q7 two", "q7 one")), ORDER_UNSAID)
+
+
+def test_an_order_that_the_goal_or_another_mark_decides_is_not() -> None:
+    wrong = _taken_back(*BACK, before=("q7 two", "q7 one"))
+    for goal in ("Pinned entries come first. The rest is sorted by name.", "Pinned entries come first, then the newest.", "Pinned ones first, new entries below them."):
+        assert _said(wrong, ORDER_UNSAID, goal) == []
+    assert _said(_taken_back(("Pin", "q7 two"), *BACK, before=("q7 two", "q7 one")), ORDER_UNSAID) == []  # the other one is pinned
+    assert _said(_taken_back(BACK[0], before=("q7 two", "q7 one")), ORDER_UNSAID) == []  # it still is
+    on_the_page = {"action": "click", "target": {"role": "button", "name": "Pin q7 two"}}
+    assert _said(_taken_back(*BACK, before=("q7 two", "q7 one"), also=(on_the_page,)), ORDER_UNSAID) == []  # something was done to the other one
+    assert _said(_taken_back(*BACK, before=("Archive", "q7 one")), ORDER_UNSAID) != []  # an entry that was there: older than both
+    heading = {"kind": "order", "target": {"role": "heading", "name": "Pinned"}, "before": _item("q7 one")}
+    assert _said(wrong.model_copy(update={"expect": [_made(heading)]}), ORDER_UNSAID) == []
+
+
+def test_such_an_order_goes_back_and_may_be_left_out_for_what_says_it_was_taken_back() -> None:
+    wrong = _taken_back(*BACK, before=("q7 two", "q7 one"))
+    draft = [("back", "Unpinning takes the pin off", wrong)]
+    [note] = [note for note in notes(GOAL, draft) if ORDER_UNSAID in note.flag]
+    asked = " ".join(ask_text([note], draft, lambda text: text).split())
+    assert not note.rewrite and "Orders the goal does not decide" in asked and "the same steps" in asked and "Leave this order out" in asked
+
+    def after(*expect: Raw, steps: list[Any] | None = None) -> Check:
+        answer = Check.model_validate({"steps": steps or wrong.steps, "expect": [*expect, {"kind": "no_errors"}]})
+        return settle(GOAL, draft, [("back", "Unpinning takes the pin off", answer)])[0][2]
+
+    gone = {"kind": "count", "target": {"role": "button", "name": "Unpin"}, "max": 0, "within": _item("q7 one")}
+    assert after(gone).expect[0] == _made(gone)
+    assert after() == wrong  # nothing is read then
+    assert after(gone, steps=wrong.steps[:-1]) == wrong  # other steps
+    kept = _taken_back(*BACK, before=("q7 two", "q7 one"), also=()).model_copy(update={"expect": [_made(gone), *wrong.expect]})
+    draft = [("back", "Unpinning takes the pin off", kept)]
+    assert after({"kind": "visible", "target": {"role": "heading", "name": "Guestbook"}}) == kept  # what could fail is still wanted
 
 
 def test_an_alphabetical_order_against_the_goal_may_come_back_as_the_three_items() -> None:

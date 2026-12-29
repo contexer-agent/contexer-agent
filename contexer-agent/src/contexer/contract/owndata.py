@@ -21,7 +21,8 @@ Each repair turn spent on such a check changes code that was right. Two rules, r
   added, prove it for both.
 
 An order that names two items, one ``before`` the other (#579), is read by the same two rules and needs no alphabet: of three
-items the one added in the middle is before both of the others in neither kind of list.
+items the one added in the middle is before both of the others in neither kind of list. ``undone_order_flags``: one of two
+items that have no mark any more, which only says where the app puts new ones.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import acted_on, alike_words
+from contexer.contract.filters import acted_on, alike_words, taken_back
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
@@ -38,6 +39,11 @@ NO_APP_PASSES = "is counted too and no correct app passes this"
 NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7k3v alpha"'
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
 ORDER_ALREADY = "the items may be in that order before the step"
+ORDER_UNSAID = "the goal does not say where those go"
+ORDER_LEFT_OUT = (
+    "Leave this order out. That it was taken back is what the item then says: expect the control that does it to be in the item again, or the "
+    'one that takes it back to be gone from it, each with "within" the item'
+)
 ORDER_ASK = (
     "no correct app can pass this order. Add three items, act on the one added second with the same control, and leave the other two "
     'alone. In place of this order expect it before each of them, in two expectations: {"kind": "order", "target": <the one acted on>, '
@@ -336,6 +342,44 @@ def _settles(check: Check, other: Check, control: str, goal: str, beside: Sequen
         return False
     alike = _but_for_its_names(check, one[0], one[1]) == _but_for_its_names(other, two[0], two[1])
     return alike and _only_its_own(one[0], one[1], check, beside) and _only_its_own(two[0], two[1], other, beside)
+
+
+# A goal that says where a new item goes, or what is newest, decides the order of two that have no mark.
+_NEW_ONES = re.compile(r"\b(?:new\w*|latest|recent\w*|old(?:er|est)|added|created)\b", re.IGNORECASE)
+
+
+def undone_order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
+    """An order of two items that have no mark when it is read, one of them because a step took it back (#579).
+
+    "Unpinning puts it after the others": so it does where new items go first, and a right app that puts them last fails. Not said
+    where the goal has an order of its own, nor of an item something else was done to.
+    """
+    if _SORTED_BY.search(goal) or _NEW_ONES.search(goal):
+        return []
+    acted, back = acted_on(check), taken_back(check)
+    found: list[tuple[Expectation, str]] = []
+    for expectation in check.expect:
+        first, second = expectation.target, expectation.before
+        if first is None or second is None or _acted_as(first, acted) or _acted_as(second, acted):
+            continue
+        undone = _acted_as(second, back) or _acted_as(first, back)
+        if undone is None or not all(_acted_as(item, back) or (_an_item(check, item, undone[0]) and not _named_in_a_step(check, item)) for item in (first, second)):
+            continue
+        one, other = _typed_at(check, first), _typed_at(check, second)
+        if (one, other) != (None, None):
+            fails = "last" if (-1 if one is None else one) > (-1 if other is None else other) else "first"
+            found.append((expectation, (
+                f'"{expectation.describe()}": "{undone[1]}" takes back what was done to "{undone[0].name}", so this is the order new items '
+                f"have, and {ORDER_UNSAID}: a right app that puts new items {fails} fails"
+            )))  # fmt: skip
+    return found
+
+
+def _named_in_a_step(check: Check, item: Locator) -> bool:
+    """Whether a step that types nothing names ``item``: something may have been done to it."""
+    said = _folded(_called(item))
+    targets = [step.target for step in check.steps if step.action != "fill" and step.target is not None]
+    return any(said in _folded(_called(at)) for target in targets for at in (target, target.within) if at is not None)
 
 
 def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:

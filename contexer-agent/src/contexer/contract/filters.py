@@ -210,6 +210,16 @@ def acted_on(check: Check) -> list[tuple[Locator, str]]:
     return found
 
 
+def taken_back(check: Check) -> list[tuple[Locator, str]]:
+    """Each item a control was pressed inside and nothing of that stands, with the name of the last control pressed there."""
+    last: list[tuple[Locator, str]] = []
+    for step in check.steps:
+        scope = step.target.within if step.target is not None else None
+        if scope is not None and step.action in _PRESSES:
+            last = [*((s, name) for s, name in last if s != scope), (scope, _name(step.target))]
+    return [(scope, name) for scope, name in last if not _given(check.steps, scope)]
+
+
 def alike_words(one: str, other: str) -> bool:
     """Whether a word of ``one`` is a form of a word of ``other``: "Pin" and "pinned entries are listed first"."""
     return any(_alike(word, of_other) for word in _words(one) for of_other in _words(other))

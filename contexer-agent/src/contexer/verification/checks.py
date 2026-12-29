@@ -524,6 +524,9 @@ class Expectation(BaseModel):
         before.refuse_under()
         if before == self.target:
             raise ValueError("'before' names the target itself: it takes the other item, the one that comes after")
+        if self.target is not None and self.target.role and (self.target.role, self.target.within) == (before.role, before.within):
+            if not (self.target.name and before.name):
+                raise ValueError(f"a {before.role} with no name is every {before.role} there: 'before' takes two items, so give each of them its name")
 
     def _one_place_for_within(self) -> None:
         """A count's ``within`` is its own, every other kind's is its target's, and that of ``before`` too; given in both places it is refused."""

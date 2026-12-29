@@ -11,8 +11,9 @@
   itself. What counts is what a person sees first on the screen, also when css moves an item. A list dealt out to columns
   side by side is read by rows, and where those do not tell which is first the check is left to you. A message such as
   "Pinned q7 two" is not taken for the item. A check that proves less, with two items
-  or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. Contracts you
-  approved keep their approval.
+  or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. So is one that
+  expects an order of two items after "Unpin": where the app puts new items decides that, and the goal does not say it.
+  Contracts you approved keep their approval.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's

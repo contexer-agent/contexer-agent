@@ -606,7 +606,9 @@ With `before` an `order` names two items and says which comes first (#579):
 `{"kind": "order", "target": {"role": "listitem", "name": "q7 two"}, "before":
 {"role": "listitem", "name": "q7 one"}}`. Where they stand is all that is
 compared, so `by`, `direction` and `attribute` fail validation beside it, and
-so do `before` on another kind and a `before` that is the target itself. The
+so do `before` on another kind, a `before` that is the target itself, and a role
+without a name beside another item of that role in the same place: "any listitem
+before q7 one" is every listitem, and no list passes it. The
 line a person approves is `listitem "q7 two" stands before listitem "q7 one"`.
 Both may have a `within`; one written beside the target is the place of both. Each
 of the two has to be one element that a person can see, found as the element
@@ -3314,6 +3316,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   item of that list (`before` a heading). The flag does not go back
   and does not count against what comes back (`sendback.py: _faults`),
   since every such check has it alone.
+  *An order after the mark was taken back* (`undone_order_flags`): "Unpin the
+  entry, and it stands after the other". Neither has the mark then, so the order
+  is the one new items have. All of three drafts of a cheap model had such a
+  check, and it fails a right app that puts new items last. Nothing is said when
+  the goal speaks of an order of its own or of new, recent or old items, when one
+  of the two still has a mark, or when a step names the other one. It goes back,
+  and the order may be left out when something else says that the mark is gone.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
   changes it. Neither a model nor code puts another name in its place. A
