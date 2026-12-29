@@ -490,6 +490,25 @@ async def test_correct_says_which_assumption_the_new_draft_took_out(tmp_path: Pa
     assert "Of the assumptions, the new draft took out 1: «The list [b]starts empty»" in _plain(out.getvalue())
 
 
+@pytest.mark.anyio
+async def test_an_assumption_the_second_draft_writes_again_is_not_said_to_be_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first draft takes it out and asks a question; the one after the answer assumes it again."""
+    monkeypatch.setattr("contexer.cli.test_cli.ask_reading", lambda _reading: "2")
+    row, out, folder = "The edit form opens from that loan's row", io.StringIO(), RunDir.create(tmp_path)
+    session, app = VerificationSession(tmp_path, folder), RunningApp(url="http://127.0.0.1:9/", kind="static")  # never opened
+    result = ExplorationResult(intent=INTENT, outcome="could_not_test")
+    job = _Job(tmp_path, folder, session, app, None, Console(file=out, width=200), result, Budget(9999))
+    question = {"question": "Which values?", "reading_a": "Only the amount", "reading_b": "All five values", "narrows": True}
+    first = [submit(behaviours=["A loan can be edited"], remove_assumptions=[2], questions=[question]), submit(checks=[])]
+    model = AgentScript(intent=[*first, submit(behaviours=["A loan can be edited"], assumptions=[{"text": row, "narrows": False}])])
+
+    spec, _checks = await job._understand(IntentSpec(id="loan", goal="A saved loan can be edited", assumptions=[row]), [], model, "", "The loans are plain blocks", False)
+
+    said = _plain(out.getvalue())
+    assert row in spec.assumptions and "took out" not in said
+    assert row in said.split("Assumptions")[-1]  # it is in the intent again, so it is shown as any other
+
+
 def test_correct_with_no_intent_yet_explains_itself(demo: Path, scripted: Any) -> None:
     result = (scripted(), _run("--correct", "Deleting should ask first", "--dir", str(demo)))[1]
     assert result.exit_code == 2 and "contexer test" in _plain(result.output)
