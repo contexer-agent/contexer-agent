@@ -493,8 +493,9 @@ class RunResult(BaseModel):
     browser: BrowserUsed | None = None
     # The app ran though its install failed (`RunningApp.install_problem`), as a sentence; '' when it did not.
     install_problem: str = ""
-    # Nothing put the app's data back before each check (gate/session.py: data_stays): what one added was there for the next.
-    data_stays: bool = False
+    # The checks, as contract/check, that may have saved something in the app's data since it was last put back, in a run also
+    # those of its earlier replays (verification/left_data.py: Saves, #537). Empty where an [app] reset puts it back.
+    may_have_saved: list[str] = Field(default_factory=list)
     # The checks may have run signed out: `expect` of [auth] cannot tell a refusal from a sign-in (#359), as a sentence; '' when it can.
     sign_in_doubt: str = ""
 
@@ -509,6 +510,11 @@ class RunResult(BaseModel):
         if not self.install_problem or self.install_problem in decision.caveats:
             return decision
         return decision.model_copy(update={"caveats": [*decision.caveats, self.install_problem], "install_unfinished": True})
+
+    def says_what_was_left(self) -> bool:
+        """Whether a failed check says that earlier ones may have left data it met (``CheckResult.left_data``)."""
+        ran = [r.check_result for o in self.contracts if o.verification is not None for r in o.verification.criteria_results]
+        return any(check is not None and check.left_data for check in ran)
 
     def all_passed(self) -> list[Contract]:
         """The contracts of which every check ran in a browser and passed: nothing is said of one with no check.

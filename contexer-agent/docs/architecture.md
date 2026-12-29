@@ -1160,16 +1160,21 @@ into.
 - A failure on data that was left (#537, `verification/left_data.py`). A right app that keeps data failed "the count
   says 1 notes" with "3 notes" and nothing named the reset. The runner keeps which checks sent something that can have
   been saved since the data was last put back (`Saves`: over the contracts of a replay, the attempts of a run and the replay
-  before its first turn; the copies of a runner share one). Where `data_stays` and the check has no `data`, a failure that
-  data can explain (`can_be_why`: the check met a page of the app and that did not say what was expected) gets
-  `CheckResult.left_data`: how many checks before it, or an earlier replay of its own, may have changed the data. It is no
-  part of `summary`, `failure_report`, a reason or a caveat, because those reach a coding agent, a pull request or a
-  commit status: a repair that reads "left data may be why" stops looking. The terminal, the report and the JSON have
-  it. `not_counted` takes it away, as what is said of such a pass names the reset. At its end a command says
-  once that what the checks added is still in the data (`gate/session.py: left_in_the_data`, from the results in the order
-  they ran, `cli/gate_cli.py: data_rows`), not in CI and not when a check it just showed has said so. Its limits: a check that
-  fails on what an earlier command left has only that command's end line; a login or a search counts as something that
-  may have been saved, so the texts say "may".
+  before its first turn; the copies of a runner share one). It keeps their names, contract/check, and not what was
+  played, which may differ from one replay to the next. Each result has them (`may_have_saved`), so a run that goes on in a
+  new process begins with them (`graph/replays.py: saved_so_far`). Where `data_stays` and the check has no `data`, a failure
+  that data can explain (`can_be_why`: the check met a page of the app and that did not say what was expected) gets
+  `CheckResult.left_data`: how many checks that ran earlier, or an earlier replay of its own, may have saved something the
+  app still has. Not when nothing had run before its first replay and the second failed the same way: what the check
+  added itself is then not why. It is no part of `summary`, `failure_report`, a reason or a caveat, because those reach a
+  coding agent, a pull request or a commit status: a repair that reads "left data may be why" stops looking. The terminal, the
+  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` takes it
+  away, as what is said of such a pass names the reset. What to do about it is said once, at the end of a command
+  (`left_data.py: at_the_end`, `cli/gate_cli.py: data_rows`) and in the report, and not where another line names the
+  reset; in CI only when a failed check has the hint. Its limits: a check that fails on what an earlier command left has
+  only that command's end line, unless its two replays saw different things; in a later attempt of a run a wrong app's check
+  can be told of its own replays in the earlier ones; a login or a search counts as something that may have been saved, and
+  a run that goes back to an earlier attempt takes that attempt's files away, so the texts say "may".
 - A second replay that passes on data that was left (#366, `CheckRunner._replay`). A check that missed
   its target got its second replay after all the others (#261), so a list page that crashed while nothing
   was stored passed on the row a later check had added, was `flaky`, and counted. The rule is

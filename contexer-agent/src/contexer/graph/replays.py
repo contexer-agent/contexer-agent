@@ -28,7 +28,7 @@ from contexer.controller.shared import sig_label, signatures
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, RunResult
-from contexer.gate.session import VerificationSession, data_stays, left_in_the_data
+from contexer.gate.session import VerificationSession, data_stays
 from contexer.graph.context import RunContext
 from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
@@ -641,16 +641,16 @@ def began_on_left_data(ctx: RunContext, attempts: list[Attempt], best: int | Non
     )
 
 
-def data_left(ctx: RunContext, attempts: list[Attempt]) -> str:
-    """For the end of a run: that what its checks added is still in the app's data, or '' (#537). With the replay before its first turn.
-
-    A run that crashed asks this too, so a result that cannot be read is left out and is no second crash.
-    """
-    results = [baseline_result(ctx)]
-    for attempt in attempts:
+def saved_so_far(ctx: RunContext, n: int) -> list[str]:
+    """For a run that goes on in a new process: which checks may have saved something before it stopped, in attempt ``n`` or
+    earlier (#537). The runner that knew it is gone, and what they saved may still be there. A result that cannot be read is
+    left out."""
+    for ran in range(n, 0, -1):
         with contextlib.suppress(OSError, ValueError):
-            results.append(ctx.result(attempt.n))
-    return left_in_the_data(ran for ran in results if ran is not None)
+            if (result := ctx.result(ran)) is not None and result.may_have_saved:
+                return result.may_have_saved
+    found = baseline_result(ctx)
+    return found.may_have_saved if found is not None else []
 
 
 def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: list[str], base: int, *, last: bool = False) -> list[str]:

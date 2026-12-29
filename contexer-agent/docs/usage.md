@@ -23,21 +23,20 @@ fix prompt. A new install has no browser yet; the demo offers to download
 Chromium, and `contexer setup --browser` does it on its own. The same command
 downloads Chromium again when it is there and does not start.
 
-**An app that saves data needs a reset.** All checks talk to one running app,
-so a note that one check adds is still there for the next. A correct app then
-fails "After one note the count says 1 notes" with "3 notes". Name a command in
-`contexer.toml` that puts the data back; it runs before each check:
+**An app that saves data on a server needs a reset.** All checks talk to one
+running app, so a note that one check adds is still there for the next. A correct
+app then fails "After one note the count says 1 notes" with "3 notes". Name a
+command in `contexer.toml` that puts the data back; it runs before each check:
 
 ```toml
 [app]
 reset = "npm run db:reset"   # your own command: it empties the database, or fills it with test data
 ```
 
-Without one, a check that fails says how many checks before it may have
-changed the data, and the end of a `verify`, `replay` or `run` says that what
-they added is still there. A static site needs no reset, nor does an app whose
-checks only read. More under
-[Checks that start from different data](#checks-that-start-from-different-data).
+Without one, a check that fails says how many checks that ran earlier may have
+saved something, and the end of a `verify`, `replay` or `run` says what to do
+about it. A static site needs no reset, nor does an app whose checks only read.
+More under [Checks that start from different data](#checks-that-start-from-different-data).
 
 The package is [on PyPI](https://pypi.org/project/contexer-agent/). For the newest
 code before a release, install from GitHub:
@@ -1090,16 +1089,18 @@ saved itself does not count, so a page that crashes until its own check has stor
 something still passes as flaky; nor does what an earlier check sent and a slow
 server stores only later. A reset shows all three.
 
-Data that was left can also fail a right app, both times. So where nothing puts
-it back, a failed check says what ran before it: "2 checks before this one may
-have changed the app's data, and nothing puts it back". That is what Contexer
-saw, not why the check failed, and it changes no verdict. It is in the terminal,
-in `report.html` and in the JSON (`left_data`), and your coding agent is not told
-of it: it would have an excuse for a real fault. It is left out where the data
-cannot be why: the app did not open, its server failed or limited the replay, a
-secret is not set, or the check has `data` of its own. When checks saved
-something and none of them says so, the end of the command does, except in CI,
-where the data goes with the job.
+Data that was left can also fail a right app, both times. So with no `[app] reset`
+a failed check says what ran before it: "2 checks that ran earlier may have saved
+something that is still in the app's data". That is what Contexer saw, not why the
+check failed, and it changes no verdict. It is in the terminal, in `report.html`
+and in the JSON (`left_data`). It is in no prompt and no answer that Contexer gives
+your coding agent, which would have an excuse for a real fault; an agent that runs
+`contexer verify` itself can read it. It is left out where the app did not open, its
+server failed or limited the replay, a secret is not set, or the check has `data` of
+its own, and where nothing had run before the check and it failed the same way again
+after it had saved something itself. The end of the command says once what to do: set `[app] reset`.
+In CI, where the data goes with the job, it does so only when a failed check says
+that something may have been left.
 
 A check can fail both times for different reasons: once because the page
 shows the wrong thing, once because the app's server stalled and a click

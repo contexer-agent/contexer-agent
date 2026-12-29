@@ -240,14 +240,16 @@
   in one line, and an `app` event of `run --json` has the advice beside it, as `advice`. A table that is there twice, and a
   text without quotes, are named in words with their lines: it was "Cannot declare ('app',) twice" and "Invalid value". The
   text itself is not repeated, as it can be a password.
-- **A right app that saves data no longer fails without a word on why (#537).** Checks share the app's data. With no
-  `[app] reset`, "After one note the count says 1 notes" failed with "3 notes" on a correct notes server, because the checks
-  before it had added two. Such a failure now says so in the terminal, `report.html` and `--json`: "2 checks before this one
-  may have changed the app's data, and nothing puts it back", and that `[app] reset` does. It is a hint: no verdict and no
-  exit code changes, and your coding agent is not told of it. It is left out where the data cannot be why, as when the page
-  did not open or the server answered 5xx. When a `verify`, `replay` or `run` ends and no check said it, one line says that
-  what the checks added is still in the app's data, except in CI. `contexer init` writes a `reset` line to uncomment into the
-  `contexer.toml` it makes, or names the setting among the next steps, and the usage guide says near the start when you need one.
+- **A right app that saves data on a server no longer fails without a word on what may be why (#537).** Checks share the
+  app's data. With no `[app] reset`, "After one note the count says 1 notes" failed with "3 notes" on a correct notes server,
+  because the checks before it had added two. Such a failure now says so in the terminal, `report.html` and `--json`: "2 checks
+  that ran earlier may have saved something that is still in the app's data." The end of a `verify`, `replay` or `run` says once
+  how many checks may have saved something, and to set `[app] reset` if a check fails because of that; in CI, where the data
+  goes with the job, only beside such a failure. It is a hint: no verdict and no exit code changes, and it is in no prompt and
+  no answer to your coding agent. It is left out where the page did not open or the server answered 5xx, and where nothing had
+  run before a check and it failed the same way again after it had saved something itself. `contexer init` writes a `reset`
+  line to uncomment into the `contexer.toml` it makes, or names the setting among the next steps, and the usage guide says near
+  the start when you need one.
 - **A check that fails and then passes on another check's data is not called passed any more (#366).** In a project with no
   `[app] reset`, a list page that crashes while nothing is stored was replayed after a later check had added a row, passed on
   it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another

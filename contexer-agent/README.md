@@ -370,7 +370,7 @@ in memory only). Use a dedicated test account:
 Every check gets a fresh browser, but all checks talk to the same running app,
 so whatever one check saves on the server is still there for the next. Then a
 correct app fails "shows 2 entries" because an earlier check added one. The
-failure then says how many checks before it may have changed the data.
+failure then says how many checks that ran earlier may have saved something.
 `[app] reset` runs before each check to put the data back, for example
 `npm run db:reset` or `curl -sf -X POST {url}/api/test/reset`:
 

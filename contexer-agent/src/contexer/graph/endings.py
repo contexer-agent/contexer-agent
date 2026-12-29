@@ -21,7 +21,6 @@ from contexer.evidence.test_report import AgentUsage
 from contexer.graph.context import ASKING_FILE, STOPPED_FILE, RunContext
 from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
 from contexer.graph.kept_secrets import named, put_back_at_the_end
-from contexer.graph.replays import data_left
 from contexer.graph.restyle import left_by_a_cut_short_run
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
@@ -56,7 +55,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         phases=dict(state.get("phases") or {}),
         limit_waits=dict(state.get("limit_waits") or {}),
         check_pace=state.get("check_pace", 0.0),
-        data_left=data_left(ctx, attempts),
+        data_left=len(ctx.runner.left_in_app.checks),
     )
 
 

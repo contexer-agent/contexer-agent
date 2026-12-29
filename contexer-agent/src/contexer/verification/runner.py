@@ -593,6 +593,7 @@ class CheckRunner:
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
         self._stored = 0
+        self.contract_id = ""  # whose checks are replayed (gate/session.py): two contracts can have a check of one name
         self.left_in_app = Saves()  # which checks did, to say it beside a failure: of every replay of a run (#537)
         # What the page of each check waits for, and how long all of them may still be waited for.
         self._unanswered: weakref.WeakKeyDictionary[Any, Unanswered] = weakref.WeakKeyDictionary()
@@ -873,6 +874,8 @@ class CheckRunner:
                 first.beside(last)
                 return first, storage_state, last
             else:
+                if not first.left_data and first.failed_on() == last.failed_on():
+                    last.left_data = ""  # it failed so before it had added anything itself: that is not why (#537)
                 last.beside(first)
                 if first.other_replay and not first.other_stalled:
                     last.quote(first.other_replay)  # what the replay before that one had said
@@ -1108,10 +1111,13 @@ class CheckRunner:
 
     def _say_what_was_left(self, criterion_id: str, check: Check, result: CheckResult) -> None:
         """Say beside a failure that data can explain what the replays before it may have left, and keep what this one may have (#537)."""
-        if self.data_stays and check.data is None and can_be_why(result):
-            result.left_data = self.left_in_app.before(criterion_id, check)
+        if not self.data_stays:
+            return
+        named = f"{self.contract_id}/{criterion_id}"
+        if check.data is None and can_be_why(result):
+            result.left_data = self.left_in_app.before(named)
         if result.wrote:
-            self.left_in_app.add(criterion_id, check)
+            self.left_in_app.checks.add(named)
 
     async def _all_told(self, context: BrowserContext) -> bool:
         """Whether every request the pages of ``context`` sent so far has been told of; False when one gives no answer in time.

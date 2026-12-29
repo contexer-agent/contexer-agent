@@ -1245,8 +1245,8 @@ class CheckResult(BaseModel):
     wrote: bool = False
     # A failed check only: a later replay of it passed, on data other checks had left and nobody had put back (#366).
     passed_on_left_data: bool = False
-    # A failed check only: how many checks before it may have changed the app's data, where nothing puts it back and that can be
-    # why (verification/left_data.py, #537). For a person: not in `summary` or `failure_report`, which a coding agent is given.
+    # A failed check only: how many checks that ran earlier may have saved something the app still has, where that can be why
+    # (verification/left_data.py, #537). For a person: not in `summary` or `failure_report`, which a coding agent is given.
     left_data: str = ""
 
     def server_failed(self) -> bool:

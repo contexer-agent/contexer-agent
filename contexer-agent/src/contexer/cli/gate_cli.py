@@ -54,14 +54,14 @@ from contexer.gate.definition import BaseComparison, compare_with_base, contract
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.models import FlakyPolicy
 from contexer.gate.redraft import redraft_once
-from contexer.gate.session import SignInFailed, VerificationSession, left_in_the_data
+from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.intent.store import IntentStore
 from contexer.llm.base import LLMProvider, same_model
 from contexer.llm.chat import clean_error
 from contexer.verification.access import AccessReport
 from contexer.verification.checks import CheckResult
-from contexer.verification.left_data import without_remedy
+from contexer.verification.left_data import at_the_end
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import NO_DRAFTING_MODEL, GoalAnalyzer
@@ -921,7 +921,6 @@ def say_no_app(console: Console, project: Path, exc: AppStartError) -> None:
 
 
 def render_result(console: Console, result: RunResult, not_started: AppStartError | None = None) -> None:
-    hinted = False
     for outcome in result.contracts:
         contract = outcome.contract
         term.section(console, contract.goal)
@@ -942,10 +941,8 @@ def render_result(console: Console, result: RunResult, not_started: AppStartErro
                 for line in check.failure_report().splitlines()[1:10]:
                     style = "red" if line.strip().startswith(("actual", "uncaught", "console error")) else "dim"
                     console.print(f"      [{style}]{escape(line.strip())}[/]")
-                if check.left_data:  # what may be in the app's data; what to do about it is said once (#537)
-                    said = without_remedy(check.left_data) if hinted else check.left_data
-                    console.print(Padding(f"[yellow]{escape(said)}[/]", (0, 0, 0, 6), expand=False))
-                    hinted = True
+                if check.left_data:  # what may be in the app's data; the end says what to do about it (#537)
+                    console.print(Padding(f"[yellow]{escape(check.left_data)}[/]", (0, 0, 0, 6), expand=False))
             elif check is None and not r.passed and r.evidence:
                 console.print(f"      [dim]{escape(r.evidence)}[/]")
     render_decision(console, result, not_started)
@@ -971,7 +968,7 @@ def render_decision(console: Console, result: RunResult, not_started: AppStartEr
         rows.append(("Approve", f"contexer contract approve {escape(drafts[0])}"))
     if result.browser is not None:  # what replayed the checks, as it said of itself: not a fixed word
         rows.append(("Browser", escape(result.browser.describe())))
-    rows += data_rows(left_in_the_data([result]), result, " ".join([*d.reasons[:6], *d.caveats[:6]]))
+    rows += data_rows(len(result.may_have_saved), result, " ".join([*d.reasons[:6], *d.caveats[:6]]))
     if result.run_dir:
         rows.append(("Report", escape(term.path(Path(result.run_dir, "report.html")))))
     rows.append(("Took", term.duration(result.duration_seconds)))
@@ -979,17 +976,14 @@ def render_decision(console: Console, result: RunResult, not_started: AppStartEr
     term.fields(console, rows, indent=0)
 
 
-def data_rows(left: str, shown: RunResult | None, said: str, contract_id: str = "") -> list[tuple[str, str]]:
-    """The row at the end of a command that what its checks added is still in the app's data (#537).
+def data_rows(saved: int, shown: RunResult | None, said: str) -> list[tuple[str, str]]:
+    """The row at the end of a command of which ``saved`` checks may have saved something, and what to do about it (#537).
 
-    None in CI, where the data goes with the job, and none when a failed check of ``shown`` (of ``contract_id`` alone, when one is
-    given) says it already. ``said``: what else the command prints at its end; where that names the reset, this does not.
+    In CI, where the data goes with the job, only when a failed check of ``shown`` says that it may have met such data. ``said``:
+    what else the command prints at its end; none where that names the reset already.
     """
-    ran = [o.verification for o in shown.contracts if contract_id in ("", o.contract.id)] if shown is not None else []
-    said_there = any(r.check_result is not None and r.check_result.left_data for v in ran if v is not None for r in v.criteria_results)
-    if not left or said_there or running_in_ci():
-        return []
-    return [("Data", escape(without_remedy(left) if "[app] reset" in said else left))]
+    for_nobody = running_in_ci() and not (shown is not None and shown.says_what_was_left())
+    return [] if not saved or for_nobody or "[app] reset" in said else [("Data", escape(at_the_end(saved)))]
 
 
 def print_readings(console: Console, readings: Sequence[Narrowed]) -> None:

@@ -62,6 +62,7 @@ from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
 from contexer.graph.facts import take_up
 from contexer.graph.kept_secrets import put_back_missing
+from contexer.graph.replays import saved_so_far
 from contexer.graph.resume_point import asking_attempt, settle_left_asking
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
@@ -282,6 +283,7 @@ class GraphController:
         except ContractError as exc:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {exc}") from exc
         take_up(ctx, values.get("baseline"))
+        ctx.runner.left_in_app.checks.update(saved_so_far(ctx, int(values.get("n") or 0)))
         ctx.were_files = values.get("were_files")  # the files are the turn's by now
         if contract is not None and contract.status == "approved" and contract.content_hash() == values.get("approved_hash"):
             ctx.contract = contract

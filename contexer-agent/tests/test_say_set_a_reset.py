@@ -3,16 +3,17 @@
 Seen with a small notes server and a new user's contexer.toml: "After one note the count says 1 notes" failed with "3
 notes", because the checks before it had added two. No line said that nothing puts the data back.
 
-So a failed check says how many checks before it may have changed the app's data, where data can be why it failed, and a
-command that ends says once that what the checks added is still there. Both are for a person: no verdict changes, and a
-coding agent is told neither, because "left data may be why" is an excuse for a real fault.
+So a failed check says how many checks may have saved something before it, where data can be why it failed, and a command
+that ends says once what to do about it. Both say "may": a sign-in is sent like a save, and a run that goes back to an
+earlier attempt takes its files away. Both are for a person: no verdict changes, and no prompt and no answer to a coding
+agent holds them, because "left data may be why" is an excuse for a real fault.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
-import re
 import socketserver
 import sys
 import threading
@@ -26,22 +27,33 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
+from contexer.agents import ScriptedAgent
 from contexer.cli import app, term
 from contexer.cli.gate_cli import render_result
 from contexer.cli.run_cli import _render
 from contexer.cli.runview import RunView
 from contexer.contract import Contract, ContractStore
+from contexer.controller import RunSettings
+from contexer.evidence.report import render_report
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
+from contexer.graph import GraphController
 from contexer.graph.context import RunEvent
+from contexer.integrations.replay import verdict
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
-from tests.test_pass_on_left_data import _go, _no_page  # noqa: F401  (_no_page: the runs here open no page either)
+from tests.loop_helpers import wait_in_run
+from tests.test_pass_on_left_data import _go, _no_page, _Storing  # noqa: F401  (_no_page: the runs here open no page either)
+from tests.test_stale_server import NEW
+from tests.test_stale_server import _contract as _asks
+from tests.test_stale_server import _project as _three_files
 
-STILL = "may have changed the app's data, and nothing puts it back"
-REMEDY = "Set [app] reset in contexer.toml to a command that puts the data back before each check."
-TWO_AND_ITSELF = f"2 checks before this one and an earlier replay of it {STILL}: what they added to a file or a database is still there. {REMEDY}"
-ONE_BEFORE = f"1 check before this one {STILL}: what it added to a file or a database is still there. {REMEDY}"
+MAY = "may have saved something"  # both texts
+KEPT = f"{MAY} that is still in the app's data."
+TWO_AND_ITSELF = f"2 checks that ran earlier and an earlier replay of this one {KEPT}"
+ONE_BEFORE = f"1 check that ran earlier {KEPT}"
+ITSELF = f"An earlier replay of this check {KEPT}"
+ADVICE = "If a check fails because of that, set [app] reset in contexer.toml to a command that puts the data back before each check."
 
 SERVER = """
 import json, pathlib, socketserver, sys
@@ -100,9 +112,14 @@ def _a_persons_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def _contract(checks: dict[str, Any]) -> Contract:
+def _row(count: int) -> str:
+    """The last word of a command on the app's data."""
+    return f"Data {count} check{'' if count == 1 else 's'} {MAY} in the app's data, and it may still be there. {ADVICE}"
+
+
+def _contract(checks: dict[str, Any], contract_id: str = "notes") -> Contract:
     criteria = [{"id": cid, "description": f"The {cid} one", "verification_method": "interactive_test", "check": check} for cid, check in checks.items()]
-    return Contract.model_validate({"id": "notes", "goal": "People can keep notes", "criteria": criteria}).approved_by("tester")
+    return Contract.model_validate({"id": contract_id, "goal": "People can keep notes", "criteria": criteria}).approved_by("tester")
 
 
 def _project(root: Path, checks: dict[str, Any], *, reset: bool = False, page: str = "") -> Path:
@@ -137,37 +154,49 @@ def test_the_notes_server_fails_and_the_failure_names_the_reset(tmp_path: Path) 
     ran = _verified(_project(tmp_path, ADDING))
 
     assert ran.code == 1 and ran.result.decision.refuted == 1  # a hint, and the verdict is what it was
-    assert ran.said.count(TWO_AND_ITSELF) == 1, ran.said
-    assert ran.said.index("The counted one") < ran.said.index(TWO_AND_ITSELF) < ran.said.index("FAIL:")
-    assert ran.said.count("[app] reset") == 1 and ran.said.count(STILL) == 1  # one text, not a second at the end
+    assert ran.said.count(TWO_AND_ITSELF) == ran.said.count(_row(3)) == 1, ran.said
+    assert ran.said.index("The counted one") < ran.said.index(TWO_AND_ITSELF) < ran.said.index("FAIL:") < ran.said.index(_row(3))
+    assert ran.said.count("[app] reset") == 1  # what was seen beside the failure, what to do about it once, at the end
     assert ran.rows["counted"].left_data == TWO_AND_ITSELF
     assert ran.rows["listed"].left_data == ran.rows["cleared"].left_data == ""
-    assert TWO_AND_ITSELF.replace("'", "&#x27;") in ran.report
+    assert ran.result.may_have_saved == ["notes/cleared", "notes/counted", "notes/listed"]
+    assert ran.report.count(TWO_AND_ITSELF.replace("'", "&#x27;")) == ran.report.count(ADVICE) == ran.report.count("[app] reset") == 1
     assert not any("[app] reset" in reason for reason in ran.result.decision.reasons)  # those go to an agent and a commit status
     assert "[app] reset" not in ran.rows["counted"].failure_report() + ran.rows["counted"].summary()
+    assert MAY not in verdict(ran.result, then="Go on.")  # what the MCP server and the stop hook answer an agent
 
 
 def test_with_a_reset_the_notes_server_passes_and_nothing_is_said(tmp_path: Path) -> None:
     ran = _verified(_project(tmp_path, ADDING, reset=True))
 
     assert ran.code == 0 and ran.result.decision.verified == 3
-    assert STILL not in ran.said and "[app] reset" not in ran.said and "[app] reset" not in ran.report
-    assert not any(check.left_data for check in ran.rows.values())
+    assert MAY not in ran.said and "[app] reset" not in ran.said and "[app] reset" not in ran.report
+    assert not any(check.left_data for check in ran.rows.values()) and ran.result.may_have_saved == []
 
 
-def test_checks_that_pass_and_added_something_say_once_that_it_is_still_there(tmp_path: Path) -> None:
+def test_checks_that_pass_and_saved_something_say_so_once_at_the_end(tmp_path: Path) -> None:
     project = _project(tmp_path, {cid: ADDING[cid] for cid in ("listed", "cleared")})
     ran = _verified(project)
 
-    assert ran.code == 0
-    assert f"Data 2 checks {STILL}: what they added to a file or a database is still there. {REMEDY}" in ran.said, ran.said
-    assert json.loads((project / "notes.json").read_text(encoding="utf-8")) == ["Milk", "Bread"]  # which is so
+    assert ran.code == 0 and _row(2) in ran.said, ran.said
+    assert json.loads((project / "notes.json").read_text(encoding="utf-8")) == ["Milk", "Bread"]  # which is so here
+    assert "[app] reset" not in ran.report  # no check of it failed
+
+
+def test_two_contracts_with_a_check_of_one_name_are_two_checks(tmp_path: Path) -> None:
+    project = _project(tmp_path, {"titled": {**ADDING["listed"], "expect": READING["titled"]["expect"]}})
+    ContractStore(project).save(_contract({"titled": READING["wrong"]}, "other"))
+    ran = _verified(project)
+
+    [failed] = [r.check_result for o in ran.result.contracts for r in o.verification.criteria_results if not r.passed]
+    assert failed.left_data == ONE_BEFORE  # of the contract before it, and no replay of its own
+    assert ran.result.may_have_saved == ["notes/titled"]
 
 
 def test_an_app_whose_checks_only_read_gets_neither_text(tmp_path: Path) -> None:
     ran = _verified(_project(tmp_path, READING))
     assert ran.code == 1 and not ran.rows["wrong"].passed
-    assert STILL not in ran.said and "[app] reset" not in ran.said and ran.rows["wrong"].left_data == ""
+    assert MAY not in ran.said and "[app] reset" not in ran.said and ran.rows["wrong"].left_data == ""
 
 
 def test_a_static_page_gets_neither_text(tmp_path: Path) -> None:
@@ -175,7 +204,7 @@ def test_a_static_page_gets_neither_text(tmp_path: Path) -> None:
     page = '<!doctype html><link rel="icon" href="data:,"><h1>Notes</h1><p id="count">0 notes</p><label>Note <input></label><button onclick="fetch(\'/notes\', {method: \'POST\'})">Add</button>'
     ran = _verified(_project(tmp_path, {"asks": ADDING["counted"], "wrong": READING["wrong"]}, page=page))
     assert ran.code == 1 and ran.rows["asks"].wrote and not ran.rows["wrong"].server_trouble
-    assert STILL not in ran.said and "[app] reset" not in ran.said and ran.rows["wrong"].left_data == ""
+    assert MAY not in ran.said and "[app] reset" not in ran.said and ran.rows["wrong"].left_data == ""
 
 
 # -- where data can be why, and where not --------------------------------------------------------------------------------
@@ -189,11 +218,13 @@ class _Quick(ThreadingHTTPServer):
 
 @pytest.fixture
 def rows() -> Iterator[str]:
-    """The address of an app that takes a save on every page, and answers 500 on `/broken`."""
+    """The address of an app that takes a save on every page, says on `/count` how many it took, and answers 500 on `/broken`."""
+    took: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
-            page = '<!doctype html><link rel="icon" href="data:,"><h1>Notes</h1><button onclick="fetch(\'/rows\', {method: \'POST\'})">Add</button>'
+            title = f"{len(took)} notes" if self.path == "/count" else "Notes"
+            page = f'<!doctype html><link rel="icon" href="data:,"><h1>{title}</h1><button onclick="fetch(\'/rows\', {{method: \'POST\'}})">Add</button>'
             raw = page.encode()
             self.send_response(500 if self.path == "/broken" else 200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -203,6 +234,7 @@ def rows() -> Iterator[str]:
 
         def do_POST(self) -> None:  # noqa: N802
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            took.append(self.path)
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -256,6 +288,7 @@ async def test_only_a_failure_that_data_can_explain_gets_the_hint(rows: str) -> 
 
     assert [cid for cid, r in results.items() if r.passed] == ["adds"]
     assert {cid: r.left_data for cid, r in results.items() if r.left_data} == {"wrong": ONE_BEFORE, "missing": ONE_BEFORE}
+    assert runner.left_in_app.checks == set()  # that command took away what the check before it had added
 
     await runner.run(rows, [("adds", ADDS)])
     [gone] = await runner.run("http://127.0.0.1:1", [("wrong", WRONG)])
@@ -263,12 +296,46 @@ async def test_only_a_failure_that_data_can_explain_gets_the_hint(rows: str) -> 
 
 
 @pytest.mark.anyio
-async def test_a_check_that_added_something_itself_names_its_own_earlier_replay(rows: str) -> None:
+async def test_a_check_that_fails_the_same_way_with_nothing_before_it_has_no_hint(rows: str) -> None:
+    """A wrong app: its first replay met what no check had touched, so what that replay added is not why the second failed."""
     adds_wrong = _of("/", _press("Add"), says="Tasks")
-    [failed] = await _runner(again=True).run(rows, [("adds", adds_wrong)])
-    assert failed.left_data == f"An earlier replay of this check {STILL}: what it added to a file or a database is still there. {REMEDY}"
-    [failed] = await _runner(again=True, stays=False).run(rows, [("adds", adds_wrong)])
+    runner = _runner(again=True)
+    [failed] = await runner.run(rows, [("adds", adds_wrong)])
+    assert not failed.passed and failed.failed_twice and failed.left_data == ""
+    assert runner.left_in_app.checks == {"/adds"}  # the end of the command still counts it
+    [failed] = await runner.run(rows, [("wrong", WRONG)])
+    assert failed.left_data == ONE_BEFORE  # another check had been there before both of its replays
+
+
+@pytest.mark.anyio
+async def test_a_check_whose_second_replay_saw_something_else_names_its_own_earlier_replay(rows: str) -> None:
+    counts = _of("/count", _press("Add"), {"action": "goto", "value": "/count"}, says="none")
+    [failed] = await _runner(again=True).run(rows, [("adds", counts)])
+    assert [o.actual for o in failed.outcomes] == ['"2 notes"'] and '"1 notes"' in failed.other_replay
+    assert failed.left_data == ITSELF
+    [failed] = await _runner(again=True, stays=False).run(rows, [("adds", counts)])
     assert not failed.passed and failed.left_data == ""
+
+
+@pytest.mark.anyio
+async def test_a_check_that_is_played_with_other_names_each_time_is_one_check(rows: str) -> None:
+    """Each replay may add under names of its own (issue 585): the check is known by its id, not by what is played."""
+
+    class Renames(CheckRunner):
+        played = 0
+
+        async def _run_one(self, browser: Any, url: str, criterion_id: str, check: Check, *rest: Any, **more: Any) -> CheckResult:
+            type(self).played += 1
+            steps = [step.model_copy(update={"value": f"{step.value}?as={self.played}"}) if step.action == "goto" else step for step in check.steps]
+            return await super()._run_one(browser, url, criterion_id, check.model_copy(update={"steps": steps}), *rest, **more)
+
+    runner = Renames(action_timeout=1.0, expect_timeout=0.5, replay_failed=True)
+    runner.data_stays = True
+    checks = [("adds", _of("/", _press("Add"), says="Tasks")), ("wrong", WRONG)]
+    adds, wrong = await runner.run(rows, checks)
+    assert Renames.played == 4 and (adds.left_data, wrong.left_data) == ("", ONE_BEFORE)
+    adds, wrong = await runner.run(rows, checks)  # as in the next attempt of a run
+    assert (adds.left_data, wrong.left_data) == (ITSELF, ONE_BEFORE)
 
 
 def _failed(**more: Any) -> CheckResult:
@@ -312,13 +379,14 @@ def test_a_result_that_names_the_reset_already_has_no_hint_beside_it() -> None:
 # -- what a terminal shows -------------------------------------------------------------------------------------------------
 
 
-def _result(*results: CheckResult, stays: bool = True, caveats: tuple[str, ...] = (), checks: dict[str, Any] | None = None) -> RunResult:
-    contract = _contract(checks or {r.criterion_id: READING["wrong"] for r in results})
+def _result(*results: CheckResult, saved: int = 1, caveats: tuple[str, ...] = ()) -> RunResult:
+    contract = _contract({r.criterion_id: READING["wrong"] for r in results})
     judged = [CriterionResult(criterion_id=r.criterion_id, description=r.criterion_id, passed=r.passed, method="assertion", check_result=r) for r in results]
     passed = all(r.passed for r in results)
     decision = GateDecision(outcome="pass" if passed else "fail", caveats=list(caveats))
     ran = ContractOutcome(contract=contract, verification=VerificationResult(passed=passed, criteria_results=judged))
-    return RunResult(run_id="r", project_dir=".", started_at="", decision=decision, contracts=[ran], data_stays=stays)
+    names = [f"notes/{n}" for n in range(saved)]
+    return RunResult(run_id="r", project_dir=".", started_at="", decision=decision, contracts=[ran], may_have_saved=names)
 
 
 def _shown(result: RunResult) -> str:
@@ -327,39 +395,35 @@ def _shown(result: RunResult) -> str:
     return " ".join(out.getvalue().split())
 
 
-def _wrote(cid: str) -> CheckResult:
-    return CheckResult(criterion_id=cid, passed=True, wrote=True)
+PASSED = CheckResult(criterion_id="a", passed=True, wrote=True)
 
 
-def test_the_second_hint_of_a_terminal_leaves_the_remedy_out() -> None:
-    said = _shown(_result(_wrote("a"), _failed(left_data=ONE_BEFORE), _failed(left_data=ONE_BEFORE)))
-    assert said.count("1 check before this one") == 2 and said.count(REMEDY) == 1
-    assert "Data 1 check may" not in said
+def test_what_to_do_is_said_once_after_all_the_checks_that_failed() -> None:
+    failed = _failed(left_data=ONE_BEFORE)
+    result = _result(PASSED, failed, failed.model_copy(update={"criterion_id": "d"}))
+    said, report = _shown(result), render_report(result)
+    assert said.count(ONE_BEFORE) == 2 and said.count(_row(1)) == said.count("[app] reset") == 1
+    assert report.count("1 check that ran earlier") == 2 and report.count("[app] reset") == 1
 
 
-def test_the_end_line_is_not_printed_in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
-    passed, failed = _result(_wrote("a")), _result(_wrote("a"), _failed(left_data=ONE_BEFORE))
-    assert f"Data 1 check {STILL}: what it added" in _shown(passed)
+def test_in_ci_the_end_line_is_printed_only_when_a_failed_check_says_what_was_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The data goes with the job, so it is nobody's to clean up there, and a person still has to learn what a failure may need."""
+    passed, failed = _result(PASSED), _result(PASSED, _failed(left_data=ONE_BEFORE))
+    assert _row(1) in _shown(passed)
     monkeypatch.setenv("CI", "true")
-    assert STILL not in _shown(passed)
-    assert ONE_BEFORE in _shown(failed)  # why a check may have failed is said there too
+    assert MAY not in _shown(passed)
+    assert ONE_BEFORE in _shown(failed) and _row(1) in _shown(failed)
 
 
-def test_the_end_line_leaves_the_remedy_to_a_line_that_names_the_reset_already() -> None:
+def test_no_end_line_beside_one_that_names_the_reset_already() -> None:
     named = "notes/a failed first and passed later. Such a pass counts only when the app's data is put back first: set [app] reset in contexer.toml."
-    said = _shown(_result(_wrote("a"), caveats=(named,)))
-    assert f"Data 1 check {STILL}: what it added to a file or a database is still there." in said and said.count("[app] reset") == 1
+    result = _result(PASSED, _failed(left_data=ONE_BEFORE), caveats=(named,))
+    said, report = _shown(result), render_report(result)
+    assert ONE_BEFORE in said and "Data" not in said and said.count("[app] reset") == report.count("[app] reset") == 1
 
 
-def test_no_end_line_where_the_data_is_put_back_or_nothing_was_sent() -> None:
-    assert STILL not in _shown(_result(_wrote("a"), stays=False))
-    assert STILL not in _shown(_result(CheckResult(criterion_id="a", passed=True)))
-
-
-def test_a_command_of_app_data_takes_away_what_the_checks_before_it_added() -> None:
-    checks = {"a": READING["titled"], "b": {**READING["titled"], "data": "full"}}
-    assert STILL not in _shown(_result(_wrote("a"), CheckResult(criterion_id="b", passed=True), checks=checks))
-    assert "Data 1 check may" in _shown(_result(_wrote("a"), _wrote("b"), checks=checks))
+def test_no_end_line_where_nothing_was_saved() -> None:
+    assert "Data" not in _shown(_result(PASSED, saved=0))
 
 
 @pytest.mark.parametrize("plain", [False, True])
@@ -368,8 +432,12 @@ def test_the_run_view_says_it_under_the_check_that_failed(plain: bool) -> None:
     console = term.plain_console(out) if plain else Console(file=out, width=500, force_terminal=False)
     checks = [{"id": cid, "verdict": "refuted", "evidence": 'got "3 notes"', "left_data": ONE_BEFORE} for cid in ("a", "b")]
     RunView(console).handle(RunEvent("verdict", "", {"n": 1, "outcome": "fail", "checks": checks}, 0.0))
-    said = " ".join(out.getvalue().split())
-    assert said.count("1 check before this one") == 2 and said.count(REMEDY) == 1, said
+    said = [" ".join(line.split()) for line in out.getvalue().splitlines()]
+    if plain:  # one line for each check, of two sentences
+        assert said[-2:] == [f'not ok: {cid}: got "3 notes". {ONE_BEFORE}' for cid in ("a", "b")], said
+    else:
+        assert said.count(ONE_BEFORE) == said.count('got "3 notes"') == 2, said
+    assert "[app] reset" not in " ".join(said)  # the end of the run says it
 
 
 # -- a run, with a coding agent -------------------------------------------------------------------------------------------
@@ -388,47 +456,96 @@ async def test_a_run_tells_the_person_and_never_the_coding_agent(tmp_path: Path)
 
     assert ran.outcome.terminal == "failed_checks" and len(ran.prompts) == 2
     [held] = [r.check_result for o in ran.outcome.final.contracts for r in o.verification.criteria_results if not r.passed]
-    assert held.left_data.startswith("1 check before this one") and REMEDY in held.left_data
+    assert held.left_data == ONE_BEFORE
     for prompt in ran.prompts:
-        assert "[app] reset" not in prompt and "nothing puts it back" not in prompt and "still there" not in prompt
-    assert STILL not in _end(ran.outcome)  # the last verdict said it, right above
+        assert "[app] reset" not in prompt and MAY not in prompt and "ran earlier" not in prompt
+    assert _row(1) in _end(ran.outcome) and MAY not in ran.outcome.reason
 
 
 @pytest.mark.anyio
-async def test_a_run_that_passes_says_at_its_end_what_is_still_in_the_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_first_check_on_the_list_is_told_of_one_that_ran_in_an_earlier_attempt(tmp_path: Path) -> None:
+    """Not of one "before this one": the list has none."""
+    ran = await _go(tmp_path, [{"greets.txt": "wrong"}, {"greets.txt": "still wrong"}], stores={"adds"}, order=("greets", "adds"))
+    assert _failures(ran.outcome.run_dir, 2) == [ONE_BEFORE] and ran.outcome.data_left == 1
+
+
+def _failures(run_dir: str, attempt: int) -> list[str]:
+    """What the checks that failed in an attempt say of the data."""
+    seen = RunResult.model_validate_json((Path(run_dir) / f"attempt-{attempt}" / "run-result.json").read_text(encoding="utf-8"))
+    return [r.check_result.left_data for o in seen.contracts for r in o.verification.criteria_results if not r.passed]
+
+
+@pytest.mark.anyio
+async def test_a_run_that_passes_says_at_its_end_what_may_be_in_the_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ran = await _go(tmp_path, [{"greets.txt": "new"}], stores={"adds"})
 
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
-    said = _end(ran.outcome)
-    assert re.search(rf"Data 1 check {re.escape(STILL)}: what it added to a file or a database is still there\. {re.escape(REMEDY)}", said), said
-    assert STILL not in ran.outcome.reason  # so not in a pull request, and no caveat makes it a draft
+    assert _row(1) in _end(ran.outcome), _end(ran.outcome)
+    assert MAY not in ran.outcome.reason  # so not in a pull request, and no caveat makes it a draft
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    assert STILL not in _end(ran.outcome)
+    assert MAY not in _end(ran.outcome)
 
 
-def test_a_result_that_cannot_be_read_is_no_second_crash_at_the_end_of_a_run(tmp_path: Path) -> None:
-    from contexer.graph.replays import data_left
+class _StopsInTurn(ScriptedAgent):
+    """Plays its turns, and never returns from its second."""
+
+    def __init__(self, turns: list[dict[str, str | None]]) -> None:
+        super().__init__(turns)
+        self.reached = asyncio.Event()
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        if len(self.prompts) == 1:
+            self.reached.set()
+            await asyncio.sleep(3600)
+        return await super().run_turn(workdir, prompt, **kwargs)
+
+
+@pytest.mark.anyio
+async def test_a_run_that_is_resumed_knows_what_was_saved_before_it_stopped(tmp_path: Path) -> None:
+    """A resume is a new process with a new runner, and what the checks of the first one saved may still be there."""
+    project, _new, _earlier = _three_files(tmp_path)
+    contract = _asks(ContractStore(project), NEW, "greets", "adds")
+    (project / "adds.txt").write_text("new", encoding="utf-8")
+    settings = RunSettings(max_repair_rounds=1, review=False)
+    agent = _StopsInTurn([{"greets.txt": "wrong"}])
+    first = GraphController(project, agent, settings, runner=type("_First", (_Storing,), {"asked": [], "stores": {"adds"}})())
+    task = asyncio.create_task(first.run(contract))
+    await wait_in_run(agent.reached, task, project)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert first.last_outcome is not None and first.last_outcome.data_left == 1  # a run that is stopped says it too
+
+    nothing_more = type("_Second", (_Storing,), {"asked": [], "stores": set()})()
+    second = GraphController(project, ScriptedAgent([{"greets.txt": "still wrong"}]), settings, runner=nothing_more)
+    outcome = await second.resume(first.last_outcome.run_id)
+
+    assert outcome.terminal == "failed_checks", outcome.reason
+    assert _failures(outcome.run_dir, 2) == [ONE_BEFORE] and outcome.data_left == 1
+
+
+def test_a_result_that_cannot_be_read_does_not_stop_a_resume(tmp_path: Path) -> None:
+    from contexer.graph.replays import saved_so_far
 
     def result(n: int) -> RunResult:
-        return _result(_wrote("a")) if n == 1 else RunResult.model_validate_json("{")
+        return _result(PASSED) if n == 1 else RunResult.model_validate_json("{")
 
     ctx: Any = SimpleNamespace(run=SimpleNamespace(path=tmp_path), result=result)
-    assert data_left(ctx, [SimpleNamespace(n=1), SimpleNamespace(n=2)]).startswith(f"1 check {STILL}")  # type: ignore[list-item]
+    assert saved_so_far(ctx, 2) == ["notes/0"] and saved_so_far(ctx, 0) == []
 
 
 @pytest.mark.anyio
 async def test_a_run_with_a_reset_says_nothing_of_the_data(tmp_path: Path) -> None:
     turns: list[dict[str, str | None]] = [{"greets.txt": "wrong"}, {"greets.txt": "new"}]
     ran = await _go(tmp_path, turns, stores={"adds"}, order=("adds", "greets"), extra="reset = 'exit 0'\n")
-    assert ran.outcome.terminal == "succeeded" and STILL not in _end(ran.outcome)
-    first = RunResult.model_validate_json((Path(ran.outcome.run_dir) / "attempt-1" / "run-result.json").read_text(encoding="utf-8"))
-    assert not any(r.check_result.left_data for o in first.contracts for r in o.verification.criteria_results)
+    assert ran.outcome.terminal == "succeeded" and MAY not in _end(ran.outcome)
+    assert _failures(ran.outcome.run_dir, 1) == [""] and ran.outcome.data_left == 0
 
 
 @pytest.mark.anyio
-async def test_a_run_whose_reason_names_the_reset_says_the_rest_only(tmp_path: Path) -> None:
+async def test_a_run_whose_reason_names_the_reset_does_not_say_it_again(tmp_path: Path) -> None:
     """After a repair the reason says that the checks began from what earlier attempts stored, and names the reset."""
     ran = await _go(tmp_path, [{"greets.txt": "wrong"}, {"greets.txt": "new"}], stores={"adds"})
     assert ran.outcome.terminal == "succeeded" and "[app] reset" in ran.outcome.reason
     said = _end(ran.outcome)
-    assert f"Data 1 check {STILL}" in said and REMEDY not in said
+    assert ran.outcome.data_left == 1 and MAY not in said and ADVICE not in said
