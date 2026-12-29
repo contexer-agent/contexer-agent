@@ -872,6 +872,12 @@ into.
   settle, then evaluate expectations. A missing or hidden target makes the
   check `blocked` with an ARIA snapshot of what the page offered; a target
   that was there but did not respond is a refutation.
+- A `text` is what a person sees (`says.SEEN_TEXT_JS`, #565): an element that has
+  words and is not drawn (`hidden`, `display: none`, a closed dialog) counts as
+  one that is not there, before the steps too, with the reason "present but not
+  visible". Whether it is drawn and what it says is one question, so a page that
+  draws its list anew in between has no hidden text read. `value`, `attribute`
+  and `css` are read of an element that is not drawn as well.
 - What `changed` compares with (`_first_texts`, #420) is read right before the
   first step that is no `goto`, `wait` or answer to a dialog; when a check has
   no such step, after its last `goto`. Only a check with a `changed` waits for
@@ -943,7 +949,7 @@ into.
   (`_let_it_set_fields`, #584). A page empties its field once an item is saved
   and fills a form once its values are there, and took away what was typed
   before that: a right app failed every check that adds two items. The time is
-  3 s for what only reads and 10 s for what writes. A request that used it up
+  10 s for what the check's own steps save and 3 s for the rest. A request that used it up
   costs it once in a check, and an address that did so twice is not waited for in
   the later ones, so a long poll does not slow a run down. A press is not held
   back: a check of two presses in a row is about an app that is busy.

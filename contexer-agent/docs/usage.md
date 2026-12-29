@@ -1112,8 +1112,8 @@ others (normal for a long poll)`) and does not count as the server failing.
 
 Before a step types, chooses or ticks something, the check waits until the page has
 the answers it asked for, as a person would: many pages empty a field once an item is
-saved, or fill a form once its values are there. It waits at most 3 seconds for
-what the page only reads and 10 for what it saves. An address that gave no
+saved, or fill a form once its values are there. It waits at most 10 seconds
+for what the check's own steps save and 3 for anything else. An address that gave no
 answer twice in a run is not waited for again. Two presses in a row are not held back.
 
 A check that opens a page again, or asks the server itself, first waits until the

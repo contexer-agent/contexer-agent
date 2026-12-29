@@ -207,6 +207,16 @@ TEXT_JS = f"""(root) => {{
   return read(root).replace(/ *[\\u0001-\\u0003][ \\u0001-\\u0003]*/g, between).trim();
 }}"""
 
+# What a person reads of an element; null when it says something and is not drawn: the browser gives all the words of such a
+# one as its text (#565). Asked in one question, for the page may draw anew between two (#549, #556). An option of a closed
+# dropdown is not drawn either, and is what a check names by itself.
+SEEN_TEXT_JS = f"""(root) => {{
+  if (root.innerText === undefined) throw new Error("Node is not an HTMLElement");
+  const text = ({TEXT_JS})(root) ?? root.innerText;
+  const drawn = getComputedStyle(root).display === "contents" || root.checkVisibility() || root.closest("option, optgroup, datalist");
+  return drawn || !text.trim() ? text : null;
+}}"""
+
 
 async def register(playwright: Any) -> None:
     """Make the engine known to a Playwright that was just started, before it opens a page."""

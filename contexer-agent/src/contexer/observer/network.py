@@ -560,9 +560,14 @@ class Unanswered:
         """Those that have no answer now: what a page still waits for may change it by itself (#508)."""
         return set(self._open)
 
-    def asked(self) -> dict[Any, tuple[str, str]]:
-        """What the page as it is open now still waits for: each request -> its method and its address, without the query."""
-        return {request: (request.method, re.split("[?#]", request.url)[0]) for request, at in self._open.items() if at >= self._opened}
+    def asked(self, acted_at: float) -> dict[Any, tuple[str, str, bool]]:
+        """What the page as it is open now still waits for: each request -> its method, its address without the query, and
+        whether it can be a save of the check: it writes, and was sent at ``acted_at`` or later."""
+        return {
+            request: (request.method, re.split("[?#]", request.url)[0], at >= acted_at and request.method not in _READS)
+            for request, at in self._open.items()
+            if at >= self._opened
+        }
 
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""
