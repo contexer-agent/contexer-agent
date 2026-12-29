@@ -4809,6 +4809,13 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
   does not need several calls in one reply; it runs however many arrive.
 - An answer that does not fit the schema goes back to the model with what was
   wrong, at most twice (`MAX_CORRECTIONS`).
+- A call whose arguments are not JSON goes back with the place where they
+  break and the text around it (`llm/structured.py: where_json_breaks`, cut
+  from the masked text), not with the client's own error, which begins with
+  all of the arguments. A coding agent's login has no calls of its own: a
+  reply that begins as the object asked for and is not JSON is such a call
+  (`llm/agent_cli.py: _broken_call`, #600), and any other stays text.
+  Nothing is mended.
 - Tool calls in one reply run in order. A tool that raises, an unknown tool
   and bad arguments all become an error result the model can read; none ends
   the run. Results longer than 20,000 characters are cut.

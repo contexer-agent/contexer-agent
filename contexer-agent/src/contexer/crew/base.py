@@ -81,7 +81,13 @@ from contexer.crew.untrusted import UNTRUSTED_RULE
 from contexer.llm.capabilities import capabilities_of
 from contexer.llm.catalog import PROVIDERS, is_azure
 from contexer.llm.chat import agent_cache_key, clean_error, describe_model, effort_refused, tool_calling_error
-from contexer.llm.structured import CALL_ARGUMENT_KEYS, parse_json_object, parse_printed_call, strict_parameters
+from contexer.llm.structured import (
+    CALL_ARGUMENT_KEYS,
+    parse_json_object,
+    parse_printed_call,
+    strict_parameters,
+    where_json_breaks,
+)
 from contexer.verification.checks import masked_first, masking
 
 AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_error", "budget_exhausted"]
@@ -605,7 +611,8 @@ class _Run:
             if done:
                 self.messages.append(ToolMessage("Not run: the answer was already handed in.", tool_call_id=call_id))
                 continue
-            problem = self._unreadable(name, self.transcript.masker.text(str(call.get("error") or "")))
+            sent, error = (self.transcript.masker.text(str(call.get(key) or "")) for key in ("args", "error"))
+            problem = self._unreadable(name, where_json_breaks(sent) or error)
             self.transcript.write("tool", step=self.result.steps, name=name, args=call.get("args"), status="error", result=problem, seconds=0.0)
             self._trace_tool(name, "failed", 0.0)
             self.messages.append(ToolMessage(f"Error: {problem}", tool_call_id=call_id, name=name, status="error"))

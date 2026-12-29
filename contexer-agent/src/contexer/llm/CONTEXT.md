@@ -17,7 +17,7 @@ the agents run on, and discovery. Group: Base (`docs/decisions/0004-where-code-l
 | `opencode_cli.py` | `OpenCodeProvider`, `OpenCodeChatModel`: model calls through an `opencode serve` of its own, on any model OpenCode is signed in to |
 | `chat.py` | `chat_model`, `resolve_model`: LangChain chat models with tool calling, for `crew/` |
 | `discovery.py` | `list_models`, `check_key`, `try_model`: ask a provider what it offers |
-| `structured.py` | `parse_json_object`, `strict_parameters`: structured data from free-form replies |
+| `structured.py` | `parse_json_object`, `strict_parameters`, `where_json_breaks`: structured data from free-form replies |
 
 ## Inputs
 

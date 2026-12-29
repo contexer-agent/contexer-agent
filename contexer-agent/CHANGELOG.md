@@ -157,6 +157,11 @@
 
 ### Fixed
 
+- **An answer with one slip in its JSON no longer costs your correction (#600).** A model that answers through OpenCode or Claude
+  Code and wrote `"no_errors": null` in the wrong place was told that its answer had none of the expected fields. It had, so it
+  sent the same slip again until the agent gave up, and a correction typed at the approval changed nothing. It is now told where the
+  JSON breaks, with the text around the place, and so is a model that is reached with a key. With DeepSeek the answer that failed
+  came right in 8 of 9 tries, and in 1 of 9 before. Nothing is mended for the model: an answer is taken only when it is valid.
 - **In an app that keeps its data, a check no longer meets the items its own last run added (#585).** Without an
   `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
   since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
