@@ -395,6 +395,27 @@ def was_read_whole(seen: str | None) -> bool:
     return bool((seen or "").strip()) and not was_cut(seen or "") and _STILL_LOADING not in (seen or "")
 
 
+def outline(page: str, role: str) -> list[list[str]]:
+    """What each element of ``role`` in the outline ``page`` says: its name, and the lines in it that say what an item is called."""
+    found: list[tuple[int, list[str]]] = []
+    said: list[list[str]] = []
+    for text in page.split("\n"):
+        line = _LINE.match(text)
+        if line is None:
+            continue
+        depth = len(line["pad"])
+        found = [(at, lines) for at, lines in found if at < depth]
+        words = [part.replace('\\"', '"').strip("\"'") for part in (line["name"], line["says"]) if part]
+        if line["role"] == role:
+            said.append([])
+            found.append((depth, said[-1]))
+        elif line["role"] not in _SAYS_THE_ITEM:
+            continue
+        for _at, lines in found[-1:]:
+            lines += words
+    return said
+
+
 def _has(seen: str | None, role: str, name: str) -> bool:
     """Whether the page has an element of that very role and that very name: ``heading "Tasks"``, ``listitem: Buy milk``.
 

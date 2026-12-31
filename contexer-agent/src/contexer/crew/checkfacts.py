@@ -74,9 +74,9 @@ _OWN = "\N{WHITE SQUARE}"  # stands for a check's own id inside its names
 # An id shorter than this is not taken out of a name: "a" or "add" is in too many words.
 _MIN_ID_CHARS = 4
 
-FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told", "never_said"]
+FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "own_name", "held_before", "not_told", "never_said", "several"]
 # The facts a replay saw and no comparison of steps shows: an app that is wrong can look the same.
-SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told", "never_said"})
+SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told", "never_said", "several"})
 
 # What each fact says of every check it is true of, whatever the check is about: the facts below are written with it.
 _NO_PAGE = "no page meets both."
@@ -84,6 +84,7 @@ _HIDES = 'a filter named "... only" would hide an item nothing was done to.'
 _LONGER = "all that holds that name is an element with a longer one, which was there before the check's steps"
 _WHICH = "the page has that heading and does not tell which item is meant"
 _UNTOUCHED = "a value in a row that none of its steps acts on"
+_SEVERAL = "an item the page has several times, and had before the change"
 # The same in a few words, for one line over all the checks a fact is true of (``cli/ending.py``).
 _IN_SHORT = {
     _NO_PAGE: "another check expects the opposite, and no page meets both",
@@ -92,6 +93,7 @@ _IN_SHORT = {
     _LONGER: "what still holds the name has a longer one, and was there before the steps",
     _WHICH: "the page may be right, and does not tell which item is meant",
     _UNTOUCHED: "the page said another value before the change too, in a row no step touches",
+    _SEVERAL: "it acts in an item that was on the page several times before the change, and was not told which",
     NOTHING_BEFORE: "the page may be right: nothing to compare with was read before the steps",
     SAME_SINCE: "the page may be right: the steps changed nothing in what one of them brought up",
     SAME_AT_FIRST: "the page may be right: it said the same before the steps",
@@ -314,12 +316,18 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     when nothing else of the check failed, because anything else is the code's to repair first. Its line has no
     text of the page: it goes into a prompt outside what is quoted.
 
-    ``never_said`` is settled before this is asked (``CheckResult.page_said_as_found``), for all that failed.
+    ``several`` and ``never_said`` are settled before this is asked (``CheckResult.several_as_found``, ``page_said_as_found``), the last for all that failed.
 
     ``not_told`` is seen by the runner too (``CheckResult.not_told``, ``ExpectationOutcome.not_told``), and one is
     enough whatever else failed: nothing of such a check is shown to the coding agent. Of what only a ``changed`` or an
     ``order`` cannot tell (``UNTOLD``), nothing else may have failed (``CheckResult.in_doubt``).
     """
+    if result.several_as_found:
+        return CheckFact(
+            "several",
+            f"it looks inside {_SEVERAL}. It has to be told which one, so nothing was seen of the app: let the check add an item of its own, or "
+            "take away the ones that are there twice.",
+        )
     failed = [o for o in result.outcomes if not o.passed]
     why = result.in_doubt()
     not_told = next((f"it expects {o.description}" for o in failed if o.not_told and (why in UNTOLD or not o.actual.endswith(UNTOLD))), "")

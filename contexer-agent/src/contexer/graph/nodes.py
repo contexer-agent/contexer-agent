@@ -249,7 +249,11 @@ from contexer.graph.restyle import (
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
-from contexer.graph.untouched_rows import doubt_what_it_always_said, read_before_the_change
+from contexer.graph.untouched_rows import (
+    doubt_what_it_always_said,
+    doubt_what_was_there_several_times,
+    read_before_the_change,
+)
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
@@ -1104,6 +1108,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         asked = await ask_the_found_code(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
         # And whether a value the goal's own checks expect in a row they do not touch was ever on the page (#404).
         doubt_what_it_always_said(ctx, state, result)
+        doubt_what_was_there_several_times(ctx, state, result)
         attempt.outcome = result.decision.outcome
         attempt.verified, attempt.refuted, attempt.unverified = (
             result.decision.verified,

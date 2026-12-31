@@ -46,6 +46,8 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   it, and that is the one change of a step taken in a check that could pass. What else the answer changes is then compared as
   above. It is not asked after a person's correction: how a control is called and where it is looked for may be what they said.
 
+- A check that acts in an item the page has several times (``samename.py``, #604) needs other steps, as above: it adds its own.
+
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
 Nor is one that expects a control to be gone while the page has another that holds its name (``gone.py``, #346): code
@@ -95,6 +97,7 @@ from contexer.contract.owndata import (
     undecided_orders,
 )
 from contexer.contract.plainrow import NOT_AN_ITEM, SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
+from contexer.contract.samename import ADD_ONE, acts_in_its_own, several_flags
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, asked_line, find_unused, is_the_field, tries
 from contexer.pagefacts import rows_in
@@ -200,6 +203,8 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
         found += [Note(check_id, flag, ask, undecided=True) for _e, flag, ask in undecided_orders(check, goal)]
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
+        if not corrected:  # a person may have named that item
+            rewrites += [Note(check_id, flag, ADD_ONE, rewrite=True) for flag in several_flags(check, seen)]
         found += rewrites
         # Alone, or not at all: "change nothing else", "other steps" and "one more" are orders that cannot all be followed.
         # Where the check looks is no such order: it is the same check in another place.
@@ -236,10 +241,10 @@ def _names_of_rows(check: Check, description: str, seen: str | None, goal: str, 
     return [found for found in cannot_fail(check, description, seen=seen, goal=goal, others=others) if found not in nothing]
 
 
-def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
+def _cannot_pass(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
-    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) for _id, _d, check in drafts]
+    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + len(several_flags(check, seen)) for _id, _d, check in drafts]
     return len(pairs) + sum(alone)
 
 
@@ -387,13 +392,13 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             kept = candidate
         elif check_id in rewritable and not same_shape:
             # It could not pass as it was, so other steps are allowed: fewer such findings, nothing else worse, no less read.
-            fewer = _cannot_pass(goal, candidate) < _cannot_pass(goal, kept)
+            fewer = _cannot_pass(goal, candidate, seen) < _cannot_pass(goal, kept, seen)
             # A gap that is there with the old check still beside the new one is only revealed. Any other was covered, and is lost.
             beside = [*kept, (f"{check_id} as returned", description, check)]  # an id of its own: checks are looked up by id
             lost = _gaps(goal, candidate, seen) - _gaps(goal, kept, seen) - _gaps(goal, beside, seen)
             now, before = (_flags(goal, drafted, check_id, seen, but=ONLY_SAYS_GONE) for drafted in (candidate, kept))
             no_worse = now <= before and not lost
-            if fewer and no_worse and keeps_the_order(old, check, goal) and check.steps and _read(check) >= max(_read(old), 1):
+            if fewer and no_worse and keeps_the_order(old, check, goal) and acts_in_its_own(old, check, seen) and check.steps and _read(check) >= max(_read(old), 1):
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):
@@ -411,7 +416,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
                 proves = check.model_copy(update={"expect": [e for e in check.expect if e not in still_there]})
                 closes = _proven((_gaps(goal, kept, seen) - _gaps(goal, [*kept, (check_id, description, proves)], seen)) & wanted, check, unused, seen)
                 fields = [unused[gap] for gap in closes if gap in unused]
-                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and _is_clean(goal, candidate, check_id, seen, fields):
+                if closes and _cannot_pass(goal, candidate, seen) <= _cannot_pass(goal, kept, seen) and _is_clean(goal, candidate, check_id, seen, fields):
                     kept, wanted = candidate, wanted - closes
     return kept
 

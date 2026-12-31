@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from contexer.addresses import credential_values
+from contexer.contract.samename import items_there_several_times
 from contexer.contract.stays import rest_stays
 from contexer.contract.untouched import expected_value, goal_gives, holds_still, values_in
 from contexer.gate.models import RunResult
@@ -113,6 +114,25 @@ def doubt_what_it_always_said(ctx: RunContext, state: LoopState, result: RunResu
         if failed and all(at in said and said[at].shown == seen.page_says.get(at) for at in failed) and _all_stay(criterion, failed, said, contract.goal):
             seen.page_said_as_found = marked = True
             ctx.event("strategy", f"{label} expects a value in a row that no step of it touches, and the page said another one there before this change too.")
+    if marked:
+        ctx.save_result(state["n"], result)
+
+
+def doubt_what_was_there_several_times(ctx: RunContext, state: LoopState, result: RunResult) -> None:
+    """In the ``score`` node too: marks the results of checks that stopped because what they act in is several elements, when the page
+    they were drafted from had it several times already (#604). Where the change drew it twice nothing is marked."""
+    contract, found, marked = _contract(ctx), _verdicts(result), False
+    for criterion in contract.criteria:
+        label = f"{contract.id}/{criterion.id}"
+        seen = found[label].check_result if label in found else None
+        if criterion.check is None or seen is None or seen.passed or seen.limited or not seen.several:
+            continue
+        there = items_there_several_times(criterion.check, state.get("drafted_seen"))
+        failed = [seen.failed_step or "", *(outcome.actual for outcome in seen.outcomes if not outcome.passed)]
+        item = next((item for item in there if any(f"{item} matched " in said for said in failed)), "")
+        if item:
+            seen.several_as_found = marked = True
+            ctx.event("strategy", f"{label} acts in {item}. The page had {there[item]} of that name before this change, so no coding turn is spent on it.")
     if marked:
         ctx.save_result(state["n"], result)
 

@@ -157,6 +157,10 @@
 
 ### Fixed
 
+- **A drafted check that acts in an entry the page has several times is flagged, and no repair is paid for it (#604).** A list that
+  kept the entries of earlier runs had one of them nine times, and all eleven drafted checks pressed a button in such an entry. None
+  could run, whatever was built. The approval says so now, with the number, and the model is asked once to let the check add an entry
+  of its own. In a run such a check is left to a person when the page had these entries before the change.
 - **A check that a word is gone no longer fails on the button that has the word in its name (#603).** "Reopen" takes "Resolved" off
   an entry and brings "Mark as resolved" back. A draft expects both, and "Resolved" was found in the button, so a right app was
   repaired and failed. The name of a control that the same check expects to see in the same place is not read as that word now. A

@@ -3104,6 +3104,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
   it does. The expectation may then be left out, as long as something still says
   what stays, or come back as the heading by its role (`still_there`, above).
+- **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
+  flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
+  the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
+  `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
