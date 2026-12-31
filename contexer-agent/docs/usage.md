@@ -686,9 +686,12 @@ back, resume that run, go on without its work, or delete its `asking.json` to
 go on from the files as they are now. Once you have edited one
 of the files that attempt changed, or put them back, the next run says so and
 starts.
-What you save in that time is not lost. A new file stays. One you edited is as in
-the attempt again, and the run names it: `contexer restore RUN --during-asked`
-brings back those files alone. It is the same after a kill, for all you save until
+What you save in that time is not lost. A new file stays as you go on writing it,
+and is no part of the run's change: it is in no diff and no pull request, so
+commit it yourself if the change needs it. One you edited is as in the attempt
+again, and the run names it: `contexer restore RUN --during-asked 1` brings back
+those files alone, as they were saved then. If the run looks at that code again,
+what you save has the number 2. It is the same after a kill, for all you save until
 the files are put back.
 The next run finds such a check failing before its first turn, and can succeed
 beside it. Its pull request is a draft too, with the run that left the check
