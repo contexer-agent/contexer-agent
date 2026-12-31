@@ -11,16 +11,41 @@ from typing import Any
 
 import pytest
 
-from contexer.contract.filters import HIDDEN_BY_FILTER
+from contexer.contract.filters import HIDDEN_BY_FILTER, _kept_by
 from contexer.contract.lint import check_flags
 from contexer.contract.marks import keeps_marked, mark_of, puts_first, says_no_other_place
 from contexer.contract.owndata import ORDER_AGAINST_GOAL, ORDER_UNSAID
 from contexer.contract.sendback import settle
-from contexer.verification.checks import Check
+from contexer.verification.checks import Check, Locator
 
 Raw = dict[str, Any]
 
 SOMETHING_ELSE_IS_FIRST = [
+    # The third review: the mark stands in the sentence, and something else is what comes first.
+    ("Completed tasks move to the bottom. The number of completed tasks is shown at the top.", "Complete"),
+    ("The done count is shown at the top.", "Done"),
+    ("Show done tasks newest first, below the open ones.", "Mark as done"),
+    ("Starred mails are shown with the newest first.", "Star"),
+    ("The cart is always shown at the top of the page.", "Add to cart"),
+    ("'Duplicate' adds a copy to the top of the list.", "Duplicate"),
+    ("Clicking 'Duplicate' puts a copy at the top.", "Duplicate"),
+    ("'Reply' puts my answer at the top.", "Reply"),
+    ("Clicking 'Complete' scrolls to the top.", "Complete"),
+    ("When I complete a task, a message appears at the top.", "Complete"),
+    ("When I complete a task, the next one moves to the top.", "Complete"),
+    ("A progress bar for completed tasks is shown at the top.", "Complete"),
+    ("The number of open and completed tasks is shown at the top.", "Complete"),
+    ("A 'Starred' tab is shown first, then 'All'.", "Star"),
+    ("The 'Done only' checkbox is at the top of the page.", "Done"),
+    ("Pinned notes have a pin icon at the top.", "Pin"),
+    ("When a card is blocked, it shows the reason first.", "Block"),
+    ("Closed bugs are shown last, open bugs first.", "Close"),
+    ("Pinned notes come first in the archive. In the list the pinned notes are at the end.", "Pin"),
+    ("'Skip' brings the next card to the top.", "Skip"),
+    ("'Buy' puts an order at the top of the orders.", "Buy"),
+    # Said, and in a form that is not read.
+    ("High priority tasks are shown first.", "High priority"),
+    ("'Pin' moves an entry to the top of the guestbook.", "Pin"),
     ("Clicking 'Complete' puts the open tasks first.", "Complete"),
     ("Unread letters are shown before the others.", "Mark unread"),
     ("First pin entries, then star them.", "Pin"),
@@ -55,43 +80,137 @@ SOMETHING_ELSE_IS_FIRST = [
     ("Open tasks are shown first, then the completed ones.", "Complete"),
     ("Unread messages are shown first. 'Mark as read' marks one.", "Mark as read"),
     ("Pinned entries are listed first, by name.", "Pin"),
-]
-THE_MARKED_ARE_FIRST = [
-    ("First the pinned entries, then the rest.", "Pin"),
-    ("Show first the pinned entries.", "Pin"),
+    # Said of one item and what happens to it. That is how a fault is reported too, so it is not read.
+    ("Clicking 'Pin' puts the entry first.", "Pin"),
+    ("Pinning an entry moves it to the top.", "Pin"),
+    ("When a note is pinned, it goes to the top of the list.", "Pin"),
     ("'Pin' marks an entry, and it moves to the top.", "Pin"),
-    ("Pinned entries move to the top.", "Pin"),
-    ("Pinned entries are listed before unpinned ones.", "Pin"),
-    ("Pinned entries are listed before the unpinned entries.", "Pin"),
-    ("Completed tasks are listed above the uncompleted ones.", "Complete"),
     ("Add a new 'Pin' button that moves the entry to the top.", "Pin"),
     ("Pinned entries are still first after a reload.", "Pin"),
     ("When I open the page the pinned entries come first.", "Pin"),
     ("Clicking 'Pin' on an active task moves it to the top.", "Pin"),
-    ("Pinned entries come first.", "Pin"),
-    ("Pinned entries go on top.", "Pin"),
-    ("Put pinned entries at the top.", "Pin"),
-    ("The pinned ones should always be first.", "Pin"),
     ("I want to pin entries so they show up first.", "Pin"),
     ("I want to pin entries so they show up before the unpinned ones.", "Pin"),
-    ("Let me pin an entry with a 'Pin' button. Pinned entries are listed before the others.", "Pin"),
     ("When I pin an entry, it goes to the top.", "Pin"),
     ("Let me pin an entry. It goes to the top.", "Pin"),
     ("Let me pin an entry to the top of the list.", "Pin"),
     ("Let me pin an entry with a 'Pin' button so that it comes first.", "Pin"),
+    # The fourth review: another place, a condition, something else of that name, or a report of what is wrong.
+    ("Users can like a post. Liked posts show a filled heart at the top right.", "Like"),
+    ("Archived projects are shown in a list at the top of the settings page.", "Archive"),
+    ("Clicking 'Archive' moves the project to the top of the archive.", "Archive"),
+    ("Add a 'Follow' button to each profile. Followed people are shown first in the sidebar.", "Follow"),
+    ("Approved comments appear first on the public page, pending ones first in the admin page.", "Approve"),
+    ("When I favourite a recipe, a heart appears at the top of the card.", "Favourite"),
+    ("When I mark an invoice as paid, it shows the date first and then the amount.", "Mark as paid"),
+    ("When a ticket is resolved, it shows up first in the resolved column.", "Resolve"),
+    ("Bookmarked pages open at the top.", "Bookmark"),
+    ("Booked rooms are shown on top of the map.", "Book"),
+    ("Clicking 'Next' moves the next card to the top.", "Next"),
+    ("Clicking 'Skip' moves the song to the top of the skipped list.", "Skip"),
+    ("Clicking 'Edit' moves the form to the top.", "Edit"),
+    ("'Expand' moves the panel to the top.", "Expand"),
+    ("Deliver orders first come, first served. Delivered orders are shown last.", "Deliver"),
+    ("Paid invoices are shown first when I pick 'Paid first', otherwise unpaid ones are.", "Mark as paid"),
+    ("Selected rows are listed at the top of the export.", "Select"),
+    ("Show selected filters first, then the products.", "Select"),
+    ("Show saved searches at the top.", "Save"),
+    ("Show likes at the top of each post.", "Like"),
+    ("The page shows votes first and then the title.", "Vote"),
+    ("Votes are shown first, then the title of the question.", "Vote"),
+    ("Reviews are shown first, details after that.", "Review"),
+    ("Comments are shown at the top.", "Comment"),
+    ("Orders come first in the menu, then customers.", "Order"),
+    ("Reports are at the top of the page.", "Report"),
+    ("Likes and comments go first, then the text.", "Like"),
+    ("Notes are listed at the top.", "Note"),
+    ("Flags are shown first, then the name of the country.", "Flag"),
+    ("Stars are shown first and then the review text.", "Star"),
+    ("Pins are shown on top of the map.", "Pin"),
+    ("Completed steps are shown first in the progress bar.", "Complete"),
+    ("Assigned people are shown at the top of the ticket.", "Assign"),
+    ("Attached files are shown first, then the message.", "Attach file"),
+    ("Tagged people are listed first under the photo.", "Tag"),
+    ("If a player is ready, they go first.", "Ready"),
+    ("When a player is ready, they move first.", "Ready"),
+    ("Checked items are at the top until I press 'Sort'.", "Check"),
+    ("Muted chats are never at the top.", "Mute"),
+    ("Only when 'Group' is ticked, completed tasks are shown first.", "Complete"),
+    ("New comments go to the top, replies go under them.", "Reply"),
+    ("When 'Starred first' is on, starred notes come first.", "Star"),
+    ("Show done tasks at the top when 'Done first' is ticked.", "Done"),
+    ("Pinned notes come first unless a search is on.", "Pin"),
+    ("In 'Compact view' pinned notes come first.", "Pin"),
+    ("Pinned notes come first in each folder.", "Pin"),
+    ("Pinned notes come first only on the start page.", "Pin"),
+    ("Pinned notes should not come first.", "Pin"),
+    ("Pinned notes are not first.", "Pin"),
+    ("I do not want pinned notes to be at the top.", "Pin"),
+    ("It is wrong that pinned notes are shown first. They should stay where they are.", "Pin"),
+    ("Bug: pinned notes are shown first. They should stay where they are.", "Pin"),
+    ("Right now pinned notes are shown first, I want them to stay in place.", "Pin"),
+    ("At the moment, completed tasks come first. Leave them where they are instead.", "Complete"),
+    ("Fix this: completed tasks are at the top, they should stay in their place.", "Complete"),
+    ("Stop this: completed tasks go to the top.", "Complete"),
+    ("Today done tasks jump to the top.", "Done"),
+    ("When I tick a task it jumps to the top. Remove that.", "Tick"),
+    ("When I complete a task it jumps to the top, which is annoying. Keep it where it is.", "Complete"),
+    ("When I complete a task, it moves to the top of the 'Done' list.", "Complete"),
+    ("When I complete a task, it goes to the top of the page's archive.", "Complete"),
+    ("When I complete a task, it goes to the top of the list of completed tasks.", "Complete"),
+    ("When I complete a task, it goes to the top of the list on the right.", "Complete"),
+    ("'Complete' moves a task to the top of the list below.", "Complete"),
+    ("When I archive a note, it moves to the top of the list in the archive.", "Archive"),
+    ("Done tasks go to the top of the table on the 'History' page.", "Done"),
+    ("Approved requests go to the top of the list of the manager.", "Approve"),
+    ("When a task is started, it moves to the top of the list in the 'Doing' column.", "Start"),
+    ("Started tasks are shown first in the 'Doing' column.", "Start"),
+    ("Assigned tickets come first in my inbox.", "Assign"),
+    ("Liked songs are shown first in the 'Library' tab.", "Like"),
+    ("Saved recipes are at the top of my page, all others are in the search.", "Bookmark"),
+    ("Actual: completed tasks are shown first. Expected: a completed task keeps its place.", "Complete"),
+    ("Steps: click 'Complete' on a task. Actual result: the completed tasks are at the top. Expected result: the task stays in its place.", "Complete"),
+    ("Fix: when I tick a task, it goes to the top of the list.\nIt has to stay where it is.", "Tick"),
+    ("If 'Done first' is ticked, done tasks are shown first.", "Done"),
+    ("Paid invoices are shown first in the export.", "Mark as paid"),
+    ("Completed tasks are shown first in the history, open tasks first in the list.", "Complete"),
+    ("Completed tasks are listed first. They should not be.", "Complete"),
+    ("Completed tasks are listed first. Change that.", "Complete"),
+    ("Order items are listed first.", "Order"),
+]
+THE_MARKED_ARE_FIRST = [
+    ("Entries have a 'Pin' button and pinned entries come first.", "Pin"),
+    ("Pinned entries are at the top, the others below.", "Pin"),
+    ("First the pinned entries, then the rest.", "Pin"),
+    ("Show first the pinned entries.", "Pin"),
+    ("Pinned entries move to the top.", "Pin"),
+    ("Pinned entries are listed before unpinned ones.", "Pin"),
+    ("Pinned entries are listed before the unpinned entries.", "Pin"),
+    ("Completed tasks are listed above the uncompleted ones.", "Complete"),
+    ("Pinned entries come first.", "Pin"),
+    ("Pinned entries go on top.", "Pin"),
+    ("Put pinned entries at the top.", "Pin"),
+    ("The pinned ones should always be first.", "Pin"),
+    ("Let me pin an entry with a 'Pin' button. Pinned entries are listed before the others.", "Pin"),
     ("Favourites are listed first.", "Add to favourites"),
     ("Done tasks are listed first.", "Mark as done"),
     ("Urgent tasks come first.", "Urgent"),
     ("Show urgent tasks first.", "Make urgent"),
     ("Tasks marked as important are listed at the top.", "Mark as important"),
     ("Entries that I starred are shown above the rest.", "Star"),
-    ("High priority tasks are shown first.", "High priority"),
     ("Show the starred ones first, then the rest.", "Star"),
-    ("'Pin' moves an entry to the top of the guestbook.", "Pin"),
     ("Tasks with a note are shown first.", "Add note"),
     ("Pinned entries always stay at the very top of the list.", "Pin"),
+    # The goal says that the word is a state: "as fragile", "are overdue".
+    ("Add a button on each item to mark it as fragile. Fragile items should be listed before the other items.", "Fragile"),
+    ("I want to mark tasks that are overdue. Overdue tasks should be listed before everything else.", "Overdue"),
+    ("Add a control to mark a starter as ready to bake. Ready starters should appear at the top of the list.", "Ready to Bake"),
 ]
 KEPT = [
+    ("the star rating", "Star", False),
+    ("the review comments", "Review", False),
+    ("order items", "Order", False),
+    ("the done tasks", "Done", True),
     ("read only", "Mark as read", True),
     ("to read", "Mark as read", False),
     ("the books I have not read", "Mark as read", False),
@@ -127,6 +246,34 @@ KEPT = [
     ("the urgent tasks", "Make urgent", True),
     ("tasks with a note", "Add a note", True),
     ("active coupons", "Activate", False),
+    ("the comments", "Comment", False),
+    ("only the reviews", "Review", False),
+    ("the notes", "Add note", False),
+    ("replies only", "Reply", False),
+    ("notes only", "Add note", False),
+    ("the stars", "Star", False),
+    ("the favourites", "Favourite", True),
+]
+SHOWS_ONLY = [
+    ("'Mine' shows only starred by me.", "Mine", "Star"),
+    ("'Favourites' shows only favourites of my friends.", "Favourites", "Favourite"),
+    ("'Popular' shows only the liked posts of this week.", "Popular", "Like"),
+    ("'Top' shows only posts liked more than ten times.", "Top", "Like"),
+    ("'Reviews' shows only the reviews.", "Reviews", "Review"),
+    ("'Pending' shows only orders to approve.", "Pending", "Approve"),
+    ("'Pending' shows only comments waiting to be approved.", "Pending", "Approve"),
+    ("'Team' shows only tasks assigned to others.", "Team", "Assign"),
+    ("'Open' shows only tasks with no done date.", "Open", "Done"),
+    ("'Today' shows only tasks done today.", "Today", "Done"),
+    ("'Stars' shows only the stars.", "Stars", "Star"),
+    ("'Late' shows only invoices paid late.", "Late", "Mark as paid"),
+    ("'Free' shows only rooms not booked yet.", "Free", "Book"),
+    ("'Free' shows only rooms that can be booked.", "Free", "Book"),
+    ("'Reported' shows only posts reported twice.", "Reported", "Report"),
+    ("'With comments' shows only posts with comments from others.", "With comments", "Comment"),
+    ("'Notes' shows only the notes.", "Notes", "Add note"),
+    ("'Drafts' shows only posts I have yet to publish.", "Drafts", "Publish"),
+    ("'Comments only' hides the posts.", "Comments only", "Comment"),
 ]
 
 
@@ -143,6 +290,11 @@ def test_a_goal_that_puts_the_marked_ones_first(goal: str, control: str) -> None
 @pytest.mark.parametrize(("kept", "control", "is_the_mark"), KEPT)
 def test_what_a_filter_keeps_is_the_mark_only_where_it_says_so(kept: str, control: str, is_the_mark: bool) -> None:
     assert keeps_marked(kept, control) is is_the_mark
+
+
+@pytest.mark.parametrize(("goal", "toggle", "control"), SHOWS_ONLY)
+def test_a_filter_that_shows_only_the_things_themselves_or_some_of_the_marked(goal: str, toggle: str, control: str) -> None:
+    assert not keeps_marked(_kept_by(Locator(role="button", name=toggle), goal), control)
 
 
 def test_what_a_control_makes_of_an_item_is_read_from_its_name() -> None:
@@ -221,8 +373,37 @@ def test_one_of_a_row_of_filters_takes_the_place_of_the_other() -> None:
     steps = [*_add(A, B), _press("Complete", A), _press("Completed")]
     seen = {"kind": "visible", "target": _item(B)}
     assert _said(goal, [*steps, _press("Complete", B)], seen) == [HIDDEN_BY_FILTER]
-    for other in ("All", "Active"):
-        assert _said(goal, [*steps, _press(other), _press("Complete", B)], seen) == []
+    for other in ("All", "Active", "All tasks", "Show all tasks", "Clear filter", "Reset"):
+        assert _said(goal, [*steps, _press(other), _press("Complete", B)], seen) == [], other
+    chosen = {"action": "select", "target": {"label": "Show"}, "value": "All"}
+    escape = {"action": "press", "target": {"label": "Search"}, "value": "Escape"}
+    assert _said(goal, [*steps, chosen, _press("Complete", B)], seen) == _said(goal, [*steps, escape, _press("Complete", B)], seen) == []
+
+
+@pytest.mark.parametrize("role", ["radio", "tab", "button"])
+def test_of_two_filters_that_keep_opposites_the_first_may_be_off_again(role: str) -> None:
+    goal = "'Done only' shows only the done tasks and 'Open only' shows only the open tasks."
+    turn = [{"action": "check" if role == "radio" else "click", "target": {"role": role, "name": name}} for name in ("Done only", "Open only")]
+    steps = [*_add(A, B), _press("Done", A)]
+    assert _said(goal, [*steps, *turn, _press("Done", B)]) == []
+    assert _said(goal, [*steps, *turn[::-1], _press("Done", B)]) == [HIDDEN_BY_FILTER]
+
+
+def test_what_is_pressed_before_an_item_is_there_gives_it_no_mark() -> None:
+    goal = "'Starred only' shows only the starred notes."
+    for first in ("Notes", "Get started", "Log in"):
+        assert _said(goal, [_press(first), *_add(A), _press("Starred only"), _press("Star", A)]) == [HIDDEN_BY_FILTER], first
+    # One that no step adds may be there from then on, and so may what was pressed for it.
+    assert _said(goal, [_press("Add sample notes"), _press("Starred only"), _press("Star", "Sample two")]) == []
+
+
+def test_a_control_for_several_items_may_have_given_this_one_the_mark() -> None:
+    goal = "'Done only' shows only the done tasks. 'Done' marks one."
+    ticked = {"action": "check", "target": {"role": "checkbox", "name": A}}
+    for first in ([_press("Mark all")], [ticked], [ticked, _press("Mark done")], [{"action": "click", "target": {"css": "li:first-child button.done"}}]):
+        assert _said(goal, [*_add(A, B), *first, _press("Done only"), _press("Done", A)]) == [], first
+    for new in ("Add", "New task"):  # these only make one
+        assert _said(goal, [_press(new), *_add(A), _press("Done only"), _press("Done", A)]) == [HIDDEN_BY_FILTER], new
 
 
 def test_the_field_of_the_name_gives_no_mark() -> None:
@@ -243,6 +424,19 @@ def test_an_order_against_the_goal_may_come_back_turned_round() -> None:
     wrong = _check([*_add(A, B, C), _press("Pin", B)], _before(A, B), _before(B, C))
     assert _answered(wrong, *MIDDLE) == wrong.model_copy(update={"expect": _check([], *MIDDLE).expect})
     assert _answered(wrong, _before(B, A)) == wrong  # what was right is gone
+
+
+@pytest.mark.parametrize("goal", [
+    "Bug: pinned entries are shown first. They should stay where they are.",
+    "Actual: pinned entries are shown first. Expected: a pinned entry keeps its place.",
+    "When I pin an entry it jumps to the top, which is annoying. Keep it where it is.",
+])
+def test_a_right_check_for_a_reported_fault_is_not_turned_round(goal: str) -> None:
+    """Turned round, it passed in the app that still had the fault and failed in the one without it."""
+    right = _check([*_add(A, B, C), _press("Pin", B)], _before(A, B), _before(B, C))
+    assert _said(goal, right.model_dump(mode="json", exclude_none=True)["steps"], _before(A, B), _before(B, C)) == []
+    turned = right.model_copy(update={"expect": _check([], *MIDDLE).expect})
+    assert settle(goal, [("c", "d", right)], [("c", "d", turned)])[0][2] == right
 
 
 def test_an_order_after_unpin_is_not_left_out_for_an_expectation_that_says_nothing_of_it() -> None:

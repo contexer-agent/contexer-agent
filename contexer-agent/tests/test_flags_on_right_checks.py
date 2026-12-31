@@ -125,7 +125,6 @@ def test_an_item_the_mark_was_set_on_is_known_by_its_name_in_the_control_and_by_
         ("'Done only' shows the done tasks.", "Done only", "Done"),
         (NOTES, "With notes only", "Add note"),
         ("'Noted' shows just the entries with a note. 'Add note' adds a note.", "Noted", "Add note"),
-        ("'Notes only' hides the entries that have no note.", "Notes only", "Add note"),
     ],
 )
 def test_an_item_that_was_given_nothing_is_still_said_to_be_hidden(goal: str, toggle: str, control: str) -> None:
@@ -174,10 +173,6 @@ def test_a_control_that_is_pressed_twice_may_have_taken_it_back() -> None:
         (PINNED, "Pin"),
         ("Pinned entries come first, then the rest.", "Pin entry"),
         ("First the pinned entries, then the rest.", "Pin"),
-        ("'Pin' marks an entry, and it moves to the top.", "Pin"),
-        ("When I pin an entry, it is shown first.", "Pin"),
-        ("Let me pin an entry. It is then shown first.", "Pin"),
-        ("Clicking 'Pin' moves the entry to the top.", "Pin"),
         ("Completed tasks are listed before the others.", "Complete task"),
         ("Done tasks are listed first.", "Mark done"),
         ("Cards with notes are listed first. 'Add note' adds a note.", "Add note"),
@@ -185,3 +180,10 @@ def test_a_control_that_is_pressed_twice_may_have_taken_it_back() -> None:
 )
 def test_an_order_against_what_the_goal_puts_first_is_still_flagged(goal: str, control: str) -> None:
     assert _said(goal, [*_add(A, B), _press(control, B)], _before(A, B)) == [ORDER_AGAINST_GOAL]
+
+
+def test_what_is_said_of_one_item_is_left_to_the_replay() -> None:
+    """The wish and the report of a fault have the same words, and the flag has the check turned round."""
+    steps = [*_add(A, B), _press("Pin", B)]
+    for goal in ("When I pin an entry, it is shown first.", "Clicking 'Pin' moves the entry to the top.", "When I pin an entry it jumps to the top. I do not want that."):
+        assert _said(goal, steps, _before(A, B)) == [], goal

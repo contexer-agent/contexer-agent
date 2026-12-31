@@ -278,9 +278,11 @@ that came while the step looked: the step begins anew there, with all its time.
 A step can also say the item itself, `button "Pin q3 alpha"` in the listitem
 "q3 alpha" (#589). Then the name is read in one way only, the end of it has to be
 the item's whole name, and the control is looked for in that item. Where no line of
-the item is its name ("q3 alpha: hello"), what is found has to be an item of a list
-whose one text begins with that name and goes on with no word or number, or that is
-labelled with it, with the control right in it or in a box of its own, and no field:
+the item is its name ("q3 alpha: 4%"), what is found has to be an item of a list
+whose one text is that name, alone or with a colon and a number after it, or that is
+labelled with it, with the control right in it or in a box of its own, no field, and no
+other link, button, choice or picture that says a word of its own: beside a link "Oat
+drink", "Milk" is the kind of that item. This matters since
 a check finds an item by a part of its text, and one that deletes "Milk" would
 pass by deleting "Oat Milk". The "Cancel" of a dialog "Order" is no "Cancel order".
 What `changed` compares with is read again right before
@@ -1024,11 +1026,16 @@ into.
   that comes by itself after a save what it asks for too. An answer is there when
   all of it is. A request that used its time up costs it once in a check, and
   after two checks no more in the run: its address is polled. One that was open for
-  all of that time and is no save of the check is a long poll: it brings news and is
-  sent again at once, so after a press the next one has 1 s. Parts of an address that
-  hold a digit count as the same one: some libraries poll at an address of the visit.
-  An answer that is not whole 1 s after it began comes word by word, and is not waited
-  for: a chat shows "Answering" meanwhile. A list can be read by the request that polls it, so what the
+  2 s and was sent again as soon as it had its answer (0.5 s, the same body) is a long
+  poll: after a press the next one has 2 s, and 1 s once that was seen twice. The number
+  of a message in the body ("id":"7") makes no difference. One that was answered with an
+  error and sent again is no long poll: it may be the save. A list
+  that is slow the first time, as from a server that has just started, is read again
+  after a save and can look the same once. Parts of an address that hold a digit count as the same one: some libraries
+  poll at an address of the visit. An answer that is not whole 1 s after it began and
+  is of a kind that is streamed (plain text, a line of JSON each, bytes) comes word by
+  word, and is not waited for: a chat shows "Answering" meanwhile. JSON is read when
+  all of it is there, so it has the time of one that has not begun. A list can be read by the request that polls it, so what the
   page sent there from a press until it had dealt with the last other answer is still
   waited for. The next
   attempt of a run begins anew, since its app may be repaired. After a press, timers
@@ -1540,8 +1547,11 @@ use), and `result`.
    `package.json` either it is served unless a file in it is a server's
    (`main.go`, `api.php`, `server.py`, `server.js`, by what is in it:
    `workflow/servers.py`); a script that builds a picture, a Dockerfile, a
-   test's server and a Python file that only hands out the folder
-   (`SimpleHTTPRequestHandler`) are no reason, nor is what the page asks for.
+   test's server and a program that only hands out the folder
+   (`hands_out_files`: Python, Node, Go) are no reason, nor is what the page asks for.
+   One that counts, fills a page in, names an address, asks for a password, shows
+   `index.html` for an address that has no file, sends the headers a page with
+   threads needs or loads more than files need does more than that, and in doubt it does.
    Beside a `package.json` every script and dependency in it, every file and every
    folder has to be on a list of what is known to be harmless
    (`workflow/static_site.py: more_than_files`): tools that look at files,
@@ -3299,21 +3309,31 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Starred only", "Add note" and "With notes only"; for a filter
   without `only` in its name, the words the goal says it shows): an
   "Active only" keeps what an item is before anything is pressed and
-  is left alone. *Only plain sentences are read* (`contract/marks.py`, #551): what a
+  is left alone, and "Comments only" keeps what "Comment" writes. *Only plain sentences are read* (`contract/marks.py`, #551): what a
   filter keeps, or what comes first, has to be said in one of a few forms
-  that are compared word for word ("the starred tasks", "entries with a
-  note", "the tasks that are done"). Two versions looked for the words and
-  listed the exceptions, and the review of each found some twenty right
-  checks that were said to pass in no correct app ("the books I have not
-  read" beside "Mark as read", "waiting for approval" beside "Approve"). A
+  that are compared from the beginning of a part of a sentence ("the starred
+  tasks", "entries with a note", "the tasks that are done"). Of an order only
+  this is read: all marked items come first, with no condition and in no other
+  place. Four versions read more, and the review of each found right checks
+  that were said to pass in no correct app ("the
+  books I have not read" beside "Mark as read", "the number of done tasks is
+  shown at the top" beside "Done", and the report of a fault: "when I complete
+  a task, it goes to the top"). So what is said of one item, and any goal with a
+  word such as "bug", "actual", "stay" or "keeps its place", says nothing here,
+  and a plain sentence can go unread too
+  ("high priority tasks are shown first"). Of 225 goals a model wrote for this
+  that ask for something else none is read wrongly; of 75 that do ask for it 4
+  are read. A
   wrong flag costs more than one that is missing: the drafting model
   replaces the check, and a wrong check that is let through fails in the
   replay, where a person sees why. A control whose name does not say what it
-  makes, or that has an opposite ("Low priority", "Unpin"), is not read. One
-  of a row of filters takes the place of the one before it, and "All" of
-  any (`_walk`). Nothing is said where the item may have it from a step that is
-  not inside it (`_may_have`, #551): a "Note" that was filled in as the
-  item was added, or a "Pin q7 one" pressed outside it. That one is a flag of the check and counts in `N
+  makes, or that has an opposite ("Low priority", "Unpin"), is not read. A
+  second filter may take the place of the one before it, and a press that
+  is no filter ("All tasks", "Reset") may have turned any off (`_walk`). Nothing
+  is said where the item may have it from a step that is not inside it
+  (`_may_have`, #551): a "Note" that was filled in as the item was added, a
+  "Pin q7 one" pressed outside it, or a button for several ("Mark all"). What was
+  pressed before the check typed the item cannot be for it. That one is a flag of the check and counts in `N
   checks are flagged`. *Nothing read while it is on*:
   expectations are read after the last step, so a filter some check
   turns on needs a check that ends with it on and expects one element
@@ -3353,8 +3373,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the role of the items the steps act inside, that wants an item left
   alone before one acted on, when the goal says in plain words that the
   marked ones come first (`marks.py: puts_first`: "pinned entries are
-  listed before the others", "'Pin' moves the entry to the top", "when I
-  pin an entry, it is shown first") and speaks of
+  listed before the others", "show the pinned ones first") and speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
   by name`, `A–Z`). A control that
   is pressed twice in one item may have taken it back, and no order is

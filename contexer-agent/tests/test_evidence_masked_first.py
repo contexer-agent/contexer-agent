@@ -223,6 +223,7 @@ class _Request:
     url: str
     resource_type: str = "fetch"
     failure: str | None = None
+    post_data_buffer: bytes | None = None
 
 
 class _Page:

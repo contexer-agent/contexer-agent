@@ -27,6 +27,13 @@ from contexer.verification.runner import CheckRunner
 
 pytestmark = pytest.mark.anyio
 
+
+class _Sent(SimpleNamespace):
+    """A request without a browser: it is itself, as Playwright's is."""
+
+    __hash__ = object.__hash__
+
+
 HEAD = """<!doctype html><title>Notes</title><link rel="icon" href="data:,"><h1>Notes</h1>
 <label>Name <input id="name"></label> <button id="save">Save</button> <button id="edit">Edit</button>
 <label>Kind <select id="kind"><option>small</option><option>large</option></select></label>
@@ -65,6 +72,14 @@ PAGES = {
     "is told so at an address of its own": '(async () => { for (;;) await send("/api/visit/" + Math.random().toString(36).slice(2) + "7/news", ""); })(); ' + ADDS,
     "writes its answer word by word": """$("#save").onclick = async () => { const li = document.createElement("li"); li.textContent = "Answering"; $("#name").value = "";
         $("#list").append(li); await (await fetch("/api/words", {method: "POST", body: "1"})).text(); li.textContent = "Answered"; };""",
+    # Its first answer is slow, as of a server that has just started. That makes no long poll of it.
+    "reads its list again when it is saved": """const list = () => send("/api/notes"); list().then(show); $("#save").onclick = () => off(async () => {
+        await send("/api/add", $("#name").value); show(await list()); $("#name").value = ""; });""",
+    # A server that was still starting refuses the first one, late, and the page sends the same again at once.
+    "sends a save again that was refused": """$("#save").onclick = () => off(async () => { const again = () => fetch("/api/slow", {method: "POST", body: JSON.stringify($("#name").value)});
+        let said = await again(); if (said.status === 503) { await said.text(); said = await again(); } show(await said.json()); $("#name").value = ""; });""",
+    "asks for all at one address": """const ask = (body) => send("/api/graph", body); ask({list: true}).then(show); $("#save").onclick = () => off(async () => {
+        show(await ask({add: $("#name").value})); $("#name").value = ""; });""",
     "tells somebody of each press": """$("#save").addEventListener("click", () => fetch("/api/never", {method: "POST", body: "1"}));
         """ + ADDS,
 }
@@ -113,6 +128,20 @@ class _App(BaseHTTPRequestHandler):
                 time.sleep(0.2)
             self.close_connection = True
             return
+        if self.path in ("/api/notes", "/api/graph"):
+            time.sleep(1.2 if self.server.asked else 3.2)
+            self.server.asked = True
+            rows.extend(value for key, value in json.loads(body or b"{}").items() if key == "add")
+            return self._says(json.dumps(rows).encode())
+        if self.path == "/api/slow":
+            time.sleep(2.2 if not self.server.asked else 0.2 if rows else 3.0)
+            if not self.server.asked:
+                self.server.asked = True
+                self.send_response(503)
+                self.send_header("content-length", "0")
+                return self.end_headers()
+            rows.append(json.loads(body or b""))
+            return self._says(json.dumps(rows).encode())
         if self.path == "/api/pressed":
             self.server.pressed.set()
         elif self.path == "/api/add" and self.server.until_pressed:
@@ -140,7 +169,7 @@ class _Server(ThreadingMixIn, HTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _App)
         self.page, self.takes, self.body_takes = "", 0.3, 0.0
-        self.hangs = self.until_pressed = False
+        self.hangs = self.until_pressed = self.asked = False
         self.rows: list[str] = []
         self.over, self.pressed, self.saved = threading.Event(), threading.Event(), threading.Condition()
 
@@ -234,10 +263,41 @@ async def test_the_page_a_script_opens_after_a_save_fills_its_form_first(notes: 
     assert result.passed and notes.rows == ["q1 new"], notes.rows
 
 
-async def test_an_answer_that_comes_in_parts_is_an_answer_when_all_of_it_is_there(notes: _Server) -> None:
-    notes.takes, notes.body_takes = 0.0, 0.5
+@pytest.mark.parametrize("page", ["reads its list again when it is saved", "asks for all at one address"])
+async def test_one_slow_answer_makes_no_long_poll_of_an_address(notes: _Server, page: str) -> None:
+    """The next one to it was hardly waited for, in the whole run: the second item was typed while the first was saved."""
+    result = await _play(notes, page, ADDS_TWO)
+    assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
+
+
+@pytest.mark.parametrize("seconds", [0.5, 1.6])
+async def test_an_answer_that_comes_in_parts_is_an_answer_when_all_of_it_is_there(notes: _Server, seconds: float) -> None:
+    notes.takes, notes.body_takes = 0.0, seconds
     result = await _play(notes, "empties the field when it is saved", ADDS_TWO)
     assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
+
+
+async def test_an_answer_in_parts_to_a_save_has_the_time_of_a_save(notes: _Server) -> None:
+    notes.takes, notes.body_takes, runner = 0.0, 1.6, CheckRunner(replay_failed=False)
+    runner.field_timeout = 0.5
+    assert (await _play(notes, "empties the field when it is saved", ADDS_TWO, runner=runner)).passed, notes.rows
+
+
+async def test_a_save_that_was_refused_and_sent_again_is_no_long_poll(notes: _Server) -> None:
+    result = await _play(notes, "sends a save again that was refused", ADDS_TWO)
+    assert result.passed and notes.rows == ["q1 one", "q1 two"], notes.rows
+
+
+@pytest.mark.parametrize(("first", "again", "is_like_it"), [
+    (b'[{"id":"7","channel":"/meta/connect","clientId":"8f"}]', b'[{"id":"8","channel":"/meta/connect","clientId":"8f"}]', True),
+    (b"<body rid='1573741820' sid='x'/>", b"<body rid='1573741821' sid='x'/>", True),
+    (b'{"name":"q1 one"}', b'{"name":"q1 two"}', False), (b'{"name":"note 1"}', b'{"name":"note 2"}', False), (b'{"paid":100}', b'{"paid":200}', False),
+])
+async def test_a_poll_that_counts_its_messages_is_like_the_last_one(first: bytes, again: bytes, is_like_it: bool) -> None:
+    """As CometD and XMPP over HTTP do: each was one that is never answered, and had the time of a save."""
+    sent = Unanswered(SimpleNamespace(on=lambda *_a: None))  # type: ignore[arg-type]
+    one, other = (sent.like(_Sent(method="POST", url="http://127.0.0.1/cometd", post_data_buffer=body)) for body in (first, again))
+    assert (one == other) is is_like_it
 
 
 @pytest.mark.parametrize("page", ["has no server and plays that it saves", "asks again and again"])
@@ -298,6 +358,28 @@ async def test_what_gets_no_answer_costs_its_limit_twice_in_a_run(notes: _Server
 
     # Once in a check, whatever number of fields it sets, and only shortly in the checks after the second.
     assert [seconds >= 3.0 for seconds in waited] == [True, False, True, False, False, False], waited
+
+
+@pytest.mark.parametrize(("seen", "waited"), [(0, 20.0), (1, 2.0), (2, 1.0), (5, 1.0)])
+async def test_what_was_seen_twice_to_be_a_long_poll_is_waited_for_least(monkeypatch: pytest.MonkeyPatch, seen: int, waited: float) -> None:
+    """Seen once it may have been a slow save that was sent again. The clock here goes on only when the runner sleeps."""
+    now = [100.0]
+
+    async def sleeps(seconds: float) -> None:
+        now[0] += seconds
+
+    async def evaluate(_script: str, _given: Any) -> list[int]:
+        return [0, 0]
+
+    monkeypatch.setattr("contexer.verification.runner.time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr("contexer.verification.runner.asyncio.sleep", sleeps)
+    page = SimpleNamespace(on=lambda *_a: None, evaluate=evaluate, is_closed=lambda: False, main_frame=object())
+    sent, runner = Unanswered(page, lambda: now[0]), CheckRunner()  # type: ignore[arg-type]
+    poll = _Sent(method="POST", url="http://127.0.0.1/api/news", resource_type="fetch", post_data_buffer=b"{}")
+    sent._begins(poll)
+    runner.save_timeout, runner._long_polls[sent.like(poll)] = 20.0, seen
+    assert await runner._let_it_set_fields(page, sent, [100.0], set(), True) == ""  # type: ignore[arg-type]
+    assert waited <= now[0] - 100.0 < waited + 0.3
 
 
 async def test_a_save_of_the_check_has_longer_than_a_poll(notes: _Server) -> None:

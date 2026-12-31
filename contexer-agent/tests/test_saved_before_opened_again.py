@@ -239,6 +239,8 @@ async def test_a_request_sent_just_now_is_not_said_to_have_waited_long() -> None
     sent = Unanswered(cast(Any, page), clock=lambda: now[0])
 
     class Request:
+        post_data_buffer = None
+
         def __init__(self, method: str, path: str, kind: str = "fetch") -> None:
             self.method, self.url, self.resource_type = method, f"http://127.0.0.1:1{path}?token=abc", kind
 
@@ -252,7 +254,7 @@ async def test_a_request_sent_just_now_is_not_said_to_have_waited_long() -> None
     assert sent.writes(9.0) == ["PUT /second had no answer after 0.1 s"]
     assert sent.reads(9.0, 10.0) and not sent.reads(0.0, 9.0) and not sent.reads(9.95, 10.0)
     heard["requestfailed"](first)
-    heard["response"](SimpleNamespace(request=second, headers={}))
+    heard["response"](SimpleNamespace(request=second, headers={}, status=200))
     assert sent.writes(0.0) == []
 
 

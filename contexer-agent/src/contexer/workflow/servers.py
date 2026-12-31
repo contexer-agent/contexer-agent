@@ -51,9 +51,14 @@ _LANGUAGES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
         (r".*\.(?:nim|zig|cr)|shard\.yml", r"\b(?:jester|asynchttpserver|prologue|httpz|kemal)\b|\bhttp\.Server\b|\bHTTP::Server\b", 0),
     )
 )
-_FRAMEWORK = re.compile(rf"(?m:^[ \t]*(?:from|import)[ \t]+(?:{_PYTHON}|aiohttp)\b)")
 # Python's own server of a folder's files, and an answer that a program gives beside them.
-_A_FOLDER, _AN_ANSWER = re.compile(r"\bSimpleHTTPRequestHandler\b"), re.compile(r"\bdef[ \t]+(?:do_\w+|send_head|translate_path)\b|\bBaseHTTPRequestHandler\b")
+_A_FOLDER, _AN_ANSWER = re.compile(r"\bSimpleHTTPRequestHandler\b"), re.compile(
+    r"\bdef[ \t]+(?:do_\w+|send_head|translate_path|list_directory|send_error)\b|\bBaseHTTPRequestHandler\b"
+)
+_LOADED_BY_PYTHON = re.compile(r"(?m:^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b|import[ \t]+([\w., \t]+)))")
+_FOR_A_FOLDER = frozenset("__future__ argparse contextlib functools http logging mimetypes os pathlib signal socket socketserver ssl sys threading time urllib webbrowser".split())
+# What a page that uses threads, or a server that knows its visitor, sends with the files: a server of files does not.
+_SENT_WITH_FILES = re.compile(r"Cross-Origin-(?:Opener|Embedder)-Policy|\bSet-Cookie\b|\bWWW-Authenticate\b|\bauthorization\b", re.IGNORECASE)
 
 
 def only_for_a_server(name: str) -> bool:
@@ -79,18 +84,53 @@ def server_in(name: str, text: str) -> str:
     return ""
 
 
-# The same in Node and in Go. An answer of its own reads what is sent, keeps something, or names an address.
-_FILES_OF_NODE = re.compile(r"\b(?:readFile(?:Sync)?|createReadStream|sendFile|serve-handler|serve-static|sirv|node-static)\b|\bexpress\.static\b")
-_ANSWER_OF_NODE = re.compile(
-    r"\bJSON\.|\b(?:writeFile|appendFile|createWriteStream)|\.(?:method|body|query|searchParams)\b|\.(?:get|post|put|patch|delete|all)\s*\(|/api\b|\bon\s*\(\s*[\"']data[\"']|\b(?:sqlite|mongo|pg|ws)\w*[\"']"
+# The same in Node and in Go. A program that gives an answer of its own reads what is sent, keeps or works something out, names
+# an address, or loads more than files need.
+_FILES_OF_NODE = re.compile(
+    r"\b(?:readFile(?:Sync)?|createReadStream|sendFile|serve-handler|serve-static|sirv|node-static|live-server|lite-server|http-server|browser-sync)\b|\bexpress\.static\b"
 )
-_FILES_OF_GO, _ANSWER_OF_GO = re.compile(r"\bhttp\.FileServer\("), re.compile(r"\bHandle(?:r?Func)\b|\bjson\.|\bFprint|\.Method\b|\bWrite(?:File|String)?\(")
+_LOADED_BY_NODE = re.compile(r"""\b(?:from|import|require\s*\(|import\s*\()\s*["'](?:node:)?([^"'\n]+)["']""")
+_FOR_FILES = frozenset(
+    "http https http2 fs fs/promises path url os util stream stream/promises zlib process express connect compression serve-handler serve-static serve-index "
+    "sirv node-static finalhandler mime mime-types mrmime open live-server lite-server http-server browser-sync".split()
+)
+_ANSWER_OF_NODE = re.compile(
+    r"\bJSON\.|\b(?:writeFile|appendFile|createWriteStream)|\.(?:body|query|searchParams)\b|\bmethod\s*[!=]=|\.(?:get|post|put|patch|delete|all|json|cookie)\s*\(|/api\b"
+    r"|\.use\(\s*[\"'`]/\w|[\"'`]/[\w-][^\"'`\s]*[\"'`]\s*:|\.test\(\s*[\w$.]*(?:url|path)|\.endsWith\(\s*[\"'`][^/.\"'`]|\bsingle\s*:|\brewrites\b"
+    r"|\bon\s*\(\s*[\"']data[\"']|\bfor\s+await\b|\bevent-stream\b|\bsetInterval\b|\bproxy|\bcase\s*[\"'`]/"
+    r"|(?:\burl|\bpathname|\bpath)\b[^\n;?]{0,40}?[!=]==?\s*[\"'`](?!/?(?:index\.html)?[\"'`])|[\"'`]/(?!index\.html)[\w-][^\"'`\n]{0,80}[\"'`]\s*===?"
+    r"|(?:\burl|\bpathname)\.(?:startsWith|includes|match)\(\s*(?![\"'`]\.\.)|\.(?:end|send|write)\(\s*(?!await\b|fs\b|read|String\(\s*e)[\w$.]+\("
+)
+# What is read is changed before it is sent: "{{visits}}" is filled in. The name of a file is changed on the way to it.
+_CHANGED, _OF_AN_ADDRESS = re.compile(r"([\w$.]*(?:\([^()\n]*\))?)\.replace(?:All)?\("), re.compile(r"url|path|file|name|dir|root", re.IGNORECASE)
+_FILES_OF_GO = re.compile(r"\bhttp\.FileServer\(")
+_ANSWER_OF_GO = re.compile(r"\bHandle(?:r?Func)\b|\bServeHTTP\b|\btemplate\b|\bjson\.|\bFprint|\.Method\b|\bWrite(?:File|String)?\(|\bhttputil\b|\bwebsocket\b|\"[\w-]+\.\w+/")
+
+
+# The page for the address of a folder. For any other that has no file it is a page with addresses of its own.
+_THE_PAGE = re.compile(r"([^;]{0,90})index\.html")
+_OF_A_FOLDER = re.compile(r"""["'`]\.?/["'`]|\bisDirectory\(|\|\|\s*["'`]\Z""")
+_IS_MISSING = re.compile(r"\b(?:exists\w*|access\w*|ENOENT|catch|else|err|error|e)\b|\b404\b")
+
+
+def _only_files_of_node(text: str) -> bool:
+    if _FILES_OF_NODE.search(text) is None or _ANSWER_OF_NODE.search(text) or not _FOR_FILES.issuperset(_LOADED_BY_NODE.findall(text)):
+        return False
+    if any(_OF_A_FOLDER.search(before) is None or _IS_MISSING.search(before) for before in _THE_PAGE.findall(text)):
+        return False
+    return all(_OF_AN_ADDRESS.search(changed) for changed in _CHANGED.findall(text))
 
 
 def hands_out_files(name: str, text: str) -> bool:
-    """Whether the program in the file ``name`` serves the files beside it and nothing else, for a look at the page."""
+    """Whether the program in the file ``name`` serves the files beside it and nothing else, for a look at the page.
+
+    Where that is not plain it does not: the page would be judged without its server, and a right app would fail.
+    """
+    if _SENT_WITH_FILES.search(text):
+        return False
     if name.endswith((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")):
-        return _FILES_OF_NODE.search(text) is not None and not _ANSWER_OF_NODE.search(text)
+        return _only_files_of_node(_COMMENT.sub("", text))
     if name.endswith(".go"):
-        return _FILES_OF_GO.search(text) is not None and not _ANSWER_OF_GO.search(text)
-    return name.endswith(".py") and _A_FOLDER.search(text) is not None and not _AN_ANSWER.search(text) and _FRAMEWORK.search(text) is None
+        return _FILES_OF_GO.search(text) is not None and not _ANSWER_OF_GO.search(text) and len(re.findall(r"\bHandle\(", text)) < 2
+    loaded = {module.split(" as ")[0].strip().split(".")[0] for line in _LOADED_BY_PYTHON.findall(text) for module in ",".join(line).split(",") if module.strip()}
+    return name.endswith(".py") and _A_FOLDER.search(text) is not None and not _AN_ANSWER.search(text) and _FOR_A_FOLDER.issuperset(loaded)
