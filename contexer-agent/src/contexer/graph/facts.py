@@ -31,6 +31,7 @@ from contexer.observer.network import without_seconds
 from contexer.verification.checks import PAUSE_ADVICE, SIGNED_OUT_ADVICE
 from contexer.verification.models import AcceptanceCriterion, CriterionResult
 from contexer.verification.near import NOT_VISIBLE
+from contexer.verification.ownnames import without_tags
 
 
 def _attempts(state: LoopState) -> list[Attempt]:
@@ -236,7 +237,8 @@ def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
         if outcome.contract.id != contract_id or outcome.verification is None:
             continue
         for r in outcome.verification.criteria_results:
-            rows.append({"id": r.criterion_id, "verdict": r.verdict, "evidence": " ".join(r.evidence.split())[:300]})
+            left = r.check_result.left_data if r.check_result is not None else ""  # beside the evidence, which an agent gets too
+            rows.append({"id": r.criterion_id, "verdict": r.verdict, "evidence": " ".join(r.evidence.split())[:300], "left_data": left})
     return rows
 
 
@@ -475,7 +477,8 @@ def failure_words(r: CriterionResult) -> str:
     the expectations that did not hold saw, the closest elements the page has, its first exception, the requests the
     app's server failed, and why the page may be right (``CheckResult.in_doubt``). The closest elements, because a button the
     change renamed and a row too many are both "no matching element". The doubt, because one element too many that was there
-    before the check's steps is another failure than one its steps should have taken away.
+    before the check's steps is another failure than one its steps should have taken away. What a replay added has a tag of
+    its own where the data stays (``ownnames.py``), and is no other failure for that.
     """
     seen = r.check_result
     if seen is None:
@@ -483,7 +486,7 @@ def failure_words(r: CriterionResult) -> str:
     step, missed, error = seen.failed_on()
     saw = [(expects, _too_few_or_many(expects, actual)) for expects, actual in missed]
     trouble = sorted({_any_number(without_seconds(line)) for line in seen.server_trouble})  # its path may name a row
-    return json.dumps([step, saw, seen.near, error.split("\n")[0], trouble, seen.in_doubt()], ensure_ascii=False)
+    return without_tags(json.dumps([step, saw, seen.near, error.split("\n")[0], trouble, seen.in_doubt()], ensure_ascii=False))
 
 
 def same_failure(then: str, now: str) -> bool:
@@ -978,7 +981,7 @@ def sign_in_files(changed: Sequence[str], diff: str, auth: AuthSettings) -> list
     """
     segments = {_squashed(part.rsplit(".", 1)[0]) for part in auth.url.split("?")[0].split("/")}
     segments = {part for part in segments if len(part) >= 3}
-    targets = [step.target for step in auth.steps] + [exp.target for exp in auth.expect]
+    targets = [step.target for step in auth.steps] + [target for exp in auth.expect for target in (exp.target, exp.before)]
     names = {
         value.strip().lower()
         for target in targets

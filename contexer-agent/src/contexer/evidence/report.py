@@ -28,6 +28,7 @@ from contexer.gate.models import (
     records_read_line,
 )
 from contexer.verification.checks import PAUSE_ADVICE
+from contexer.verification.left_data import at_the_end
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
@@ -66,6 +67,7 @@ def render_report(result: RunResult) -> str:
         _header(result, project),
         _reasons(result),
         _caveats(result),
+        _data_section(result),
         _earlier_section(result),
         _agent_run_section(result),
         _restyle_section(result),
@@ -156,6 +158,14 @@ def _caveats(result: RunResult) -> str:
         return ""
     items = "".join(f"<li>{_e(c)}</li>" for c in caveats[:30])
     return f'<section class="card reasons"><h2>Caveats</h2><ul>{items}</ul></section>'
+
+
+def _data_section(result: RunResult) -> str:
+    """Once, what to do about data that earlier checks may have left, when a failed check says that they may have (#537)."""
+    named = any("[app] reset" in said for said in [*result.decision.reasons, *result.decision.caveats])
+    if named or not result.may_have_saved or not result.says_what_was_left():
+        return ""
+    return f'<section class="card reasons"><h2>Data</h2><ul><li>{_e(at_the_end(len(result.may_have_saved)))}</li></ul></section>'
 
 
 def _earlier_section(result: RunResult) -> str:
@@ -311,6 +321,8 @@ def _criterion_row(
             details.append(f"<p class='warn'>Where they are: {_e(check.several)}</p>")
         if check.other_line():  # its two replays failed for different reasons (#353)
             details.append(f"<p class='warn'>{_e(check.other_line())}</p>")
+        if check.left_data:  # what may be in the app's data (#537, `_data_section`)
+            details.append(f"<p class='warn'>{_e(check.left_data)}</p>")
         if verdict != "verified" and check.request_lines():
             asked = "".join(f"<li>{_e(r)}</li>" for r in check.request_lines()[:5])
             details.append(f"<p>Requests that failed or were slow:</p><ul class='errors'>{asked}</ul>")

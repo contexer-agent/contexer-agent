@@ -393,9 +393,10 @@ def test_a_start_script_that_runs_a_file_of_the_tests_is_started(project: Path) 
 
 
 def test_what_served_beside_the_page_before_the_run_is_no_reason_against_its_work(project: Path) -> None:
-    """With no package.json nobody looks what else is there, and the turn that adds one for its tests has not added the server."""
+    """With no package.json less is looked at, and the turn that adds one for its tests has not added what serves the folder."""
     asks = "fetch('/api/visits').catch(() => {})"
-    _write(project, {"index.html": _page(SOON), "serve.py": "import http.server", "count.js": asks})
+    serves = "import http.server\nhttp.server.test(http.server.SimpleHTTPRequestHandler)"
+    _write(project, {"index.html": _page(SOON), "serve.py": serves, "count.js": asks})
     result = _run(project, {"index.html": _page(OPEN), **TESTED, "count.js": asks + "  // as it was"})
     out = _plain(result.output)
     assert result.exit_code == 0 and "Succeeded" in out, out

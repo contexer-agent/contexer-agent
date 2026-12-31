@@ -32,6 +32,7 @@ evidence for whoever reads a failure and never fails a check.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable
@@ -443,6 +444,22 @@ def without_seconds(trouble: str) -> str:
 
 # How long after its answer has ended a page may take to open: a busy computer needs seconds. Then it opened nothing.
 _OPENS_WITHIN = 5.0
+# An answer of one of these kinds that is not all there after this comes word by word, and the page shows it as it comes. One in
+# JSON is read when all of it is there: until then it is waited for as one that has not begun.
+_STREAMS_AFTER = 1.0
+_STREAMED = re.compile(r"\s*(?:text/plain|application/(?:x-)?(?:ndjson|jsonl|octet-stream)|application/stream\+json)\b", re.IGNORECASE)
+# A long poll is answered when there is news, and is sent again at once. A slow list that a save makes the page read again can
+# look the same once. A save that was refused is sent again too, and stays a save.
+_WAITED_FOR_NEWS, _SENT_AGAIN_WITHIN = 2.0, 0.5
+# Some long polls count their messages: "id":"7" in CometD, rid='1573741820' in XMPP. Not the "id" in the name of an item.
+_COUNTED = re.compile(rb"""(\b[rm]?id["']?\s*[:=]\s*["']?)\d+""", re.IGNORECASE)
+
+
+def _address(url: str) -> str:
+    """The address of a request without its query, and with "#" for each part of the path that has a digit: "/chat/8f3k2/poll" is
+    another one in every visit, and it is one that is polled all the same."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}{re.sub(r'(?<=/)[^/]*[0-9][^/]*', '#', parts.path)}"
 
 
 class Unanswered:
@@ -455,6 +472,11 @@ class Unanswered:
     def __init__(self, page: Page, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._open: dict[Any, float] = {}
+        self._in_parts: dict[Any, float] = {}  # those whose answer has begun, and is not all here
+        self._began: dict[Any, float] = {}  # and when it did, of those that may come word by word
+        self._ended: dict[tuple[str, str, int], tuple[float, float]] = {}  # when the last one like it had its answer, and how long it took
+        self._refused: set[Any] = set()  # answered with an error
+        self.news: list[tuple[str, str, int]] = []  # ``like``, each time one was sent again as a long poll is
         self._page, self._opened = page, 0.0
         self._coming: tuple[Any, float] | None = None  # the page asked for in place of this one, until it is here
         self._told: float | None = None  # when the answer to that request had ended
@@ -471,15 +493,26 @@ class Unanswered:
     def _begins(self, request: Any) -> None:
         if request.resource_type in _DRAWN_FROM or (request.method not in _READS and request.resource_type != "ping"):
             self._open[request] = self._clock()
+            answered, took = self._ended.get(self.like(request), (-math.inf, 0.0))
+            if took >= _WAITED_FOR_NEWS and self._clock() - answered <= _SENT_AGAIN_WITHIN:
+                self.news.append(self.like(request))
 
         if request.resource_type == "document" and request.frame == self._page.main_frame:
             self._coming, self._told = (request, self._clock()), None
 
+    def like(self, request: Any) -> tuple[str, str, int]:
+        """What two requests have in common that ask for the same: the method, the address (``_address``) and what is sent."""
+        return request.method, _address(request.url), 0 if request.method in _READS else hash(_COUNTED.sub(rb"\1#", request.post_data_buffer or b""))
+
     def _ends(self, request: Any) -> None:
-        self._open.pop(request, None)
+        for noted in (self._open, self._in_parts, self._began):
+            noted.pop(request, None)
+        self._refused.discard(request)
 
     def _ends_for_good(self, request: Any) -> None:
         """The browser opens the page some time after its last byte: until then it is still on its way."""
+        if (at := self._in_parts.get(request)) is not None and request not in self._refused:
+            self._ended[self.like(request)] = self._clock(), self._clock() - at
         self._ends(request)
         if self._is_coming(request):
             self._told = self._clock()
@@ -520,7 +553,14 @@ class Unanswered:
         return _request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS], at
 
     def _begins_to_answer(self, response: Any) -> None:
+        sent = None if response.request.resource_type == "document" else self._open.get(response.request)
         self._answered(response.request)
+        if sent is not None and "event-stream" not in (kind := response.headers.get("content-type", "")):
+            self._in_parts[response.request] = sent
+            if response.status >= 400:
+                self._refused.add(response.request)
+            if _STREAMED.match(kind):
+                self._began[response.request] = self._clock()
         if self._is_coming(response.request) and response.status in (204, 205):  # no content: the page stays as it is
             self._opens_nothing()
 
@@ -559,6 +599,22 @@ class Unanswered:
     def open(self) -> set[Any]:
         """Those that have no answer now: what a page still waits for may change it by itself (#508)."""
         return set(self._open)
+
+    def asked(self, acted_at: float) -> dict[Any, tuple[str, str, bool]]:
+        """What the page as it is open now still waits for: each request -> its method, its address (``_address``), and
+        whether it can be a save of the check: it writes, and was sent at ``acted_at`` or later. The page reads an answer when
+        all of it is there, so one that has only begun is waited for too, unless it comes word by word."""
+        return {
+            request: (request.method, _address(request.url), at >= acted_at and request.method not in _READS)
+            for request, at in [*self._open.items(), *self._in_parts.items()]
+            if at >= self._opened and not self._streams(request)
+        }
+
+    def _streams(self, request: Any) -> bool:
+        return self._clock() - self._began.get(request, math.inf) > _STREAMS_AFTER
+
+    def sent_between(self, request: Any, since: float, until: float) -> bool:
+        return since <= self._open.get(request, self._in_parts.get(request, math.inf)) <= until and not self._streams(request)
 
     def reads(self, since: float, until: float) -> bool:
         """Whether one that only reads and was sent between the two has no answer: what is saved may wait for it."""

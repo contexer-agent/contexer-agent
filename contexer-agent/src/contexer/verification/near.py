@@ -22,6 +22,7 @@ from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
 from contexer.verification.checks import CheckResult, Locator, count_option, masked_first
+from contexer.verification.ownnames import without_tags
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
@@ -234,11 +235,10 @@ def closest(target: Locator, elements: Sequence[Mapping[str, Any]]) -> list[str]
         if element.get("visible") is False:
             said += " (not visible)"
         ranked.append((not field, -best, position, said))
-    out: list[str] = []
+    out: dict[str, str] = {}  # one of several that only another replay's tag tells apart
     for _, _, _, said in sorted(ranked):
-        if said not in out:
-            out.append(said)
-    return out[:MAX_CANDIDATES]
+        out.setdefault(without_tags(said), said)
+    return list(out.values())[:MAX_CANDIDATES]
 
 
 def _likeness(wanted: str, value: str) -> int:

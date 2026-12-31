@@ -31,6 +31,7 @@ from contexer.cli.gate_cli import (
     SignedOutOption,
     a_check_for_the_goal,
     compiler_llm,
+    data_rows,
     draft_steps,
     from_origin,
     headed_refusal,
@@ -110,7 +111,6 @@ from contexer.contract.kinds import cannot_pass, in_short
 from contexer.contract.lint import flagged_lines
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
-    ONLY_LOADS,
     UNCHECKED_HEADING,
     UNOBSERVABLE_HEADING,
     unobservable_parts,
@@ -826,8 +826,8 @@ def _asker(
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
-        if request.get("only_loads"):
-            term.note(console, "warn", ONLY_LOADS)
+        if little := str(request.get("shows_little") or ""):
+            term.note(console, "warn", escape(little))
         flagged = flagged_in(request, store)
         say_flagged(console, flagged)
         contract_id = str(request.get("contract_id") or "")
@@ -1324,7 +1324,7 @@ def _approve(
     print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "", why_not_tried(contract) if grounding is not None else "")
     if analyzer is not None:
         print_drafted_by(console, analyzer)
-    warn_if_weak_draft(console, contract, analyzer.last_error if analyzer else None)
+    warn_if_weak_draft(console, contract, analyzer.last_error if analyzer else None, store.project_dir)
     if yes and contract.source == "rules":
         # Building against a rule-based fallback wastes the agent's budget on a contract nobody chose.
         _fail(
@@ -1619,6 +1619,7 @@ def _render(
         if note.check is not None:
             rows.append(("Review's check", f"[yellow]{escape(note.check.summary())}[/]"))
             rows += [(" ", f"[dim]{escape(' '.join(line.split()))}[/]") for line in note.check.lines()]
+    rows += data_rows(outcome.data_left, outcome.final, f"{reason} {rows}")
     if short is None:
         rows.append(("Report", escape(term.path(report))))
     spend = coding_spend(outcome)

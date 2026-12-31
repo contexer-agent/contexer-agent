@@ -229,6 +229,7 @@ def _words_shown(goal: str, criteria: Sequence[AcceptanceCriterion]) -> list[str
     words = {(one or two).strip().casefold() for one, two in _CONTROLS.findall(goal)}
     checks = [criterion.check for criterion in criteria if criterion.check is not None]
     targets = [part.target for check in checks for part in (*check.steps, *check.expect) if part.target is not None]
+    targets += [exp.before for check in checks for exp in check.expect if exp.before is not None]
     texts = [target.text for target in targets] + [text for check in checks for exp in check.expect for text in (exp.equals, exp.contains, exp.matches)]
     to_show = " ".join([goal, *(" ".join(text.split()) for text in texts if text)]).casefold()
     longer: dict[str, list[str]] = {}

@@ -223,6 +223,7 @@ class _Request:
     url: str
     resource_type: str = "fetch"
     failure: str | None = None
+    post_data_buffer: bytes | None = None
 
 
 class _Page:
@@ -244,6 +245,12 @@ class _Page:
 
     async def wait_for_timeout(self, _ms: float) -> None:
         return None
+
+    def is_closed(self) -> bool:
+        return False
+
+    async def evaluate(self, _script: str, _given: Any) -> list[int]:
+        return [0, 0]
 
     async def new_page(self) -> _Page:
         return self

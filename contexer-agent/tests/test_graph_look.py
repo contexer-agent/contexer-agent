@@ -64,7 +64,7 @@ def _graph(project: Path, agent: Any, said: Said | None = None, rounds: int = 2,
     return GraphController(
         project,
         agent,
-        RunSettings(max_repair_rounds=rounds, **{"look": "report", **settings}),  # what `contexer run` passes when nothing is set
+        RunSettings(max_repair_rounds=rounds, **{"look": "report", **settings}),
         runner=fast_runner(),
         on_event=lambda kind, message: events.append((kind, message)),
     )

@@ -322,7 +322,8 @@ prove_notes = true                       # a model writes a unit test for a revi
                                          # Also: one browser check drafted from one note, replayed once
 
 [look]                                   # how the pages look: measured in the browser, never a pass or a fail
-mode = "report"                          # "off", or "repair": one coding turn may fix what is broken or looks generated
+mode = "repair"                          # one coding turn may fix what is broken or looks generated; "report" only
+                                         # tells you, "off" measures nothing
 widths = [375, 768, 1280]                # screen widths in px
 linked_pages = 4                         # also open pages no check opens, found through links. Default 0: none
 allow = []                               # rules this project does not want to hear about, such as "gradient"
@@ -369,7 +370,8 @@ in memory only). Use a dedicated test account:
 
 Every check gets a fresh browser, but all checks talk to the same running app,
 so whatever one check saves on the server is still there for the next. Then a
-correct app fails "shows 2 entries" because an earlier check added one.
+correct app fails "shows 2 entries" because an earlier check added one. The
+failure then says how many checks that ran earlier may have saved something.
 `[app] reset` runs before each check to put the data back, for example
 `npm run db:reset` or `curl -sf -X POST {url}/api/test/reset`:
 

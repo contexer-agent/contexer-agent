@@ -10,7 +10,7 @@ from rich.console import Console
 
 from contexer import __version__
 from contexer.appserver.detect import StartPlanError, node_install, plan_start, start_advice, start_port_hint
-from contexer.appserver.startline import example_start
+from contexer.appserver.startline import example_reset, example_start
 from contexer.cli import term
 from contexer.cli.gate_cli import compiler_llm
 from contexer.cli.live_server import settle_live_servers
@@ -274,7 +274,7 @@ def init(
     term.header(console, "init", project.name)
     console.print(f"{term.mark('pass')} Prepared {escape(term.path(project / '.contexer'))} [dim](commit its contracts/ folder)[/]")
 
-    startable = True
+    startable, template = True, False
     if config.app.start:
         # As it is written, {port} and all: the port is chosen at each start.
         console.print(f"{term.mark('pass')} {CONFIG_FILE} says how the app starts: [bold]{escape(config.app.start)}[/]", highlight=False)
@@ -289,7 +289,7 @@ def init(
         except StartPlanError as exc:
             startable = False
             term.note(console, "warn", escape(exc.why))
-            _write_config_template(project, console, context.more_than_files)
+            template = _write_config_template(project, console, context.more_than_files)
 
     settle_live_servers(console, project, None, ask=False)
 
@@ -336,6 +336,7 @@ def init(
     rows += [("" if n else "Needs", escape(needed)) for n, needed in enumerate(_missing_for_a_run(project, config.agent))]
     rows += [
         ("Then", 'contexer run "<what must be true>" [dim]· draft checks, approve them, have your agent build it[/]'),
+        ("Data", "" if template or config.app.reset or (context.is_static_site and not config.app.start) else escape(_when_it_saves(project))),
         ("Later", "contexer verify --all [dim]· replay every approved check, with no model[/]"),
     ]
     term.fields(console, rows, indent=0)
@@ -417,16 +418,28 @@ def _write_workflow(console: Console, path: Path, text: str) -> bool:
     return True
 
 
-def _write_config_template(project: Path, console: Console, more: MoreThanFiles | None) -> None:
+def _when_it_saves(project: Path) -> str:
+    return (
+        f"when the app saves what a check types, set [app] reset in {CONFIG_FILE}: a command that puts the data back before each "
+        f"check, such as {example_reset(project)}"
+    )
+
+
+def _write_config_template(project: Path, console: Console, more: MoreThanFiles | None) -> bool:
+    """contexer.toml with an ``[app]`` table to complete. False when there is one already, which is left as it is."""
     path = project / CONFIG_FILE
     if path.exists():
-        return
+        return False
     path.write_text(
         "[app]\n"
         '# How to start the app; {port} is replaced with a free port.\n'
         + "".join(f"# {line.removeprefix('# ')}\n" for line in example_start(project, more).lines)
         + 'ready_path = "/"\n'
-        "ready_timeout = 120\n",
+        "ready_timeout = 120\n"
+        "# When the app saves data: a command that puts the data back, run before each check.\n"
+        "# Without it a check also meets what the checks before it added.\n"
+        f"# {example_reset(project, more)}\n",
         encoding="utf-8",
     )
     console.print(f"{term.mark('pass')} Wrote {escape(term.path(path))}")
+    return True

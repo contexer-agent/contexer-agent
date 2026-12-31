@@ -38,7 +38,7 @@ Everything is optional; detection fills the gaps. Example::
     max_blocks = 3               # how many times in a row the stop hook keeps a coding agent working
 
     [look]
-    mode = "report"              # how the pages look before and after a run's change: off, report, or repair
+    mode = "repair"              # how the pages look before and after a run's change: off, report, or repair
     widths = [375, 768, 1280]    # measured at these widths
     allow = ["gradient"]         # rules never said of this app
 """
@@ -577,15 +577,15 @@ class LookSettings(BaseModel):
 
     ```toml
     [look]
-    mode = "repair"          # default "report"; "off" measures nothing and tells the coding agent nothing
+    mode = "report"          # default "repair"; "off" measures nothing and tells the coding agent nothing
     widths = [390, 1440]     # default [375, 768, 1280]: 1 to 5 widths in px, 240 to 3840
     allow = ["gradient"]     # rules never said of this app
     linked_pages = 4         # default 0: pages no check opens, found in the links of those that were opened; 0 to 20
     ```
 
     ``report`` says what the change broke, what does not belong to this app and what looks generated: in the
-    terminal, the report and the pull request. ``repair`` also gives the coding agent one turn for it, which is
-    undone when a check breaks. Neither changes a pass, a fail or an exit code.
+    terminal, the report and the pull request. ``repair`` also gives the coding agent one turn for what is broken or
+    looks generated, which is undone when a check breaks. Neither changes a pass, a fail or an exit code.
 
     ``allow`` takes the names of ``look/models.py``: a project that wants its gradients says so once. A name that
     is no rule is an error that lists them, not one that is quietly never allowed.
@@ -597,7 +597,7 @@ class LookSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: LookMode = "report"
+    mode: LookMode = "repair"
     # Strict: TOML's `true` is not one pixel, and "375" is not a number.
     widths: list[Annotated[int, Field(strict=True)]] = Field(default_factory=lambda: list(DEFAULT_WIDTHS))
     allow: list[str] = Field(default_factory=list)

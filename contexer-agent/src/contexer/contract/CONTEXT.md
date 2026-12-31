@@ -18,16 +18,17 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `lint.py` | What always passes, or cannot pass |
 | `kinds.py` | The flags `--yes` stops at |
 | `gaps.py` | What the checks leave out |
+| `marks.py` | What a goal plainly says of a mark |
 | `filters.py` | Checks no correct app passes |
-| `owndata.py` | A check that finds its own data, or an order against the goal |
-| `untouched.py` | A value of an untouched row the page lacks |
+| `owndata.py` | A check that finds its own data; orders |
+| `untouched.py` | A value an untouched row lacks |
 | `stays.py` | Whether a check says so: other rows stay |
 | `openform.py` | An open form: its row and values |
-| `leftout.py` | Values the new form has no field for |
+| `leftout.py` | Values the new form lacks |
 | `plainrow.py` | A list item the page does not have |
 | `gone.py` | Checks on what is gone |
 | `unused.py` | A form field no check changes |
-| `otherfields.py` | The check code makes to change them |
+| `otherfields.py` | The check code makes for them |
 | `drafted.py` | `mended`: what code does to a draft |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
 | `runrecord.py` | A run's record, for a resume; where it began |
@@ -62,5 +63,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`, `tests/test_goal_reading.py`,
 `tests/test_untouched_row.py`, `tests/test_checks_beside_a_form.py`, `tests/test_unused_form_field.py`, `tests/test_values_of_an_open_form.py`,
 `tests/test_gone_from_a_draft.py`, `tests/test_only_gone.py`, `tests/test_other_fields_of_the_form.py`, `tests/test_fields_of_a_plain_row.py`,
-`tests/test_values_left_out.py`.
+`tests/test_values_left_out.py`, `tests/test_marks_in_plain_words.py`.
 Reference: `docs/architecture.md` (Contract).
