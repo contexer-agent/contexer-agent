@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 from contexer.crew.reviewer import ReviewNote, changed_blocks, contradicted, disputing_note
 from contexer.crew.transcript import Masker
+from contexer.gate.models import LookSummary
 from contexer.oneline import one_line
 from contexer.verification.checks import ARIA_ROLES, masked_first
 from contexer.verification.near import MAX_NAME_CHARS
@@ -28,6 +29,7 @@ from contexer.verification.near import MAX_NAME_CHARS
 MAX_TAKEN_OUT = 3  # texts named for one run; more is a rewritten page, and the diff shows that
 MAX_ITEM_CHARS = 90  # what is said of one note in the first line, after where it is
 A_MODELS = "a model's reading"
+A_PAGE_IS_BROKEN = "a page is broken"
 _MIN_CHARS = 2
 # An element as a failure names it: ``button "Save"``, ``a p with text "Total"``, ``field labelled "Rate"``. A quoted
 # key, method or value has no such word before it.
@@ -207,19 +209,33 @@ def _put_in(gone: _Gone) -> bool:
     return False
 
 
-def to_read(notes: Sequence[ReviewNote]) -> list[str]:
+def to_read(notes: Sequence[ReviewNote], look: LookSummary | None = None) -> list[str]:
     """One short line for each note the first line of a run names, facts first; [] when there is none.
 
     What code saw, a serious opinion, and a part of the goal that a model says is not done and quotes. Not a note
     that is answered: its own test or browser check did not support it, or the repair fixed it. Not a project
     command that did not finish: the run's reason says that. Not the note the first line already disputes the
-    success with. Not how a page looks, and not where a message stands (#508): both are measured, and never in place of
-    "Succeeded" (decision 0006). The others stand in the Review rows, the looks in rows of their own, and all of them in
-    the report.
+    success with. Not where a message stands (#508), and of how the pages look only what this change broke and the run
+    leaves broken (``look``, #602): one item for all of it, right after the high facts. A look that is only generated, or
+    new to the app, never stands in the place of "Succeeded" (decision 0006). The others stand in the Review rows, the
+    looks in rows of their own, and all of them in the report.
     """
     disputes = disputing_note(notes)
     standing = [n for n in notes if _for_the_first_line(n) and not _answered(n) and n is not disputes]
-    return [_said(note) for note in sorted(standing, key=lambda n: (_a_models(n), n.severity != "high"))]
+    standing.sort(key=lambda n: (_a_models(n), n.severity != "high"))
+    first = sum(1 for n in standing if not _a_models(n) and n.severity == "high")
+    said = [_said(note) for note in standing]
+    return [*said[:first], *_broken(look), *said[first:]]
+
+
+def _broken(look: LookSummary | None) -> list[str]:
+    """What is broken on the pages, as one item in Contexer's words. ``LookFound.seen`` is page text and is not in it."""
+    found = [one for one in look.found if one.to_read] if look is not None else []
+    if not found:
+        return []
+    rest = len(found) - 1
+    more = f" (and {rest} more thing{'' if rest == 1 else 's'} broken on the pages)" if rest else ""
+    return [f"{A_PAGE_IS_BROKEN}: {one_line(_first_sentence(found[0].said), MAX_ITEM_CHARS)}{more}"]
 
 
 def _for_the_first_line(note: ReviewNote) -> bool:

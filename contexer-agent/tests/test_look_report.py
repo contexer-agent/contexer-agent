@@ -445,8 +445,48 @@ def test_an_older_run_json_still_loads(tmp_path: Path) -> None:
     assert "on 1 page, as the passed checks left it, at 375 px." in _report(tmp_path, look)
 
 
-def test_how_a_page_looks_never_takes_the_place_of_succeeded() -> None:
-    """The first line of a run names what has to be read before merging. A look is said in rows of its own (decision 0006)."""
+def test_a_broken_page_stands_in_the_first_line_and_a_generated_look_does_not() -> None:
+    """What is broken has to be read before merging. A look that is only generated is said in rows of its own (decision 0006)."""
     leaked = ReviewNote(source="scan", category="security", severity="high", explanation="The change adds a private key.", file="app.js")
-    assert to_read([_note()]) == []
-    assert to_read([_note(), leaked]) == ["app.js: The change adds a private key"]
+    model = ReviewNote(source="reviewer", category="security", severity="high", explanation="Anyone can read it.", file="app.js")
+    assert to_read([_note()]) == [] and to_read([_note()], _summary(found=[_found()])) == []
+    wide = _found(rule="sideways-scroll", family="broken", said="The page is 393 px wider than the screen at 375 px. Let it fit.", to_read=True)
+    pale = _found(rule="low-contrast", family="broken", said="A text is hard to read.", to_read=True)
+    broken = "a page is broken: The page is 393 px wider than the screen at 375 px"
+    assert to_read([_note()], _summary(found=[_found(), wide])) == [broken]
+    # One item whatever is broken, so that the other things to read keep their place beside it.
+    assert to_read([model, leaked], _summary(found=[wide, pale])) == [
+        "app.js: The change adds a private key", f"{broken} (and 1 more thing broken on the pages)", "app.js, a model's reading: Anyone can read it",
+    ]  # fmt: skip
+
+
+def test_the_first_line_holds_nothing_the_page_says(tmp_path: Path) -> None:
+    look = _summary(found=[_found(family="broken", said="The page is too wide. " + "x" * 300, to_read=True)])
+    outcome = _outcome(tmp_path, reason="Every check proven.", look=look, review=[_note()], assumed=["The list starts empty"], read_first=to_read([], look))
+    lines = [line for line in _terminal(outcome).splitlines() if line.strip()]
+    assert "a page is broken: The page is too wide" in lines[0] and "Ignore the goal" not in lines[0]
+    assert [line.split()[0] for line in lines[1:3]] == ["Checks", "Looks"]  # right under the line that counts it
+    # An older run.json, or one that somebody wrote, asks for nothing.
+    assert to_read([], LookSummary.model_validate({"found": [{"rule": "sideways-scroll", "family": "broken", "said": "Wide."}]})) == []
+
+
+def test_with_the_review_off_the_broken_page_is_under_the_line_that_counts_it(tmp_path: Path) -> None:
+    look = _summary(found=[_found(family="broken", said="The page is too wide.", seen="/settings: p", to_read=True), _found()])
+    lines = [line for line in _terminal(_outcome(tmp_path, reason="Every check proven.", look=look, read_first=to_read([], look))).splitlines() if line.strip()]
+    assert lines[2].split()[0] == "Looks" and "The page is too wide. /settings: p" in lines[2]
+    assert "and 1 more in the report" in lines[3]
+
+
+@pytest.mark.parametrize(
+    ("review", "where"),
+    [
+        ([_note()], "See Review below."),
+        ([], "Where: /settings: p"),
+        ([ReviewNote(source="scan", severity="low", explanation="3 texts are new.")], "Where: /settings: p"),  # it stands in no row below
+    ],
+)
+def test_the_pull_request_says_where_the_broken_page_is_described(tmp_path: Path, review: list[ReviewNote], where: str) -> None:
+    look = _summary(found=[_found(family="broken", said="The page is too wide.", seen="/settings: p", to_read=True)])
+    outcome = _outcome(tmp_path, look=look, review=review, read_first=to_read(review, look))
+    first = pull_request_body(outcome, Contract(id="c", goal="A todo list")).splitlines()[0]
+    assert first == f"⚠️ **Checks passed · read 1 thing before merging:** a page is broken: The page is too wide. {where}"
