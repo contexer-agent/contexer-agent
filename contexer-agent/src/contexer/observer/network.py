@@ -678,8 +678,9 @@ class AnswerTo:
         self._proof: list[Any] = []  # those with the password in them
         self._first: list[Any] = []
         self._then: set[Any] = set()
-        self._begun = self._sent = self._written = self._proven = False
+        self._begun = self._sent = self._written = False
         self.answered = False  # whether the sign-in, or one of the first, has its answer
+        self.proven = False  # whether one with the password in it has
         self.left = False  # another page is there: what this one waited for is over
         page.on("request", self._begins)
         page.on("response", lambda response: self._answers(response.request))
@@ -691,7 +692,7 @@ class AnswerTo:
         self._has_it = has_it
         for waited_for in (self._proof, self._first, self._then):
             waited_for.clear()
-        self._begun, self._sent, self._written, self._proven, self.answered, self.left = True, False, False, False, False, False
+        self._begun, self._sent, self._written, self.answered, self.proven, self.left = True, False, False, False, False, False
 
     def sent(self) -> None:
         self._sent = True
@@ -717,7 +718,7 @@ class AnswerTo:
     def _answers(self, request: Any) -> None:
         if request not in self._proof and request not in self._first:
             return
-        self._proven = self._proven or request in self._proof
+        self.proven = self.proven or request in self._proof
         self._forget(request)
         self.answered = True
         self._then.add(request)
@@ -748,7 +749,7 @@ class AnswerTo:
     def silent(self, mask: Callable[[str], str] = str) -> list[str]:
         """The sign-in that has no answer, as ``POST /api/login``: only what has the password in it can be one, and none is once one
         of them was answered."""
-        return [] if self._proven else [_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS] for request in self._proof]
+        return [] if self.proven else [_request(request.method, request.url, mask)[:_MAX_REQUEST_CHARS] for request in self._proof]
 
 
 def _body(request: Any) -> str:

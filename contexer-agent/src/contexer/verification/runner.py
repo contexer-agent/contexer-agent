@@ -1760,19 +1760,20 @@ class CheckRunner:
 
         The request with the password in it is waited for, and until one that writes has its answer what else the step sent, which can
         be a moment after it. What follows gets ``QUIET_TIMEOUT_MS`` from there: it can be who is signed in, or of a poll or a tracker.
+        Until the password was sent, an answer can be a token's, and the page may need a moment before it sends the password (#590).
         Over when another page is on its way or there. Only a request with the password in it fails a sign-in: another may be a tracker's.
         """
         began = last = since = time.monotonic()  # when it was last waited for, and when anything was last open
         while not (told.left or sent.coming() or page.is_closed()):
-            drawn = False
+            drawn, looked = False, time.monotonic()
             with contextlib.suppress(Exception):  # another page is being opened, or this one is busy with the answer
                 drawn = await asyncio.wait_for(page.evaluate("true"), 2.0)
             now, waits = time.monotonic(), told.waits()
             if waits:
                 last = now
-            if waits or not drawn or (told.answered and told.then()):
-                since = now
-            if now - since >= (_STILL_SECONDS if told.answered else _SENT_WITHIN_MS / 1000):
+            if waits or not drawn or now - looked >= _STILL_SECONDS or (told.answered and told.then()):
+                since = now  # a page that answered this late could send nothing before it did
+            if now - since >= (_STILL_SECONDS if told.proven else _SENT_WITHIN_MS / 1000):
                 break
             if waits and now >= ends:
                 silent = told.silent(mask_here())
