@@ -290,6 +290,10 @@ the press, because the page went on while the step waited. The evidence says
 what was pressed. An expectation is never read this way: "Edit Car loan" is
 not visible on a page that says "Edit".
 
+A text is found as a part of any text, so "Resolved" is hidden fails on a button "Mark as resolved". Where the
+check itself expects to see that button in the same place, its name is not read as the word (#603): what is left
+of the text a person sees there must not have it.
+
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
 `button "Save" is hidden` fails after the form with "Save" was closed (#346).
