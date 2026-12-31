@@ -119,18 +119,19 @@ def doubt_what_it_always_said(ctx: RunContext, state: LoopState, result: RunResu
 
 
 def doubt_what_was_there_several_times(ctx: RunContext, state: LoopState, result: RunResult) -> None:
-    """In the ``score`` node too: marks the results of checks that stopped because what they act in is several elements, when the page
-    they were drafted from had it several times already (#604). Where the change drew it twice nothing is marked."""
+    """In the ``score`` node too: marks the results of checks that failed for nothing but that what they act in is several elements,
+    when the page they were drafted from had it several times already (#604). Where the change drew it twice nothing is marked."""
     contract, found, marked = _contract(ctx), _verdicts(result), False
     for criterion in contract.criteria:
         label = f"{contract.id}/{criterion.id}"
         seen = found[label].check_result if label in found else None
-        if criterion.check is None or seen is None or seen.passed or seen.limited or not seen.several:
+        if criterion.check is None or seen is None or seen.passed or seen.limited or not seen.several or seen.page_errors:
             continue
-        there = items_there_several_times(criterion.check, state.get("drafted_seen"))
-        failed = [seen.failed_step or "", *(outcome.actual for outcome in seen.outcomes if not outcome.passed)]
-        item = next((item for item in there if any(f"{item} matched " in said for said in failed)), "")
-        if item:
+        there = items_there_several_times(criterion.check, state.get("drafted_seen"), contract.goal)
+        failed = [seen.failed_step] if seen.failed_step else [outcome.actual for outcome in seen.outcomes if not outcome.passed]
+        stopped = [next((item for item in there if f"{item} matched " in said), "") for said in failed]
+        if stopped and all(stopped):
+            item = stopped[0]
             seen.several_as_found = marked = True
             ctx.event("strategy", f"{label} acts in {item}. The page had {there[item]} of that name before this change, so no coding turn is spent on it.")
     if marked:

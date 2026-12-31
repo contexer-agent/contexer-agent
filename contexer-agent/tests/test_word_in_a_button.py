@@ -55,6 +55,10 @@ WRONG = {
     "the badge stays": 'button.textContent = "Mark as resolved";',
     "the badge stays as text beside the button": 'badge.remove(); li.append("Resolved"); button.textContent = "Mark as resolved";',
     "in one element with the button": 'badge.textContent = ""; button.textContent = "Mark as resolved"; const p = document.createElement("p"); li.append(p); p.append("Resolved ", button);',
+    "in a shadow root": 'badge.innerHTML = "<span></span>"; badge.firstChild.attachShadow({mode: "open"}).innerHTML = "<i>Resolved</i>"; button.textContent = "Mark as resolved";',
+    "as another button": 'badge.innerHTML = "<input type=button value=Resolved>"; button.textContent = "Mark as resolved";',
+    "a letter each": 'badge.style.display = "flex"; badge.innerHTML = [..."Resolved"].map((c) => `<i>${c}</i>`).join(""); button.textContent = "Mark as resolved";',
+    "as the same words in a sentence": 'badge.textContent = "You did mark as resolved this one"; button.textContent = "Mark as resolved";',
     "in other letters": 'badge.textContent = "RESOLVED"; button.textContent = "Mark as resolved";',
 }
 

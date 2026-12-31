@@ -204,7 +204,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         if not corrected:  # a person may have named that item
-            rewrites += [Note(check_id, flag, ADD_ONE, rewrite=True) for flag in several_flags(check, seen)]
+            rewrites += [Note(check_id, flag, ADD_ONE, rewrite=True) for flag in several_flags(check, seen, goal)]
         found += rewrites
         # Alone, or not at all: "change nothing else", "other steps" and "one more" are orders that cannot all be followed.
         # Where the check looks is no such order: it is the same check in another place.
@@ -244,7 +244,7 @@ def _names_of_rows(check: Check, description: str, seen: str | None, goal: str, 
 def _cannot_pass(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
-    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + len(several_flags(check, seen)) for _id, _d, check in drafts]
+    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + len(several_flags(check, seen, goal)) for _id, _d, check in drafts]
     return len(pairs) + sum(alone)
 
 

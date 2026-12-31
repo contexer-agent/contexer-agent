@@ -1615,7 +1615,7 @@ class CheckRunner:
 
             async def judge(i: int, exp: Expectation) -> None:
                 before = replace(firsts.get(i, _First()), at_home=(at_home.get(i), home))
-                outcomes[i] = await self._evaluate(page, exp, before, typed, coming, _names_with_the_word(exp, check.expect))
+                outcomes[i] = await self._evaluate(page, exp, before, typed, coming, _controls_with_the_word(exp, check.expect))
                 for target in (exp.target, exp.before):
                     if outcomes[i].passed and target is not None and exp.kind != "hidden":
                         await self._note_names(page, names_of_all(_found(page, target)))
@@ -2101,10 +2101,10 @@ class CheckRunner:
         before: _First,
         typed: Sequence[str] = (),
         coming: Callable[[float], bool] = lambda _looked_at: False,
-        names: Sequence[str] = (),
+        controls: Sequence[Locator] = (),
     ) -> ExpectationOutcome:
         """``coming``, given when the last look began, says whether what the expectation is about is still on its way when
-        its own time is over (#337). ``names``: what is no sign of the word that has to be gone (``_names_with_the_word``)."""
+        its own time is over (#337). ``controls``: no sign of the word that has to be gone (``_controls_with_the_word``)."""
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
         gone, patience = 0, Patience()
@@ -2114,8 +2114,8 @@ class CheckRunner:
             unanswered = actual.startswith("error:") and patience.grows_after(actual)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
-            if names and not passed and await _only_in_names(page, exp, names):
-                passed, actual = True, f'hidden: only "{names[0]}" has that word, and the check expects to see it'
+            if controls and not passed and await _only_in_controls(page, exp, controls):
+                passed, actual = True, f'hidden: only "{controls[0].name}" has that word, and the check expects to see it'
             gone = gone + 1 if passed and actual.startswith((_MISSING, NOT_VISIBLE)) else 0
             if gone and (gone < _GONE_LOOKS or time.monotonic() < gone_at):
                 await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
@@ -2485,8 +2485,8 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
         return False
 
 
-def _names_with_the_word(exp: Expectation, expect: Sequence[Expectation]) -> list[str]:
-    """The names of the controls that ``expect`` wants to see where ``exp`` wants a word gone, and that have the word in them (#603).
+def _controls_with_the_word(exp: Expectation, expect: Sequence[Expectation]) -> list[Locator]:
+    """The controls that ``expect`` wants to see where ``exp`` wants a word gone, and that have the word in their name (#603).
 
     "Resolved" is gone from an entry that offers "Mark as resolved" again. A text is found as a part of any text, so no app
     could pass both. A count of a text takes only what says exactly that (``_counted``), and needs none of this.
@@ -2494,34 +2494,38 @@ def _names_with_the_word(exp: Expectation, expect: Sequence[Expectation]) -> lis
     word = " ".join(((exp.target.text if exp.target is not None else "") or "").split()).casefold()
     if exp.kind != "hidden" or exp.target is None or not word:
         return []
-    found: list[str] = []
+    found: list[Locator] = []
     for other in expect:
         target = other.target
         seen = other.kind == "visible" or (other.kind == "count" and bool(other.min))
         if not seen or target is None or target.role not in _PRESSED or not target.name:
             continue
-        name = " ".join(target.name.split())
-        if (other.within or target.within) == exp.target.within and word in name.casefold() != word:
-            found.append(name)
-    return list(dict.fromkeys(found))
+        name = " ".join(target.name.split()).casefold()
+        if (other.within or target.within) == exp.target.within and word in name != word:
+            found.append(target.model_copy(update={"within": None}))
+    return found
 
 
-async def _only_in_names(page: Page, exp: Expectation, names: Sequence[str]) -> bool:
-    """Whether nothing but ``names`` says the word of ``exp`` in its place. A mark beside the button is in the text that is left."""
+async def _only_in_controls(page: Page, exp: Expectation, controls: Sequence[Locator]) -> bool:
+    """Whether nothing in its place but the ``controls`` says the word of ``exp``. Only those elements are left out: the same words
+    in a sentence, on another button or in a shadow root are read, so a mark that stayed is found."""
     assert exp.target is not None
     try:
         scope, _why, _missing = await _within(page, exp.target)
         if scope is None:
             return False
         place = page.locator("body") if scope is page else cast("PWLocator", scope)
-        text = await place.evaluate("(el) => el.innerText || ''", timeout=FOR_A_SENTENCE_MS)  # what a person sees
+        shown = [one for control in controls for one in await _scopes(place, control) if await one.is_visible()]
+        if not shown:
+            return False
+        without = [await one.element_handle(timeout=FOR_A_SENTENCE_MS) for one in shown]
+        pieces = await place.evaluate(says.LEFT_JS, without, timeout=FOR_A_SENTENCE_MS)
     except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing is known
         logger.debug("Text around %s not read: %s", exp.describe(), _short(exc))
         return False
-    left = " ".join(str(text).split()).casefold()
-    for name in sorted(names, key=len, reverse=True):
-        left = left.replace(name.casefold(), "\n")
-    return " ".join((exp.target.text or "").split()).casefold() not in left
+    word = " ".join((exp.target.text or "").split()).casefold()
+    # Read as one run and with a space between the pieces: letters and words can each be an element of their own.
+    return not any(word in " ".join(between.join(pieces).split()).casefold() for between in ("", " "))
 
 
 async def _count_within(page: Page, exp: Expectation, patience: Patience | None = None) -> tuple[bool, str]:

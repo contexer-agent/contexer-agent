@@ -9,46 +9,49 @@ doubt (``graph/untouched_rows.py``), because the items were there before the cha
 
 Said only of what surely looks at the page of the draft: until a step presses something outside of such an item, the list is the one
 that was read. An item called exactly that is taken before one that only holds the name, as in the replay (``runner.py: _scopes``).
-Not of an item that a heading tells apart (``under``), nor one that the check itself types.
+Not of an item that a heading tells apart (``under``), nor where the goal is about what is there twice: then the change is what
+leaves one. An outline does not say all that the replay sees, so the count is the least there surely are (``_of_that_name``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from itertools import product
+import re
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from itertools import product, takewhile
 
 from contexer.contract.gone import outline, page_after
-from contexer.verification.checks import Check, Locator, whole_words
+from contexer.verification.checks import Check, Locator, Step, whole_words
 from contexer.verification.under import ITEM_ROLES
 
-SEVERAL = "items of that name are on the page the draft read, and a step has to be told which one, so this cannot run whatever is built"
+SEVERAL = "items of that name are on the page the draft read, and a step has to be told which one, so this cannot run as long as they are there"
 ADD_ONE = (
     "The page has that item several times. Let the check add one of its own first, with the form or the button the page has for that, "
     'under a name no other item has (one that begins with a tag such as "q7k3v"), and act in that one, in every step and expectation '
     "that names the old one. Everything the check expects stays"
 )
 
+# A goal about what is there more than once: "The list shows each entry twice", "Show every entry once".
+_ABOUT_TWO = re.compile(r"\b(?:twice|duplicat\w*|(?:only|just|exactly) once|once\s*(?=[.,;!]|$)|more than once|several times|repeated)", re.IGNORECASE | re.MULTILINE)
 _MAX_ITEMS = 4  # how many items of a check are compared by name: every way to call them is tried
 
 
-def items_there_several_times(check: Check, seen: str | None) -> dict[str, int]:
+def items_there_several_times(check: Check, seen: str | None, goal: str = "") -> dict[str, int]:
     """Each item ``check`` looks inside, as a failed replay names it -> how many of that name the page in ``seen`` has, when several."""
-    if check.login is False or check.data is not None or not (seen or "").strip():
+    if check.login is False or check.data is not None or not (seen or "").strip() or _ABOUT_TWO.search(goal):
         return {}
     found: dict[str, int] = {}
-    typed = [" ".join((step.value or "").split()).casefold() for step in check.steps if step.action == "fill"]
     for item, page in _looked_in(check, seen):
-        name = " ".join((item.name or "").split()).casefold()
-        if item.under or not name or any(value and value in name for value in typed):
+        if item.under or not (item.name or "").strip():
             continue
         if (n := _of_that_name(page, item.role or "", item.name or "")) > 1:
             found[item.alone()] = n
     return found
 
 
-def several_flags(check: Check, seen: str | None) -> list[str]:
+def several_flags(check: Check, seen: str | None, goal: str = "") -> list[str]:
     """A flag for each such item."""
-    return [f"{item}: {n} {SEVERAL}" for item, n in items_there_several_times(check, seen).items()]
+    return [f"{item}: {n} {SEVERAL}" for item, n in items_there_several_times(check, seen, goal).items()]
 
 
 def acts_in_its_own(old: Check, new: Check, seen: str | None) -> bool:
@@ -57,27 +60,42 @@ def acts_in_its_own(old: Check, new: Check, seen: str | None) -> bool:
     crowded = items_there_several_times(old, seen)
     if not crowded:
         return True
-    typed = [_plain(step.value) for step in new.steps if step.action == "fill" and _plain(step.value)]
-    own = [name for name in _item_names(new) if any(value in _plain(name) for value in typed)][:_MAX_ITEMS]
     names = _item_names(old)[:_MAX_ITEMS]
     must = {item.name for item, _page in _looked_in(old, seen) if item.alone() in crowded}
     acting = [step for step in old.steps if step.action not in ("goto", "wait")]
     then = old.steps[old.steps.index(acting[0]) :] if acting else []
     added = new.steps[: len(new.steps) - len(then)]
-    if not added or (old.login, old.data) != (new.login, new.data):
+    typed = _added_by(added)
+    if not typed or (old.login, old.data) != (new.login, new.data):
         return False
+    said = [text for e in old.expect for t in (e.target, e.before) if t is not None and (text := _plain(t.text or t.name))]
+    own = [
+        name for name in _item_names(new)
+        if any(whole_words(value).search(name) for value in typed)
+        and not _on_the_page(name, seen or "")
+        and not any(text in _plain(name) and not any(text in _plain(one) for one in names) for text in said)  # it would hold by its name
+    ][:_MAX_ITEMS]  # fmt: skip
     for called in product(*([*own] if name in must else [name, *own] for name in names)):
         if len({*called}) < len(called):
             continue
         renamed = dict(zip(names, called, strict=True))
         steps = [step.model_copy(update={"target": _renamed(step.target, renamed)}) for step in then]
         expect = [e.model_copy(update={k: _renamed(getattr(e, k), renamed) for k in ("target", "before", "within")}) for e in old.expect]
-        before = [_plain(step.value) for step in added if step.action == "fill" and _plain(step.value)]
-        if new.steps[len(added) :] == steps and all(e in new.expect for e in expect) and all(
-            any(value in _plain(renamed[name]) for value in before) for name in names if name in must
-        ):
+        if new.steps[len(added) :] == steps and all(e in new.expect for e in expect):
             return True
     return False
+
+
+def _added_by(steps: Sequence[Step]) -> list[str]:
+    """What ``steps`` type and then send, with a press outside of any item."""
+    sent = [at for at, step in enumerate(steps) if step.action == "press" or (step.action == "click" and step.target and not step.target.within)]
+    return [_plain(step.value) for at, step in enumerate(steps) if step.action == "fill" and _plain(step.value) and sent and at < sent[-1]]
+
+
+def _on_the_page(name: str, page: str) -> bool:
+    """Whether any line of ``page`` says ``name``."""
+    words = whole_words(name)
+    return any(words.search(line) for line in page.split("\n"))
 
 
 def _plain(text: str | None) -> str:
@@ -99,14 +117,22 @@ def _renamed(target: Locator | None, names: dict[str, str]) -> Locator | None:
 
 
 def _looked_in(check: Check, seen: str | None) -> Iterator[tuple[Locator, str]]:
-    """Each list item a step or an expectation looks inside while the page is the one that was read, and that page."""
+    """Each list item a step or an expectation looks inside while the page is the one that was read, and that page.
+
+    After one press outside of an item, still the items whose name the check typed: adding one more leaves those of that name."""
     for at, step in enumerate(check.steps):
         item = step.target.within if step.target is not None else None
         of_a_list = item is not None and item.role in ITEM_ROLES
         if of_a_list and item is not None:
             yield item, page_after(check.steps[:at], seen)
-        elif step.action not in ("goto", "wait", "hover"):
-            return  # a filter, a tab or a search: the list may be another one now
+        elif step.action not in ("goto", "wait", "hover"):  # a filter, a tab or a search: the list may be another one now
+            rest = [one for one in check.steps[at:] if one.action not in ("goto", "wait", "hover")]
+            typed = [_plain(one.value) for one in takewhile(lambda one: one.action == "fill", rest)]
+            sent, then = rest[len(typed) : len(typed) + 1], rest[len(typed) + 1 : len(typed) + 2]
+            item = then[0].target.within if then and then[0].target is not None else None
+            if sent and sent[0].action in ("click", "press") and item is not None and item.role in ITEM_ROLES and _plain(item.name) in typed:
+                yield item, page_after(check.steps[:at], seen)
+            return
     page = page_after(check.steps, seen)
     for expectation in check.expect:
         for target in (expectation.target, expectation.before):
@@ -115,11 +141,21 @@ def _looked_in(check: Check, seen: str | None) -> Iterator[tuple[Locator, str]]:
 
 
 def _of_that_name(page: str, role: str, name: str) -> int:
-    """How many items of ``role`` are called exactly ``name``; when none is, how many hold it."""
-    wanted, holds = " ".join(name.split()).casefold(), whole_words(name)
-    exact = held = 0
-    for lines in outline(page, role):
-        said = [" ".join(line.split()) for line in lines]
-        exact += wanted in (line.casefold() for line in said)
-        held += any(holds.search(line) for line in said) or holds.search(" ".join(said)) is not None
-    return exact or held
+    """How many items of ``role`` the replay surely finds by ``name``, in the order it looks: those called exactly that; else those
+    whose name or text holds it as whole words; else those with a line of their own that says it, at the same place in each.
+
+    The page's text has no space between two lines ("coldMark as resolved"), and the replay reads it so. An item with a control is
+    not taken for one without: of the two only one may be called exactly that.
+    """
+    wanted, holds = _plain(name), whole_words(name)
+    items = outline(page, role)
+    exact = sum(_plain(item.name) == wanted or (not item.has_control and _plain("".join(item.lines)) == wanted) for item in items)
+    beside_a_control = sum(_plain("".join(item.lines)) == wanted for item in items if item.has_control)
+    if exact or beside_a_control:
+        return exact or beside_a_control
+    held = 0
+    for item in items:
+        beside = "x" if item.has_control else ""  # the words of a control may stand right beside
+        held += any(holds.search(text) for text in (item.name, beside + "".join(item.lines) + beside))
+    lines = Counter(at for item in items for at, line in enumerate(item.lines) if _plain(line) == wanted)
+    return held or max(lines.values(), default=0)
