@@ -479,11 +479,14 @@ class RunView:
         for row in wrong[:MAX_FAILED_LINES]:
             mark = term.mark(STATE_MARK.get(str(row.get("verdict")), "open"))
             why = str(row.get("evidence") or "").strip()
+            left = str(row.get("left_data") or "")  # what may be in the app's data; the end of the run says what to do (#537)
             name = escape(described.get(str(row.get("id")), str(row.get("id"))))
             if term.is_plain(self.console):  # --plain: a check and what the browser saw are one line
-                self._line(f"      {mark} {name}" + (f": {escape(' '.join(why.split()))}" if why else ""))
+                seen = " ".join(why.split())
+                said = f"{seen.removesuffix('.')}. {left}" if seen and left else seen or left
+                self._line(f"      {mark} {name}" + (f": {escape(said)}" if said else ""))
                 continue
-            table.add_row(mark, name + (f"\n[dim]{escape(why)}[/]" if why else ""))
+            table.add_row(mark, name + (f"\n[dim]{escape(why)}[/]" if why else "") + (f"\n[yellow]{escape(left)}[/]" if left else ""))
         if table.row_count:
             self.console.print(Padding(table, (0, 0, 0, 6), expand=False), highlight=False)
         if len(wrong) > MAX_FAILED_LINES:

@@ -23,18 +23,20 @@ _IN_ITS_LANGUAGE = (
     ("ruby app.rb", ("Gemfile", "*.rb", "*.ru")),
     ("node server.js", ("package.json",)),
 )
-_NODE_FILES = ("server.js", "server.mjs", "server.cjs", "app.js", "app.mjs", "main.js", "index.js", "index.mjs")
+# An example of a command that puts the app's data back, by the program that starts the app. Any other is Python.
+_RESETS = {"go": "go run ./reset_data", "php": "php reset_data.php", "ruby": "ruby reset_data.rb", "node": "node reset_data.js"}
+_NODE_FILES = ("server.js", "server.mjs", "server.cjs", "app.js", "app.mjs", "main.js", "index.js", "index.mjs", "serve.js", "serve.mjs")
 _MOST_READ = 200_000
 
 _FASTAPI = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?(?:FastAPI|Starlette)\(", re.MULTILINE)
 _FLASK = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?Flask\(", re.MULTILINE)
-_SERVES = re.compile(r"HTTPServer\(|TCPServer\(|make_server\(|\bserve\(|run_app\(|\.run\(|createServer\(|\.listen\(|Bun\.serve\(")
+_SERVES = re.compile(r"HTTPServer\(|TCPServer\(|make_server\(|\bserve\(|run_app\(|\.run\(|createServer\(|\.listen\(|Bun\.serve\(|WebSocketServer\(")
 _READS_PORT = re.compile(r"(?:environ|getenv|process\.env)\b[^\n]{0,12}\bPORT\b|\{[^{}\n]*\bPORT\b[^{}\n]*\}\s*=\s*process\.env\b")
 _READS_ARGV = re.compile(r"\bsys\.argv\b|\bprocess\.argv\b|\bargparse\b")
 # The port a program has of its own. In what the call that serves is given: `("127.0.0.1", 8000)`, `3000`, `port=5000`; the
 # other calls in there are taken out first. Or a constant that is named so: `const PORT = 4000`. Any other number may be a
 # database's: `connect(port=5432)`.
-_SERVING = re.compile(r"(?:HTTPServer|TCPServer|make_server|\bserve|run_app|\.run|\.listen|Bun\.serve)\(")
+_SERVING = re.compile(r"(?:HTTPServer|TCPServer|make_server|\bserve|run_app|\.run|\.listen|Bun\.serve|WebSocketServer)\(")
 _CALL_INSIDE = re.compile(r"[\w.$]+\([^()]*\)")
 _PORT_GIVEN = re.compile(r"""\A\s*(?:\(?\s*["'][^"'\n]*["']\s*,\s*)?(\d{4,5})\b|\bport\s*[=:]\s*(\d{4,5})\b""", re.IGNORECASE)
 _PORT_CONSTANT = re.compile(
@@ -75,6 +77,15 @@ def example_start(project: Path, more: MoreThanFiles | None = None) -> Example:
         if any(any(project.glob(name)) for name in files):
             return _start(command, known=False)
     return _start(f"{_python()} server.py {{port}}", known=False)
+
+
+def example_reset(project: Path, more: MoreThanFiles | None = None) -> str:
+    """An ``[app] reset`` line to stand below :func:`example_start`, in the language of that. The command it names is the
+    person's to write (#537)."""
+    [program] = re.findall(r'^start = "(\w+)', example_start(project, more).lines[0])
+    if program == "node" and (project / "package.json").is_file():
+        return 'reset = "npm run db:reset"'
+    return f'reset = "{_RESETS.get(program, f"{program} reset_data.py")}"'
 
 
 def _main_of_the_package(project: Path) -> str:

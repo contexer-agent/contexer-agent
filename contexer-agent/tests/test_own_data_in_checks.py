@@ -411,8 +411,8 @@ def test_the_guide_asks_for_a_neutral_tag_and_says_how_to_prove_first() -> None:
     for told in (CHECK_DSL_GUIDE, intent_prompt()):
         flat = " ".join(told.split())
         assert "include the criterion id" not in flat
-        assert "no word with the goal" in flat and '"q7 alpha"' in flat and "never the criterion id" in flat
-        assert "sorts first in the alphabet" in flat
+        assert "no word with the goal" in flat and '"q7k3v alpha"' in flat and "never the criterion id" in flat
+        assert "make only the one added second X" in flat and "sorts first in the alphabet" not in flat  # no alphabet is needed (#579)
 
 
 # -- during a run ------------------------------------------------------------------------------------------------
@@ -625,9 +625,10 @@ def test_an_order_is_flagged_only_against_a_goal_that_puts_what_is_acted_on_firs
         "Pinned entries are never listed first.",
         "Ask for confirmation before pinning.",
         "Clicking 'Pin' shows a counter at the top.",
+        "Let me pin an entry. It is then shown first.",  # said of one entry: a fault is reported in these words too
     ):
         assert _order("q7 Beta", goal=goal) == [], goal
-    for goal in ("Pinned entries move to the top.", "Pinned entries are shown at the top of the list.", "Pinned entries come before all others.", "Pinned entries go first.", "Let me pin an entry. It is then shown first."):
+    for goal in ("Pinned entries move to the top.", "Pinned entries are shown at the top of the list.", "Pinned entries come before all others.", "Pinned entries go first."):
         assert _order("q7 Beta", goal=goal), goal
 
 
@@ -638,7 +639,7 @@ def test_the_order_check_goes_back_and_one_that_acts_on_the_first_is_kept() -> N
 
     first = _drafts({"first": pins("q7 Beta")})
     [note] = [n for n in notes(PIN_GOAL, first) if ORDER_AGAINST_GOAL in n.flag]
-    assert note.rewrite and "sorts first in the alphabet" in ask_text([note], first, page_data)
+    assert note.rewrite and "act on the one added second" in ask_text([note], first, page_data)
     assert settle(PIN_GOAL, first, _drafts({"first": pins("q7 Alpha")}))[0][2] == pins("q7 Alpha")
     listed = {"kind": "visible", "target": {"role": "list"}}
     order = {"kind": "order", "target": {"role": "listitem"}}
@@ -665,7 +666,7 @@ def test_an_order_the_items_already_have_is_flagged_and_does_not_go_back() -> No
         return [flag for flag in check_flags(check, goal=goal) if ORDER_ALREADY in flag]
 
     [flag] = pins("q7 Alpha", "q7 Beta")
-    assert 'even if "pin" moves nothing' in flag and "the other way round" in flag
+    assert 'even if "pin" moves nothing' in flag and "add a third item" in flag
     [flag] = pins("q7 Beta", "q7 Alpha")  # a list that puts new items first has it already (#367)
     assert "where new items go first" in flag
     assert pins("q7 Alpha", "q7 Beta", pinned="q7 Beta") == []  # the other flag is said of it
@@ -707,7 +708,7 @@ def test_who_approves_a_live_contract_is_told_which_checks_and_what_to_change(tm
     assert said.exit_code == 0, said.output
     told = {line.split("[", 1)[1].split("]", 1)[0]: line for line in said.output.splitlines() if HELD_BY_NAME in line}
     assert set(told) == flagged
-    assert all('start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"' in line for line in told.values())
+    assert all('start what the check types with a short tag that shares no word with the goal, such as "q7k3v alpha"' in line for line in told.values())
     assert live.load(contract.id).criteria == contract.criteria  # and nothing changed them
 
 

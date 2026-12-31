@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 import typer
 from rich.console import Console
+from rich.padding import Padding
 
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.services import service_log_name
@@ -34,7 +35,6 @@ from contexer.contract.history import approved_in_last_commit, contracts_at
 from contexer.contract.lint import FLAG_LABEL, contract_flags, contract_gaps
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
-    ONLY_LOADS,
     UNCHECKED_HEADING,
     UNOBSERVABLE_HEADING,
     cannot_observe,
@@ -60,6 +60,7 @@ from contexer.llm.base import LLMProvider, same_model
 from contexer.llm.chat import clean_error
 from contexer.verification.access import AccessReport
 from contexer.verification.checks import CheckResult
+from contexer.verification.left_data import at_the_end
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import NO_DRAFTING_MODEL, GoalAnalyzer
@@ -816,10 +817,13 @@ def refuse_what_tests_no_goal(console: Console, contract: Contract, store: Contr
     elif fits := contract.why_it_fits_every_goal(judged_policy(store.project_dir, None)):
         why, then = fits, a_check_for_the_goal(path)
     if why:
+        if contract.status == "approved":  # by an earlier version: `contexer contract list` goes on showing it as approved (#571)
+            stands = "Its earlier approval stands: `contexer verify` goes on running it, and its pass says nothing about the goal"
+            why = f"{why.rstrip('.')}. {stands}"
         term.error(console, "Not approved", why, then, 2)
         raise typer.Exit(code=2)
-    if contract.only_loads_the_page():
-        term.note(console, "warn", ONLY_LOADS)
+    if little := contract.what_little_it_shows():
+        term.note(console, "warn", escape(little))
 
 
 def a_check_for_the_goal(path: Path) -> str:
@@ -829,11 +833,13 @@ def a_check_for_the_goal(path: Path) -> str:
     return f"add a check for the goal to {path} ({CHECKS_BY_HAND}), or draft it again with a stronger model (`contexer setup` chooses one)."
 
 
-def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
+def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None, project_dir: Path | None = None) -> None:
     """Say loudly when a draft did not come from the model, and why, before anyone approves it."""
     if contract.source != "rules":
         return
     executable = sum(1 for c in contract.criteria if c.check)
+    if reason is None and project_dir is not None and compiler_llm(project_dir) is None:  # an earlier draft, and no model is there (#571)
+        reason = NO_DRAFTING_MODEL
     why = f"Why: {reason}\n" if reason else ""
     hint = "Retry"
     if reason and "free-models-per-day" in reason:
@@ -939,6 +945,8 @@ def render_result(console: Console, result: RunResult, not_started: AppStartErro
                 for line in check.failure_report().splitlines()[1:10]:
                     style = "red" if line.strip().startswith(("actual", "uncaught", "console error")) else "dim"
                     console.print(f"      [{style}]{escape(line.strip())}[/]")
+                if check.left_data:  # what may be in the app's data; the end says what to do about it (#537)
+                    console.print(Padding(f"[yellow]{escape(check.left_data)}[/]", (0, 0, 0, 6), expand=False))
             elif check is None and not r.passed and r.evidence:
                 console.print(f"      [dim]{escape(r.evidence)}[/]")
     render_decision(console, result, not_started)
@@ -964,11 +972,22 @@ def render_decision(console: Console, result: RunResult, not_started: AppStartEr
         rows.append(("Approve", f"contexer contract approve {escape(drafts[0])}"))
     if result.browser is not None:  # what replayed the checks, as it said of itself: not a fixed word
         rows.append(("Browser", escape(result.browser.describe())))
+    rows += data_rows(len(result.may_have_saved), result, " ".join([*d.reasons[:6], *d.caveats[:6]]))
     if result.run_dir:
         rows.append(("Report", escape(term.path(Path(result.run_dir, "report.html")))))
     rows.append(("Took", term.duration(result.duration_seconds)))
     console.print()
     term.fields(console, rows, indent=0)
+
+
+def data_rows(saved: int, shown: RunResult | None, said: str) -> list[tuple[str, str]]:
+    """The row at the end of a command of which ``saved`` checks may have saved something, and what to do about it (#537).
+
+    In CI, where the data goes with the job, only when a failed check of ``shown`` says that it may have met such data. ``said``:
+    what else the command prints at its end; none where that names the reset already.
+    """
+    for_nobody = running_in_ci() and not (shown is not None and shown.says_what_was_left())
+    return [] if not saved or for_nobody or "[app] reset" in said else [("Data", escape(at_the_end(saved)))]
 
 
 def print_readings(console: Console, readings: Sequence[Narrowed]) -> None:

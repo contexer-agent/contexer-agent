@@ -20,8 +20,11 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
   others, and is taken when that leaves fewer such findings, no more flags than before, no gap that the
   old check covered, and a check that reads no fewer elements of the page.
+- An order of two items that have no mark, or none any more (``owndata.py``, #579), may be left out: where new items go is
+  not in the goal. Something else has to be expected then, or the check reads nothing.
 - An order against the goal (``owndata.py``, #322) needs other steps, as above, and must still prove it: the same
-  order expectation, the same control pressed in one item, and another item left alone.
+  control pressed in one item, another item left alone, and the first expected before the second (#579), or the same
+  order expectation over the two.
 
 - A value of a row no step touches that is not what the page says (#404) may be corrected to the text the page has
   there, and to nothing else. Taken out, it would leave nothing that watches that row. That is asked only of a check that
@@ -82,7 +85,15 @@ from contexer.contract.lint import (
     values_nobody_changes,
 )
 from contexer.contract.openform import field_flags, form_flags, read_from_fields, values_of_the_open_form
-from contexer.contract.owndata import ORDER_ALREADY, ORDER_ASK, keeps_the_order, order_flags
+from contexer.contract.owndata import (
+    ORDER_ALREADY,
+    ORDER_ASK,
+    keeps_the_order,
+    may_leave_out,
+    order_flags,
+    turned_round,
+    undecided_orders,
+)
 from contexer.contract.plainrow import NOT_AN_ITEM, SAY_WHERE_IT_IS, corrections, item_flags, with_what_was_corrected
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, asked_line, find_unused, is_the_field, tries
@@ -154,13 +165,15 @@ class Note:
     in_a_field: bool = False
     # Nothing in the check is wrong: it comes back with one expectation more.
     one_more: bool = False
+    # An order that the goal does not decide: it may be left out.
+    undecided: bool = False
     # It looks inside a list item that the page does not have. The flag says how the page has each of them.
     placed: bool = False
 
 
 def _others(drafts: Sequence[Drafted]) -> list[Locator]:
     found = [s.target for _id, _d, check in drafts for s in check.steps]
-    found += [t for _id, _d, check in drafts for e in check.expect for t in (e.target, e.within)]
+    found += [t for _id, _d, check in drafts for e in check.expect for t in (e.target, e.before, e.within)]
     found += [t.within for t in found if t is not None]
     return [t for t in found if t is not None and t.role and t.name]
 
@@ -184,6 +197,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
         found += [Note(check_id, flag, SAY_EXACTLY, against_the_page=True) for _expectation, flag in _which_one(check, seen, goal)]
         found += [Note(check_id, flag, READ_THE_FIELDS, in_a_field=True) for flag in field_flags(goal, check, seen)]
+        found += [Note(check_id, flag, ask, undecided=True) for _e, flag, ask in undecided_orders(check, goal)]
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         found += rewrites
@@ -232,7 +246,8 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
 def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
     """The flags of ``check`` that count against an answer. That the page has no such item does not: the goal may ask for one, and
     a new check that says what the row reads then was thrown away for it. The person has that flag. Nor does an order the items
-    may have already: with two items every such check has that flag, however they are added (#367)."""
+    may have already (#367): a third item settles it (#579), but a check with two proves the order in one of the two kinds of
+    list, and the person has the flag, which says what is missing."""
     found = check_flags(check, description, seen=seen, goal=goal, others=others)
     return [flag for flag in found if not flag.endswith(NOT_AN_ITEM) and ORDER_ALREADY not in flag]
 
@@ -354,10 +369,12 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         in_fields = values_of_the_open_form(goal, old, seen)
         in_empty_lists = [e for e, flag in empty_lists(old, goal, seen) if (check_id, flag) in {(note.check_id, note.flag) for note in asked}]
+        undecided = may_leave_out(old, check, goal) if _read(check) else []
+        exchanged = [e for e, turned in turned_round(old, goal) if turned in check.expect]
         nothing_lost = read_from_fields(in_fields, check, seen) and all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
-            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists
+            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists and e not in undecided and e not in exchanged
         )
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if in_fields:
@@ -406,7 +423,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
     """
     checks = {check_id: check for check_id, _d, check in drafts}
     parts: list[str] = []
-    of_checks = [n for n in asked if n.check_id and not (n.rewrite or n.against_the_page or n.in_a_field or n.one_more or n.placed)]
+    of_checks = [n for n in asked if n.check_id and not (n.rewrite or n.against_the_page or n.in_a_field or n.one_more or n.placed or n.undecided)]
     if of_checks:
         parts += ["Expectations that cannot fail. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in of_checks:
@@ -428,6 +445,12 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
     if in_fields:
         parts += ["Expectations that look for what a field holds as if it were text. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in in_fields:
+            parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
+        parts.append("")
+    undecided = [note for note in asked if note.undecided]
+    if undecided:
+        parts += ["Orders the goal does not decide. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
+        for note in undecided:
             parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
     one_more = [note for note in asked if note.one_more]

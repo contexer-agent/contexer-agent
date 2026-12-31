@@ -51,7 +51,7 @@ from contexer.cli.run_cli import (
 from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
-from contexer.contract.models import INSTEAD_OF_A_RUN, ONLY_LOADS, unchecked_line, unobservable_line
+from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
 from contexer.contract.reading import Narrowed, left_open_lines, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
@@ -112,7 +112,7 @@ def _only_a_page_load(contract: Contract, judged: str) -> str:
     """The note under an issue's draft whose checks show only that the page loads, or ''."""
     if fits := contract.why_it_fits_every_goal(judged):
         return f"{fits[0].upper()}{fits[1:]}, so a build of them is refused. Add a check for what the issue asks, or reply `/contexer draft` to try again."
-    return ONLY_LOADS if contract.only_loads_the_page() else ""
+    return contract.what_little_it_shows()
 
 
 HandOverOption = typer.Option(

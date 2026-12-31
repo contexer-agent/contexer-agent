@@ -151,10 +151,10 @@ def renames_only(first: Check, second: Check) -> bool:
         if renamed.setdefault(_key(old.target), _key(new.target)) != _key(new.target):
             return False
     for old_e, new_e in zip(first.expect, second.expect, strict=True):
-        apart = {"target", "within"}
+        apart = {"target", "before", "within"}
         if old_e.model_dump(exclude=apart) != new_e.model_dump(exclude=apart):
             return False
-        for was, now in ((old_e.target, new_e.target), (old_e.within, new_e.within)):
+        for was, now in ((old_e.target, new_e.target), (old_e.before, new_e.before), (old_e.within, new_e.within)):
             if renamed.get(_key(was), _key(was)) != _key(now):
                 return False
     return True

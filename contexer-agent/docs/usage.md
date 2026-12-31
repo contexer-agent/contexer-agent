@@ -23,6 +23,21 @@ fix prompt. A new install has no browser yet; the demo offers to download
 Chromium, and `contexer setup --browser` does it on its own. The same command
 downloads Chromium again when it is there and does not start.
 
+**An app that saves data on a server needs a reset.** All checks talk to one
+running app, so a note that one check adds is still there for the next. A correct
+app then fails "After one note the count says 1 notes" with "3 notes". Name a
+command in `contexer.toml` that puts the data back; it runs before each check:
+
+```toml
+[app]
+reset = "npm run db:reset"   # your own command: it empties the database, or fills it with test data
+```
+
+Without one, a check that fails says how many checks that ran earlier may have
+saved something, and the end of a `verify`, `replay` or `run` says what to do
+about it. A static site needs no reset, nor does an app whose checks only read.
+More under [Checks that start from different data](#checks-that-start-from-different-data).
+
 The package is [on PyPI](https://pypi.org/project/contexer-agent/). For the newest
 code before a release, install from GitHub:
 `uv tool install "git+https://github.com/contexer-agent/contexer-agent.git#subdirectory=contexer-agent"`.
@@ -996,6 +1011,20 @@ The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
 on writing a reset. Without one, a check that fails and then passes may stay
 failed ([Flaky checks](#flaky-checks)).
 
+Without a reset, what a check adds also stays, and the next replay of it would
+find its own items of last time. So where nothing puts the data back, each
+replay names what it adds anew: drafted checks give such names a tag, as in
+"q7k3v alpha", and a replay types and looks for "q7b8d alpha". The contract you
+approved stays as it is and results speak of its names. What is in your app's data
+has the other ones, as screenshots and traces show; `own_names` in `--json` has
+those of the last replay. In a check you write yourself, use a tag of the same
+shape: a small letter, a digit, a letter, a digit, a letter. A check is played as
+it is written when it has no such tag or `data` of its own, when a stub has the
+tag, when one check looks for an item that another one with the same tag typed, and
+when a selector of it says a place, such as
+`li:first-child`. There a second run can still fail on, or pass on, what the first
+one left. The added items are never removed: only a reset does that.
+
 One thing `contexer run` tries only with an `[app] reset`: once every check has
 passed, it clears one number in the form your checks save, saves, and reads what
 the app made of it. An app that turns an interest rate of 6% into 0% gets a note.
@@ -1074,6 +1103,19 @@ saved itself does not count, so a page that crashes until its own check has stor
 something still passes as flaky; nor does what an earlier check sent and a slow
 server stores only later. A reset shows all three.
 
+Data that was left can also fail a right app, both times. So with no `[app] reset`
+a failed check says what ran before it: "2 checks that ran earlier may have saved
+something that is still in the app's data". That is what Contexer saw, not why the
+check failed, and it changes no verdict. It is in the terminal, in `report.html`
+and in the JSON (`left_data`). It is in no prompt and no answer that Contexer gives
+your coding agent, which would have an excuse for a real fault; an agent that runs
+`contexer verify` itself can read it. It is left out where the app did not open, its
+server failed or limited the replay, a secret is not set, or the check has `data` of
+its own, and where nothing had run before the check and it failed the same way again
+after it had saved something itself. The end of the command says once what to do: set `[app] reset`.
+In CI, where the data goes with the job, it does so only when a failed check says
+that something may have been left.
+
 A check can fail both times for different reasons: once because the page
 shows the wrong thing, once because the app's server stalled and a click
 timed out. The result is then the replay that got further, whichever came
@@ -1096,6 +1138,13 @@ said apart (`GET /api/loans not answered after 14 s, while the server answered
 others (normal for a long poll)`) and does not count as the server failing.
 `--json` has them for every check, in `server_trouble`, `writes` and
 `unanswered`, at most five each. None of them fails a check by itself.
+
+Before a step types, chooses or ticks something, the check waits until the page has
+the answers it asked for, as a person would: many pages empty a field once an item is
+saved, or fill a form once its values are there. It waits at most 10 seconds
+for what the check's own steps save and 3 for anything else. An address that gave no
+answer in two checks counts as polled and no longer costs that time. Two presses in a row, and two
+steps in a row that set the same field, are not held back.
 
 A check that opens a page again, or asks the server itself, first waits until the
 app has the answer to what the steps before it saved, at most 10 seconds. If a
@@ -1522,7 +1571,7 @@ the terminal and the pull request then name what is new:
 
 | Kind | What is reported |
 | --- | --- |
-| Broken at a width | The page scrolls sideways; a control is cut off or covered; a control or a text sticks out of its card; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; a control or a text sticks out of its card; a button stands right against the text beside it; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it; a menu or a row of tabs no longer shows which one is open |
 | Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards, indigo or violet buttons, rows of feature cards, a pill over the headline, cards that lift under the pointer |
 | New to this app | A colour, font, text size, corner or shadow the app did not use before |
 
@@ -1532,15 +1581,22 @@ nothing says whether the change made it, the report counts it and says so. A pag
 that answered with an error before the change counts as unknown, not as new, and
 so does the page of one thing (`/orders/7`) that was not there yet.
 
+What is broken or looks generated, and is new for certain, goes back to the coding agent once: a run
+repairs it unless you set `mode = "report"`. That is one more coding turn, with its time and cost, and only
+when something was found. New colours, fonts and sizes are only reported, because your goal may need them.
+It is the same turn that the review of the diff may ask for: a run has one for both, and none with
+`--no-review`. What is still there after it is reported, and the run's result stays what the checks say.
+
 "Looks generated" is a habit and not a mistake. A row of equal cards can be the right
 choice, for the services of a practice for example: `allow = ["feature-cards"]` turns
 that rule off.
 
 ```toml
 [look]
-mode = "report"            # "off": measure nothing; "repair": the coding agent also gets one turn to fix
-                           # what is broken or looks generated, undone if a check breaks
-                           # or more is broken after it than before
+mode = "repair"            # the default: the coding agent gets one turn to fix what is broken or looks
+                           # generated, undone if a check breaks, or, when it was for the looks alone, if more is
+                           # broken after it than before.
+                           # "report": only tell me; "off": measure nothing
 widths = [375, 768, 1280]  # screen widths in px
 linked_pages = 4           # also open pages no check opens, found through links. Default 0: none
 allow = ["gradient"]       # rules this project does not want to hear about

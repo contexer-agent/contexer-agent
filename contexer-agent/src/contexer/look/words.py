@@ -50,11 +50,13 @@ _NEEDED = {
     "covered-control": "A click there goes to the other element: give each of them its own room.",
     "clipped-text": "Let the box grow or the text wrap, or end the line with an ellipsis.",
     "sticks-out": "Let the row wrap, the word break or the card grow until all of it is inside. Do not cut it off.",
+    "touching-text": "Give them room: a gap in their row, or a margin between the two.",
     "broken-image": "Correct its address or add the file.",
     "low-contrast": "Text needs 4.5:1, or 3:1 when it is large. The colours named are those on the screen: where the style sheet gives the text "
     "another, a stronger rule wins.",
     "small-target": "It needs 24 x 24 px, or that much room around it.",
     "hidden-focus": "Somebody who uses the keyboard has to see where they are: give it an outline with :focus-visible.",
+    "lost-mark": "aria-current and aria-selected say it to a screen reader only: show it again, by a colour, a line or a weight the app has. Where a class does that already, a stronger rule wins.",
     "purple-gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient": f"{_GENERATED} use a plain colour of the app instead.",
     "gradient-text": f"{_GENERATED} use a text colour of the app instead.",
@@ -197,6 +199,9 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     many, n = count > 1, f"{count} or more" if count >= MOST_PER_RULE else count
     if rule == "hidden-focus":
         return f"nothing shows on {f'{n} controls' if many else 'a control'} when the keyboard is on {'them' if many else 'it'}"
+    if rule == "lost-mark":
+        what = f"{n} menus or rows of tabs do" if many else "a menu or a row of tabs does"
+        return f"{what} not show any more which one is open"
     if rule == "sideways-scroll":
         return f"the page is {amount} px wider than the screen" if amount else "the page is wider than the screen"
     if rule == "cut-off-control":
@@ -212,6 +217,8 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     if rule == "sticks-out":
         what = f"{n} controls or texts stick out of their cards" if many else "a control or a text sticks out of its card"
         return f"{what}, {'up to ' if many else ''}{amount} px past the edge" if amount else what
+    if rule == "touching-text":
+        return f"{n} buttons stand right against the text beside them" if many else "a button stands right against the text beside it"
     if rule == "broken-image":
         return f"{n} images did not load" if many else "an image did not load"
     if rule == "low-contrast":

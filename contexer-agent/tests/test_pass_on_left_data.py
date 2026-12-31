@@ -482,8 +482,13 @@ class _Storing(_HttpRunner):
     missing: set[str] = set()
     refused: set[str] = set()
 
+    async def run(self, url: str, checks: Any, *args: Any, **kwargs: Any) -> list[CheckResult]:
+        self.checks = dict(checks)
+        return await super().run(url, checks, *args, **kwargs)
+
     def _ask(self, url: str, cid: str) -> CheckResult:
         seen = super()._ask(url, cid)
+        seen.got_to = 1  # it met the app's page
         ask = f"{cid}:{type(self).asked.count(cid)}"
         if ask in type(self).missing:
             said = "step 1 'click button \"Edit\"' (not found)"
@@ -491,6 +496,7 @@ class _Storing(_HttpRunner):
         if ask in type(self).refused:
             seen = CheckResult(criterion_id=cid, passed=False, failed_step=f"navigation to {url} (Page.goto: net::ERR_CONNECTION_REFUSED at {url})")
         seen.wrote = bool({cid, ask} & type(self).stores)
+        self._say_what_was_left(cid, self.checks[cid], seen)  # so what a person is told is there, and is in no prompt (#537)
         if ask in type(self).left:
             seen.not_counted()
         return seen

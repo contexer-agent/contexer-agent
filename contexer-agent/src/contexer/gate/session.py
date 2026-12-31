@@ -539,6 +539,7 @@ class VerificationSession:
             before_each = self.reset_before_each(app)
             self.verifier.runner.data_stays = data_stays(app, self.reset)
             for contract in contracts:
+                self.verifier.runner.contract_id = contract.id
                 extra: dict[str, Any] = {"artifacts_dir": self.run.checks_dir(contract.id)}
                 if state is not None:
                     # The newest sign-in: a check of an earlier contract may have had to sign in again (#290).
@@ -611,6 +612,7 @@ class VerificationSession:
             no_browser=self.no_browser,
             install_problem=app.install_problem if app else "",
             sign_in_doubt=f"The sign-in may not have worked: {doubt}." if doubt else "",
+            may_have_saved=sorted(self.verifier.runner.left_in_app.checks),
         )
         made.decision = made.told(decision)
         lacks = app.lacks_of_env() if app is not None and decision.outcome != "pass" else ""

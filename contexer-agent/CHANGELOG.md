@@ -4,6 +4,16 @@
 
 ### Added
 
+- **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
+  it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
+  by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
+  items, pin only the one added second and expect it before each of the other two, which no list does by
+  itself. What counts is what a person sees first on the screen, also when css moves an item. A list dealt out to columns
+  side by side is read by rows, and where those do not tell which is first the check is left to you. A message such as
+  "Pinned q7 two" is not taken for the item. A check that proves less, with two items
+  or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. So is one that
+  expects an order of two items after "Unpin", or of two that nothing was done to: where the app puts new items decides
+  that, and the goal does not say it. Contracts you approved keep their approval.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's
@@ -50,14 +60,23 @@
   sections that show only when they are scrolled to. Once every check passed, a run also opens the pages again that it
   opened before the change and no check ended on, such as your start page: a change to a shared style breaks them too.
   Where the checks changed the app's data and no `[app] reset` puts it back, less is put down to the change.
+- **A menu that stops showing which page is open is named (#563).** `aria-current` says it to a screen reader and to nobody who
+  looks at the page. So the open link or tab is compared with the others on the page itself: colour, weight, line, fill, border and
+  what is drawn in it or beside it. When it stood out before
+  the change because it was open, and does not now, it goes back to the coding agent. A button that is always filled, or a dot for
+  new mail, is no such mark.
+- **A button right against the text beside it is named (#564).** A filled or edged button with less than 3 px between it and the
+  letters of a text in the same line. What is joined on purpose is left alone: a chip with its button, a field with its button, a
+  unit in a box of its own, a button in a sentence.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
   The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
   request's draft state. An app that is started only for this is stopped again and what its start wrote is taken back;
-  no dependency is installed for it, and no page is opened after a `429`. `[look] mode = "repair"` lets it start the
-  one repair turn a review may start; `"off"` measures nothing. No model is called or shown a picture; the pictures are
-  in the run folder.
+  no dependency is installed for it, and no page is opened after a `429`. What is broken or looks generated,
+  and is new for certain, starts the one repair turn a review may start, which is undone when a check breaks:
+  that is one more coding turn when something is found. `[look] mode = "report"` only tells you, and `"off"`
+  measures nothing. No model is called or shown a picture; the pictures are in the run folder.
 - **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
   opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
   then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
@@ -138,6 +157,18 @@
 
 ### Fixed
 
+- **In an app that keeps its data, a check no longer meets the items its own last run added (#585).** Without an
+  `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
+  since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
+  attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
+  place. The contract is not changed and results have its names. A contract you have already approved is played as before.
+- **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
+  item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
+  and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any
+  usual speed of the server, and the coding agent was asked to repair a right app. Before a step that types, chooses or ticks
+  something, the check now waits until the page has its answers, at most 10 s for what the check saved and 3 s for the rest,
+  and for a short timer with which an app without a server plays that it saves. Two presses in a row are played as fast as
+  before, and so is a field that is typed into twice in a row.
 - **A slow page that arrives at the last moment is judged by what it shows (#544).** The browser answers nothing while the next
   page is on its way. When it arrived in the middle of the last look, a check could fail with "present but not visible" on a
   page that was right and showed the text. The page is now looked at once more.
@@ -206,6 +237,11 @@
     is, when every other file is one a page can use, what the page loads is there, and no page or script asks for something
     that is no file there, such as `/api/tasks`. With anything else Contexer asks for the start command as before, now with
     an example.
+- **A page beside a Go, PHP, Python or Node server is no longer served without it when there is no `package.json`
+  (#559).** The checks judged a page whose server never ran, so a right app failed and the coding agent was sent to
+  repair it. Now the file is named (`main.go has ListenAndServe, which is for a server`) with an example of the start
+  line. So are a chat on `ws`, a server for Deno or Bun, Python's own sockets, a function in `api/`, and a server of files that
+  shows `index.html` for every address. A page with only styles, scripts, pictures, texts and tools beside it starts without a question as before.
 - **`contexer run` starts the app that the coding agent made of a page.** How the app is started was decided once, before
   the first turn. An agent that gave a page a server and a `dev` script was judged on the old page, and correct work ended in
   "Failed checks", while `contexer verify` passed afterwards. It is decided again whenever files changed, in both directions,
@@ -240,6 +276,16 @@
   in one line, and an `app` event of `run --json` has the advice beside it, as `advice`. A table that is there twice, and a
   text without quotes, are named in words with their lines: it was "Cannot declare ('app',) twice" and "Invalid value". The
   text itself is not repeated, as it can be a password.
+- **A right app that saves data on a server no longer fails without a word on what may be why (#537).** Checks share the
+  app's data. With no `[app] reset`, "After one note the count says 1 notes" failed with "3 notes" on a correct notes server,
+  because the checks before it had added two. Such a failure now says so in the terminal, `report.html` and `--json`: "2 checks
+  that ran earlier may have saved something that is still in the app's data." The end of a `verify`, `replay` or `run` says once
+  how many checks may have saved something, and to set `[app] reset` if a check fails because of that; in CI, where the data
+  goes with the job, only beside such a failure. It is a hint: no verdict and no exit code changes, and it is in no prompt and
+  no answer to your coding agent. It is left out where the page did not open or the server answered 5xx, and where nothing had
+  run before a check and it failed the same way again after it had saved something itself. `contexer init` writes a `reset`
+  line to uncomment into the `contexer.toml` it makes, or names the setting among the next steps, and the usage guide says near
+  the start when you need one.
 - **A check that fails and then passes on another check's data is not called passed any more (#366).** In a project with no
   `[app] reset`, a list page that crashes while nothing is stored was replayed after a later check had added a row, passed on
   it, and counted as passed, "flaky". Now it is replayed before another check can save something, and a pass after another
@@ -272,6 +318,20 @@
   that was not the right one. The click is made again now, or the step says what covered the button. And when the page was too
   busy to answer the click or the key within the step's 3 s, the sign-in failed although the app had signed you in. What was
   sent counts as made now, in a sign-in only, and the `expect` of `[auth]` decides.
+- **Two warnings about a drafted check no longer say that no app can pass one that a right app passes (#551).** "A filter that
+  works hides it" was said of "Active", which shows the tasks that are *not* completed, and of an entry that got its note as
+  it was added. "The goal puts what is acted on first" was said of "open tasks are shown first, then the completed ones", of
+  "new tasks are shown first" beside a "Complete task" button, and of a "Pin" that is pressed twice. Such a warning also goes
+  to the model for the one correction a draft gets, so a good check could become a worse one. Both are now said only when the
+  goal says in plain words what the filter keeps, or that all marked items come first. A goal in other words gets no such
+  warning, nor does one that reports a fault ("when I complete a task, it goes to the top").
+- **`--yes` no longer stops at a check that presses "Undo" in the row it just deleted (#568).** Beside a check that expects the
+  row to be gone, Contexer said that no app can pass both. One that shows "Undo" there for a moment passes both. A "Cancel order" there still stops it. You are still
+  told of the two.
+- **Without a model, a word that a goal has in quotes is no silent pass any more (#571).** For `The "Bill" page also shows
+  the tip alone` fixed rules check that "Bill" is on the page, which it is before anything is built. `contexer contract
+  approve`, a run, an issue and the gate now say what such a check is worth. `contexer run --contract` says "No model is
+  configured" where that is the reason, and the refusal of a contract that an earlier version approved says what its approval means.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
@@ -288,6 +348,10 @@
   what the page has and may correct such a check once, and only to that. What it leaves as it was is flagged at the approval,
   and what you corrected yourself is not touched. A `click` can say `"exactly": true` now: "Save" is not taken for the
   "Save loan" of another form then.
+- **A step that presses "Pin q3 alpha" in the item "q3 alpha" finds the "Pin" there (#589).** One of six drafts named
+  every button this way, and all of its checks failed an app that is right, with a "Pin" in each item. The evidence says
+  what was pressed. With two such buttons in the item, none, or another name, the step fails as before. So it does where the
+  name may be the kind of the item: "Milk" beside a link "Oat drink".
 - **A step that presses "Edit Car loan" finds the "Edit" in the row "Car loan" (#435).** Seen live: a goal said that each loan
   has an "Edit" button, the draft named it like the "Delete Car loan" beside it, and none of the 15 checks could be
   performed on an app that had what was asked for. When nothing has the whole name for as long as the step waits, not even

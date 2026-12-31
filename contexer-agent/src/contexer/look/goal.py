@@ -26,12 +26,15 @@ _ASKED = {
         "glass": r"glass(?:y|morphism|morphic)?|frosted|blur(?:s|red|ry)?|translucent",
         "accent-stripe": r"strip(?:e|es|ed)|accent (?:bar|border|line|edge)s?|(?:left|right|side|top|colou?red) borders?",
         "emoji-icons": r"emojis?",
-        "icon-tiles": r"tiles?|icons? in (?:an? |the )?(?:\w+ )?(?:box|circle|square|badge)(?:s|es)?",
+        # A clause begins after "with": "each with an icon".
+        "icon-tiles": r"tiles?|^(?:an|its own|their own) icons?|^icons?$|icons (?:next to|beside|over|above|for)|icons? in (?:an? |the )?(?:\w+ )?(?:box|circle|square|badge)(?:s|es)?",
         "nested-cards": r"cards?",
         "purple-accent": r"purple|violet|indigo|lilac|lavender|mauve",
         # "A feature to export notes" is no row of cards, "a features section" is.
         "feature-cards": r"cards?|features (?:section|grid|list|page|row|area|block|overview)|feature (?:section|grid|list|tiles?|row|overview)"
-        r"|benefits|highlights|(?:two|three|four|2|3|4)[ -]columns?",
+        r"|benefits|highlights|(?:two|three|four|2|3|4)[ -]columns?"
+        # "Our three features", "four reasons to book": several of a kind side by side.
+        r"|(?:our|main|key|top|two|three|four|five|six|[2-6]) (?:(?:main|key|top|short|big|\w+est|two|three|four|five|six|[2-6]) )?(?:features|services|reasons|steps|advantages|values|offers)",
         "eyebrow-pill": r"eyebrows?|kickers?|pills?|badges?|chips?|tag ?lines?|announc\w+|banners?",
         "hover-lift": r"hover\w*|mouse ?overs?|under the (?:pointer|mouse|cursor)|lift(?:s|ed|ing)?|zoom\w*|animat\w+|bounc\w+|tilt\w*|micro-?interactions?",
         "new-colour": r"(?:dark|light|night)[ -]?(?:mode|theme|appearance)|themes?|theming|re-?(?:design|style|brand|skin)\w*"
