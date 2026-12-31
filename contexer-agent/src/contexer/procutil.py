@@ -115,6 +115,10 @@ def without_agent_session(env: dict[str, str]) -> dict[str, str]:
     }
 
 
+# How long a stop waits on Windows until no process of a tree runs any more. Most are gone in a few milliseconds.
+_GONE_WITHIN = 5.0
+
+
 class ProcessTree:
     """A ``Popen`` plus whatever is needed to stop its descendants."""
 
@@ -166,11 +170,11 @@ class ProcessTree:
         self.note_detached()
         detached, self._detached = sorted(self._detached), set()
         until = time.monotonic() + grace
+        if self._job is not None:  # also when the first process ended on its own: what it started may still run
+            self._job.terminate(_GONE_WITHIN)
         if proc.poll() is None:
             if sys.platform == "win32":
-                if self._job is not None:
-                    self._job.terminate()
-                else:
+                if self._job is None:
                     subprocess.run(
                         ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
                         stdout=subprocess.DEVNULL,

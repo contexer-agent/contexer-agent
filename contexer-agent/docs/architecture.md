@@ -1860,7 +1860,11 @@ and a drafted check that names data the project lacks is sent back once.
   kill-on-close Job Object (`appserver/winjob.py`, `JOB_OBJECT_LIMIT_KILL_ON
   _JOB_CLOSE`), then resumed with `NtResumeProcess`. Starting suspended stops a
   launcher such as `opencode.cmd` from spawning children before it is in the
-  job. Without a job, `taskkill /T /F` is the fallback.
+  job. Without a job, `taskkill /T /F` is the fallback. Ending a job only
+  begins the end of its processes, so `kill` waits for each of them, 5 s at most
+  (`KillOnCloseJob.terminate`): it returned with the first process, and the
+  others had their ports and could write a file for a moment longer (#583). The
+  job's own count of active processes is 0 before they are gone.
 - **POSIX**: a new session; the whole process group gets `SIGTERM`, then
   `SIGKILL` after the grace period. The grace is the group's, not the top
   process's: a shell or npm ends at the first signal, and what it started
