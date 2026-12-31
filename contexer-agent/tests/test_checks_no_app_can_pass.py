@@ -25,7 +25,7 @@ from contexer.cli.run_approval import no_app_passes
 from contexer.contract import Contract, ContractStore
 from contexer.contract.filters import CANNOT_BOTH, OPPOSITE
 from contexer.contract.kinds import cannot_pass, in_short
-from contexer.contract.lint import approval_flags, flagged_lines
+from contexer.contract.lint import approval_flags, contract_gaps, flagged_lines
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.github.issues import draft_comment
 from tests.fakes import AgentScript, submit
@@ -515,6 +515,26 @@ def test_two_checks_that_a_right_app_passed_do_not_stop_yes(checks: list[tuple[A
     assert cannot_pass(_contract({f"check-{at}": {"steps": steps, "expect": expect} for at, (steps, *expect) in enumerate(checks)})) == []
 
 
+@pytest.mark.parametrize("control", ["Undo", "Undo delete", "Restore", "Restore Buy oat milk", "Cancel"])
+def test_a_deleted_row_that_can_be_taken_back_for_a_moment_does_not_stop_yes(control: str) -> None:
+    """An app shows "Undo" in the deleted row for a second or two: one check waits until it is gone, the other presses it before (#568)."""
+    deleted = [*_add("Buy oat milk"), _press("Delete", MILK)]
+    pair = {"delete": {"steps": deleted, "expect": [_gone(MILK)]}, "undo": {"steps": [*deleted, _press(control, MILK)], "expect": [_sees(MILK)]}}
+    contract = _contract(pair)
+    assert cannot_pass(contract) == []
+    [said] = [flag for flag in contract_gaps(contract) if CANNOT_BOTH in flag]  # a person is still told
+    assert "Both can pass where that is there for a moment" in said
+
+
+@pytest.mark.parametrize("step", [_press("Edit", MILK), _press("Delete", MILK), {"action": "fill", "target": {"label": "Undo note", "within": MILK}, "value": "x"}, {"action": "click", "target": MILK}])
+def test_any_other_step_in_a_row_that_has_to_be_gone_still_stops_yes(step: dict[str, Any]) -> None:
+    deleted = [*_add("Buy oat milk"), _press("Delete", MILK)]
+    pair = {"delete": {"steps": deleted, "expect": [_gone(MILK)]}, "again": {"steps": [*deleted, step], "expect": [_sees(MILK)]}}
+    [found] = cannot_pass(_contract(pair))
+    assert found.checks == ["delete", "again"]
+    assert cannot_pass(_contract({"not-listed": NOT_LISTED, "undone": {**DELETES, "steps": [*_add("Buy oat milk"), _press("Undo", MILK)]}}))  # nothing was taken away yet
+
+
 def _finds(first: str, second: str, gone: dict[str, Any], opens: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return _pair([_search(first)], [_search(second), _press("Open", opens)], _gone(gone), _sees({"role": "heading", "name": "Open"}))
 
@@ -558,8 +578,6 @@ ASCENDING = {"kind": "order", "target": {"role": "listitem"}, "by": "text", "dir
         # What reads words of the goal is wrong on apps that do what the goal says.
         ({"steps": [*_add("q7 alpha"), _press("Active"), _press("Complete", ALPHA)], "expect": [_gone(ALPHA)]}, VIEWS, None),
         ({"steps": [*STARRED_ONLY, _press("Star", ALPHA)], "expect": [_sees(ALPHA)]}, STARS, None),
-        ({"steps": [*_add("q7 beta"), *_add("q7 alpha"), _press("Complete", BETA)], "expect": [ASCENDING]}, OPEN_FIRST, None),
-        ({"steps": [*_add("q7 alpha"), *_add("q7 beta"), _press("Pin", BETA), _press("Pin", BETA)], "expect": [ASCENDING]}, PINS, None),
         # An option of a select today. The change may show the word beside the row as well.
         ({"steps": [CHOSEN], "expect": [_sees({"text": "Applied"})]}, "The chosen status is shown beside the job", STATUS_PAGE),
         # A text is found as a part of any text: every item may hold it.
@@ -568,7 +586,7 @@ ASCENDING = {"kind": "order", "target": {"role": "listitem"}, "by": "text", "dir
         ({"steps": [{"action": "fill", "target": {"label": "E-mail"}, "value": "a@b.c"}], "expect": [_sees({"text": "Sent"})]}, "Add a contact form", '- heading "Contact"'),
         ({**READS_BACK}, GOAL, None),
     ],
-    ids=["a view of what is not done", "in an item a filter hides", "the done ones last", "pinned twice", "an option", "a text in every item", "a field to come", "reads back"],
+    ids=["a view of what is not done", "in an item a filter hides", "an option", "a text in every item", "a field to come", "reads back"],
 )
 def test_a_flag_about_one_check_does_not_stop_yes(raw: dict[str, Any], goal: str, seen: str | None) -> None:
     contract = _contract({"one": raw}, goal)
@@ -579,6 +597,13 @@ def test_a_flag_about_one_check_does_not_stop_yes(raw: dict[str, Any], goal: str
     for flag in flags:
         if re.search(r"cannot (?:pass|run)|no correct app", flag):
             assert re.search(r"\b(?:unless|if|where|while)\b", flag.partition("no correct app")[2] or flag), flag
+
+
+def test_an_order_the_goal_asks_for_has_no_flag_at_all() -> None:
+    """Both were said to pass in no correct app, and a right app passes them (#551)."""
+    open_first = {"steps": [*_add("q7 beta"), *_add("q7 alpha"), _press("Complete", BETA)], "expect": [ASCENDING]}
+    twice = {"steps": [*_add("q7 alpha"), *_add("q7 beta"), _press("Pin", BETA), _press("Pin", BETA)], "expect": [ASCENDING]}
+    assert approval_flags(_contract({"one": open_first}, OPEN_FIRST)) == approval_flags(_contract({"one": twice}, PINS)) == []
 
 
 def test_a_check_that_has_flags_of_both_kinds_is_counted_in_both() -> None:

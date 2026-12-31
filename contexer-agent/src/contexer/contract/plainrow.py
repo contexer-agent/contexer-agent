@@ -74,7 +74,7 @@ def item_flags(check: Check, seen: str | None) -> list[str]:
 def _misplaced(check: Check, seen: str | None) -> list[Locator]:
     read = _read(check, seen)
     rows = rows_in(read.page)
-    ends = [item for e in check.expect for item in (_within(e.target), e.within)]
+    ends = [item for e in check.expect for item in (_within(e.target), _within(e.before), e.within)]
     return [*read.items, *(item for item in ends if item is not None and _plain_row(item, read.page, rows) is not None)]
 
 

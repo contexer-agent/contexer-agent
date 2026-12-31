@@ -7,6 +7,7 @@ Seen live: the goal said that each loan has an "Edit" button, the draft wrote `b
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ import pytest
 
 from contexer.browser.launch import chromium
 from contexer.browser.tools import BrowserSession
+from contexer.verification import instead
 from contexer.verification.checks import Check, CheckResult, Locator, Step
 from contexer.verification.instead import control_in_its_row
 from contexer.verification.runner import CheckRunner
@@ -196,6 +198,97 @@ async def test_two_steps_that_ran_out_of_time_say_the_same(page: Any) -> None:
     assert said == ["Locator.click: Timeout 1000ms exceeded."] * 2
 
 
+# -- the step that also says which item it is in (#589) ------------------------------------------------------------------
+
+IN_THE_ITEM = {**TARGET, "within": {"role": "listitem", "name": "Car loan"}}
+ONE_TEXT = f"<li>NAME: 4% {EDIT}</li>"  # as many small apps write a row
+
+
+async def _step_in_the_item(page: Any, target: dict[str, Any] = IN_THE_ITEM, seconds: float = 0.7) -> str:
+    step = Step.model_validate({"action": "click", "target": target})
+    try:
+        return await CheckRunner(action_timeout=seconds).perform(page, step, "http://127.0.0.1")
+    except Exception as exc:
+        return f"failed: {str(exc).splitlines()[0]}"
+
+
+@pytest.mark.parametrize("body", [
+    rows(LINE), rows(ONE_TEXT), rows(IN_A_BOX.replace("BUTTONS", EDIT + REMOVE)), rows(LINE, "Car loan", "Home loan", around="<ul>ROWS</ul><h2>Paid</h2><ul><li>Boat</li></ul>"),
+    rows(f"<li><span>NAME: 4%</span><div>{EDIT}{REMOVE}</div></li>"), rows(f"<li><div>NAME: 4% {EDIT}</div></li>"),
+    rows(f'<li aria-label="NAME"><i>4%</i> <i>2026</i> {EDIT}</li>'), rows(f'<li><input type="checkbox" aria-label="Paid"> NAME {EDIT}</li>'),
+    rows(f"<li>NAME<!-- -->: <!-- -->4<!-- -->% {EDIT}</li>"), rows(f"<li>NAME: -$200 {EDIT}<button>\u00d7</button><a href='#x' aria-label='Delete NAME'>x</a></li>"),
+], ids=["a list", "one text", "buttons in a box", "two lists", "one text and a box", "all in a box", "a label", "a box to tick", "as React writes it", "an amount and an icon"])
+async def test_the_item_that_the_step_names_has_the_button(page: Any, body: str) -> None:
+    """Seen in a draft: `button "Pin q3 alpha"` in the item "q3 alpha", and a "Pin" in each item. Less is guessed than without the item."""
+    await page.set_content(HEAD + body + SAYS)
+    assert await _step_in_the_item(page) == 'nothing is called "Edit Car loan": the button "Edit" in the row "Car loan" was used'
+    assert await _log(page) == "Car loan 1"
+
+
+@pytest.mark.parametrize("body", [
+    rows(LINE.replace(EDIT, EDIT + EDIT)), rows(LINE.replace(">Edit<", ">Edit note<")), rows(LINE.replace(EDIT, "")), rows(LINE.replace("<button ", '<button style="display: none" ')),
+    rows(IN_AN_ITEM.replace("PART", f"<span>12/2026</span> <span>$200</span>{EDIT}")),
+    rows(f"<li>NAME: 4%<ul><li>12/2026 {EDIT}</li></ul></li>"), rows(LINE, "Boat loan", "Home loan"), rows(LINE, "Car loan", "Car loan"),
+    # The only item that has the name in it is another one. A check that deletes "Milk" passed by deleting "Oat Milk".
+    rows(ONE_TEXT, "Used Car loan", "Home loan"), rows(LINE, "Used Car loan", "Home loan"), rows(ONE_TEXT, "Car loan 2", "Home loan"),
+    rows(ONE_TEXT, "Bank: see Car loan", "Home loan"),
+    # "Milk (oat)" and "Milk, oat" are other items than "Milk", and an app whose "Add" does nothing has only them.
+    rows(ONE_TEXT, "Car loan (old)", "Home loan"), rows(ONE_TEXT, "Car loan, old", "Home loan"), rows(ONE_TEXT, "Car loan - old", "Home loan"),
+    rows(f"<li>NAME: 4% <h4>Payment of May</h4><p>late</p>{EDIT}</li>"), rows(f"<li>NAME: 4% <form><input aria-label='Tag'>{EDIT}</form></li>"),
+    # The item is called something else, and "Car loan" is its kind, its folder or the beginning of its name.
+    *(rows(f"<li>NAME {EDIT}</li>", "Home loan", around=f"<ul><li>{one}{EDIT}</li>ROWS</ul>") for one in (
+        "<a href='#x'>Red one</a> <small>Car loan</small> ", "<button>Red one</button> Car loan ", "Car loan: old ", "<img alt='Red one'> Car loan ", "<h3><a href='#x'>Red one</a></h3><p>Car loan</p>",
+    )),
+], ids=[
+    "two such buttons", "another button", "no button", "a hidden one", "a payment in the item", "an entry in the item", "no such item", "two such items",
+    "a longer name", "a longer name in a list", "a second one", "one that speaks of it", "a word in brackets", "a word after a comma", "a word after a dash", "an entry right in the item", "a form in the item",
+    "a link beside it", "a button beside it", "a word after a colon", "a picture with a name", "a title that is a link",
+])
+async def test_in_doubt_nothing_in_the_item_is_pressed(page: Any, body: str) -> None:
+    await page.set_content(HEAD + body + SAYS)
+    assert (await _step_in_the_item(page)).startswith("failed: ") and await _log(page) == "nothing"
+
+
+@pytest.mark.parametrize(("name", "body"), [
+    ("Order", '<div role="dialog" aria-label="Order"><p>1 pizza</p><button>Edit</button><button>OK</button></div>'),
+    ("Draft", '<form aria-label="Draft" onsubmit="return false"><p>Hello</p><button>Edit</button></form>'),
+    ("Notes", '<section aria-label="Notes"><input aria-label="New"><button>Edit</button><ul><li>a</li></ul></section>'),
+])
+async def test_a_dialog_or_a_form_is_no_item(page: Any, name: str, body: str) -> None:
+    """Its "Cancel" shuts the dialog "Order", and cancels no order."""
+    await page.set_content(HEAD + body + SAYS)
+    within = {"role": {"Order": "dialog", "Draft": "form", "Notes": "region"}[name], "name": name}
+    said = await _step_in_the_item(page, {"role": "button", "name": f"Edit {name}", "within": within})
+    assert said.startswith("failed: ") and await _log(page) == "nothing"
+
+
+async def test_an_item_that_goes_while_it_is_read_holds_no_step_up(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def gone(*_asked: Any) -> bool:
+        await page.evaluate("() => document.querySelector('li').remove()")
+        return False
+
+    monkeypatch.setattr(instead, "owns", gone)
+    monkeypatch.setattr(instead, "ASK_TIMEOUT_MS", 500, raising=False)
+    await page.set_content(HEAD + rows(ONE_TEXT) + SAYS)
+    page.set_default_timeout(20_000)
+    began = time.monotonic()
+    assert (await _step_in_the_item(page)).startswith("failed: ")
+    assert time.monotonic() - began < 15
+
+
+async def test_the_name_has_to_end_in_the_name_of_the_item(page: Any) -> None:
+    await page.set_content(HEAD + rows(LINE) + SAYS)
+    for other in ("Home loan", "loan"):  # one that is there, and one that is not the whole of the row's name
+        said = await _step_in_the_item(page, {**TARGET, "within": {"role": "listitem", "name": other}})
+        assert said.startswith("failed: ") and await _log(page) == "nothing", other
+
+
+async def test_a_button_of_the_whole_name_in_the_item_is_the_one_meant_however_late(page: Any) -> None:
+    await page.set_content(HEAD + rows(LINE) + SAYS)
+    await page.evaluate("() => { setTimeout(() => document.querySelector('li button').setAttribute('aria-label', 'Edit Car loan'), 700); }")
+    assert await _step_in_the_item(page, seconds=5.0) == "" and await _log(page) == "Car loan 1"
+
+
 # -- the check ---------------------------------------------------------------------------------------------------------
 
 # The names of the buttons, or only a total, come by themselves. No button does anything.
@@ -222,8 +315,8 @@ def app_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         yield server.url
 
 
-async def _checked(url: str, page: str, *expect: dict[str, Any], first: float = 0.4) -> CheckResult:
-    check = {"steps": [{"action": "goto", "value": f"/{page}.html"}, {"action": "click", "target": TARGET}], "expect": list(expect)}
+async def _checked(url: str, page: str, *expect: dict[str, Any], first: float = 0.4, target: dict[str, Any] = TARGET) -> CheckResult:
+    check = {"steps": [{"action": "goto", "value": f"/{page}.html"}, {"action": "click", "target": target}], "expect": list(expect)}
     runner = CheckRunner(expect_timeout=first, replay_failed=False, settle_ms=50)
     [result] = await runner.run(url, [("one", Check.model_validate(check))])
     return result
@@ -241,6 +334,12 @@ async def test_the_result_says_what_was_pressed_and_an_expectation_goes_by_the_w
     assert not wrong.blocked and said in wrong.failure_report() and [o.passed for o in wrong.outcomes] == [False, False]
     masked = right.masked(lambda text: re.sub("Car loan", "[masked]", text))
     assert "Car loan" not in "".join(masked.used_instead) and masked.used_instead
+
+
+async def test_a_check_that_names_the_item_too_presses_it_and_says_so(app_url: str) -> None:
+    log = {"kind": "text", "target": {"test_id": "log"}, "equals": "Car loan 1"}
+    result = await _checked(app_url, "rows", log, first=2.0, target=IN_THE_ITEM)
+    assert result.passed and 'the button "Edit" in the row "Car loan" was used' in result.summary(), result.summary()
 
 
 async def test_one_that_cannot_be_pressed_fails_as_one_of_the_whole_name_would(app_url: str) -> None:

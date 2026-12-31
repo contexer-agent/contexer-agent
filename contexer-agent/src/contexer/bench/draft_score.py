@@ -125,6 +125,8 @@ def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str, sh
         found = int(count.group(1)) if count is not None and expected is not None and expected.kind == "count" else None
         if expected is not None and (outcome.actual.startswith(_NOTHING_THERE) or (found == 0 and (expected.min or 0) > 0)):
             target = expected.within if outcome.actual.endswith("to count in") else expected.target
+            if expected.before is not None and after.missing_target in (expected.before.describe(), expected.before.within and expected.before.within.describe()):
+                target = expected.before  # of the two of an order, the one that was not found
             if target is not None:
                 return _missing(target, after, before, goal, shown, expected=True), _line(f"{said} {after.near}")
         if _MATCHED_SEVERAL.search(outcome.actual) or (found is not None and found > 1 and expected is not None and expected.max == 1):

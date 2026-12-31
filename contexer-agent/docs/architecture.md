@@ -275,6 +275,16 @@ other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
 is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
 so neither is pressed. Nor is one while another page is on its way, or on one
 that came while the step looked: the step begins anew there, with all its time.
+A step can also say the item itself, `button "Pin q3 alpha"` in the listitem
+"q3 alpha" (#589). Then the name is read in one way only, the end of it has to be
+the item's whole name, and the control is looked for in that item. Where no line of
+the item is its name ("q3 alpha: 4%"), what is found has to be an item of a list
+whose one text is that name, alone or with a colon and a number after it, or that is
+labelled with it, with the control right in it or in a box of its own, no field, and no
+other link, button, choice or picture that says a word of its own: beside a link "Oat
+drink", "Milk" is the kind of that item. This matters since
+a check finds an item by a part of its text, and one that deletes "Milk" would
+pass by deleting "Oat Milk". The "Cancel" of a dialog "Order" is no "Cancel order".
 What `changed` compares with is read again right before
 the press, because the page went on while the step waited. The evidence says
 what was pressed. An expectation is never read this way: "Edit Car loan" is
@@ -545,7 +555,7 @@ it cannot leave the app under test, and no `${NAME}`. No body or header can
 be set. A redirect is reported as the status it is, and not followed.
 
 **Expectations**: `visible`, `hidden` (with `exactly`, above), `checked`, `unchecked`, `count`
-(`min`/`max`, and `within`), `order` (`by`, `direction`), `text`, `value`,
+(`min`/`max`, and `within`), `order` (`by`, `direction`, or `before`), `text`, `value`,
 `attribute`, `css` (`property`), `url`,
 `title`, `no_errors`, and for the answer to the last `request` step
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
@@ -602,6 +612,69 @@ one item holds for any app, on an item with no number or date in it, and on
 the first pair out of order, which the evidence names: `out of order at item
 3 of 4: "Zeta Ltd" then "Beta Labs"`. It takes no comparator, `min` or `max`.
 
+With `before` an `order` names two items and says which comes first (#579):
+`{"kind": "order", "target": {"role": "listitem", "name": "q7 two"}, "before":
+{"role": "listitem", "name": "q7 one"}}`. Where they stand is all that is
+compared, so `by`, `direction` and `attribute` fail validation beside it, and
+so do `before` on another kind, a `before` that is the target itself, and a role
+without a name beside another item of that role in the same place: "any listitem
+before q7 one" is every listitem, and no list passes it. The
+line a person approves is `listitem "q7 two" stands before listitem "q7 one"`.
+Both may have a `within`; one written beside the target is the place of both. Each
+of the two has to be one element that a person can see, found as the element
+of a `within` is: one called exactly that is taken before one that holds the
+name, and several are refused. It retries like the others, and says what it
+saw: `listitem "q7 two" stands before listitem "q7 one"` (or `stands after`),
+`<no matching element>: no listitem "q7 one" on the page`, `present but not
+visible: text "q7 one" (it is not displayed (display: none))`, `listitem "q7
+two" matched 2 elements on the page; each side of "before" has to name one`,
+`... is inside ...: neither stands before the other`, and `... are the same
+element`.
+
+What the app says about an item is not the item. Some draw a message ("Pinned
+q7 two") as a list item too, so of several elements those in a live region are
+left out (`aria-live` but for `off`, or the role `status`, `alert` or `log`).
+One that is only there is not taken while the other item is on the page itself:
+`listitem "q7 two" is only in a message on the page (a live region), which is
+not the item itself`. When both are only there, the list itself is read out as
+it changes, and nothing is left out. Two limits, both fail with `matched 2
+elements`: a message that is no live region, and an app that shows a pinned item
+twice, under "Pinned" and under "All". For the second, give the target a `within`
+that names the list, or the item `under` that heading.
+
+Before is what a person reads first on the screen (`verification/before.py`):
+the higher one, and of two on one line the one further left, or further right
+where the page is written that way. So an app that lifts a pinned item with
+css (`order: -1`) passes, and a list that is drawn upside down
+(`column-reverse`) with the pinned item first in the document does not; when
+the two orders differ, the evidence says so (`on the screen; in the document
+it comes before it`). Compared are the boxes of the two children of the
+nearest element that holds both. The document's order decides where the
+screen gives no one answer: one box lies over the other, or the one is higher
+and the other further left outside a grid or a flex box, as in a list set in
+columns. It decides too when one of the two, or a part of the page that holds
+it, stays in sight as the rest is scrolled (`position: sticky`).
+
+A board that deals one list out to columns side by side is read by rows. Read
+one column after the other, the middle one of three came before both others in
+an app that sorts nothing, whenever those two were in a column on its right. A
+column is part of such a board when it holds nothing but cards; one with a title
+or a name, or that is a list, is read as a whole, so pinned ones in a column on
+the left are first. With cards of different heights the board can be read in two
+ways: by which card
+of its column each is, and by which starts higher. For cards placed by script
+the two ways are the screen and the document. Where they differ, code cannot
+tell: the expectation fails in doubt (section 9) and says `... stand in columns
+side by side, and the screen does not tell which of them comes first`.
+
+An `order` with `by` still reads the document's order, because
+approved contracts were written with that.
+
+"Pinned ones come first" is proved with three items: pin only the one added
+second, and expect it before each of the other two. A list that nothing sorts
+has it before one of them and after the other, whichever end new items go to
+(`tests/test_one_item_before_another.py` runs it on an app that keeps its rows).
+
 A `count` of a `text` does not count a control (a button, a link, a switch, a tab, a menu item, a label)
 whose label only contains the text: "Applied" is not counted in a "Mark applied" button, and is in a button
 called exactly that and in text outside a control (#307).
@@ -622,7 +695,7 @@ name (#321); where that is the only reason it failed, the outcome also has
 `by_own_name` (section on checks no correct page can pass). A `within` with a name
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
-with the badge and without). `by` and `direction` on
+with the badge and without). `by`, `direction` and `before` on
 another kind than `order` fail validation; `within` on another kind than
 `count` is the target's own (above). Both retry like every other expectation, and what they saw is
 masked with the rest of the result.
@@ -944,6 +1017,52 @@ into.
   that was open before the steps and a beacon are not waited for. After 10 s
   the check goes on, and a write with no answer is named in the evidence
   (`CheckResult.left_unanswered`): what the app made of it is not known.
+- Before a step that sets a field (`fill`, `select`, `check`, `uncheck`) the check
+  waits until the page has the answers it asked for and has dealt with them
+  (`_let_it_set_fields`, #584). A page empties its field once an item is saved
+  and fills a form once its values are there, and took away what was typed
+  before that: a right app failed every check that adds two items. The time is
+  10 s for what the check's own steps save and 3 s for the rest, and for a page
+  that comes by itself after a save what it asks for too. An answer is there when
+  all of it is. A request that used its time up costs it once in a check, and
+  after two checks no more in the run: its address is polled. One that was open for
+  2 s and was sent again as soon as it had its answer (0.5 s, the same body) is a long
+  poll: after a press the next one has 2 s, and 1 s once that was seen twice. The number
+  of a message in the body ("id":"7") makes no difference. One that was answered with an
+  error and sent again is no long poll: it may be the save. A list
+  that is slow the first time, as from a server that has just started, is read again
+  after a save and can look the same once. Parts of an address that hold a digit count as the same one: some libraries
+  poll at an address of the visit. An answer that is not whole 1 s after it began and
+  is of a kind that is streamed (plain text, a line of JSON each, bytes) comes word by
+  word, and is not waited for: a chat shows "Answering" meanwhile. JSON is read when
+  all of it is there, so it has the time of one that has not begun. A list can be read by the request that polls it, so what the
+  page sent there from a press until it had dealt with the last other answer is still
+  waited for. The next
+  attempt of a run begins anew, since its app may be repaired. After a press, timers
+  of the page of at most 0.6 s are waited for once: an app with no server plays with
+  one that it saves.
+  Not held back is a press (two in a row are a check of an app that is busy), nor a
+  step that sets the field the step before it set: a late answer to the first
+  letters of a search is what such a check finds. What is no longer found is an app
+  that is only wrong when two items are added, or two filters set, faster than it
+  answers; that needs a check of two presses.
+- Where nothing puts the data back (`data_stays`), each replay names what it adds
+  anew (`ownnames.py`, #585). A check that added "q8 alpha" and pressed the button
+  in its row found two of them from its second replay on, and one that expects the
+  item in the list passed on the old one once adding was broken. Code changes the
+  last three signs of the tag the guide asks for ("q7k3v") in a copy of the check,
+  in all it types and looks for, and puts the approved one back in every text of
+  the result. The first version read any letter and digit as a tag and made it
+  longer: "a4 poster", a room "a1" and an account "u1@example.com" were changed, a
+  limit of 20 letters proved something else, and a list sorted by name had another
+  order. So the tag has a shape that is no word of an app, its length stays, and
+  the name begins as before. A tag stays as it is only when a stub has it, or when
+  another check, or this one, speaks with it of an item it did not type itself
+  (`_on_its_own`: looks for it, searches for it in another field, opens its page).
+  At first it stayed whenever another check had the same one, and two of three
+  drafts of a cheap model used one tag in all their checks. Where failures or looks are compared, `without_tags`
+  leaves the changing part out. The trial of a form's other fields (#446) reads the
+  page for the approved names, so its replays keep them (`names_anew`).
 - The page a step opens is not part of the step (`_page_is_here`, #482): it
   has the time of a `goto`, 15 s from when it was asked for, before the next
   step and before what is expected, and it is there when all of its HTML is: a
@@ -1157,6 +1276,24 @@ into.
   (`in_doubt`: `held_before`, `not_told`, section 9) is not quoted, only that it needs a person, why, and its
   requests: a coding agent that reads of it changes a page that may be right. Signatures come from the result
   alone, so the same two failures in the other order are the same failure to Triage.
+- A failure on data that was left (#537, `verification/left_data.py`). A right app that keeps data failed "the count
+  says 1 notes" with "3 notes" and nothing named the reset. The runner keeps which checks sent something that can have
+  been saved since the data was last put back (`Saves`: over the contracts of a replay, the attempts of a run and the replay
+  before its first turn; the copies of a runner share one). It keeps their names, contract/check, and not what was
+  played, which may differ from one replay to the next. Each result has them (`may_have_saved`), so a run that goes on in a
+  new process begins with them (`graph/replays.py: saved_so_far`). Where `data_stays` and the check has no `data`, a failure
+  that data can explain (`can_be_why`: the check met a page of the app and that did not say what was expected) gets
+  `CheckResult.left_data`: how many checks that ran earlier, or an earlier replay of its own, may have saved something the
+  app still has. Not when nothing had run before its first replay and the second failed the same way: what the check
+  added itself is then not why. It is no part of `summary`, `failure_report`, a reason or a caveat, because those reach a
+  coding agent, a pull request or a commit status: a repair that reads "left data may be why" stops looking. The terminal, the
+  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` takes it
+  away, as what is said of such a pass names the reset. What to do about it is said once, at the end of a command
+  (`left_data.py: at_the_end`, `cli/gate_cli.py: data_rows`) and in the report, and not where another line names the
+  reset; in CI only when a failed check has the hint. Its limits: a check that fails on what an earlier command left has
+  only that command's end line, unless its two replays saw different things; in a later attempt of a run a wrong app's check
+  can be told of its own replays in the earlier ones; a login or a search counts as something that may have been saved, and
+  a run that goes back to an earlier attempt takes that attempt's files away, so the texts say "may".
 - A second replay that passes on data that was left (#366, `CheckRunner._replay`). A check that missed
   its target got its second replay after all the others (#261), so a list page that crashed while nothing
   was stored passed on the row a later check had added, was `flaky`, and counted. The rule is
@@ -1406,8 +1543,16 @@ use), and `result`.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
-   `pyproject.toml`, `requirements.txt` or `manage.py`. Beside a
-   `package.json` every script and dependency in it, every file and every
+   `pyproject.toml`, `requirements.txt` or `manage.py`. With no
+   `package.json` either it is served unless a file in it is a server's
+   (`main.go`, `api.php`, `server.py`, `server.js`, by what is in it:
+   `workflow/servers.py`); a script that builds a picture, a Dockerfile, a
+   test's server and a program that only hands out the folder
+   (`hands_out_files`: Python, Node, Go) are no reason, nor is what the page asks for.
+   One that counts, fills a page in, names an address, asks for a password, shows
+   `index.html` for an address that has no file, sends the headers a page with
+   threads needs or loads more than files need does more than that, and in doubt it does.
+   Beside a `package.json` every script and dependency in it, every file and every
    folder has to be on a list of what is known to be harmless
    (`workflow/static_site.py: more_than_files`): tools that look at files,
    and files a browser can use. The pages and scripts are read as well: one
@@ -1446,8 +1591,8 @@ none (`requirements.txt` with pytest, a helper in `tools/`), nor is a server
 that a test starts for itself, in a folder of tests or a test file, nor what a
 tool that no browser runs asks for. An address that only stands in quotes counts
 when a script hands it to `fetch` by its name or through a function; else it can
-be a route of the page. What served beside the page before the run is no reason
-either: with no `package.json` nobody had looked. That list is in the run's
+be a route of the page. What a page with no `package.json` asked for before the run
+is no reason either when a turn adds that file. That list is in the run's
 state (`LoopState.were_files`), so a resumed run, which inspects the project
 after the turn, judges as the first part did.
 
@@ -1747,10 +1892,12 @@ and a drafted check that names data the project lacks is sent back once.
   then test id, CSS last; one behaviour per check; exact values; verify by
   interacting; each check runs alone in a fresh browser; checks start signed
   in (`"login": false` for signed-out behaviour); server data is shared, so
-  created items get unique names that begin with a short neutral tag
-  ("q7 alpha") and share no word with the goal (#321: the criterion id,
+  created items get unique names that begin with a neutral tag
+  ("q7k3v alpha", #585) and share no word with the goal (#321: the criterion id,
   asked for before, is made of the goal's words); "X comes first" is
-  proved by acting on the item that sorts first (#322); cover edge
+  proved by acting on the second of three items and expecting it before
+  each of the other two (#579; the rule it had before borrowed the
+  alphabet, and 8 of 8 drafts failed a right app with it); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
   Expectations are read after the last step, so a filter is proved by a
@@ -1786,6 +1933,8 @@ and a drafted check that names data the project lacks is sent back once.
   still passes it and says that the pass says nothing about the goal
   (`gate/decision.py`). A page load that a model or a person wrote can be the
   goal: a line beside the checks says that it is all they show (`ONLY_LOADS`).
+  So does one beside checks that fixed rules made of the words the goal has in
+  quotes (`only_finds_quoted_words`, #571): "Bill" can be on the page already.
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.
@@ -2328,8 +2477,8 @@ aside: the repair prompt names it and does not show it, the Diagnoser is told
 of it and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
 The other failures get their repair turns as before. A `changed` that cannot
-be told (#420, section 6) is set aside only when nothing else of its check
-plainly failed. When every failure
+be told (#420, section 6), and an `order` that a board of columns does not tell
+(#579), are set aside only when nothing else of the check plainly failed. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
 "the check may be one no correct page can pass" (with "or the app did not do
 it" for a fact the replay saw), the fact, and what to do
@@ -2819,7 +2968,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Copied", an "Undo", also inside the item that was made, and a message that
   names it. A review found eight such pairs that a right app passed, and a
   list of what lasts a moment never ends. Whether a box is ticked is a flag
-  too, as a server can take a tick back. *May prove too little, or fail an app
+  too, as a server can take a tick back. So is an "Undo", "Restore" or "Cancel"
+  pressed in the row the step before it took away: a right app can show it there
+  for a moment (#568). *May prove too little, or fail an app
   that is right*: every other flag. A step inside an item a filter hides and
   an order against the goal are among them, although their words say that no
   correct app passes: both read words of the goal, and a review found right
@@ -3141,7 +3292,31 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   "Starred only", "Add note" and "With notes only"; for a filter
   without `only` in its name, the words the goal says it shows): an
   "Active only" keeps what an item is before anything is pressed and
-  is left alone. That one is a flag of the check and counts in `N
+  is left alone, and "Comments only" keeps what "Comment" writes. *Only plain sentences are read* (`contract/marks.py`, #551): what a
+  filter keeps, or what comes first, has to be said in one of a few forms
+  that are compared from the beginning of a part of a sentence ("the starred
+  tasks", "entries with a note", "the tasks that are done"). Of an order only
+  this is read: all marked items come first, with no condition and in no other
+  place. Four versions read more, and the review of each found right checks
+  that were said to pass in no correct app ("the
+  books I have not read" beside "Mark as read", "the number of done tasks is
+  shown at the top" beside "Done", and the report of a fault: "when I complete
+  a task, it goes to the top"). So what is said of one item, and any goal with a
+  word such as "bug", "actual", "stay" or "keeps its place", says nothing here,
+  and a plain sentence can go unread too
+  ("high priority tasks are shown first"). Of 225 goals a model wrote for this
+  that ask for something else none is read wrongly; of 75 that do ask for it 4
+  are read. A
+  wrong flag costs more than one that is missing: the drafting model
+  replaces the check, and a wrong check that is let through fails in the
+  replay, where a person sees why. A control whose name does not say what it
+  makes, or that has an opposite ("Low priority", "Unpin"), is not read. A
+  second filter may take the place of the one before it, and a press that
+  is no filter ("All tasks", "Reset") may have turned any off (`_walk`). Nothing
+  is said where the item may have it from a step that is not inside it
+  (`_may_have`, #551): a "Note" that was filled in as the item was added, a
+  "Pin q7 one" pressed outside it, or a button for several ("Mark all"). What was
+  pressed before the check typed the item cannot be for it. That one is a flag of the check and counts in `N
   checks are flagged`. *Nothing read while it is on*:
   expectations are read after the last step, so a filter some check
   turns on needs a check that ends with it on and expects one element
@@ -3179,11 +3354,15 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   check typed is not flagged, nor one for words of it, as typed, that the
   goal does not use. *An order against the goal*: an order by text, over
   the role of the items the steps act inside, that wants an item left
-  alone before one acted on, when a sentence of the goal that names the
-  control gives a place in the list (`first`, `before the others`, `to
-  the top`), does not deny it ("last, not first"), and the goal speaks of
+  alone before one acted on, when the goal says in plain words that the
+  marked ones come first (`marks.py: puts_first`: "pinned entries are
+  listed before the others", "show the pinned ones first") and speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
-  by name`, `A–Z`).
+  by name`, `A–Z`). A control that
+  is pressed twice in one item may have taken it back, and no order is
+  flagged in such a check. So may another one that was pressed in the same item
+  after it: "Reopen" after "Complete". An order that names two items is flagged by the same
+  rule when it wants the one left alone `before` the one acted on.
   An order the items may have before the press is flagged as well
   (`order_already_flags`): it passes with a control that does nothing.
   Seen live (#367): two entries, the second pinned, in a guestbook that
@@ -3197,16 +3376,37 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   and the sign-in differ in nothing but the names. And each has to order only
   the items it added, `{"role": "listitem", "name": "q8"}` with the tag no
   other check of the contract types: over every item, a right app that keeps
-  its rows fails the second check on the rows of the first. The drafting
-  model is not told to write the two yet: that wording needs a try with a
-  real model first. Over a test id or css, as in the check seen live, the
+  its rows fails the second check on the rows of the first. Over a test id
+  or css, as in the check seen live, the
   flag also says that it holds if what such an element reads begins with the
   item's name, because the check does not tell; no two such checks settle it.
-  Three items and the middle one do not do it: where the two
-  that are left alone stand is the app's own affair, so an order over all
-  three fails a right app in one kind of list. The flag does not go back
+  Three items settle it in one check (#579), and that is what the flag tells
+  a person to write: act on the one added in the middle and expect it
+  `before` each of the other two. An order by text over all three would not
+  do: where the two that are left alone stand is the app's own affair. An
+  order with `before` gets the flag when all such expectations of the check
+  hold before the press in one of the two kinds of list: with two items, or
+  when the one acted on was added first or last. Code reads that from the
+  steps that type the names, and an item no step types was there before them.
+  Nothing is said when neither of the two is typed, or when the second is no
+  item of that list (`before` a heading). The flag does not go back
   and does not count against what comes back (`sendback.py: _faults`),
   since every such check has it alone.
+  *An order of two items with no mark* (`undecided_orders`): "Unpin the
+  entry, and it stands after the other", or "the other two stay as they were".
+  The order is the one new items have. Five of six drafts of a cheap model had
+  such a check, and it fails a right app that puts new items at the other end.
+  A button outside the items that is named with one ("Pin q7 one") is read as
+  pressed in it, here and in the flags above, and the item's name is no word of
+  what the button does. It is said only where the goal puts the marked ones first and speaks of no
+  other place, of no order and of no new or old items, and where both items are added with
+  the same steps but for the name. A task that got its "Urgent" or its date in the form has its place
+  from that, and a "Total" row, an answer of the app or a comment below its post is no second item.
+  Nothing is said when one of the two still has a mark, or when something
+  else was pressed that may have moved them. It goes back,
+  and the order may be left out when the check still reads something: after "Unpin", in the item
+  that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. An order against
+  the goal may come back with the same steps and the two turned round.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
   changes it. Neither a model nor code puts another name in its place. A
@@ -3219,9 +3419,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   length. When it is approved as it is and a replay shows the name is the
   only reason it fails, the run stops after that coding turn
   (`crew/checkfacts.py`). The second goes back in that round and may come back
-  with other steps, but only with the same order expectation, the same
-  control pressed in one item, and another item it adds and leaves alone
-  (`keeps_the_order`). Limits: a text looked for anywhere on the page is
+  with other steps, but only with the same
+  control pressed in one item, another item it adds and leaves alone, and
+  the first expected `before` the second, or the same order expectation as
+  it had over the two (`keeps_the_order`). The model is asked for the three
+  items. Limits: a text looked for anywhere on the page is
   not compared with what the check typed; an order over a test id is not
   read; a goal that uses "order" for a purchase gets no order flag.
 - **A check that cannot fail is flagged.** Code reads every check
@@ -3282,7 +3484,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   is said as `unless the change makes it one for each item`. The flag
   names what to target: a test id or a role that each item has. An
   `order` over a role, or over a test id the page has several times or
-  not yet, gets no flag. And one flag is for a step that cannot run
+  not yet, gets no flag, and nor does one with `before`, which names one
+  element on each side. And one flag is for a step that cannot run
   (#287): its target is a placeholder, a label or a test id that is on
   no page the draft read and that the goal does not name. A placeholder
   or a label is looked for anywhere in what was read, as a part of a
@@ -3296,7 +3499,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   runner uses the element called exactly that first; on a page that has
   none, the longer one stands for it. Names the runner tells apart are
   no pair ("Save A" and "Unsave A": a name is never matched inside a
-  word), and neither is the target of a `count` or an `order`. Nor is a
+  word), and neither is the target of a `count` or of an `order` without
+  `before`. Nor is a
   name looked for within an item ("Delete" in the card of a note) where
   no check looks for the longer one within an item ("Delete note" in a
   dialog). The flag stands once for the contract, under the first check

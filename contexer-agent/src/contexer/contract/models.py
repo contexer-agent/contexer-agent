@@ -17,7 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from contexer.contract.claims import Claim, unshown_claims
-from contexer.contract.coverage import expects, hollow_checks, observes_nothing
+from contexer.contract.coverage import expects, hollow_checks, observes_nothing, smoke_check
 from contexer.contract.reading import Narrowed
 from contexer.contract.restyle import Restyle
 from contexer.contract.unused import MAX_ASKED, UnusedField, still_unused, unused_lines
@@ -218,6 +218,26 @@ class Contract(BaseModel):
         checks = [c.check for c in self.criteria if c.check is not None]
         return bool(checks) and observes_nothing(checks)
 
+    def only_finds_quoted_words(self) -> list[str]:
+        """The words of the goal that are all its checks look for on the page as it opens, where fixed rules wrote them (#571).
+
+        Without a model a goal is checked by the texts it has in quotes: `The "Bill" page also shows the tip` by "Bill", which the
+        page says already. A check that a person added or changed is another one, and then nothing is said.
+        """
+        checks = [c.check for c in self.criteria if c.check is not None and not smoke_check(c.check)]
+        found = [e.target for check in checks for e in check.expect if e.kind == "visible" and e.target is not None]
+        words = [target.name or target.text or "" for target in found]
+        as_the_rules_do = all(not check.steps and len(check.expect) == 1 for check in checks) and len(found) == len(checks)
+        quoted = all(re.search(rf"[\"'`“”‘’]\s*{re.escape(word)}\s*[\"'`“”‘’]", self.goal) for word in words)
+        return words if self.source == "rules" and as_the_rules_do and quoted else []
+
+    def what_little_it_shows(self) -> str:
+        """What a person is told beside checks that may show less than the goal, or ''. Whether they do, code cannot tell."""
+        if self.only_loads_the_page():
+            return ONLY_LOADS
+        words = self.only_finds_quoted_words()
+        return ONLY_QUOTED.format(words=", ".join(f'"{word}"' for word in words)) if words else ""
+
     def why_it_fits_every_goal(self, judged: str = "advisory") -> str:
         """Why the page load that is its only check says nothing of this goal, or '' (#538).
 
@@ -272,6 +292,11 @@ INSTEAD_OF_A_RUN = "state the goal as something visible in the app (a page, a me
 ONLY_THE_PAGE_LOAD = "only that the page loads without errors"
 # Said beside checks that are no more than that, where it can be the whole goal.
 ONLY_LOADS = f"These checks show {ONLY_THE_PAGE_LOAD}. If the goal is more than that, nothing tests it."
+# The same of checks that fixed rules made of the words a goal has in quotes.
+ONLY_QUOTED = (
+    "No model wrote these checks. They look for what the goal has in quotes, {words}, on the page as it opens, "
+    "and pass where the page says that already. If the goal is more than that, nothing tests it."
+)
 # Why a contract that fixed rules wrote (``Contract.why_it_fits_every_goal``) is approved by nobody.
 RULES_WROTE_IT = f"no check of it was written for the goal. Fixed rules wrote the one that runs, the same for every goal: it shows {ONLY_THE_PAGE_LOAD}"
 

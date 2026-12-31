@@ -55,6 +55,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         phases=dict(state.get("phases") or {}),
         limit_waits=dict(state.get("limit_waits") or {}),
         check_pace=state.get("check_pace", 0.0),
+        data_left=len(ctx.runner.left_in_app.checks),
     )
 
 

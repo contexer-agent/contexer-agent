@@ -38,6 +38,7 @@ from contexer.observer.network import (
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
 from contexer.verification import says, sight
+from contexer.verification.before import MESSAGE, stands_before
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
@@ -88,6 +89,7 @@ from contexer.verification.drawn import (
 )
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import control_in_its_row, may_be_in_a_row
+from contexer.verification.left_data import Saves, can_be_why
 from contexer.verification.near import (
     FOR_A_SENTENCE_MS,
     NOT_VISIBLE,
@@ -97,6 +99,7 @@ from contexer.verification.near import (
     with_places_cut,
 )
 from contexer.verification.opened import NOTES_WHAT_COMES, came_last
+from contexer.verification.ownnames import own_names, put_back
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
@@ -356,6 +359,7 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
     [target] = missed
     for (_, check), result in zip(checks, results, strict=False):
         targets = [part.target for part in (*check.steps, *check.expect) if part.target is not None]
+        targets += [exp.before for exp in check.expect if exp.before is not None]
         looked_for = [t.describe() for t in targets] + [t.within.describe() for t in targets if t.within is not None]
         if result.passed and target in looked_for:
             return ""
@@ -422,6 +426,20 @@ QUIET_TIMEOUT_MS = 3000
 # How long a check waits for the answer to what its steps made the page send, before it opens a page again or asks the
 # server itself (#460). Longer than a step: an app that is still saving is not done, however slow its server.
 SAVE_TIMEOUT = 10.0
+# How long a step that sets a field waits for what is no save of the check (#584). Shorter: a poll can stay open for minutes.
+READ_BEFORE_TYPING = 3.0
+# And for an address that gave no answer in its time before, when a page was opened: it can be the one of all its values.
+_ONCE_MORE = 1.0
+# A page empties its field in a moment, or only plays that it saves: of its own timers those that end within this are waited for.
+_TYPED_AFTER_MS = 600
+_SETS_A_FIELD = ("fill", "select", "check", "uncheck")
+# What the page's own script goes on with after an answer is done first. Then: the timers made until now, and how many of those are left.
+_SHORT_TIMERS_JS = """([made, within]) => new Promise((done) => setTimeout(() => {
+  const timers = window.__contexerPendingTimers;
+  if (!timers) return done([0, 0]);
+  const upTo = made ?? timers.made();
+  done([upTo, timers(upTo, within)]);
+}, 0))"""
 # A save is often sent a moment after the click or the typing. A longer timer is a message that goes away by itself.
 _SENT_WITHIN_MS = 1000
 
@@ -583,6 +601,9 @@ class CheckRunner:
         self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         self.save_timeout = SAVE_TIMEOUT
+        self.field_timeout = READ_BEFORE_TYPING
+        self._silent: Counter[tuple[str, str, bool]] = Counter()  # how often an address gave no answer in the time a field waits for it
+        self._long_polls: Counter[tuple[str, str, int]] = Counter()  # how often one was sent again as soon as it had news (``Unanswered.news``)
         self.drawn_timeout = DRAWN_TIMEOUT
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
@@ -591,7 +612,14 @@ class CheckRunner:
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
+        # Whether each replay then names what it adds anew (ownnames.py, #585): not where a page is read for the approved
+        # names while a check is played. The checks of this run, and the tags its replays gave.
+        self.names_anew = True
+        self._beside: list[Check] = []
+        self._tags: set[str] = set()
         self._stored = 0
+        self.contract_id = ""  # whose checks are replayed (gate/session.py): two contracts can have a check of one name
+        self.left_in_app = Saves()  # which checks did, to say it beside a failure: of every replay of a run (#537)
         # What the page of each check waits for, and how long all of them may still be waited for.
         self._unanswered: weakref.WeakKeyDictionary[Any, Unanswered] = weakref.WeakKeyDictionary()
         self.answers = _AnswerWaits(ANSWER_WAITS)
@@ -631,12 +659,15 @@ class CheckRunner:
             scaled.navigation_timeout *= timeout_scale
             scaled.action_timeout *= timeout_scale
             scaled.expect_timeout *= timeout_scale
+            scaled.field_timeout *= timeout_scale
             scaled.first_text_timeout *= timeout_scale
             return await scaled.run(url, checks, artifacts_dir, storage_state, before_each, on_progress=on_progress)
 
         if artifacts_dir is not None:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self._beside = [check for _cid, check in checks]
         total = len(checks)
+        self._silent, self._long_polls = Counter(), Counter()  # the app can be another one than in the last run: repaired
         try:
             async with chromium(self.headless) as browser:
                 name, version = _identity(browser)
@@ -731,7 +762,10 @@ class CheckRunner:
     async def _put_data_back(self, before_each: BeforeEach | None, check: Check) -> str | None:
         """``_put_data_back``, counted: the data of an ``[app.data]`` command is there for the check that runs next (#366)."""
         self._stored += check.data is not None
-        return await _put_data_back(before_each, check)
+        problem = await _put_data_back(before_each, check)
+        if check.data is not None and not problem:
+            self.left_in_app.checks.clear()  # such a command also removes what other checks stored
+        return problem
 
     async def _until_answered(self, page: Page, url: str) -> None:
         """Wait while the app's own server owes ``page`` an answer: the replay that follows would meet the same wait (#366).
@@ -868,6 +902,8 @@ class CheckRunner:
                 first.beside(last)
                 return first, storage_state, last
             else:
+                if not first.left_data and first.failed_on() == last.failed_on():
+                    last.left_data = ""  # it failed so before it had added anything itself: that is not why (#537)
                 last.beside(first)
                 if first.other_replay and not first.other_stalled:
                     last.quote(first.other_replay)  # what the replay before that one had said
@@ -1042,7 +1078,27 @@ class CheckRunner:
         storage_state: dict[str, Any] | None = None,
         at_once: Callable[[CheckResult], bool] | None = None,
     ) -> CheckResult:
-        """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result."""
+        """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result.
+
+        Where nothing puts the data back, what the check adds has names of its own in each replay (``ownnames.py``, #585)."""
+        names: dict[str, str] = {}
+        if self.data_stays and self.names_anew:
+            stubs = " ".join(route.fixture.body.decode("utf-8", "replace") for route in self.routes)
+            check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags)
+            self._tags.update(names.values())
+        again = (lambda result: at_once(put_back(result, names))) if at_once is not None else None
+        return put_back(await self._run_as_named(browser, url, criterion_id, check, artifacts_dir, storage_state, again), names)
+
+    async def _run_as_named(
+        self,
+        browser: Browser,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        at_once: Callable[[CheckResult], bool] | None,
+    ) -> CheckResult:
         if check.login is True and storage_state is None:
             return CheckResult(
                 criterion_id=criterion_id,
@@ -1098,7 +1154,18 @@ class CheckRunner:
         own = [may_store(request_parts(step.value or "")[0]) for step in check.steps[: result.got_to] if step.action == "request"]
         result.wrote = unknown or any(sent) or any(own)
         self._stored += result.wrote
+        self._say_what_was_left(criterion_id, check, result)
         return result
+
+    def _say_what_was_left(self, criterion_id: str, check: Check, result: CheckResult) -> None:
+        """Say beside a failure that data can explain what the replays before it may have left, and keep what this one may have (#537)."""
+        if not self.data_stays:
+            return
+        named = f"{self.contract_id}/{criterion_id}"
+        if check.data is None and can_be_why(result):
+            result.left_data = self.left_in_app.before(named)
+        if result.wrote:
+            self.left_in_app.checks.add(named)
 
     async def _all_told(self, context: BrowserContext) -> bool:
         """Whether every request the pages of ``context`` sent so far has been told of; False when one gives no answer in time.
@@ -1390,6 +1457,7 @@ class CheckRunner:
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             answers = sight.last_press(check) if stay_on_app else 0  # a sign-in ends on another page
+            given_up: set[Any] = set()  # the requests no field waits for any more, and their addresses
             did, again = "the opening of the page", 0  # what may have opened a page, and the step that is tried once more
             todo = deque(enumerate(check.steps, 1))
             while todo:
@@ -1398,7 +1466,12 @@ class CheckRunner:
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
-                late, began = await self._page_is_here(page, open_requests), time.monotonic()
+                if step.action in _SETS_A_FIELD and not _sets_it_again(check, n):
+                    pressed = n == 1 or check.steps[n - 2].action not in _SETS_A_FIELD
+                    late = await self._let_it_set_fields(page, open_requests, acted_at, given_up, pressed)
+                else:
+                    late = await self._page_is_here(page, open_requests)
+                began = time.monotonic()
                 if late and step.action != "goto":
                     return finish(False, failed_step=f"{did} ({late})"), page
                 elsewhere = _left_app(page.url, url) if stay_on_app else ""
@@ -1543,8 +1616,9 @@ class CheckRunner:
             async def judge(i: int, exp: Expectation) -> None:
                 before = replace(firsts.get(i, _First()), at_home=(at_home.get(i), home))
                 outcomes[i] = await self._evaluate(page, exp, before, typed, coming)
-                if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
-                    await self._note_names(page, names_of_all(_found(page, exp.target)))
+                for target in (exp.target, exp.before):
+                    if outcomes[i].passed and target is not None and exp.kind != "hidden":
+                        await self._note_names(page, names_of_all(_found(page, target)))
 
             # What must be there first: a message may go away. What a blank page satisfies only when the page is done.
             blank = {i: exp for i, exp in enumerate(check.expect) if exp.holds_on_a_blank_page()}
@@ -1592,6 +1666,63 @@ class CheckRunner:
         while sent.in_parts and time.monotonic() < min(ends, sent.came_at + self.navigation_timeout) and not page.is_closed():
             await asyncio.sleep(0.05)
         return ""
+
+    async def _let_it_set_fields(self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any], pressed: bool) -> str:
+        """Wait until the page has the answers it asked for and has dealt with them, before a step sets a field (#584).
+
+        A page empties its field once an item is saved, and fills a form once its values are there: what a step set before
+        that is gone, and a right app failed every check that adds two items. A person is never that fast. A press is not held
+        back: two in a row are a check of an app that is busy. Said, as by ``_page_is_here``: why the page that comes is not here.
+        """
+        ends = time.monotonic() + self.navigation_timeout  # a page that opens itself again and again is not followed for longer
+        while not (late := await self._page_is_here(page, sent)) and time.monotonic() < ends and not page.is_closed():
+            here = sent.came_at
+            await self._until_answered_and_done(page, sent, acted_at, given_up, pressed)
+            if sent.coming() is None and sent.came_at == here:
+                break
+        return late
+
+    async def _until_answered_and_done(
+        self, page: Page, sent: Unanswered, acted_at: Sequence[float], given_up: set[Any], pressed: bool
+    ) -> None:
+        """:meth:`_let_it_set_fields` for the page that is open: over when another one is on its way.
+
+        A request with no answer costs its time once. After that in the check, and in the whole run after two checks (once it may
+        only have been compiled), its address is one that is polled. A list can be read by the request that polls it, so of those
+        only what was sent after the press is waited for, until the page had dealt with the last answer of the others. After a
+        press the page's short timers are waited for too, those that it has by then: one that polls makes the next as one ends.
+        A long poll brings news and is sent again at once, so the next one is hardly waited for: longer when that was seen only once.
+        """
+        began, settled = time.monotonic(), 0.0  # when the page had dealt with the answers of all that is not polled
+        pressed_at, once_more = (acted_at[-1], self.field_timeout) if acted_at else (0.0, _ONCE_MORE)
+        done, made, timed = 0, None, 0.0
+        while done < 2 and not page.is_closed() and sent.coming() is None:
+            now, waits, polled = time.monotonic(), False, list[tuple[Any, float]]()
+            while sent.news:
+                self._long_polls[sent.news.pop()] += 1
+            for request, asked in sent.asked(acted_at[0] if acted_at else math.inf).items():
+                if request in given_up:
+                    continue
+                long_poll = self._long_polls[sent.like(request)]
+                if asked in given_up or self._silent[asked] > 1 or (asked[-1] and long_poll):  # sent after a press, and no save
+                    polled.append((request, {0: once_more, 1: 2 * _ONCE_MORE}.get(long_poll, _ONCE_MORE)))
+                elif now - began < (self.save_timeout if asked[-1] else self.field_timeout):
+                    waits, settled = True, 0.0
+                else:
+                    self._silent[asked] += 1
+                    given_up.update((request, asked))
+            if pressed and settled:
+                waits = waits or any(now - settled < limit and sent.sent_between(request, pressed_at, settled) for request, limit in polled)
+            if not waits:
+                try:
+                    made, left = await asyncio.wait_for(page.evaluate(_SHORT_TIMERS_JS, [made, _TYPED_AFTER_MS if pressed else -1]), 1.0)
+                except Exception:  # noqa: BLE001 - it is busy, or another page takes its place: the step says so in its own time
+                    return
+                settled, timed = settled or time.monotonic(), timed or time.monotonic()
+                waits = left > 0 and time.monotonic() - timed < 2 * _TYPED_AFTER_MS / 1000
+            done = 0 if waits else done + 1
+            if waits:
+                await asyncio.sleep(0.02)
 
     async def _let_it_save(self, page: Page, sent: Unanswered, acted_at: Sequence[float]) -> list[str]:
         """Wait until what the steps at ``acted_at`` made the page save has its answer; what has none in ``save_timeout``.
@@ -1831,7 +1962,12 @@ class CheckRunner:
         """
         looks, clicked = _Looks(step, timeout), self._clicked.pop(page, False)
         while True:
-            target, matched = await looks.wait(page)
+            try:
+                target, matched = await looks.wait(page)
+            except _NotDone as exc:
+                if looks.came and may_be_in_a_row(step):
+                    raise _NeverCame(str(exc)) from exc
+                raise
             at = await _where(looks.target, matched)  # read now: after the action the page may be another one
             if found is None:
                 self._read_names(page, target, looks.left())
@@ -1992,7 +2128,7 @@ class CheckRunner:
                 if held:
                     actual = f"{actual.partition(':')[0]}: {held}"
                 scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
-                not_told = not passed and (actual.endswith(UNTOLD) or (scoped is not None and await _not_told(page, scoped)))
+                not_told = not passed and (actual.endswith(UNTOLD) or any([await _not_told(page, t) for t in (scoped, exp.before) if t is not None]))
                 return ExpectationOutcome(
                     description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name, held_before=bool(held), not_told=not_told
                 )
@@ -2003,6 +2139,8 @@ class CheckRunner:
         try:
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp, patience)
+            if exp.target is not None and exp.before is not None:
+                return await _one_before_another(page, exp.target, exp.before, patience)
             if exp.target is not None and exp.target.within is None:
                 exp = exp.model_copy(update={"target": await _as_read(page, exp.target)})  # as the page spells it (#313)
             # Where the target is looked for: the page, or the one element it is `within` (#308).
@@ -2169,6 +2307,39 @@ async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
             return False, f'item {position} of {len(values)} has no attribute "{exp.attribute}"'
     problem = order_problem([v for v in values if v is not None], exp.by, exp.direction)
     return not problem, problem or f"{len(values)} in order"
+
+
+async def _one_before_another(page: Page, first: Locator, second: Locator, patience: Patience) -> tuple[bool, str]:
+    """An ``order`` with ``before`` (#579): each of the two is ONE element in sight, looked up as the element of a ``within`` is.
+
+    What the app says about an item ("Pinned q7 two") is not the item, also where it is drawn as one of a list: it is left
+    out, and not taken when only the other item is on the page itself. When neither is, the list is read out as it changes.
+    """
+    found: list[PWLocator] = []
+    said: list[Locator] = []
+    itself = page.locator(f":not(:is({MESSAGE}), :is({MESSAGE}) *)")
+    for loc in (first, second):
+        scope, problem, missing = await _within(page, loc, patience)
+        if scope is None:
+            return False, f"{_MISSING}: {problem}" if missing else problem
+        read = await _as_read(scope, loc, among=itself)
+        matched: list[PWLocator] = []
+        for named in (_locate_exact(scope, read), _locate(scope, read)):
+            if named is not None and not matched:
+                matched = await _visible(named.and_(itself))
+        if not matched and (matched := await _scopes(scope, loc)):
+            said.append(loc)
+        if not matched:
+            return False, f"{_MISSING}: no {loc.describe()} on the page"
+        if not await matched[0].is_visible():
+            why = await why_not_visible(matched[0], loc)
+            return False, f"{NOT_VISIBLE}: {loc.describe()}{f' ({why})' if why else ''}"
+        if len(matched) > 1:
+            return False, f'{loc.describe()} matched {len(matched)} elements on the page; each side of "before" has to name one'
+        found.append(matched[0])
+    if len(said) == 1:
+        return False, f"{said[0].describe()} is only in a message on the page (a live region), which is not the item itself"
+    return await stands_before(first, found[0], second, found[1], patience.ms)
 
 
 # The controls whose label is their name: a text that is only part of one is that control's label, not a text
@@ -2420,7 +2591,7 @@ async def _within(page: Page, loc: Locator, patience: Patience | None = None) ->
     return None, f"no {said} on the page to look in", True
 
 
-async def _scopes(page: Page, within: Locator) -> list[PWLocator]:
+async def _scopes(page: Page | PWLocator, within: Locator) -> list[PWLocator]:
     """The elements ``within`` could mean: those :func:`_within` takes first, when there are any."""
     scope = await _as_read(page, within)
     found, exact = _locate(page, scope), _locate_exact(page, scope)
@@ -2655,7 +2826,7 @@ async def _says_in_pieces(page: Page, loc: Locator) -> bool:
     return any(_spelling(loc.name, pieces) is not None for pieces in read)
 
 
-async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> Locator:
+async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, among: PWLocator | None = None) -> Locator:
     """``loc``, with how the page spells its name when the words sit in neighbouring elements (#313).
 
     ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
@@ -2663,15 +2834,18 @@ async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False
     the name finds nothing as it is: the elements of the role are read piece by piece, and the first that
     says the name gives the spelling ``_locate`` then looks for. The spelling is of the name alone, so the
     item is still the one found after its button or its badge changes. Elements spelled the same stay several.
-    ``page`` may be the element ``loc`` is looked for in (#415).
+    ``page`` may be the element ``loc`` is looked for in (#415). With ``among``, only what is one of those is read.
     Raises when the page cannot be read: it changed under the read, and the caller's wait tries again, or it
     never can be (#462). That the name is not there would be a proof for `hidden`.
     """
     if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
         return loc
-    if await _locate(page, loc, hidden=hidden).count() > 0:
+    named, of_role = _locate(page, loc, hidden=hidden), page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None)
+    if among is not None:
+        named, of_role = named.and_(among), of_role.and_(among)
+    if await named.count() > 0:
         return loc
-    read = await says.pieces(page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None), loc.role, reads="all" if hidden else "seen")
+    read = await says.pieces(of_role, loc.role, reads="all" if hidden else "seen")
     for pieces in read:
         spelled = _spelling(loc.name, pieces)
         if spelled is not None:
@@ -3132,6 +3306,14 @@ async def _opened(page: Page, seconds: float, under_way: _UnderWay) -> bool:
     return not under_way.opening()
 
 
+def _sets_it_again(check: Check, n: int) -> bool:
+    """Whether step ``n`` sets the field that the step before it set: as fast as two presses, since a late answer is what it may be about."""
+    before, step = check.steps[n - 2] if n > 1 else None, check.steps[n - 1]
+    if before is None or before.action not in _SETS_A_FIELD or before.target is None or step.target is None:
+        return False
+    return before.target.describe() == step.target.describe()
+
+
 async def _first_page(page: Page, target: Locator, seconds: float, under_way: _UnderWay) -> None:
     """Wait until a page that a dev server is still compiling shows ``target``, at most ``seconds`` (#337).
 
@@ -3385,7 +3567,8 @@ async def _in_its_row(page: Page, step: Step) -> tuple[PWLocator, str] | None:
     try:
         if await (await _found(page, step.target)).count() or await _locate(page, step.target, hidden=True).count():
             return None
-        return await control_in_its_row(page, step.target)
+        scope, _why, _missing = await _within(page, step.target)
+        return await control_in_its_row(page, step.target, cast("PWLocator", scope) if step.target.within is not None else None) if scope is not None else None
     except Exception as exc:  # noqa: BLE001 - the page hangs or is being replaced: it told nothing, and the step fails as it did
         logger.debug("No row looked for %s: %s", step.describe(), _short(exc))
         return None
@@ -3489,14 +3672,15 @@ async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOut
     for exp, outcome in zip(check.expect, outcomes, strict=True):
         absent = outcome.actual == _MISSING or outcome.actual.startswith((_MISSING + _ONLY_INSIDE, _MISSING + ": no "))
         if not outcome.passed and absent and exp.target is not None:
-            return await _missing(page, exp.target)
+            second = exp.before is not None and await (await _found(page, exp.target)).count() > 0
+            return await _missing(page, exp.before if second and exp.before is not None else exp.target)
     return "", ""
 
 
 async def _first_several(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> str:
     """:func:`_several` of the first expectation that failed because its ``within`` is several elements."""
     for exp, outcome in zip(check.expect, outcomes, strict=True):
-        if not outcome.passed and (where := await _several(page, exp.target)):
+        if not outcome.passed and (where := await _several(page, exp.target) or await _several(page, exp.before)):
             return where
     return ""
 

@@ -494,8 +494,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "unchecked": contract.unchecked_lines(),
                 # Parts of the goal that are not checks: a check drafted for each observed nothing of it.
                 "not_checked": contract.unobservable_lines(),
-                # All they show is that the page loads: it can be the whole goal, and only a person knows.
-                "only_loads": contract.only_loads_the_page(),
+                # All they show is that the page loads, or says a word of the goal: it can be the whole goal, and only a person knows.
+                "shows_little": contract.what_little_it_shows(),
                 # Said when nothing could be started: these checks were drafted from the goal alone.
                 "no_app": _no_app_note(ctx),
                 # The pages the Intent agent was given; [] when it saw none; None when it drafted nothing here.
@@ -2371,6 +2371,7 @@ async def _replay_alone(
     if on_judged is not None:
         runner.on_judged = on_judged
     runner.before_step = before_step
+    runner.names_anew = False  # the two are given a page, and look for the names the check has
     where = RunDir(run_id=f"{ctx.run.run_id}/{folder}", path=ctx.run.path / folder)
     where.path.mkdir(parents=True, exist_ok=True)
     session = VerificationSession(ctx.project, where, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())

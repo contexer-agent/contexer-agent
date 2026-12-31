@@ -150,6 +150,9 @@ class RunOutcome(BaseModel):
     # Every check was still proven; these say what was not. A run that proved its goal and is left to a person
     # for an earlier check (#370) has them too.
     caveats: list[str] = Field(default_factory=list)
+    # How many checks of the run may have saved something in the app's data, where nothing puts it back
+    # (verification/left_data.py). Only `_render` says it: it is about the person's data, and no caveat of the change (#537).
+    data_left: int = 0
     # The sentence of the goal the review of a run that succeeded disputes (crew/reviewer.py: disputing_note); ''
     # when none. A model's word: `terminal` and the exit code are the checks', and unchanged by it (#314).
     disputed: str = ""
