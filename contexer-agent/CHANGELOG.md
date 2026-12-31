@@ -310,6 +310,14 @@
   that adds the entries the other way round, when each of the two orders only the entries it added. An app that does not sort
   fails one of them and a right app passes both, also one that keeps its rows. Such a pair gets no flag, and an order limited
   to a check's own tag (`listitem "q7"`) is no longer said to pass in no correct app.
+- **A sign-in that failed is said at once, also when your app's server hangs (#575).** After the step had failed, the page was
+  asked for what it says ("Invalid email or password"), without a limit, and a page that is being left answers only once the
+  next one comes. With a server that never answered the run stood still, with the reason already known.
+- **A sign-in no longer loses its click, and one that worked no longer fails (#543, #580).** On a server that has just started, a
+  cover that came over the button with the pointer took the click, nobody noticed, and the sign-in failed later for a reason
+  that was not the right one. The click is made again now, or the step says what covered the button. And when the page was too
+  busy to answer the click or the key within the step's 3 s, the sign-in failed although the app had signed you in. What was
+  sent counts as made now, in a sign-in only, and the `expect` of `[auth]` decides.
 - **Two warnings about a drafted check no longer say that no app can pass one that a right app passes (#551).** "A filter that
   works hides it" was said of "Active", which shows the tasks that are *not* completed, and of an entry that got its note as
   it was added. "The goal puts what is acted on first" was said of "open tasks are shown first, then the completed ones", of

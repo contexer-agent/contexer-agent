@@ -839,23 +839,23 @@ async def test_a_control_in_a_row_says_under_which_other_words_a_person_reads_it
     assert result.passed and [(two.label, two.shown) for two in result.two_names] == [("Edit loan", "Change")]
 
 
-@pytest.mark.parametrize("cold", [True, False])
+@pytest.mark.parametrize("signs_in", [True, False])
 @pytest.mark.parametrize("action", ["click", "press"])
-async def test_a_step_in_a_row_does_not_wait_for_the_page_of_a_cold_server(
-    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, action: str, cold: bool
+async def test_a_step_in_a_row_says_whether_it_is_one_of_a_sign_in(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, action: str, signs_in: bool
 ) -> None:
     told: list[bool] = []
     act = runner_module._act
 
     async def acts(*args: Any, **options: Any) -> None:
-        told.append(options["cold"])
+        told.append(options["signs_in"])
         await act(*args, **options)
 
     monkeypatch.setattr(runner_module, "_act", acts)
-    runner.cold = cold
+    runner.signs_in = signs_in
     await page.evaluate(f'draw("{BUTTON}")')
     await runner.perform(page, step(action, EDIT, "Enter" if action == "press" else None), "http://127.0.0.1")
-    assert told == [cold] and await did(page) == ["click"]
+    assert told == [signs_in] and await did(page) == ["click"]
 
 
 # -- what an expectation reads ----------------------------------------------------------------------
