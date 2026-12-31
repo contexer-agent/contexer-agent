@@ -31,7 +31,7 @@ from langgraph.types import interrupt
 from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.app import installs_first, is_files
-from contexer.appserver.reset import starting_data
+from contexer.appserver.reset import data_changed_line, data_files, starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import (
@@ -1737,6 +1737,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        # And files the change holds, which every check starts from (#354).
+        seeded = data_changed_line(_changed_data(ctx, state, best)) if terminal != "tampered" else ""
+        if seeded and terminal == "succeeded":
+            caveats.append(seeded)
+        elif seeded:
+            reason = f"{reason} {seeded}".strip()
         if secrets_said and terminal == "succeeded":
             caveats.append(secrets_said)
         elif secrets_said:
@@ -2276,6 +2282,19 @@ async def _grounding(ctx: RunContext, goal: str = "", *, data_is_back: bool = Fa
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()
     return await read_goal_pages(session, ctx.app, goal)
+
+
+def _changed_data(ctx: RunContext, state: LoopState, best: int | None) -> list[str]:
+    """The files with the checks' starting data that differ between the project as it was found and the attempt that is kept."""
+    snapshots = state.get("snapshots", {})
+    if best is None or str(best) not in snapshots or "0" not in snapshots:
+        return []
+    try:
+        settings = load_project_config(ctx.project).app
+    except ProjectConfigError:
+        return []
+    named = data_files(ctx.project, settings.reset, settings.data)
+    return [path for path in ctx.shadow.changed_paths(snapshots["0"], snapshots[str(best)]) if path in named] if named else []
 
 
 def _start_data(ctx: RunContext) -> tuple[str, list[str]]:

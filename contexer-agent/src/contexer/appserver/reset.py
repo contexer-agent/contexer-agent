@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -82,6 +82,29 @@ def starting_data(project: Path, template: str | None, data: Mapping[str, str] |
         for name, text in named.items():
             parts += ["", f'"data": "{name}" runs:', f"  {text}", *_file_parts(Path(project), text, left)]
     return "\n".join(parts)
+
+
+# A file with data in it by its ending, or by what it is called: a command can name the app's own program or its settings too.
+_DATA_ENDS = (".sql", ".csv", ".tsv", ".jsonl", ".ndjson")
+_CALLED_DATA = re.compile(r"seed|fixture|sample|testdata", re.IGNORECASE)
+
+
+def data_files(project: Path, template: str | None, data: Mapping[str, str] | None = None) -> list[str]:
+    """The files of the project that ``[app] reset`` and ``[app.data]`` name and that hold the data the checks start from (#354)."""
+    commands = [text for text in (template, *(data or {}).values()) if text and text.strip()]
+    named = {name for command in commands for name, _path in _named_files(Path(project), command)[0]}
+    return sorted(name for name in named if name.lower().endswith(_DATA_ENDS) or _CALLED_DATA.search(name))
+
+
+def data_changed_line(files: Sequence[str]) -> str:
+    """What a run says when its change holds such files; '' for none. Nothing is put back: a feature may need another column in them."""
+    if not files:
+        return ""
+    named = ", ".join(files[:_MAX_LEFT_OUT]) + (f" and {len(files) - _MAX_LEFT_OUT} more" if len(files) > _MAX_LEFT_OUT else "")
+    return (
+        f"The coding agent changed {named}, the data that [app] reset puts in before every check. The checks may pass on rows it wrote "
+        "for them: read that part of the change."
+    )
 
 
 def _file_parts(project: Path, command: str, left: list[int]) -> list[str]:

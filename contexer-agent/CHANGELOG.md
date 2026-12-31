@@ -157,6 +157,9 @@
 
 ### Fixed
 
+- **A run says when the coding agent changed the data the checks start from (#354).** A file such as `tests/seed.sql` that `[app] reset`
+  loads was rewritten in a repair so that it held the rows the checks look for, and no line named it. The file stays as the agent
+  left it, and the result tells you to read that part of the change.
 - **A drafted check that acts in an entry the page has several times is flagged, and no repair is paid for it (#604).** A list that
   kept the entries of earlier runs had one of them nine times, and all eleven drafted checks pressed a button in such an entry. None
   could run, whatever was built. The approval says so now, with the number, and the model is asked once to let the check add an entry

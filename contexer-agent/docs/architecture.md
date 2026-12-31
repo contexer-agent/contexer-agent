@@ -1826,6 +1826,10 @@ because it installs missing dependencies and runs the project's commands.
 
 ### `[app] reset` (`appserver/reset.py`)
 
+A file with data that the command names (`data_files`: `tests/seed.sql`, not the app's own program) is what every
+check starts from. When the change of a run holds one, the run says so beside its result (`data_changed_line`, #354): the
+checks may pass on rows the coding agent wrote for them. It is not put back, because a new column may have to go in there.
+
 A shell command run before every check (120 s limit), with `{url}` and
 `{port}` filled in. Checks share the app's server, so data one check saves is
 there for the next; the reset puts it back. A failing reset blocks its check.
