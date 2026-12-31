@@ -158,8 +158,12 @@ PINNED = "Pinned entries are listed first."
 
 
 def test_a_control_that_is_pressed_twice_may_have_taken_it_back() -> None:
-    for expect in (_before(A, B), _before(B, A), BY_TEXT):
-        assert _said(PINNED, [*_add(A, B), _press("Pin", B), _press("Pin", B)], expect) == []
+    twice = [*_add(A, B), _press("Pin", B), _press("Pin", B)]
+    for expect in (_before(B, A), BY_TEXT):
+        assert _said(PINNED, twice, expect) == []
+    # Where the check says itself that the mark is off, the order is the one new items have (#601).
+    [undecided] = _said(PINNED, twice, _before(A, B))
+    assert undecided != ORDER_AGAINST_GOAL and "does not say where those go" in undecided
     # Pressed a third time it is on again, whichever of the two the control does; and each of two items has its own.
     assert _said(PINNED, [*_add(A, B), *[_press("Pin", B)] * 3], _before(A, B)) == [ORDER_AGAINST_GOAL]
     assert _said(PINNED, [*_add(A, B, "q7k3v gamma"), _press("Pin", B), _press("Pin", "q7k3v gamma")], _before(A, B)) == [ORDER_AGAINST_GOAL]

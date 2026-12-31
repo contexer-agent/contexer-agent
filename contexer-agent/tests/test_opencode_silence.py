@@ -418,6 +418,7 @@ async def test_a_command_in_a_process_group_of_its_own_is_ended_with_the_turn(tm
         patch.setattr(module, "OpenCodeAdapter", lambda **_kwargs: server)
         turn = await asyncio.wait_for(agent.run_turn(tmp_path, "Add", timeout=60, call_timeout=0.3), 60)
     assert turn.stopped_command == FIND
+    await asyncio.sleep(0.3)  # as below
     size = beat.stat().st_size
     await asyncio.sleep(0.5)
     assert beat.stat().st_size == size
@@ -439,6 +440,7 @@ async def test_the_commands_process_is_ended_with_the_turn_and_the_next_turn_sta
         turn = await asyncio.wait_for(agent.run_turn(tmp_path, "Add", timeout=60, call_timeout=0.3), 25)
         assert turn.status == "failed" and server.aborted == ["ses_1"]
         assert tree.poll() is not None
+        await asyncio.sleep(0.3)  # a write that was on its way when the process was ended may still land
         size = beat.stat().st_size
         await asyncio.sleep(0.5)
         assert beat.stat().st_size == size  # nothing writes into the project while the checks run
