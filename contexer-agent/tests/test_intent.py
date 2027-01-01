@@ -372,7 +372,8 @@ async def test_what_a_person_just_corrected_is_not_asked_back_for_where_it_looks
         asked = [str(messages[1].content) for messages in model.seen if "list item the page does not have" in str(messages[1].content)]
         assert len(asked) == rounds - 1, more
         [kept] = [c for c in result.checks if c.id == "edits"]
-        assert kept.check.steps[2].describe() == 'fill field labelled "Amount" in listitem "Car loan" with "5"'  # and nobody else changed it
+        place = 'listitem "Car loan"' if more else 'the item "Car loan" under "Loans"'  # without that word of a person, whatever its role (#437)
+        assert kept.check.steps[2].describe() == f'fill field labelled "Amount" in {place} with "5"'  # and nobody else changed it
 
 
 async def test_a_check_that_comes_back_without_its_not_is_dropped_and_reported(tmp_path: Path) -> None:

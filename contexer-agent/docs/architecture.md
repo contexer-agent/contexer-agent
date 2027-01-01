@@ -275,6 +275,19 @@ other rows have too, or that say the row's name. "12/2026 $200 Edit" in a loan
 is the "Edit" of a payment, and "4% Edit" in a block of its own looks the same,
 so neither is pressed. Nor is one while another page is on its way, or on one
 that came while the step looked: the step begins anew there, with all its time.
+What the check then expects of that name is read the same way (#437). Nothing is
+called "Edit Car loan", so `hidden` or a count of none held for nothing, with the
+button still there. Now that button is gone when its row surely has none, when the
+row itself is told to be gone, or when the page has no such button at all. Else
+it is there, or the page does not tell. The row is found again as the `item` under
+the heading it stood under, without the count in it ("Saved loans (3)"). `visible`
+is read so only when that is sure. Once something has the whole name, that is what is
+meant; for `hidden` something in sight, and not a button in a closed dialog. The
+control is looked for by all of its name, as it was pressed: "Buy" that became "Buy
+again" is gone, and a "Pay later" beside "Pay" was never meant. A row that left its
+list may stand in another one. So while a control of that name may be beside the row's
+name there, the page does not tell (`_went_with_it`). Nor does a page without that
+heading: the same button may be of something else there.
 A step can also say the item itself, `button "Pin q3 alpha"` in the listitem
 "q3 alpha" (#589). Then the name is read in one way only, the end of it has to be
 the item's whole name, and the control is looked for in that item. Where no line of
@@ -474,6 +487,42 @@ only such items are looked at: "Atorvastatin 20 mg XR" is not taken for one
 that moved to another list, and does not stand in the way of it. A row that
 says "Atorvastatin 20 mg (tablet)" beside another list's "Atorvastatin 20 mg"
 is refused for the same reason, and has to be named by more of its text.
+
+An item can be named whatever its role (#437): `"within": {"role": "item",
+"name": "Car loan", "under": "Saved loans"}`, read as `click button "Record
+payment" in the item "Car loan" under "Saved loans"`. `item` is no role of a page.
+It is for a `within` alone, and always has its `name` and `under`. What it
+finds (`runner.py: _item`, `anyitem.py`):
+
+- One `listitem`, `row` or `article` under that heading by the rules above,
+  when it, or an element in it, says exactly the name. A longer name alone is
+  not taken.
+- Else the block that surely is the row's by `rows.js` (decision 0007). Where
+  both are found they have to be one: if the list item is a part of the row, the
+  row is meant, and if they stand apart, neither is.
+- Else nothing. The page is asked with what it told before the step, so a row
+  that was deleted is told to be gone, and the check fails. A list that is
+  loading, empty or not drawn, two rows of that name and two headings of that
+  text are "the page does not tell": no pass and no repair (`not_told`).
+
+A heading may count its rows, and a step changes the count. One in brackets, a number
+behind the words, or one before them when no heading says it otherwise, is no part of
+what the heading says (`rows.js: headingSaying`). A list item that is found by its role
+still needs the heading as it is written. What a draft or a step keeps of a heading has
+no count: none in brackets, and no bare number that is how many rows there are. "Week 7"
+is a name. "2 loans" and then "1 loan" are two texts, and the page does not tell.
+
+What surely is a row's is less than what a person sees as the row. So that
+something is *not* in the item (`hidden`, a `count` with `max`, a list's
+`order`, `changed` by being gone) holds only when every element like it on the
+page is told to be in another row, and the item is still found after that. What
+is in the item stands by itself. All of them are asked about in one question
+(`rows.py: holds_each`), so a long list is told as a short one. What a person
+sees and no role does counts too: a library sets `aria-hidden` on the page, or
+makes it `inert`, while its dialog is open, and a lookup by role then finds no
+button in the item. One that is in sight there is not gone, and not told. Nor
+is one in a slot that the list draws after a list item or a table row, and that a
+step filled.
 
 A row whose line grew in a step ("Atorvastatin 20 mg 12 left") is found again
 (`grown.py`, #489). When a check finds a row under its heading and no other
@@ -797,13 +846,15 @@ before and after at 120 characters each.
 "The row named Car loan, under Saved loans" is how a person says which of
 several buttons is meant. One script finds it (#350, #351, decision
 [0007](decisions/0007-one-rule-finds-the-row-a-check-means.md)). The check
-language does not ask it yet; `CheckRunner` does, for a step whose target no
-element on the page is called (`instead.py`).
+language asks it for an `item` (#437, `anyitem.py`), and `CheckRunner` for a step
+whose target no element on the page is called (`instead.py`).
 
 | Python (`rows.py`) | Answer |
 | --- | --- |
 | `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
 | `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `holds_each(page, row, elements)` | How many of any number of elements are each of these. The page is read once, and not once for each |
+| `heading_of(page, row)` | The heading under which a row that was named without one is found again, or '' |
 | `owns(row, control)` | Whether a control surely is the row's own, and not that of a payment or a file in it. A row alone has no other to compare with: its buttons are taken for its own, a link beside the control is not |
 | `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
 | `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
@@ -858,11 +909,23 @@ caller must not pass a check on it, nor start a repair.
 4. **A second name** in that block (a text that looks like the name, or one in
    a block with a control of its own) may begin another thing, such as a reply.
    Then only the part without it is told. The label of a field to type in is
-   no name, and a block with a button that says the row's name is the row's. Two
-   names drawn alike in a plain block without a button may be two people.
+   no name, and a block with a button that says the row's name is the row's: with
+   "Delete Car loan" there, and "Delete Student loan" in the row beside it, the
+   lines next to the name are the loan's though they are drawn like it (#437). But
+   a button names the first of two things too ("Lions", "0 goals", "Tigers",
+   "1 goals", "Goal for Lions"). So each of those lines has to say an amount
+   ("Balance $8,000"), one in the words of the row beside it, and no two may say
+   the same but for the number. Two names drawn alike in a plain block without a
+   button may be two people.
 5. **"Not in the row"** is told only of what stands in another row, when the
    list holds nothing but rows. A plain block is one only when it shares a
    button with X's row: a panel that opened below the row may be drawn like one.
+   A row that was paid off has another button than the rows beside it. They are
+   the other rows still when they surely were before the step, the list has the
+   same names and no other block, and no button in them says X (#437). So they also
+   are no other list when they stand between the heading and X; a title among or above
+   them still is the sign of one. A slot that
+   is drawn after each row and was empty has no name: filled, it is no other row.
 6. **"No such row"** needs a heading, a list with a row like the others in it
    and nothing else, no group of rows among them (nobody looked into those),
    no line and no label of a picture that says the name, alone or with more, and
@@ -3320,7 +3383,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   listed; it has one row of exactly that name and no element of that role with the words
   of it; and it is the page of somebody signed in, with the usual starting data. Code
   changes no check. A first version did, and right apps failed then: whether the rows
-  stay as they are is for the goal to say. So the flag goes back to the drafting model
+  stay as they are is for the goal to say. What code does write is the `item` of that
+  name under the heading of its list (#437, `as_items`), in place of the list item: it is
+  found in blocks and in a list, so both right apps pass, and there is no flag then. Not
+  where the goal asks for a list, a table or accessible rows, where the heading is not
+  there once, or where the check names the row as a list item in another place too, or
+  counts list items without a name. The
+  rest is about fields. The correction goes back to the drafting model
   once, with each step as the page has it, and only that correction is taken: a field or
   a button of the form that was opened for that row by itself, which the replay finds in
   the form that came last (#445), in a real list too, unless the app draws its whole page

@@ -446,7 +446,43 @@ LOOKALIKES: list[Shape] = [
     Shape("a line of names, and nothing marks them", "<h2>Seats</h2>" + "".join(f"<div><span data-t='{a}'>{a}</span><span data-t='{b}'>{b}</span></div>" for a, b in (("Ann Lee", "Bo Chan"), ("Cy Diaz", "Di Evans"))), "Seats", ["Ann Lee", "Bo Chan"]),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS + CHIPS + LOOKALIKES
+# A button names the first of two things in a block, and nothing marks where the second begins (#437). "1 goals" of the Tigers was
+# told of the Lions: the button said whose block it is, and the lines beside the name were taken for the row's own.
+def two_in_one(title: str, *pairs: tuple[str, ...], button: str = "Remove", tag: str = "p") -> str:
+    """Each block: lines of the first thing, "|", lines of the second, and a button that names the first. The first line is the name."""
+    out = ""
+    for lines in pairs:
+        cut = lines.index("|")
+        parts = (lines[:cut], lines[cut + 1 :])
+        out += "<div class=row>" + "".join(f"<{tag} data-t='{part[0]}'>{line}</{tag}>" for part in parts for line in part)
+        out += f"<button data-t='{lines[0]}'>{button} {lines[0]}</button></div>"
+    return f"<h2>{title}</h2><div class=list>{out}</div>"
+
+
+SHARED: list[Shape] = [
+    Shape("a match, and a goal for one side", two_in_one("Fixtures", ("Lions", "0 goals", "|", "Tigers", "1 goals"), ("Bears", "2 goals", "|", "Wolves", "3 goals"), button="Goal for"), "Fixtures", ["Lions", "Tigers", "Bears"]),
+    Shape("two seats, and one can be freed", two_in_one("Seats", ("Anna", "|", "Bert"), ("Carl", "|", "Dora")), "Seats", ["Anna", "Bert", "Carl"]),
+    Shape("two rooms with a number", two_in_one("Rooms", ("Room 12", "2 guests", "|", "Room 14", "1 guest"), ("Room 21", "3 guests", "|", "Room 23", "4 guests")), "Rooms", ["Room 12", "Room 21"]),
+    Shape("two rooms, and a name before them", two_in_one("Rooms", ("Attic", "|", "Room 14"), ("Cellar", "|", "Room 23")), "Rooms", ["Attic", "Cellar"]),
+    Shape("two medicines with a dose", two_in_one("Medicines", ("Aspirin", "|", "Iron 5 mg"), ("Statin", "|", "Iron 10 mg"), button="Stop"), "Medicines", ["Aspirin", "Statin"]),
+    Shape("two medicines with a dose in both names", two_in_one("Medicines", ("Aspirin 100 mg", "|", "Iron 5 mg"), ("Statin 20 mg", "|", "Zinc 10 mg"), button="Stop"), "Medicines", ["Aspirin 100 mg", "Statin 20 mg"]),
+    Shape("two vitamins", two_in_one("Supplements", ("Iron", "|", "Vitamin B12"), ("Zinc", "|", "Vitamin B6")), "Supplements", ["Iron", "Zinc"]),
+    Shape("a dish and its side, each with a price", two_in_one("Menu", ("Soup", "$4", "|", "Bread", "$2"), ("Salad", "$6", "|", "Toast", "$3"), button="Add"), "Menu", ["Soup", "Bread", "Salad"]),
+    Shape("the same, the price in the name", two_in_one("Menu", ("Soup $4", "|", "Bread $2"), ("Salad $6", "|", "Toast $3"), button="Add"), "Menu", ["Soup $4", "Salad $6"]),
+    Shape("two accounts with a balance each", two_in_one("Accounts", ("Checking", "Balance $500", "|", "Savings", "Balance $900"), ("Joint", "Balance $20", "|", "Holiday", "Balance $70"), button="Close"), "Accounts", ["Checking", "Savings", "Joint"]),
+    Shape("two accounts, and the second has no name", two_in_one("Accounts", ("Checking", "Balance $500", "|", "Balance $900"), ("Joint", "Balance $20", "|", "Balance $70"), button="Close"), "Accounts", ["Checking", "Joint"]),
+    Shape("two stocks with a change in percent", two_in_one("Stocks", ("Acme", "+2%", "|", "Globex", "-1%"), ("Initech", "+4%", "|", "Umbrella", "-3%"), button="Sell"), "Stocks", ["Acme", "Initech"]),
+    Shape("a flight and the one back", two_in_one("Trips", ("Paris", "Mon 08:00", "|", "Oslo", "Fri 19:30"), ("Rome", "Tue 07:15", "|", "Bern", "Sat 12:00"), button="Cancel"), "Trips", ["Paris", "Oslo", "Rome"]),
+    Shape("a project and its tasks", two_in_one("Projects", ("Kitchen", "|", "Paint", "Sink"), ("Garden", "|", "Mow", "Prune"), button="Delete"), "Projects", ["Kitchen", "Paint", "Garden"]),
+    Shape("a shift and who works it", two_in_one("Shifts", ("Early", "|", "Ann Lee", "Bo Chan"), ("Late", "|", "Cy Diaz", "Di Evans"), button="Clear"), "Shifts", ["Early", "Ann Lee", "Late"]),
+    Shape("a mail and the reply to it", two_in_one("Inbox", ("Lunch on Friday?", "|", "Sure, see you there"), ("Invoice for May", "|", "Paid, thank you"), button="Archive"), "Inbox", ["Lunch on Friday?", "Invoice for May"]),
+    Shape("two files with a size", two_in_one("Files", ("Plan", "2 MB", "|", "Budget", "3 MB"), ("Notes", "1 MB", "|", "Photo", "9 MB"), button="Delete"), "Files", ["Plan", "Budget", "Notes"]),
+    Shape("two lessons, as <div>", two_in_one("Monday", ("Maths", "Room 4", "|", "Music", "Room 9"), ("Art", "Room 2", "|", "Sport", "Gym"), button="Skip", tag="div"), "Monday", ["Maths", "Music", "Art"]),
+    Shape("two songs, as <h3>", two_in_one("Songs", ("Blue", "|", "Green"), ("Red", "|", "Black"), button="Play", tag="h3"), "Songs", ["Blue", "Red"]),
+    Shape("two players, and one has no name yet", two_in_one("Games", ("Anna", "|", "Player 2"), ("Carl", "|", "Player 4")), "Games", ["Anna", "Carl"]),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS + CHIPS + LOOKALIKES + SHARED
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does. Each says what a check

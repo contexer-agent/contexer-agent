@@ -12,7 +12,8 @@
 //           whose manager is "Bo Chan"), and behind a title the block is a group that has only this row ("Day 1", and in
 //           it "Squats"). No second row may say X.
 //  yes      The target is in the smallest block around X that has another beside it which MAY be a row.
-//  no       The target is in a block that SURELY is another row, and nothing but rows is in that list.
+//  no       The target is in a block that SURELY is another row, and nothing but rows is in that list. After a step: in a block
+//           that was one before it, when the list still has the same names and no other block.
 //  missing  The list is there, all of it, no row of it may hold rows itself, no line of it says X, and no control beside it
 //           may bring more rows.
 //
@@ -473,7 +474,9 @@
     if (!first) return false;
     const isBehindControl = (l) => said.slice(said.indexOf(first) + 1, said.indexOf(l)).some((x) => !isText(x));
     const isOneRow = !!low && (is(low.el, ITEM) || leaves(low.el).some((l) => !isText(l)));
-    const isColumn = (l) => areCells(l.el, first.el) || (isOneRow && areColumns(l.el, first.el) && isText(l) && !isBehindControl(l));
+    const isLineOfRow = (l) => parentOf(l.el) === parentOf(first.el) && isNamedByControl(low, place, l);
+    const isColumn = (l) =>
+      areCells(l.el, first.el) || (isOneRow && (areColumns(l.el, first.el) || isLineOfRow(l)) && isText(l) && !isBehindControl(l));
     const lookOfName = (l) => lookOf(place.run.length > 1 ? parentOf(l.el) : l.el);
     const isOfField = (l) => isLabel(l) && is(closest(l.el, "label").control, FIELD);
     const isNamed = (n) => leaves(n).some((x) => !isText(x) && place.run.some((l) => isWords(l) && mentions(x.text, l.text)));
@@ -481,6 +484,26 @@
     const isApart = (l) => isText(l) && !isOfField(l) && hasOwnControl(parentOf(l.el));
     const mayBegin = (l) => isApart(l) || (l.kind === first.kind && lookOfName(l) === lookOf(place.el));
     return said.some((l) => !place.run.includes(l) && mayBegin(l) && isOther(l, place.name) && !(low && isColumn(l)));
+  }
+  // Whether a button of the row says its name, and one in the same place of a row beside it says that row's: "Delete Car loan",
+  // "Delete Student loan". Then the block is that one row, and the lines `l` right beside its name are its own, when no control there
+  // is called after them. A button for the first of two things says that too ("Goal for Lions", and then "Tigers"), so the lines
+  // also have to be details for sure.
+  function isNamedByControl({ el, rivals }, place, l) {
+    if (!place.run.length || place.run.some((x) => !isText(x))) return false;
+    const controls = ownControls(el, place), names = (x, text) => x.text !== text && mentions(x.text, text);
+    const isLabelled = (x, s) => namesAt(s, el, place).some((n) => leaves(s).some((y) => !isText(y) && way(s, y.el) === way(el, x.el) && y.text === x.text.replace(place.name, n.text)));
+    return controls.some((x) => names(x, place.name) && rivals.some((s) => isLabelled(x, s))) && !controls.some((x) => mentions(x.text, l.text)) && areDetails(el, rivals, place);
+  }
+  // Whether no line beside the name, drawn like it, can begin another thing: each says an amount ("Balance $8,000"), one of them in the
+  // words that a row beside this one has there, and no two say the same but for the number, as "0 goals" twice. An amount may
+  // be a part of a name ("Soup $4"), and then the words of every line have to be those of the other rows.
+  function areDetails(el, rivals, place) {
+    const first = place.run[0].el, lines = leaves(parentOf(first)).filter((x) => isText(x) && !place.run.includes(x) && lookOf(x.el) === lookOf(first));
+    const words = [place.name, ...lines.map((x) => x.text)].map(withoutNumbers);
+    const isOfAll = (x) => rivals.some((s) => leaves(s).some((y) => way(s, y.el) === way(el, x.el) && withoutNumbers(y.text) === withoutNumbers(x.text)));
+    const isAmount = (x) => /\p{Sc}\s?\d|\d\s?[\p{Sc}%]/u.test(x.text);
+    return new Set(words).size === words.length && lines.every(isAmount) && (/\d/.test(place.name) ? lines.every(isOfAll) : lines.some(isOfAll));
   }
   // One row alone: what is said right beside the name is its own, and a button is only when it says the name. "Edit" may
   // be the row's and "Add" the list's, in the same markup.
@@ -499,9 +522,10 @@
   }
 
   // -- the heading ----------------------------------------------------------------------------------------------------
-  // What stands in the way of "the row is under `head`": '' when it is under it, ELSEWHERE when it is under another.
+  // What stands in the way of "the row is under `head`": '' when it is under it, ELSEWHERE when it is under another. `seen` is what
+  // its list said before a step: the same rows still are its rows when this one is in another state, and no longer like them.
   const ELSEWHERE = "it is under another heading";
-  function notUnder(head, { el, outer, levels, place }) {
+  function notUnder(head, { el, outer, levels, place }, seen = null) {
     const rivals = levels.flatMap((l) => l.rivals), apart = closest(outer, APART);
     const isInOther = (item) => !!item && item !== closest(head, ITEM) && !contains(item, el);
     const isOfOther = (h) => isIn(rivals, h) || isInOther(closest(h, ITEM));
@@ -511,7 +535,7 @@
     if (hasHeadingBeside(head, outer)) return "two headings stand side by side";
     if (apart && !contains(apart, head)) return "it is in a part of the page that is apart from the heading";
     if (hasOwnList(head, outer)) return "the heading stands in one block with another list";
-    const other = beginsAnother(head, outer, place);
+    const other = beginsAnother(head, outer, place, (seen && othersSeen({ outer, place }, seen, head)) || []);
     return other ? `"${other.said}" stands between them, and another list may begin there` : "";
   }
   // Two headings over two columns: nothing says which list is whose.
@@ -551,8 +575,8 @@
   }
   // A list that is empty may not be drawn, and then the next list on the page is not this one. What stands between the
   // heading and `el` and may begin another list, or null: a title, a list with nothing in it, a block with a label of its
-  // own, and behind a list everything but rows of the same template.
-  function beginsAnother(head, el, place) {
+  // own, and behind a list everything but rows of the same template. `known` surely are the other rows of the list `el` is in.
+  function beginsAnother(head, el, place, known) {
     const both = around(head, el), own = childAround(both, head), heading = norm(textOf(head));
     let found = null, list = null, isBehindLike = false, hasSentence = false, titles = "";
     // A title is short or ends in a colon. A sentence is a description, but behind one ("You have no open loans.") another
@@ -572,7 +596,7 @@
       if (is(block, "thead,label") || (isHeader(block) && !list) || isAnnounced(block, head)) return;
       if (!said.length && isShown(block) && isList(block)) found = found || { said: "an empty list" };
       if (!said.length) return;
-      const isRowHere = isBesideRow && ((isRowLike(block, el, place) && saysOne(block) === saysOne(el)) || isLineLike(block, el));
+      const isRowHere = isBesideRow && (isIn(known, block) || (isRowLike(block, el, place) && saysOne(block) === saysOne(el)) || isLineLike(block, el));
       const isForm = isBesideRow && tagOf(block) === tagOf(el) && sharesClass(block, el) && find(block, FIELD).length > 0;
       const like = isRowHere ? [block] : find(block, CSS.escape(tagOf(el))).filter((n) => isRowLike(n, el, place));
       const rows = like.filter((n, i) => !like[i + 1] || !contains(n, like[i + 1])); // the smallest: a box around a row is none
@@ -606,11 +630,24 @@
   const namesOf = (blocks, path) => blocks.map((b) => nameIn(b, path).map((l) => l.text).join(" "));
   // Which of the blocks are rows: a button in the box of the list says something too.
   const rowsOf = (blocks, names, tag) => blocks.filter((block, i) => names[i] && tagOf(block) === tag);
-  function listOf({ outer, place }, head, top) {
+  // The other rows of the list, told by what it was before a step: a row in another state than those beside it is not like them any
+  // more. All of them surely were rows then. Each is known by its name when the same names are there, in any order, no other block is,
+  // and no button in one says the name of this row: what opened below it may have come in the place of another. Nor is a slot that
+  // is drawn after each row, and was empty then, another row once something is in it: it has no name.
+  function othersSeen({ outer, place }, { tag, path, names, at, isSure }, head) {
+    const blocks = blocksOf(outer, head), now = namesOf(blocks, path), name = names[at], sorted = (list) => list.slice().sort().join("\n");
+    if (!isSure || tagOf(outer) !== tag || way(outer, place.el) !== path || sorted(now) !== sorted(names)) return null;
+    if (now[blocks.indexOf(outer)] !== name || now.filter((text) => text === name).length !== 1) return null;
+    const others = blocks.filter((block) => block !== outer && leaves(block).length > 0);
+    if (others.some((block) => !now[blocks.indexOf(block)])) return null;
+    const isOfThis = (block) => tagOf(block) !== tag || controlsOf(block).some((l) => mentions(l.text, place.name));
+    return others.some(isOfThis) ? null : others;
+  }
+  function listOf({ outer, place }, head, top, isSure) {
     const blocks = blocksOf(outer, head), path = way(outer, place.el);
     const words = leaves(outer).filter(isText).flatMap((l) => wordsOf(l.text)), names = namesOf(blocks, path), tag = tagOf(outer);
     const controls = head ? controlsBeside([outer, ...rowsOf(blocks, names, tag)], head, top).map(stateOf) : [];
-    return { tag, path, names, at: blocks.indexOf(outer), fields: countFields(outer), words, controls };
+    return { tag, path, names, at: blocks.indexOf(outer), fields: countFields(outer), words, controls, isSure };
   }
   // How a control is set. The same rows with one of them less are no delete when "Show less" turned into "Show 1 more", or
   // another filter is on, and at times only a class says that. What is in a password field is not read.
@@ -665,20 +702,30 @@
     if (countFields(el) <= seen.fields || !(fieldsOf(el) === seen.form || isFormOf(el, seen))) return { why: "where it stood is something else now" };
     const said = [...leaves(el).map((l) => l.text), ...find(el, FIELD).map((f) => norm(f.value))];
     if (said.some((text) => text && others.some((other) => mentions(other, text)))) return { why: "the fields where it stood say the name of another row" };
-    return { row: { el, inner: el, others: [], seen: { ...seen, form: fieldsOf(el) } } };
+    const beside = seen.isSure ? blocks.filter((block, i) => i !== seen.at && now[i]) : [];
+    return { row: { el, inner: el, others: beside, seen: { ...seen, form: fieldsOf(el) } } };
   }
 
   // -- the answers ----------------------------------------------------------------------------------------------------
   const untold = (why) => ({ state: "untold", why });
 
-  // The one heading that says `wanted`. A count behind it is the page's ("Current medicines (2)"), any other word is not.
+  // A count that a heading ends with, in brackets, or begins with. A bare number behind the words may be a name: "Week 7".
+  const IN_BRACKETS = /\s*[([]\s?\d{1,3}(?:,\d{3})*\s?[)\]]$/, IN_FRONT = /^\d{1,3}(?:,\d{3})*\s+/, BEHIND = /\s+\d{1,3}(?:,\d{3})*$/;
+  // The one heading that says `wanted`. A count behind it is the page's ("Current medicines (2)"), any other word is not. One before it
+  // is ("2 loans") when no heading says it otherwise, and so is another count in brackets than the one in `wanted`.
   function headingSaying(wanted) {
+    const found = headingWith(wanted, "");
+    if (found.head || found.state === "several") return found;
+    const bare = norm(wanted).replace(IN_BRACKETS, ""), other = bare && bare !== norm(wanted) ? headingWith(bare, "") : headingWith(wanted, IN_FRONT);
+    return other.head || other.state === "several" ? other : found;
+  }
+  function headingWith(wanted, count) {
     const text = norm(wanted), shown = headings(page()).filter(isShown);
     const read = (h) => [norm(attr(h, "aria-label") || textOf(h)), leaves(h).map((l) => l.text).join(" ")];
     // Behind a number or a letter alone it would go on with the name: "Order 100" and "Order 100 1", "Vitamin B" and "B 12".
     const isOpen = /\d$|(^| )\p{L}$/u.test(text);
     const isCount = (rest) => /^ ?[([] ?\d{1,3}(,\d{3})* ?[)\]]$/.test(rest) || (!isOpen && /^ \d{1,3}(,\d{3})*$/.test(rest));
-    const isWanted = (words) => words === text || (words.startsWith(text) && isCount(words.slice(text.length)));
+    const isWanted = (words) => (count ? words.replace(count, "") : words) === text || (words.startsWith(text) && isCount(words.slice(text.length)));
     const said = shown.filter((h) => read(h).some(isWanted));
     if (said.length === 1) return { head: said[0] };
     if (said.length) return { state: "several", why: `${said.length} headings say "${wanted}"` };
@@ -692,7 +739,7 @@
     if (titled.state) return titled;
     const { head } = titled, home = head && closest(head, BLOCK); // a section of its own keeps its rows to itself
     const top = home && home !== head ? home : page();
-    const { rows, refused, isSaid } = rowsCalled(name, head, top);
+    const { rows, refused, isSaid } = rowsCalled(name, head, top, want.seen ? JSON.parse(want.seen) : null);
     if (rows.length > 1) return { state: "several", why: `${rows.length} rows are called "${want.row}": ${whereAre(rows)}` };
     // A place that says the name and is not told counts against the row: "New" before it may be a badge, and that a second row
     // of this name. Only the row may say it twice, and in a table another column is another matter: "Ann Lee", the manager.
@@ -701,7 +748,10 @@
     const places = [...rows, ...others];
     if (!head && places.length > 1) return untold(`${places.length} places say "${want.row}", and no heading was asked for: ${whereAre(places)}`);
     if (rows.length && against) return untold(`one row, and another place that says it: ${against.why}`);
-    if (rows.length) return { state: "one", ...rows[0], head, top, others: otherRows(rows[0], head) || [] };
+    if (rows.length) {
+      const others = otherRows(rows[0], head) || (want.seen && head && othersSeen(rows[0], JSON.parse(want.seen), head));
+      return { state: "one", ...rows[0], head, top, others: others || [], isSure: !!others };
+    }
     if (against) return untold(against.why);
     if (isSaid) return untold("it is only said over the page, or by what announces something");
     const since = want.seen && head ? sinceSeen(JSON.parse(want.seen), name, head, top) : {};
@@ -709,7 +759,7 @@
     const doubt = since.why || doubtOfGone(name, head, top, since.rows);
     return doubt ? untold(doubt) : { state: "missing", why: `no row is called "${want.row}"` };
   }
-  function rowsCalled(name, head, top) {
+  function rowsCalled(name, head, top, seen) {
     const found = [], refused = [];
     let isSaid = false;
     for (const place of placesSaying(top, name)) {
@@ -718,7 +768,7 @@
         isSaid = true;
         continue;
       }
-      const row = rowAround(place, head, top), apart = head && !contains(place.el, head) ? notUnder(head, row) : "";
+      const row = rowAround(place, head, top), apart = head && !contains(place.el, head) ? notUnder(head, row, seen) : "";
       if (apart === ELSEWHERE) continue;
       if (row.why || apart) refused.push({ ...row, why: row.why || apart });
       else if (isOnlyLink(row) && isOverText(parentOf(row.outer), head, top)) refused.push({ ...row, levels: [], why: ONLY_LINK });
@@ -909,6 +959,12 @@
     return item && item !== el && contains(inner, item) && leaves(item).length > 1 ? "untold" : "yes"; // an item in the item
   }
 
+  // Whether an element stands beside the item that the row is, and may be in one row with it: in the largest block around the name
+  // that is drawn again, and in no item there, this one or another.
+  function isBeside({ el, outer }, asked) {
+    const item = closest(asked, ITEM), own = closest(el, ITEM);
+    return contains(outer || el, asked) && (!item || contains(item, el)) && !(own && contains(own, asked));
+  }
   // Whether a control surely is the row's own, for a step that presses it. What is in a row may have controls too: a payment
   // in a loan, a file in a folder. So nothing around the control, up to the block that also says the row's name, may be the
   // name of such a thing: a text, a picture, a field, or a link or button that the other rows do not have. A row alone has
@@ -1051,20 +1107,70 @@
     el.textContent = JSON.stringify(value);
     return [el];
   }
+  // Whether an element is in a line of the list that is no row of its own: a slot after the row, which was drawn empty before, or a table row
+  // with fewer cells. An item found by its role does not hold it, and a person reads it as a part of the item.
+  function isInSlot({ outer, place, others }, asked, seen) {
+    const list = outer && parentOf(outer), line = list && list !== asked && contains(list, asked) ? childAround(list, asked) : null;
+    if (!line || line === outer || isIn(others, line) || isHeader(line)) return false;
+    const cellsOf = (el) => childrenOf(el).filter((n) => is(n, CELL)).length;
+    const isNew = !!seen && seen.names.includes("") && !seen.names.includes(namesOf([line], way(outer, place.el))[0]);
+    return isNew || cellsOf(line) < cellsOf(outer);
+  }
+  // Many elements in one question, for a list of hundreds. The engine runs once for each of them, one right after the other, so the
+  // page is read for the first and is the same for the rest. They get one answer: how many there are of each kind. The page's own
+  // root stands for no element, and is there when nothing else is.
+  function askEach(want) {
+    const row = resolve(want), isFound = row.state === "one", told = { yes: 0, no: 0, untold: 0, beside: 0 }, [el] = answer(told);
+    const seen = want.seen ? JSON.parse(want.seen) : null;
+    return (root) => {
+      if (root !== document.documentElement) {
+        told[isFound ? holds(row, root) : "untold"]++;
+        if (isFound && (isBeside(row, root) || isInSlot(row, root, seen))) told.beside++;
+        el.textContent = JSON.stringify(told);
+      }
+      return [el];
+    };
+  }
+  // The heading that names the list of a row which was found without one, or "": under it that very row is found again. Without its
+  // count, which the next step may change: one in brackets, or the number of rows that are there. "Week 7" keeps its number.
+  function headingOf(want) {
+    const row = resolve(want);
+    if (row.state !== "one") return "";
+    const above = headings(page()).filter((h) => before(h, row.el) && isShown(h)).reverse().slice(0, 10);
+    const under = (text) => {
+      const found = text && /\p{L}/u.test(text) ? resolve({ row: want.row, under: text }) : null;
+      return found && found.state === "one" && found.el === row.el ? found : null;
+    };
+    for (const h of above) {
+      const whole = [attr(h, "aria-label") || textOf(h), leaves(h).map((l) => l.said).join(" ")].map(clean).find(under);
+      if (!whole) continue;
+      const total = under(whole).others.length + 1, isTotal = (count) => Number((count.exec(whole) || [""])[0].replace(/\D/g, "")) === total;
+      const counts = [IN_BRACKETS, ...[IN_FRONT, BEHIND].filter(isTotal)];
+      return counts.map((count) => whole.replace(count, "")).find((text) => text !== whole && under(text)) || whole;
+    }
+    return "";
+  }
   function ask(want, root) {
+    if (want.ask === "heading") return answer(headingOf(want));
     if (want.ask === "inventory") return answer(inventory(Date.now() + want.ms));
     const row = resolve(want), isFound = row.state === "one";
     if (want.ask === "row") return isFound ? [row.inner] : [];
     if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why });
     if (want.ask === "owns") return answer(isFound && owns(row, root));
-    const seen = isFound ? row.seen || listOf(row, row.head, row.top) : null;
+    const seen = isFound ? row.seen || listOf(row, row.head, row.top, row.isSure) : null;
     return answer({ state: row.state, why: row.why, seen: seen ? JSON.stringify(seen) : "" });
   }
+  let each = null; // the question about many elements that is being asked, until the script that asks it ends
   return {
     queryAll(root, body) {
+      if (each && each.body === body) return each.tell(root);
       forgets.forEach((forget) => forget());
       readPage();
-      return ask(JSON.parse(body), root);
+      const want = JSON.parse(body);
+      each = want.ask === "each" ? { body, tell: askEach(want) } : null;
+      if (!each) return ask(want, root);
+      Promise.resolve().then(() => (each = null));
+      return each.tell(root);
     },
     query(root, body) {
       return this.queryAll(root, body)[0] || null;

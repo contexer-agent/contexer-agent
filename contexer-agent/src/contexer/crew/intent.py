@@ -410,8 +410,9 @@ async def run_intent(
             result.checks = _without_hollow(_merge(result.checks, added, set(), updating=True), aside)
             result.unobservable = [Unobservable(description=line) for line in _merged(list(aside.values()), said)]
             reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
+    corrections = "\n".join(c.text for c in result.spec.corrections)
     # A check that asks for a row beside its own open form is two checks: the row is read when the page was opened again (#405).
-    result.checks = _mended(result.spec.goal, result.checks, ui_snapshot)
+    result.checks = _mended(result.spec.goal, result.checks, ui_snapshot, corrections)
     # What code reads in the draft goes back once, last: an expectation that cannot fail, and what no check does.
     # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
     confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
@@ -440,7 +441,7 @@ async def run_intent(
             ]
             hollow_now = _hollow(settled)
             result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check
-            result.checks = _mended(result.spec.goal, result.checks, ui_snapshot)  # the new ones too
+            result.checks = _mended(result.spec.goal, result.checks, ui_snapshot, corrections)  # the new ones too
     result.unused_fields = find_unused([c.check for c in result.checks], ui_snapshot or None, result.spec.goal)
     result.unchecked = [
         Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
@@ -448,11 +449,11 @@ async def run_intent(
     return result
 
 
-def _mended(goal: str, checks: Sequence[SavedCheck], ui_snapshot: str) -> list[SavedCheck]:
+def _mended(goal: str, checks: Sequence[SavedCheck], ui_snapshot: str, corrections: str) -> list[SavedCheck]:
     """``checks``, each drafted one as code mends it (``contract/drafted.py``)."""
     drafts = [(c.id, c.description, c.check) for c in checks]
     made: list[SavedCheck] = []
-    for check, parts in zip(checks, mended(goal, drafts, ui_snapshot or None), strict=True):
+    for check, parts in zip(checks, mended(goal, drafts, ui_snapshot or None, correction=corrections), strict=True):
         if check.source == "confirmed" or parts == [(check.id, check.description, check.check)]:
             made.append(check)
         else:

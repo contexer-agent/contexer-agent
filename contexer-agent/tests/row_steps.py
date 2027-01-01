@@ -125,4 +125,73 @@ NOT_ITS_FORM: list[Shape] = [
     *pieces("the form names another row", SECOND + ".innerHTML=`<label>Name <input value='Report 3'></label><label>Amount <input value=5></label><button>Save</button>`", doubted=["Report 2"]),
 ]
 
-STEPS = DELETED + NOT_SURE + EDITED + NOT_ITS_FORM
+
+# A step turns one row into another state: it has a text more and a button less than the rows beside it. Seen live (#437):
+# the button of the other loan was not told to be the other loan's any more.
+def payable(name: str, balance: str, third: str, paid: bool = False) -> str:
+    """A loan as an app draws it that lets a person pay it off. Every text is a paragraph, and the name has a look of its own."""
+    return (
+        f"<div class=row data-t='{name}'><div><div><p class=name>{name}</p><p>Balance ${balance} | Rate 4.5%</p><p>{third}</p>{'<p>Paid off</p>' if paid else ''}</div>"
+        f"<button aria-label='Delete {name}'>x</button></div>{'' if paid else '<button>Record payment</button>'}</div>"
+    )
+
+
+PAY_CAR, PAY_STU = payable("Car loan", "8,000", "Monthly payment $150"), payable("Student loan", "20,000", "Deferred or grace period")
+PAYABLE = f"<h5>Saved loans</h5><div class=list>{PAY_CAR}{PAY_STU}</div><button>Save profile</button>"
+ALIKE = PAYABLE.replace(" class=name", "")
+PAID = payable("Car loan", "0", "Monthly payment $150", paid=True)
+
+
+def plain(name: str, balance: str, paid: bool = False) -> str:
+    """The same loan with no button that a paid one has too."""
+    return payable(name, balance, "Later", paid).replace(f"<button aria-label='Delete {name}'>x</button>", "")
+
+
+PAID_STU = plain("Student loan", "0", paid=True)
+UNLIKE = f"<h5>Saved loans</h5><div class=list>{plain('Car loan', '8,000')}{plain('Student loan', '20,000')}{plain('Boat loan', '90')}</div>"
+OTHER_STATE: list[Shape] = [
+    Shape("one row is paid off", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"{FIRST}.outerHTML=`{PAID}`"),
+    Shape("one row is paid off, and the rows change places", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"document.querySelector('.list').innerHTML=`{PAY_STU}{PAID}`"),
+    Shape("one row is paid off, and one more loan comes", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "open", act=f"document.querySelector('.list').innerHTML=`{PAID}{PAY_STU}{payable('Boat loan', '90', 'Later')}`"),
+    # Seen in a review: a row above this one was known as one of the list only while the two were alike, so only a first row was told.
+    Shape("the second row is paid off, and no other button is like it", UNLIKE, "Saved loans", ["Car loan", "Student loan", "Boat loan"], "right", act=f"{SECOND}.outerHTML=`{PAID_STU}`"),
+    Shape("the last row is", UNLIKE, "Saved loans", ["Car loan", "Student loan", "Boat loan"], "right", act=f"document.querySelector('.list').lastElementChild.outerHTML=`{plain('Boat loan', '0', paid=True)}`"),
+    Shape("the second is, and a title comes before the rows", UNLIKE, "Saved loans", doubted=["Car loan", "Student loan", "Boat loan"], act=f"{SECOND}.outerHTML=`{PAID_STU}`; document.querySelector('.list').insertAdjacentHTML('beforebegin', '<p>None yet</p><div><b>Paid loans</b></div>')"),
+    Shape("the second is, and a title comes among the rows", UNLIKE, "Saved loans", doubted=["Student loan", "Boat loan"], act=f"{SECOND}.outerHTML=`{PAID_STU}`; {FIRST}.insertAdjacentHTML('afterend', '<b>Paid loans</b>')"),
+    # What opens below a row may be drawn like a row, and nobody can say whose it is.
+    Shape("a panel of the row opens below it", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "open", act=f"{FIRST}.insertAdjacentHTML('afterend', `<div class=row data-t='?'><div><div><p>Payments</p><p>None yet</p></div><button>Close</button></div><button>Record payment</button></div>`)"),
+    Shape("the other row turns into a panel of this one", PAYABLE, "Saved loans", ["Car loan"], act=f"{SECOND}.dataset.t='Car loan'; {SECOND}.innerHTML='<div><div><p>Payments</p></div><button>Close Car loan</button></div><button>Record payment</button>'"),
+    Shape("a wrong app: the other row is paid off", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"{SECOND}.outerHTML=`{payable('Student loan', '0', 'Later', paid=True)}`"),
+]
+
+# Two people in each block, and the same with a button that names one of them: what else is there may be the other's.
+NAMED: list[Shape] = [
+    Shape("every button names its row", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right"),
+    # With one look for all texts, only a line with an amount surely begins nothing: "Deferred or grace period" could be a name.
+    Shape("the same, and all texts are drawn alike", ALIKE, "Saved loans", ["Car loan"], "right"),
+    Shape("the same, and the other row", ALIKE, "Saved loans", ["Student loan"]),
+    Shape("all texts are drawn alike, and one row is paid off", ALIKE, "Saved loans", ["Car loan", "Student loan"], act=f"{FIRST}.outerHTML=`{PAID.replace(' class=name', '')}`"),
+    Shape("two people in a block, each with a button that names them", "<h2>Teams</h2>" + "".join(f"<div class=row><p data-t={a}>{a}</p><p data-t={b}>{b}</p><button data-t={a}>Remove {a}</button><button data-t={b}>Remove {b}</button></div>" for a, b in (("Anna", "Bert"), ("Carl", "Dora"))), "Teams", ["Anna", "Carl"]),
+    Shape("a thing of its own behind the button that names the row", "<h2>Customers</h2>" + "".join(f"<div class=row data-t='{n}'><p>{n}</p><button>Delete {n}</button><p data-t='?'>{o}</p><button data-t='?'>Cancel</button></div>" for n, o in (("Ann Lee", "Desk lamp"), ("Bo Chan", "Oak chair"))), "Customers", ["Ann Lee", "Bo Chan"]),
+]
+
+# A slot after each row that is always drawn and mostly empty. What fills it was told to be another row's, as its name was "" before
+# and after: "Mark paid" in it was then not in the row, and a check that it is gone passed (#437).
+def slotted(name: str, more: str = "", tag: str = "div") -> str:
+    if tag == "tr":
+        return f"<tr class=row data-t='{name}'><td>{name}</td><td>$5</td><td><button>Details</button></td></tr><tr class=x data-t='{name}'><td colspan=3>{more}</td></tr>"
+    return f"<div class=row data-t='{name}'><div><p class=name>{name}</p><p>Balance $5</p></div><button>Details</button></div><div class=collapse data-t='{name}'>{more}</div>"
+
+
+MARK = "<p>Rate 4%</p><button>Mark paid</button>"
+SLOTTED = f"<h5>Saved loans</h5><div class=list>{slotted('Car loan')}{slotted('Student loan')}</div>"
+SLOTS: list[Shape] = [
+    Shape("a slot after each row, and one opens", SLOTTED, "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.collapse').innerHTML='{MARK}'"),
+    Shape("the same, and nothing has a class", SLOTTED.replace("class=collapse", "").replace("class=row", ""), "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.list').children[1].innerHTML='{MARK}'"),
+    Shape("the slot of the other row opens", SLOTTED, "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelectorAll('.collapse')[1].innerHTML='{MARK}'"),
+    Shape("a <tr> after each row, and one opens", f"<h5>Saved loans</h5><table>{slotted('Car loan', tag='tr')}{slotted('Student loan', tag='tr')}</table>", "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.x td').innerHTML='{MARK}'"),
+    Shape("a slot for an error, and the payment failed", SLOTTED.replace("collapse", "error"), "Saved loans", ["Car loan", "Student loan"], act="document.querySelector('.error').innerHTML='<p>Payment failed</p><button>Try again</button>'"),
+    Shape("a slot, and the row turns into a form", SLOTTED, "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.collapse').innerHTML='{MARK}'; document.querySelector('.row').innerHTML='<label>Name <input value=\"Car loan\"></label><button>Save</button>'"),
+]
+
+STEPS = DELETED + NOT_SURE + EDITED + NOT_ITS_FORM + OTHER_STATE + NAMED + SLOTS
