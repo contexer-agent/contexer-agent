@@ -11,7 +11,8 @@ An item is under the last heading above it, and nothing is guessed when the page
 * both are in the same section (``_BLOCK``), and the item is not inside another item of it;
 * no other text stands between the heading and the item, outside other items and outside the heading's own block. It may
   be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
-  next list on the page is not that one. A line of description there cannot be told from such a title;
+  next list on the page is not that one. A line of description there cannot be told from such a title, but for a paragraph
+  that is a sentence (``_SENTENCE``, #612): "37 symptoms logged in the last 7 days.";
 * the heading's own block has no other heading: a row of two headings over two columns tells nothing of either;
 * no table row before the item titles a group: a row of one cell across several columns;
 * on the screen, no other heading stands above the item where this one does not (``OTHER_ABOVE``): in a grid of two
@@ -45,6 +46,15 @@ _HEADING = "((self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::
 # Text that is no title: what a field offers, what the app says while it works, and what is not text of the page. An
 # element that holds items is none of these: a whole page may be written as a live region.
 _NO_TITLE = _any("select textarea script style noscript template title", "status alert") + " or @aria-live"
+_SAID = "normalize-space(translate(., '\u00a0', ' '))"
+_IN_SMALL = f"concat(' ', translate({_SAID}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u2019', \"abcdefghijklmnopqrstuvwxyz'\"))"
+# A paragraph of more than one word that ends as a sentence does: no title of a list. One that says there is nothing stands for a
+# list that is not drawn, so the next list is not the heading's.
+_SENTENCE = (
+    f"self::p[contains({_SAID}, ' ') and contains('.!?', substring({_SAID}, string-length({_SAID})))"
+    + "".join(f' and not(contains({_IN_SMALL}, "{word}"))' for word in (" no ", " none", " nothing", " not ", "n't ", " empty", " yet"))
+    + "]"
+)
 # Every item inside the one the search starts from.
 INNER_ITEMS = f".//*[{_ITEM}]"
 # The last heading before the item the search starts from, by the same rule as below: one inside another item is not it.
@@ -116,7 +126,7 @@ def item_xpath(heading: str, *, titled: bool = True) -> str:
     ways: list[str] = []
     for depth in range(_MAX_DEPTH + 1):
         beside = f"[count(ancestor::*[{_ITEM}])={depth}]"  # in no item that the heading is not in too
-        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])]"
+        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])][not(ancestor::*[{_SENTENCE}])]"
         rules = [f"count(ancestor::*[{_ITEM}])={depth}", f"preceding::*[{_HEADING}]{beside}[1]{named}"]
         if titled:
             # What follows the heading's own block, up to the item: as much as follows the item.
