@@ -9,8 +9,8 @@ So such a check is replayed once on the code as it was found, on the data as it 
 
 * Once for a check in a run. It costs one start of the app and one replay of those checks alone, and a later attempt is
   compared with what was seen then (``facts.py: _fails_as_found``).
-* Only a check that fails there in the same way (``facts.py: same_failure``), or that the app sent away from its page before it did
-  anything there (``_sent_away``), is taken off the change's account. It is
+* Only a check that fails there in the same way (``facts.py: same_failure``), or a check of the sign-in page that the app
+  sent away from it before it did anything there (``_sent_away``), is taken off the change's account. It is
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
   another reason, whose server failed there, or that could not be asked stays a regression. No answer is taken from an app
   that may not be that code: its install failed, a service outlived its command, or a program kept a database open.
@@ -35,6 +35,7 @@ import subprocess
 from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 from contexer.appserver import RunningApp
 from contexer.appserver.services import ServiceError
@@ -100,8 +101,10 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
     rows = came_back or {}
     problem = problem or ("" if rows else "nothing could be replayed on it")
 
-    came = {label: _answer(was, rows.get(label)) for label, was in failing.items()}
-    new = {label: _kept(n, how, failing[label], rows.get(label)) for label, how in came.items()}
+    config = ctx.config()
+    sign_in = config.auth.url if config is not None and config.auth is not None else None
+    came = {label: _answer(was, rows.get(label), sign_in) for label, was in failing.items()}
+    new = {label: _kept(n, how, failing[label], rows.get(label), sign_in) for label, how in came.items()}
     updates: dict[str, Any] = {"asked_as_found": {**asked, **new}}
     _say(ctx, came, new, rows, problem or "the app stopped the replay", went_back)
     if FAILS_THERE in came.values():
@@ -308,7 +311,7 @@ async def _reset_on_these_files(ctx: RunContext, n: int) -> None:
         ctx.event("app", f"The [app] reset did not work once the files were put back: {problem}")
 
 
-def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
+def _answer(was: CriterionResult, there: CriterionResult | None, sign_in: str | None = None) -> str:
     """What the failure ``was`` came to on the code as it was found.
 
     A server that failed there answered nothing: a row the change stored may be what the page of before cannot show, and
@@ -320,25 +323,28 @@ def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
         return _PASSES
     if there.check_result.server_failed():
         return _SERVER_FAILED
-    return FAILS_THERE if _sent_away(there) or same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
+    return FAILS_THERE if _sent_away(there, sign_in) or same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
 
 
-def _sent_away(there: CriterionResult) -> str:
-    """Where the app sent the check before it did anything on the code as it was found, and what to do; '' when it did not (#613).
+def _sent_away(there: CriterionResult, sign_in: str | None) -> str:
+    """Where the app sent a check of the ``[auth]`` sign-in page (``sign_in``) before it did anything on the code as it was found, and
+    what to do; '' otherwise (#613).
 
-    Only where the check does not say whether it is signed in (``runner.py: _redirect`` has advice then). The app does that to
-    both codes, some milliseconds sooner or later, so the check fails in other words each time and tells nothing of the change.
+    It started signed in. The app does that to both codes, some milliseconds sooner or later, so the check fails in other words each
+    time and tells nothing of the change. Only for that page: any visitor of "/" may be sent on, and a check can pass that way.
     """
-    seen = there.check_result
-    return f"the app sent the browser {seen.redirect}; {seen.redirect_advice}" if seen and seen.redirect and seen.redirect_advice else ""
+    seen, at = there.check_result, (urlsplit(sign_in).path.rstrip("/") if sign_in is not None else "")
+    if not at or seen is None or not seen.redirect_advice or not seen.redirect.startswith(f"from {at}") or seen.redirect.split()[1].rstrip("/") != at:
+        return ""
+    return f"the app sent the browser {seen.redirect}; {seen.redirect_advice}"
 
 
-def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None) -> dict[str, Any]:
+def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None, sign_in: str | None = None) -> dict[str, Any]:
     """What the state keeps of one check that was asked about (``state.py: asked_as_found``)."""
     kept: dict[str, Any] = {"n": n, "came": how, "failure": failure_words(was)}
     if how in (FAILS_THERE, FAILS_OTHERWISE) and there is not None and there.check_result is not None:
         kept.update(there=failure_words(there), saw=what_it_saw(there))
-        if away := _sent_away(there):
+        if away := _sent_away(there, sign_in):
             kept.update(away=away, saw=away)
     return kept
 

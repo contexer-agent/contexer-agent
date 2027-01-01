@@ -325,25 +325,44 @@ async def test_a_check_that_fails_for_another_reason_on_the_code_as_it_was_found
 class _SentAway(_Asks):
     """`keeps` starts signed in, and the app sends it from `/login` to `/app`: at times before its first step, at times after."""
 
-    advice = 'it started signed in with the [auth] account: give it "login": false'
+    sent = "from /login to /app"
+
+    async def sign_in(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"cookies": [], "origins": []}
 
     def _ask(self, url: str, cid: str) -> CheckResult:
         seen = super()._ask(url, cid)
         if cid == "keeps" and not seen.passed and _text(type(self).project) == "old":
-            seen.redirect = "from /login to /app"
-            seen.redirect_advice = type(self).advice
+            seen.redirect, seen.redirect_advice = type(self).sent, 'it started signed in with the [auth] account: give it "login": false'
         return seen
 
 
+SIGNS_IN = """
+[auth]
+url = "{at}"
+steps = [{{ action = "click", target = {{ role = "button", name = "Sign in" }} }}]
+expect = [{{ kind = "url", contains = "/app" }}]
+"""
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("advised", [True, False])
-async def test_a_check_the_app_sends_away_from_its_page_there_is_not_the_changes(tmp_path: Path, advised: bool) -> None:
-    project, contracts = _app(tmp_path)
-    base = type("_Away", (_SentAway,), {} if advised else {"advice": ""})
+@pytest.mark.parametrize(
+    ("at", "sent", "excused"),
+    [
+        ("/login", "from /login to /app", True),
+        ("http://localhost:9/login/?next=%2F", "from /login to /app", True),
+        ("/login", "from / to /home", False),  # every visitor is sent on there, and the check passed that way
+        ("/", "from / to /home", False),
+        ("", "from /login to /app", False),
+    ],
+)
+async def test_a_check_of_the_sign_in_page_that_is_sent_away_from_it_there_is_not_the_changes(tmp_path: Path, at: str, sent: str, excused: bool) -> None:
+    project, contracts = _app(tmp_path, SIGNS_IN.format(at=at) if at else "")
+    base = type("_Away", (_SentAway,), {"sent": sent})
     ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "broken"}, {"keeps.txt": "broken again"}], rounds=1, base=base)
 
     [said] = ran.found[:1]
-    if not advised:  # the check says itself whether it is signed in: as any other reason
+    if not excused:
         assert "another reason" in said and ran.outcome.regressions == {KEEPS: 1}
         return
     assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and ran.outcome.regressions == {}
