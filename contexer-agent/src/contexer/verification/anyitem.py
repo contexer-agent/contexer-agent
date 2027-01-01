@@ -62,6 +62,13 @@ async def told(page: Page, item: Locator) -> Resolved:
     return found
 
 
+def beside(page: Page, item: Locator) -> list[str]:
+    """What the other rows of its list were called when the page last had the row, in small letters."""
+    row = _known(page, item).row
+    seen = json.loads(row.seen) if row.seen else {"names": [], "at": -1}
+    return [name for i, name in enumerate(seen["names"]) if name and i != seen["at"]]
+
+
 def was_several(page: Page, item: Locator) -> bool:
     """Whether the page had several rows of that name when it was last asked."""
     return _known(page, item).state == "several"

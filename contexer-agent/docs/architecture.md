@@ -280,8 +280,14 @@ called "Edit Car loan", so `hidden` or a count of none held for nothing, with th
 button still there. Now that button is gone when its row surely has none, when the
 row itself is told to be gone, or when the page has no such button at all. Else
 it is there, or the page does not tell. The row is found again as the `item` under
-the heading it stood under. `visible` is read so only when that is sure. Once
-something has the whole name, that is what is meant.
+the heading it stood under, without the count in it ("Saved loans (3)"). `visible`
+is read so only when that is sure. Once something has the whole name, that is what is
+meant; for `hidden` something in sight, and not a button in a closed dialog. The
+control is looked for by all of its name, as it was pressed: "Buy" that became "Buy
+again" is gone, and a "Pay later" beside "Pay" was never meant. A row that left its
+list may stand in another one. So while a control of that name may be beside the row's
+name there, the page does not tell (`_went_with_it`). Nor does a page without that
+heading: the same button may be of something else there.
 A step can also say the item itself, `button "Pin q3 alpha"` in the listitem
 "q3 alpha" (#589). Then the name is read in one way only, the end of it has to be
 the item's whole name, and the control is looked for in that item. Where no line of
@@ -498,6 +504,13 @@ finds (`runner.py: _item`, `anyitem.py`):
   that was deleted is told to be gone, and the check fails. A list that is
   loading, empty or not drawn, two rows of that name and two headings of that
   text are "the page does not tell": no pass and no repair (`not_told`).
+
+A heading may count its rows, and a step changes the count. One in brackets, a number
+behind the words, or one before them when no heading says it otherwise, is no part of
+what the heading says (`rows.js: headingSaying`). A list item that is found by its role
+still needs the heading as it is written. What a draft or a step keeps of a heading has
+no count: none in brackets, and no bare number that is how many rows there are. "Week 7"
+is a name. "2 loans" and then "1 loan" are two texts, and the page does not tell.
 
 What surely is a row's is less than what a person sees as the row. So that
 something is *not* in the item (`hidden`, a `count` with `max`, a list's
@@ -909,7 +922,9 @@ caller must not pass a check on it, nor start a repair.
    button with X's row: a panel that opened below the row may be drawn like one.
    A row that was paid off has another button than the rows beside it. They are
    the other rows still when they surely were before the step, the list has the
-   same names and no other block, and no button in them says X (#437). A slot that
+   same names and no other block, and no button in them says X (#437). So they also
+   are no other list when they stand between the heading and X; a title among or above
+   them still is the sign of one. A slot that
    is drawn after each row and was empty has no name: filled, it is no other row.
 6. **"No such row"** needs a heading, a list with a row like the others in it
    and nothing else, no group of rows among them (nobody looked into those),

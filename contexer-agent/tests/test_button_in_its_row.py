@@ -500,3 +500,100 @@ async def test_it_is_still_seen_when_that_is_sure(tmp_path: Path) -> None:
 async def test_another_button_that_no_step_pressed_goes_by_its_name_as_before(tmp_path: Path) -> None:
     result = await _paid(tmp_path, loans(), {"kind": "hidden", "target": {"role": "button", "name": "Record payment Home loan"}})
     assert result.passed, result.summary()
+
+
+# -- what a second review found: right apps that failed, and wrong ones that passed ------------------------------------------
+
+
+def drawn(html: str, before: str) -> str:
+    """``html`` of :func:`loans`, which does ``before`` each time it draws its list."""
+    return html.replace("function draw() {", "function draw() { " + before)
+
+
+_COUNTS = {
+    "in brackets": "`Saved loans (${open})`",
+    "in a badge": "`Saved loans <span>${open}</span>`",
+    "before the word": "`${open} loans`",
+}
+
+
+@pytest.mark.parametrize("tag", ["div", "li"])
+@pytest.mark.parametrize("where", _COUNTS)
+async def test_a_heading_that_counts_its_rows_is_the_same_after_the_press(tmp_path: Path, where: str, tag: str) -> None:
+    title = f"const open = loans.filter((loan) => !loan.paid).length; document.querySelector('h2').innerHTML = {_COUNTS[where]};"
+    for press in ("loans[i].paid = true", "loans.splice(i, 1)"):
+        right = await _paid(tmp_path, drawn(loans(tag, press=press, count=3), title), ENDS[0])
+        assert right.passed, right.summary()
+    stays = await _paid(tmp_path, drawn(loans(tag, shown="true", count=3), title), ENDS[0])
+    assert not stays.passed, stays.summary()
+    other = await _paid(tmp_path, drawn(loans(tag, press="loans[1 - i].paid = true", count=3), title), ENDS[0])
+    assert not other.passed, other.summary()
+
+
+async def test_a_number_that_is_no_count_stays_in_the_heading(tmp_path: Path) -> None:
+    """After the press the page has the next week, where the loans of the same names are others."""
+    week = "document.querySelector('h2').textContent = loans.some((loan) => loan.paid) ? 'Week 8' : 'Week 7';"
+    result = await _paid(tmp_path, drawn(loans(count=3), week), ENDS[0])
+    assert not result.passed and result.in_doubt(), result.summary()
+
+
+async def test_the_button_is_looked_for_by_the_whole_name_it_was_pressed_by(tmp_path: Path) -> None:
+    again = _PLAIN_BUTTON.replace(">Record payment<", ">${paid ? 'Record payment again' : 'Record payment'}<")
+    for gone in ENDS:
+        for tag in ("div", "li"):
+            renamed = await _paid(tmp_path, loans(tag, shown="true", button=again), gone)
+            assert renamed.passed, renamed.summary()
+        later = "<button>Record payment later</button>"
+        right = await _paid(tmp_path, loans(shown="true", button="${paid ? '' : '" + _PLAIN_BUTTON.replace("${i}", "' + i + '") + "'}" + later), gone)
+        assert right.passed, right.summary()
+        stays = await _paid(tmp_path, loans(shown="true", button=_PLAIN_BUTTON + later), gone)
+        assert not stays.passed and not stays.in_doubt(), stays.summary()
+
+
+@pytest.mark.parametrize("at", [1, 2])
+async def test_the_row_need_not_be_the_first_of_its_list(tmp_path: Path, at: int) -> None:
+    def second(**more: Any) -> str:
+        names = ["Home loan", "Boat loan"]
+        names.insert(at, "Car loan")
+        return loans(count=3, **more).replace('["Car loan", "Home loan", "Boat loan"]', str(names))
+
+    for gone in ENDS:
+        right = await _paid(tmp_path, second(), gone)
+        assert right.passed, right.summary()
+        stays = await _paid(tmp_path, second(shown="true"), gone)
+        assert not stays.passed and not stays.in_doubt(), stays.summary()
+        other = await _paid(tmp_path, second(press="loans[0].paid = true"), gone)
+        assert not other.passed, other.summary()
+
+
+def _moved(tag: str, button: str, count: int) -> str:
+    """The paid loan goes to a list of its own, and ``button`` is in its row there."""
+    html = loans(tag, press="moved.push(loans.splice(i, 1)[0])", count=count).replace("let loans", "const moved = []; let loans")
+    row = f"<div class=row><div><p class=name>${{name}}</p><p>Paid off</p></div>{button}</div>"
+    return drawn(html.replace("<div id=list></div>", "<div id=list></div><h2>Paid loans</h2><div id=paid></div>"), f"document.getElementById('paid').innerHTML = moved.map(({{ name }}) => `{row}`).join('');")
+
+
+@pytest.mark.parametrize("tag", ["div", "li"])
+async def test_a_button_that_went_with_its_row_to_another_list_is_not_gone(tmp_path: Path, tag: str) -> None:
+    for gone in ENDS:
+        wrong = await _paid(tmp_path, _moved(tag, "<button>Record payment</button>", 3), gone)
+        assert not wrong.passed and wrong.in_doubt(), wrong.summary()
+        for count in (2, 3):
+            right = await _paid(tmp_path, _moved(tag, "", count), gone)
+            assert right.passed, right.summary()
+
+
+async def test_on_a_page_without_that_list_the_same_button_may_be_of_something_else(tmp_path: Path) -> None:
+    (tmp_path / "bills.html").write_text(f"{HEAD}<h1>Bills</h1><p>Water</p><button>Record payment</button></body></html>", encoding="utf-8")
+    html = loans(press="loans[i].paid = true; location = 'bills.html'")
+    for gone in ENDS:
+        result = await _paid(tmp_path, html, gone)
+        assert not result.passed and result.in_doubt(), result.summary()
+
+
+async def test_a_button_of_the_whole_name_that_nobody_sees_is_not_the_one_that_is_meant(tmp_path: Path) -> None:
+    dialog = "document.body.insertAdjacentHTML('beforeend', '<div style=\"display: none\"><button>Record payment Car loan</button></div>')"
+    wrong = await _paid(tmp_path, loans(shown="true", press=dialog), ENDS[0])
+    assert not wrong.passed, wrong.summary()
+    right = await _paid(tmp_path, loans(press="loans[i].paid = true; " + dialog), ENDS[0])
+    assert right.passed, right.summary()

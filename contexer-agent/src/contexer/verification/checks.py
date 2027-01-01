@@ -162,6 +162,8 @@ class Locator(BaseModel):
     # How the page spells the name, when its words sit in neighbouring elements: found by the replay, never
     # written to a contract and no part of what is approved (#313).
     _spelled: re.Pattern[str] | None = PrivateAttr(default=None)
+    # Set by the replay too, and in no hash: only what is called exactly that is meant (#437).
+    _whole: bool = PrivateAttr(default=False)
 
     role: str | None = None
     name: str | None = None
