@@ -7,11 +7,15 @@ in the row. In doubt there is no answer, and the step fails as it does for any n
 A step can also say which item it is in: "Pin q3 alpha" in the item "q3 alpha" (#589). Then only that row is meant, and only
 that end of the name. A check finds an item by a part of its text, so what is found is asked for its name: a check that deletes
 "Milk" must not pass by deleting "Oat Milk".
+
+What a check then expects of "Edit Car loan" is read the same way (``Pressed``, ``runner.py: _in_the_pressed_row``). By the name alone
+"it is gone" held while the button was still there, as nothing was ever called that (#437).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from playwright.async_api import TimeoutError as OutOfTime
 
@@ -26,6 +30,27 @@ if TYPE_CHECKING:
 
 # A name is read as control and row at each of its spaces, and each is a question to the page.
 MAX_WORDS = 12
+
+
+class InItsRow(NamedTuple):
+    """The control that a step means, a line that says how it was found, and how the name was read."""
+
+    control: PWLocator
+    how: str
+    name: str
+    row: RowName
+
+
+@dataclass(frozen=True)
+class Pressed:
+    """What a step pressed for a name that nothing is called: the control ``name`` in ``row``.
+
+    ``within`` is how an expectation finds that row again: the ``item`` under its heading, or what the step says; None without either.
+    """
+
+    name: str
+    row: str
+    within: Locator | None
 
 
 def may_be_in_a_row(step: Step) -> bool:
@@ -48,24 +73,24 @@ def _readings(loc: Locator) -> list[tuple[str, RowName]]:
     return [(name, RowName(row, loc.within.under or "")) for name, row in read if row.casefold() == item.casefold()]
 
 
-async def control_in_its_row(page: Page, loc: Locator, item: PWLocator | None = None) -> tuple[PWLocator, str] | None:
-    """The one control in sight that ``loc`` can mean, and a line that says how it was found; None when there is not one.
+async def control_in_its_row(page: Page, loc: Locator, item: PWLocator | None = None) -> InItsRow | None:
+    """The one control in sight that ``loc`` can mean; None when there is not one.
 
     ``item`` is the element that ``loc`` says it is ``within``.
     """
-    found: list[tuple[PWLocator, str, str, RowName]] = []
+    found: list[InItsRow] = []
     for name, row in _readings(loc):
         controls = (item or page.locator(row.selector())).get_by_role(cast(Any, loc.role), name=name, exact=True)
         if await controls.count():
-            found.append((controls, name, f'nothing is called "{loc.name}": the {loc.role} "{name}" in the row "{row.name}" was used', row))
-    if len(found) != 1 or await found[0][0].count() != 1:  # two readings, or two such controls in the row
+            found.append(InItsRow(controls, f'nothing is called "{loc.name}": the {loc.role} "{name}" in the row "{row.name}" was used', name, row))
+    if len(found) != 1 or await found[0].control.count() != 1:  # two readings, or two such controls in the row
         return None
-    control, name, how, row = found[0]
+    control, _how, name, row = found[0]
     if await owns(row, control):
-        return control, how
+        return found[0]
     if item is None or loc.within is None or loc.within.role not in _ITEMS or (await resolve(page, row)).state == "one":
         return None
-    return (control, how) if await _stands_in(item, control, name, row.name) else None
+    return found[0] if await _stands_in(item, control, name, row.name) else None
 
 
 # What a list is made of. The "Cancel" of a dialog "Order" shuts the dialog.

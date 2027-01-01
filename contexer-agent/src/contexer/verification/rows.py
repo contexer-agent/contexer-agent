@@ -79,14 +79,24 @@ class Resolved:
 
 @dataclass(frozen=True)
 class Held:
-    """Whether an element is in the row; ``why`` is set when that is ``untold`` because the row itself is not found.
-
-    ``near``: it is in the largest block that may be the row, and in no other item of a list. That alone tells nothing.
-    """
+    """Whether an element is in the row; ``why`` is set when that is ``untold`` because the row itself is not found."""
 
     says: Says
     why: str = ""
-    near: bool = False
+
+
+@dataclass(frozen=True)
+class HeldOfAll:
+    """Of many elements, how many are in the row, are not, and may be either.
+
+    ``beside``: how many are in the largest block that may be the row, and in no item of a list, or in a slot of the list that
+    is no row of its own. That alone tells nothing.
+    """
+
+    yes: int = 0
+    no: int = 0
+    untold: int = 0
+    beside: int = 0
 
 
 @dataclass(frozen=True)
@@ -136,6 +146,16 @@ async def resolve(page: Page, row: RowName) -> Resolved:
 async def holds(row: RowName, element: Locator) -> Held:
     """Whether ``element``, which has to be one, belongs to the row."""
     return Held(**await _answer(element.locator(_question("holds", row))))
+
+
+async def holds_each(page: Page, row: RowName, elements: Locator) -> HeldOfAll:
+    """:func:`holds` of each of ``elements``, any number of them, in one question: the page is read once."""
+    return HeldOfAll(**await _answer(elements.or_(page.locator("html")).locator(_question("each", row))))
+
+
+async def heading_of(page: Page, row: RowName) -> str:
+    """The heading under which the page has the row that it has without one; '' when none tells it."""
+    return str(await _answer(page.locator(_question("heading", row))))
 
 
 async def owns(row: RowName, control: Locator) -> bool:

@@ -325,12 +325,12 @@ async def _checked(url: str, page: str, *expect: dict[str, Any], first: float = 
 CHANGED = {"kind": "text", "target": {"test_id": "form"}, "changed": True}
 
 
-async def test_the_result_says_what_was_pressed_and_an_expectation_goes_by_the_whole_name(app_url: str) -> None:
+async def test_the_result_says_what_was_pressed_and_an_expectation_of_that_name_means_it_too(app_url: str) -> None:
     said = 'the button "Edit" in the row "Car loan" was used'
     log = {"kind": "text", "target": {"test_id": "log"}}
-    right = await _checked(app_url, "rows", {**log, "equals": "Car loan 1"}, {"kind": "hidden", "target": TARGET}, first=2.0)
+    right = await _checked(app_url, "rows", {**log, "equals": "Car loan 1"}, {"kind": "visible", "target": TARGET}, first=2.0)
     assert right.passed and said in right.summary(), right.summary()
-    wrong = await _checked(app_url, "rows", {**log, "equals": "Home loan 1"}, {"kind": "visible", "target": TARGET})
+    wrong = await _checked(app_url, "rows", {**log, "equals": "Home loan 1"}, {"kind": "hidden", "target": TARGET})
     assert not wrong.blocked and said in wrong.failure_report() and [o.passed for o in wrong.outcomes] == [False, False]
     masked = right.masked(lambda text: re.sub("Car loan", "[masked]", text))
     assert "Car loan" not in "".join(masked.used_instead) and masked.used_instead
@@ -367,3 +367,136 @@ async def test_an_agent_that_presses_it_is_told(app_url: str, tmp_path: Path) ->
         await tools["goto"].ainvoke({"path": "/rows.html"})
         said = str(await tools["click"].ainvoke({"target": TARGET}))
     assert said.startswith("ok: click") and 'the button "Edit" in the row "Car loan" was used' in said
+
+
+# -- what a check expects of the button that its step pressed ---------------------------------------------------------
+#
+# Seen in a live draft: a step presses "Record payment Car loan", and then that button is expected to be gone. The step is read as the
+# "Record payment" in the row "Car loan". The expectation was not, and held while the button was still there: nothing is called that.
+
+PAY = {"role": "button", "name": "Record payment Car loan"}
+ENDS = {"kind": "hidden", "target": PAY}, {"kind": "count", "target": PAY, "max": 0}
+_LOANS = """<script>
+const key = location.pathname, list = document.getElementById("list");
+let loans = JSON.parse(sessionStorage.getItem(key)) || ["Car loan", "Home loan", "Boat loan"].slice(0, COUNT).map((name) => ({ name, paid: false }));
+function draw() {
+  list.innerHTML = loans.map(({ name, paid }, i) => `ROW`).join("");
+  for (const button of list.querySelectorAll("[data-i]")) button.onclick = () => { const i = +button.dataset.i; PRESS; sessionStorage.setItem(key, JSON.stringify(loans)); draw(); };
+}
+draw();
+</script>"""
+_ROW = {
+    "div": "<div class=row><p class=name>${name}</p><p class=small>$5,000</p>${paid ? '<p class=ok>Paid off</p>' : ''}${SHOWN ? `BUTTON` : ''}</div>",
+    "li": "<li><b>${name}</b> <i>$5,000</i> ${paid ? '<em>Paid off</em>' : ''} ${SHOWN ? `BUTTON` : ''}</li>",
+}
+_PLAIN_BUTTON = "<button data-i=${i}>Record payment</button>"
+_NAMED_BUTTON = '<button data-i=${i} aria-label="Record payment ${name}">Record payment</button>'
+
+
+def loans(tag: str = "div", shown: str = "!paid", press: str = "loans[i].paid = true", button: str = _PLAIN_BUTTON, title: str = "<h2>Saved loans</h2>", count: int = 2) -> str:
+    row = _ROW[tag].replace("SHOWN", shown).replace("BUTTON", button)
+    return f"{HEAD}<h1>Profile</h1>{title}<div id=list></div>" + _LOANS.replace("ROW", row).replace("PRESS", press).replace("COUNT", str(count)) + "</body></html>"
+
+
+async def _paid(tmp_path: Path, html: str, *expect: dict[str, Any], target: dict[str, Any] = PAY, again: bool = False) -> CheckResult:
+    (tmp_path / "index.html").write_text(html, encoding="utf-8")
+    go = {"action": "goto", "value": "/index.html"}
+    check = Check.model_validate({"steps": [go, {"action": "click", "target": target}, *([go] if again else [])], "expect": list(expect)})
+    with StaticAppServer(tmp_path) as server:
+        [result] = await CheckRunner(action_timeout=1.5, expect_timeout=0.8, replay_failed=False, settle_ms=50).run(server.url, [("one", check)])
+    assert not result.failed_step, result.summary()
+    return result
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["at once", "after a reload"])
+@pytest.mark.parametrize("tag", ["div", "li"])
+async def test_the_button_that_a_step_pressed_is_gone_only_when_its_row_has_none(tmp_path: Path, tag: str, again: bool) -> None:
+    for gone in ENDS:
+        right = await _paid(tmp_path, loans(tag), gone, again=again)
+        assert right.passed, right.summary()
+        stays = await _paid(tmp_path, loans(tag, shown="true"), gone, again=again)
+        assert not stays.passed, stays.summary()
+        other = await _paid(tmp_path, loans(tag, press="loans[1 - i].paid = true"), gone, again=again)
+        assert not other.passed, other.summary()
+
+
+async def test_one_that_plainly_is_still_there_is_the_apps_fault(tmp_path: Path) -> None:
+    result = await _paid(tmp_path, loans(shown="true"), ENDS[0])
+    assert not result.passed and not result.in_doubt(), result.summary()
+
+
+async def test_an_app_that_gives_the_button_the_whole_name_is_judged_by_it(tmp_path: Path) -> None:
+    for gone in ENDS:
+        right = await _paid(tmp_path, loans(button=_NAMED_BUTTON), gone)
+        assert right.passed and not right.used_instead, right.summary()
+        stays = await _paid(tmp_path, loans(button=_NAMED_BUTTON, shown="true"), gone)
+        assert not stays.passed and not stays.in_doubt(), stays.summary()
+
+
+async def test_a_row_that_was_deleted_has_no_button(tmp_path: Path) -> None:
+    for tag, count in (("li", 1), ("li", 3), ("div", 3)):
+        for gone in ENDS:
+            right = await _paid(tmp_path, loans(tag, press="loans.splice(i, 1)", count=count), gone)
+            assert right.passed, right.summary()
+    wrong = await _paid(tmp_path, loans(press="loans.splice(1 - i, 1)", count=3), ENDS[0])
+    assert not wrong.passed, wrong.summary()
+
+
+async def test_without_a_heading_the_button_is_not_told_to_be_gone(tmp_path: Path) -> None:
+    for gone in ENDS:
+        stays = await _paid(tmp_path, loans(shown="true", title="").replace("<h1>Profile</h1>", ""), gone)
+        assert not stays.passed, stays.summary()
+
+
+async def test_the_step_and_the_expectation_may_both_name_the_item(tmp_path: Path) -> None:
+    for within in ({"role": "listitem", "name": "Car loan"}, {"role": "item", "name": "Car loan", "under": "Saved loans"}):
+        target = {**PAY, "within": within}
+        for gone in ({"kind": "hidden", "target": target}, {"kind": "count", "target": PAY, "within": within, "max": 0}):
+            right = await _paid(tmp_path, loans("li"), gone, target=target)
+            assert right.passed, right.summary()
+            stays = await _paid(tmp_path, loans("li", shown="true"), gone, target=target)
+            assert not stays.passed, stays.summary()
+
+
+async def test_an_item_under_another_heading_is_another_row(tmp_path: Path) -> None:
+    """"Car loan" under "Paid loans" still has its button, and the one that was pressed has not."""
+    paid = "<h2>Paid loans</h2><ul><li><b>Car loan</b> <i>$0</i> <button>Record payment</button></li><li><b>Home loan</b> <i>$0</i></li></ul>"
+    html = loans("li").replace("<div id=list></div>", "<ul id=list></ul>" + paid)
+    saved = {"role": "item", "name": "Car loan", "under": "Saved loans"}
+    for under, passes in (("Saved loans", True), ("Paid loans", False)):
+        for gone in ({"kind": "hidden", "target": {**PAY, "within": {**saved, "under": under}}}, {"kind": "count", "target": PAY, "within": {**saved, "under": under}, "max": 0}):
+            result = await _paid(tmp_path, html, gone, target={**PAY, "within": saved})
+            assert result.passed is passes, result.summary()
+
+
+async def test_an_item_that_says_all_in_one_text_is_read_by_the_role_it_has(tmp_path: Path) -> None:
+    """A line "Car loan: 4%" is no row by the rule of the rows, so the item is found as the step says it."""
+    within = {"role": "listitem", "name": "Car loan"}
+    target, button = {**PAY, "within": within}, "`<li>${name}: 4% ${SHOWN ? `BUTTON` : ''}</li>`"
+    made = button.replace("BUTTON", _PLAIN_BUTTON)
+
+    def one_text(shown: str, press: str, draw: str = "") -> str:
+        html = loans("li", press=press, count=3)
+        begin, end = html.index("`<li>"), html.index("</li>`") + len("</li>`")
+        return (html[:begin] + made.replace("SHOWN", shown) + html[end:]).replace("function draw() {", "function draw() { " + draw)
+
+    loading = 'if (loans.some((loan) => loan.paid)) { list.innerHTML = "<p>Loading...</p><button disabled>Record payment</button>"; return; }'
+    for gone in ({"kind": "hidden", "target": target}, {"kind": "count", "target": PAY, "max": 0}):
+        for html, passes in (
+            (one_text("!paid", "loans[i].paid = true"), True), (one_text("true", "loans[i].paid = true"), False),
+            (one_text("true", "loans.splice(i, 1)"), True), (one_text("true", "loans[i].paid = true", loading), False),
+        ):  # fmt: skip
+            result = await _paid(tmp_path, html, gone, target=target)
+            assert result.passed is passes, result.summary()
+
+
+async def test_it_is_still_seen_when_that_is_sure(tmp_path: Path) -> None:
+    seen = {"kind": "visible", "target": PAY}
+    assert (await _paid(tmp_path, loans(shown="true"), seen)).passed
+    gone = await _paid(tmp_path, loans(), seen)
+    assert not gone.passed and not gone.in_doubt(), gone.summary()
+
+
+async def test_another_button_that_no_step_pressed_goes_by_its_name_as_before(tmp_path: Path) -> None:
+    result = await _paid(tmp_path, loans(), {"kind": "hidden", "target": {"role": "button", "name": "Record payment Home loan"}})
+    assert result.passed, result.summary()

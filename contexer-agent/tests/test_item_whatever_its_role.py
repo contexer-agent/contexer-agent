@@ -178,7 +178,11 @@ RIGHT = {
 @pytest.mark.parametrize("name", RIGHT)
 async def test_a_right_app_passes_whatever_its_rows_are(tmp_path: Path, name: str, which: str) -> None:
     result = await replay(tmp_path, RIGHT[name], CHECKS[which])
-    assert result.passed, said(result)
+    if (name, which) == ("blocks with no class", "the other loan is as it was"):
+        # All its lines are drawn alike, and "Deferred or grace period" could be the name of another thing: a person looks.
+        assert not result.passed and result.in_doubt(), said(result)
+    else:
+        assert result.passed, said(result)
 
 
 @pytest.mark.anyio
@@ -302,3 +306,94 @@ async def test_a_text_that_changes_in_the_item_is_compared_with_what_it_said(tmp
     assert (await replay(tmp_path, app(), check(pays("500"), changes))).passed
     wrong = await replay(tmp_path, app(save="loans[1].b -= amount"), check(pays("500"), changes))
     assert not wrong.passed, said(wrong)
+
+
+# -- what an independent review found -------------------------------------------------------------------
+
+MARK = {"role": "button", "name": "Mark paid"}
+
+
+def with_slots(tag: str, mark: str) -> str:
+    """Rows with a slot after each that "Details" fills. ``mark`` is what a press of "Mark paid" does."""
+    row, slot, around = {
+        "div": ("<div class=row><p class=name>${n}</p><p>Balance $5</p><button data-i=${i}>Details</button></div>", "<div class=collapse></div>", "div"),
+        "tr": ("<tr class=row><td>${n}</td><td>$5</td><td><button data-i=${i}>Details</button></td></tr>", "<tr><td colspan=3 class=collapse></td></tr>", "table"),
+    }[tag]
+    return still(f"<h5>Saved loans</h5><{around} id=list></{around}>") + f"""<script>
+const list = document.getElementById("list");
+list.innerHTML = ["Car loan", "Student loan"].map((n, i) => `{row}{slot}`).join("");
+list.onclick = (event) => {{
+  const slot = document.querySelectorAll(".collapse")[event.target.dataset.i];
+  if (slot) slot.innerHTML = "<p>Rate 4%</p><button>Mark paid</button>";
+  if (event.target.textContent === "Mark paid") {{ const slot = event.target.parentElement, row = document.querySelector(".row"); {mark} }}
+}};
+</script>"""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tag", ["div", "tr"])
+async def test_a_button_in_a_slot_after_the_row_is_not_gone(tmp_path: Path, tag: str) -> None:
+    steps = [GO, {"action": "click", "target": {"role": "button", "name": "Details", "within": item()}}, {"action": "click", "target": MARK}]
+    for gone in ({"kind": "count", "target": MARK, "within": item(), "max": 0}, {"kind": "hidden", "target": {**MARK, "within": item()}}):
+        wrong = await replay(tmp_path, with_slots(tag, 'slot.firstElementChild.textContent = "Paid";'), check(steps, gone))
+        assert not wrong.passed and not wrong.failed_step and wrong.in_doubt(), said(wrong)
+        right = await replay(tmp_path, with_slots(tag, 'slot.innerHTML = "";'), check(steps, gone))
+        assert right.passed, said(right)
+
+
+def hidden_rows(shape: str, button: str, main: str = "", name: str = "") -> str:
+    row, around = {"div": ("div", "div"), "ul": ("li", "ul"), "table": ("tr", "table")}[shape]
+    cell = ("<td>", "</td>") if shape == "table" else ("", "")
+    made = "".join(
+        f"<{row} class=row>{cell[0]}<p {name}>{n}</p><p class=small>Balance $5</p><button>Edit</button>{b}{cell[1]}</{row}>"
+        for n, b in (("Car loan", button), ("Student loan", "<button>Record payment</button>"))
+    )
+    dialog = "<div role=dialog aria-modal=true aria-label=Payment style='position: fixed; bottom: 0'><p>Payment failed</p><button>Close</button></div>"
+    return f"<!doctype html><html><body><main {main}><h5>Saved loans</h5><{around}>{made}</{around}></main>{dialog}</body></html>"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("main", ["aria-hidden=true", "inert"])
+@pytest.mark.parametrize("shape", ["div", "ul", "table"])
+async def test_what_roles_do_not_see_behind_an_open_dialog_is_not_gone(tmp_path: Path, shape: str, main: str) -> None:
+    """A library hides the page from screen readers while its dialog is open, and a person still sees the button behind it."""
+    for gone in (NO_BUTTON, HIDDEN):
+        wrong = await replay(tmp_path, hidden_rows(shape, "<button>Record payment</button>", main, "class=name"), check([GO], gone))
+        assert not wrong.passed, said(wrong)
+        assert wrong.in_doubt() or main == "inert", said(wrong)  # the driver may find what is inert: then it plainly is there
+        right = await replay(tmp_path, hidden_rows(shape, "<p class=ok>Paid off</p>", main, "class=name"), check([GO], gone))
+        assert right.passed or right.in_doubt(), said(right)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shape", ["div", "ul", "table"])
+async def test_a_button_that_only_roles_do_not_see_is_not_gone(tmp_path: Path, shape: str) -> None:
+    for gone in (NO_BUTTON, HIDDEN):
+        result = await replay(tmp_path, hidden_rows(shape, "<button aria-hidden=true>Record payment</button>", "", "class=name"), check([GO], gone))
+        assert not result.passed and result.in_doubt(), said(result)
+        unseen = await replay(tmp_path, hidden_rows(shape, "<button aria-hidden=true style='display: none'>Record payment</button>", "", "class=name"), check([GO], gone))
+        assert unseen.passed, said(unseen)
+
+
+@pytest.mark.anyio
+async def test_the_goals_of_the_other_side_are_not_those_of_the_item(tmp_path: Path) -> None:
+    def sides(*goals: int) -> str:
+        pairs = (("Lions", goals[0], "Tigers", goals[1]), ("Bears", 2, "Wolves", 3))
+        return still("<h5>Fixtures</h5><div>" + "".join(f"<div class=row><p>{a}</p><p>{x} goals</p><p>{b}</p><p>{y} goals</p><button>Goal for {a}</button></div>" for a, x, b, y in pairs) + "</div>")
+
+    one = {"kind": "visible", "target": {"text": "1 goals", "within": item("Lions", "Fixtures")}}
+    result = await replay(tmp_path, sides(0, 1), check([GO], one))
+    assert not result.passed, said(result)
+
+
+MANY = "[" + ",".join(f'{{n:"{n}",b:{b},r:"4.5",t:"Monthly payment $150"}}' for n, b in [("Car loan", 8000), *((f"Loan {i} x", 900 + i) for i in range(79))]) + "]"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shape", ["div", "ul"])
+async def test_a_long_list_is_told_too(tmp_path: Path, shape: str) -> None:
+    for gone in (NO_BUTTON, HIDDEN):
+        right = await replay(tmp_path, app(shape, loans=MANY), check(pays(), gone, PAID))
+        assert right.passed, said(right)
+        wrong = await replay(tmp_path, app(shape, loans=MANY, button=STAYS), check(pays(), gone, PAID))
+        assert not wrong.passed and not wrong.in_doubt(), said(wrong)

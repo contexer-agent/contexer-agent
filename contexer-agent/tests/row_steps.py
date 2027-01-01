@@ -129,15 +129,16 @@ NOT_ITS_FORM: list[Shape] = [
 # A step turns one row into another state: it has a text more and a button less than the rows beside it. Seen live (#437):
 # the button of the other loan was not told to be the other loan's any more.
 def payable(name: str, balance: str, third: str, paid: bool = False) -> str:
-    """A loan as an app draws it that lets a person pay it off. Every text is a paragraph."""
+    """A loan as an app draws it that lets a person pay it off. Every text is a paragraph, and the name has a look of its own."""
     return (
-        f"<div class=row data-t='{name}'><div><div><p>{name}</p><p>Balance ${balance} | Rate 4.5%</p><p>{third}</p>{'<p>Paid off</p>' if paid else ''}</div>"
+        f"<div class=row data-t='{name}'><div><div><p class=name>{name}</p><p>Balance ${balance} | Rate 4.5%</p><p>{third}</p>{'<p>Paid off</p>' if paid else ''}</div>"
         f"<button aria-label='Delete {name}'>x</button></div>{'' if paid else '<button>Record payment</button>'}</div>"
     )
 
 
 PAY_CAR, PAY_STU = payable("Car loan", "8,000", "Monthly payment $150"), payable("Student loan", "20,000", "Deferred or grace period")
 PAYABLE = f"<h5>Saved loans</h5><div class=list>{PAY_CAR}{PAY_STU}</div><button>Save profile</button>"
+ALIKE = PAYABLE.replace(" class=name", "")
 PAID = payable("Car loan", "0", "Monthly payment $150", paid=True)
 OTHER_STATE: list[Shape] = [
     Shape("one row is paid off", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"{FIRST}.outerHTML=`{PAID}`"),
@@ -151,9 +152,32 @@ OTHER_STATE: list[Shape] = [
 
 # Two people in each block, and the same with a button that names one of them: what else is there may be the other's.
 NAMED: list[Shape] = [
-    Shape("every button names its row, and all texts are paragraphs", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right"),
+    Shape("every button names its row", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right"),
+    # With one look for all texts, only a line with an amount surely begins nothing: "Deferred or grace period" could be a name.
+    Shape("the same, and all texts are drawn alike", ALIKE, "Saved loans", ["Car loan"], "right"),
+    Shape("the same, and the other row", ALIKE, "Saved loans", ["Student loan"]),
+    Shape("all texts are drawn alike, and one row is paid off", ALIKE, "Saved loans", ["Car loan", "Student loan"], act=f"{FIRST}.outerHTML=`{PAID.replace(' class=name', '')}`"),
     Shape("two people in a block, each with a button that names them", "<h2>Teams</h2>" + "".join(f"<div class=row><p data-t={a}>{a}</p><p data-t={b}>{b}</p><button data-t={a}>Remove {a}</button><button data-t={b}>Remove {b}</button></div>" for a, b in (("Anna", "Bert"), ("Carl", "Dora"))), "Teams", ["Anna", "Carl"]),
     Shape("a thing of its own behind the button that names the row", "<h2>Customers</h2>" + "".join(f"<div class=row data-t='{n}'><p>{n}</p><button>Delete {n}</button><p data-t='?'>{o}</p><button data-t='?'>Cancel</button></div>" for n, o in (("Ann Lee", "Desk lamp"), ("Bo Chan", "Oak chair"))), "Customers", ["Ann Lee", "Bo Chan"]),
 ]
 
-STEPS = DELETED + NOT_SURE + EDITED + NOT_ITS_FORM + OTHER_STATE + NAMED
+# A slot after each row that is always drawn and mostly empty. What fills it was told to be another row's, as its name was "" before
+# and after: "Mark paid" in it was then not in the row, and a check that it is gone passed (#437).
+def slotted(name: str, more: str = "", tag: str = "div") -> str:
+    if tag == "tr":
+        return f"<tr class=row data-t='{name}'><td>{name}</td><td>$5</td><td><button>Details</button></td></tr><tr class=x data-t='{name}'><td colspan=3>{more}</td></tr>"
+    return f"<div class=row data-t='{name}'><div><p class=name>{name}</p><p>Balance $5</p></div><button>Details</button></div><div class=collapse data-t='{name}'>{more}</div>"
+
+
+MARK = "<p>Rate 4%</p><button>Mark paid</button>"
+SLOTTED = f"<h5>Saved loans</h5><div class=list>{slotted('Car loan')}{slotted('Student loan')}</div>"
+SLOTS: list[Shape] = [
+    Shape("a slot after each row, and one opens", SLOTTED, "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.collapse').innerHTML='{MARK}'"),
+    Shape("the same, and nothing has a class", SLOTTED.replace("class=collapse", "").replace("class=row", ""), "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.list').children[1].innerHTML='{MARK}'"),
+    Shape("the slot of the other row opens", SLOTTED, "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelectorAll('.collapse')[1].innerHTML='{MARK}'"),
+    Shape("a <tr> after each row, and one opens", f"<h5>Saved loans</h5><table>{slotted('Car loan', tag='tr')}{slotted('Student loan', tag='tr')}</table>", "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.x td').innerHTML='{MARK}'"),
+    Shape("a slot for an error, and the payment failed", SLOTTED.replace("collapse", "error"), "Saved loans", ["Car loan", "Student loan"], act="document.querySelector('.error').innerHTML='<p>Payment failed</p><button>Try again</button>'"),
+    Shape("a slot, and the row turns into a form", SLOTTED, "Saved loans", ["Car loan", "Student loan"], act=f"document.querySelector('.collapse').innerHTML='{MARK}'; document.querySelector('.row').innerHTML='<label>Name <input value=\"Car loan\"></label><button>Save</button>'"),
+]
+
+STEPS = DELETED + NOT_SURE + EDITED + NOT_ITS_FORM + OTHER_STATE + NAMED + SLOTS

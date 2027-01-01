@@ -98,6 +98,10 @@ of the page. It writes nothing to the page and the page cannot reach it.
   and one for an error look the same. A check on a delete needs a second row.
 - "There is no such row" is never enough for a check alone, and is asked again
   after a reload.
+- A button that names its row does not make every line beside the name the
+  row's: "Goal for Lions" stands in a block with the Tigers too. Only lines with
+  an amount are taken for it, so a row whose texts all look alike and one of which
+  has no amount is told in part (#437). One class on the name settles it.
 - The rule can still be wrong where two different pages have the same markup.
   Those are listed by name as `KNOWN` in `tests/row_attacks.py`, each with its
   HTML and with what a check on such a page would do, and any other false answer

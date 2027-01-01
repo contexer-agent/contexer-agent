@@ -16,20 +16,16 @@ from __future__ import annotations
 
 import json
 import weakref
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from contexer.verification.rows import ASK_TIMEOUT_MS, Resolved, RowName, RowState, holds, resolve
+from contexer.verification.rows import ASK_TIMEOUT_MS, HeldOfAll, Resolved, RowName, RowState, holds_each, resolve
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
     from playwright.async_api import Page
 
     from contexer.verification.checks import Locator
-
-# Each element is a question to the page. A check that means one thing in one item has no more of them on a page.
-MOST_ASKED = 60
 
 
 @dataclass
@@ -88,29 +84,13 @@ async def around(page: Page, item: Locator, listed: PWLocator) -> Literal["liste
 
 async def all_its_own(page: Page, item: Locator, elements: PWLocator) -> bool:
     """Whether each of ``elements``, all in its block, is the row's own and not that of an item in it."""
-    row = _known(page, item).row
-    for i in range(min(await elements.count(), MOST_ASKED)):
-        if (await holds(row, elements.nth(i))).says != "yes":
-            return False
-    return True
+    held = await holds_each(page, _known(page, item).row, elements)
+    return not held.no and not held.untold
 
 
-async def beyond(page: Page, item: Locator, elements: Sequence[PWLocator], listed: PWLocator | None) -> str:
-    """Why ``elements``, all on the page that a check could mean, do not tell what is not in the item; '' when they do.
+async def beyond(page: Page, item: Locator, elements: PWLocator) -> HeldOfAll:
+    """Whose ``elements`` are, all on the page that a check could mean: with one that is not told, what is not in the item is not either.
 
-    An element that is in no row at all counts too: the menu of a row may be drawn at the end of the page. ``listed`` is the item
-    when it was found by its role. All of it is known then, and only what the rows put beside it in one row is asked about.
+    An element that is in no row at all counts too: the menu of a row may be drawn at the end of the page.
     """
-    if len(elements) > MOST_ASKED:
-        return f"{len(elements)} like it are on the page, too many to ask which item each is in"
-    row = _known(page, item).row
-    for one in elements:
-        held = await holds(row, one)
-        if listed is None and held.says == "untold":
-            return "one is on the page, and the page does not tell whether it is in that item"
-        if listed is not None and held.near and not await one.evaluate(_IS_IN_JS, await listed.element_handle(timeout=ASK_TIMEOUT_MS), timeout=ASK_TIMEOUT_MS):
-            return "one stands beside that item, in what may be one row with it"
-    return ""
-
-
-_IS_IN_JS = "(el, item) => item.contains(el)"
+    return await holds_each(page, _known(page, item).row, elements)

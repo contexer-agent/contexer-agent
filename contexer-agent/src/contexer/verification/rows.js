@@ -487,12 +487,23 @@
   }
   // Whether a button of the row says its name, and one in the same place of a row beside it says that row's: "Delete Car loan",
   // "Delete Student loan". Then the block is that one row, and the lines `l` right beside its name are its own, when no control there
-  // is called after them.
+  // is called after them. A button for the first of two things says that too ("Goal for Lions", and then "Tigers"), so the lines
+  // also have to be details for sure.
   function isNamedByControl({ el, rivals }, place, l) {
     if (!place.run.length || place.run.some((x) => !isText(x))) return false;
     const controls = ownControls(el, place), names = (x, text) => x.text !== text && mentions(x.text, text);
     const isLabelled = (x, s) => namesAt(s, el, place).some((n) => leaves(s).some((y) => !isText(y) && way(s, y.el) === way(el, x.el) && y.text === x.text.replace(place.name, n.text)));
-    return controls.some((x) => names(x, place.name) && rivals.some((s) => isLabelled(x, s))) && !controls.some((x) => mentions(x.text, l.text));
+    return controls.some((x) => names(x, place.name) && rivals.some((s) => isLabelled(x, s))) && !controls.some((x) => mentions(x.text, l.text)) && areDetails(el, rivals, place);
+  }
+  // Whether no line beside the name, drawn like it, can begin another thing: each says an amount ("Balance $8,000"), one of them in the
+  // words that a row beside this one has there, and no two say the same but for the number, as "0 goals" twice. An amount may
+  // be a part of a name ("Soup $4"), and then the words of every line have to be those of the other rows.
+  function areDetails(el, rivals, place) {
+    const first = place.run[0].el, lines = leaves(parentOf(first)).filter((x) => isText(x) && !place.run.includes(x) && lookOf(x.el) === lookOf(first));
+    const words = [place.name, ...lines.map((x) => x.text)].map(withoutNumbers);
+    const isOfAll = (x) => rivals.some((s) => leaves(s).some((y) => way(s, y.el) === way(el, x.el) && withoutNumbers(y.text) === withoutNumbers(x.text)));
+    const isAmount = (x) => /\p{Sc}\s?\d|\d\s?[\p{Sc}%]/u.test(x.text);
+    return new Set(words).size === words.length && lines.every(isAmount) && (/\d/.test(place.name) ? lines.every(isOfAll) : lines.some(isOfAll));
   }
   // One row alone: what is said right beside the name is its own, and a button is only when it says the name. "Edit" may
   // be the row's and "Add" the list's, in the same markup.
@@ -620,12 +631,14 @@
   const rowsOf = (blocks, names, tag) => blocks.filter((block, i) => names[i] && tagOf(block) === tag);
   // The other rows of the list, told by what it was before a step: a row in another state than those beside it is not like them any
   // more. All of them surely were rows then. Each is known by its name when the same names are there, in any order, no other block is,
-  // and no button in one says the name of this row: what opened below it may have come in the place of another.
+  // and no button in one says the name of this row: what opened below it may have come in the place of another. Nor is a slot that
+  // is drawn after each row, and was empty then, another row once something is in it: it has no name.
   function othersSeen({ outer, place }, { tag, path, names, at, isSure }, head) {
     const blocks = blocksOf(outer, head), now = namesOf(blocks, path), name = names[at], sorted = (list) => list.slice().sort().join("\n");
     if (!isSure || tagOf(outer) !== tag || way(outer, place.el) !== path || sorted(now) !== sorted(names)) return null;
     if (now[blocks.indexOf(outer)] !== name || now.filter((text) => text === name).length !== 1) return null;
     const others = blocks.filter((block) => block !== outer && leaves(block).length > 0);
+    if (others.some((block) => !now[blocks.indexOf(block)])) return null;
     const isOfThis = (block) => tagOf(block) !== tag || controlsOf(block).some((l) => mentions(l.text, place.name));
     return others.some(isOfThis) ? null : others;
   }
@@ -936,10 +949,11 @@
     return item && item !== el && contains(inner, item) && leaves(item).length > 1 ? "untold" : "yes"; // an item in the item
   }
 
-  // Whether an element is in the largest block around the name that is drawn again, and in no other item there.
-  function isNear({ el, outer }, asked) {
-    const item = closest(asked, ITEM);
-    return contains(outer || el, asked) && (!item || contains(item, el));
+  // Whether an element stands beside the item that the row is, and may be in one row with it: in the largest block around the name
+  // that is drawn again, and in no item there, this one or another.
+  function isBeside({ el, outer }, asked) {
+    const item = closest(asked, ITEM), own = closest(el, ITEM);
+    return contains(outer || el, asked) && (!item || contains(item, el)) && !(own && contains(own, asked));
   }
   // Whether a control surely is the row's own, for a step that presses it. What is in a row may have controls too: a payment
   // in a loan, a file in a folder. So nothing around the control, up to the block that also says the row's name, may be the
@@ -1083,20 +1097,63 @@
     el.textContent = JSON.stringify(value);
     return [el];
   }
+  // Whether an element is in a line of the list that is no row of its own: a slot after the row, which was drawn empty before, or a table row
+  // with fewer cells. An item found by its role does not hold it, and a person reads it as a part of the item.
+  function isInSlot({ outer, place, others }, asked, seen) {
+    const list = outer && parentOf(outer), line = list && list !== asked && contains(list, asked) ? childAround(list, asked) : null;
+    if (!line || line === outer || isIn(others, line) || isHeader(line)) return false;
+    const cellsOf = (el) => childrenOf(el).filter((n) => is(n, CELL)).length;
+    const isNew = !!seen && seen.names.includes("") && !seen.names.includes(namesOf([line], way(outer, place.el))[0]);
+    return isNew || cellsOf(line) < cellsOf(outer);
+  }
+  // Many elements in one question, for a list of hundreds. The engine runs once for each of them, one right after the other, so the
+  // page is read for the first and is the same for the rest. They get one answer: how many there are of each kind. The page's own
+  // root stands for no element, and is there when nothing else is.
+  function askEach(want) {
+    const row = resolve(want), isFound = row.state === "one", told = { yes: 0, no: 0, untold: 0, beside: 0 }, [el] = answer(told);
+    const seen = want.seen ? JSON.parse(want.seen) : null;
+    return (root) => {
+      if (root !== document.documentElement) {
+        told[isFound ? holds(row, root) : "untold"]++;
+        if (isFound && (isBeside(row, root) || isInSlot(row, root, seen))) told.beside++;
+        el.textContent = JSON.stringify(told);
+      }
+      return [el];
+    };
+  }
+  // The heading that names the list of a row which was found without one, or "": under it that very row is found again.
+  function headingOf(want) {
+    const row = resolve(want);
+    if (row.state !== "one") return "";
+    const above = headings(page()).filter((h) => before(h, row.el) && isShown(h)).reverse().slice(0, 10);
+    const said = above.map((h) => clean(attr(h, "aria-label") || textOf(h)));
+    const isItsOwn = (under) => {
+      const found = resolve({ row: want.row, under });
+      return found.state === "one" && found.el === row.el;
+    };
+    return said.find((text) => text && isItsOwn(text)) || "";
+  }
   function ask(want, root) {
+    if (want.ask === "heading") return answer(headingOf(want));
     if (want.ask === "inventory") return answer(inventory(Date.now() + want.ms));
     const row = resolve(want), isFound = row.state === "one";
     if (want.ask === "row") return isFound ? [row.inner] : [];
-    if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why, near: isFound && isNear(row, root) });
+    if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why });
     if (want.ask === "owns") return answer(isFound && owns(row, root));
     const seen = isFound ? row.seen || listOf(row, row.head, row.top, row.isSure) : null;
     return answer({ state: row.state, why: row.why, seen: seen ? JSON.stringify(seen) : "" });
   }
+  let each = null; // the question about many elements that is being asked, until the script that asks it ends
   return {
     queryAll(root, body) {
+      if (each && each.body === body) return each.tell(root);
       forgets.forEach((forget) => forget());
       readPage();
-      return ask(JSON.parse(body), root);
+      const want = JSON.parse(body);
+      each = want.ask === "each" ? { body, tell: askEach(want) } : null;
+      if (!each) return ask(want, root);
+      Promise.resolve().then(() => (each = null));
+      return each.tell(root);
     },
     query(root, body) {
       return this.queryAll(root, body)[0] || null;

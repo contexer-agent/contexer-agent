@@ -19,7 +19,11 @@
   there, and none could run on a right app. Now the same check finds a list item, a table row, an article or a plain block, and a
   draft that names a list item which your page shows as plain blocks is written this way. Where the page does not tell which
   row it is, or whether something belongs to it, the check is left to you: a list that is still loading never passes "the button
-  is gone". Contracts you approved keep their approval.
+  is gone", nor does one behind an open dialog that hides the page from screen readers. Contracts you approved keep their approval.
+- **"Record payment Car loan" is gone only when that button is gone (#437).** A step that presses it uses the "Record payment" in
+  the row "Car loan" when nothing is called the whole name (#435). A check that then expected it to be gone passed while the button
+  was still there, as nothing was ever called that. It now looks in the same row, and is left to you where the page does not
+  tell. A check you approved can fail for this where it passed before.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's

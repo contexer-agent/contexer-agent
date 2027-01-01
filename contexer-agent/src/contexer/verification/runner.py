@@ -37,7 +37,7 @@ from contexer.observer.network import (
     watch_requests,
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
-from contexer.verification import anyitem, says, sight
+from contexer.verification import anyitem, rows, says, sight
 from contexer.verification.before import MESSAGE, stands_before
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
@@ -88,7 +88,7 @@ from contexer.verification.drawn import (
     wait_until_drawn,
 )
 from contexer.verification.grown import is_known, know
-from contexer.verification.instead import control_in_its_row, may_be_in_a_row
+from contexer.verification.instead import InItsRow, Pressed, control_in_its_row, may_be_in_a_row
 from contexer.verification.left_data import Saves, can_be_why
 from contexer.verification.near import (
     FOR_A_SENTENCE_MS,
@@ -586,6 +586,8 @@ class CheckRunner:
         self._ambiguous: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
         # What they pressed for something that nothing on the page is called (instead.py).
         self._instead: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
+        # And what that is in its row, by the role and the name of the step: an expectation of that name means it too (#437).
+        self._pressed: weakref.WeakKeyDictionary[Any, dict[tuple[str, str], Pressed]] = weakref.WeakKeyDictionary()
         # The controls the check on each page used that a person reads under other words (shown_name.py, #323),
         # and the reads under way: the loop keeps no strong reference to a task.
         self._two_names: weakref.WeakKeyDictionary[Any, list[TwoNames]] = weakref.WeakKeyDictionary()
@@ -1865,11 +1867,12 @@ class CheckRunner:
             found = await _in_its_row(page, step)
             if found is None or leaves():
                 raise
-        control, how = found
+        control, how = found.control, found.how
         if how not in (kept := self._instead.setdefault(page, [])):
             kept.append(how)  # before the press: of one that fails, too, it is said what was used
         if before_instead is not None:
             await before_instead()
+        await self._keep_pressed(page, step.target, found)
         self._read_names(page, control, self.action_timeout * 1000)
         await self._before_acting(page, control)
         self._begun[page] = True
@@ -1878,6 +1881,18 @@ class CheckRunner:
         except Exception as exc:
             raise InsteadNotDone(exc, control) from _Log(str(exc))
         return how
+
+    async def _keep_pressed(self, page: Page, target: Locator | None, found: InItsRow) -> None:
+        """Before the press of ``found`` for ``target``: where an expectation of the same name finds that control again."""
+        assert target is not None and target.role and target.name
+        within = target.within
+        with contextlib.suppress(Exception):  # the page does not answer, or its heading is no text that a check can say
+            if heading := await rows.heading_of(page, found.row):
+                within = Locator(role=ITEM, name=found.row.name, under=heading)
+                kept = self._items.setdefault(page, [])  # asked before each step, this one too: what the press does is told by that
+                if within not in kept:
+                    kept.append(within)
+        self._pressed.setdefault(page, {})[target.role, _folded(target.name)] = Pressed(found.name, found.row.name, within)
 
     async def evaluate(self, page: Page, exp: Expectation, before: str | None = None) -> ExpectationOutcome:
         """Evaluate one expectation on ``page``, retrying until it holds or the expectation timeout passes."""
@@ -2132,9 +2147,13 @@ class CheckRunner:
         deadline = time.monotonic() + self.expect_timeout
         gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
         gone, patience = 0, Patience()
+        pressed, untold = self._pressed_for(page, exp), False
         while True:
             looked_at = time.monotonic()
-            passed, actual = await self._probe(page, exp, before, patience)
+            if pressed is not None:
+                passed, actual, untold = await self._in_the_pressed_row(page, exp, before, patience, pressed)
+            else:
+                passed, actual = await self._probe(page, exp, before, patience)
             unanswered = actual.startswith("error:") and patience.grows_after(actual)
             if exp.exactly and not passed and (held := await self._held_before(page, exp)):
                 passed, actual = True, f"hidden: nothing is called exactly that any more; {held}"
@@ -2155,11 +2174,53 @@ class CheckRunner:
                 if held:
                     actual = f"{actual.partition(':')[0]}: {held}"
                 scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
-                not_told = not passed and (actual.endswith(UNTOLD) or any([await _not_told(page, t, exp) for t in (scoped, exp.before) if t is not None]))
+                not_told = not passed and (untold or actual.endswith(UNTOLD) or any([await _not_told(page, t, exp) for t in (scoped, exp.before) if t is not None]))
                 return ExpectationOutcome(
                     description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name, held_before=bool(held), not_told=not_told
                 )
             await asyncio.sleep(0.1)
+
+    def _pressed_for(self, page: Page, exp: Expectation) -> Pressed | None:
+        """What a step of the check pressed for the name that ``exp`` expects to be gone, or to be seen; None when that was no other control."""
+        target = exp.target
+        is_asked = exp.kind in ("hidden", "visible") or (exp.kind == "count" and exp.max == 0)
+        if not is_asked or target is None or not (target.role and target.name):
+            return None
+        pressed = self._pressed.get(page, {}).get((target.role, _folded(target.name)))
+        within = target.within or exp.within
+        if pressed is None or (within is not None and _folded(within.name or within.text or "") != _folded(pressed.row)):
+            return None
+        return replace(pressed, within=within) if within is not None and within.under else pressed  # under another heading it is another row
+
+    async def _in_the_pressed_row(self, page: Page, exp: Expectation, before: _First, patience: Patience, pressed: Pressed) -> tuple[bool, str, bool]:
+        """``_probe`` of ``exp`` as the step of that name was read: the control in its row (#437). And whether the page does not tell.
+
+        Gone is what the row surely has no more, a row that was told and is gone, or a control that the page has nowhere. That nothing
+        is called the whole name proves nothing: nothing was. Once something is, that is meant. Seen is only what surely is in the row.
+        """
+        assert exp.target is not None
+        try:
+            if await _is_called_so(page, exp.target):
+                return *await self._probe(page, exp, before, patience), False
+            inside = pressed.within if exp.kind != "count" else None
+            there = exp.model_copy(update={
+                "target": exp.target.model_copy(update={"name": pressed.name, "within": inside}), "within": pressed.within if exp.kind == "count" else None,
+            })  # fmt: skip
+            holds_so, said = await self._probe(page, there, before, patience) if pressed.within is not None else (False, "")
+            if exp.kind == "visible":
+                return (True, said, False) if holds_so else (*await self._probe(page, exp, before, patience), False)
+            if holds_so and not await _is_without_its_item(page, pressed):  # inside nothing nothing is, as in a list that is loading
+                return True, said, False
+            if gone := await _gone_with_its_row(page, there, pressed):
+                return True, gone, False
+            what = f'the {exp.target.role} "{pressed.name}" in the row "{pressed.row}", which a step pressed'
+            if pressed.within is None:
+                return False, f"the page does not tell whether {what} is gone", True
+            scoped = there.target if there.within is None or there.target is None else there.target.model_copy(update={"within": there.within})
+            untold = pressed.within.role != ITEM or (scoped is not None and await _not_told(page, scoped, there))
+            return False, f"{said} ({what})", untold
+        except Exception as exc:  # the page changed under the look
+            return False, f"error: {_short(exc)}", False
 
     async def _probe(self, page: Page, exp: Expectation, before: _First, patience: Patience | None = None) -> tuple[bool, str]:
         """Whether ``exp`` holds now, and what was seen. In an ``item``, not by what may be there and was not told (#437)."""
@@ -2809,20 +2870,38 @@ async def _said_beside(page: Page, item: Locator, listed: PWLocator) -> Literal[
     return "apart" if len(await _visible(its_name)) > len(await _visible(inside)) else "listed"
 
 
+# What assistive technology is not told of. A library hides the page so while its dialog is open, and a person sees it behind that.
+_NOT_FOR_ROLES = ":is([aria-hidden=true], [inert]), :is([aria-hidden=true], [inert]) *"
+
+
+async def _seen_without_a_role(page: Page, scope: Page | PWLocator, loc: Locator) -> PWLocator:
+    """What ``loc`` names in ``scope`` that a person sees and a lookup by role leaves out (#437)."""
+    if not loc.role:
+        return page.locator(_NOWHERE)
+    left_out = page.locator(_NOT_FOR_ROLES)
+    if not await scope.get_by_role(cast(Any, loc.role), include_hidden=True).and_(left_out).count():
+        return page.locator(_NOWHERE)
+    return _locate(scope, await _as_read(scope, loc, hidden=True), hidden=True).and_(left_out).filter(visible=True)
+
+
 async def _may_hold_more(page: Page, loc: Locator, *, unseen: bool) -> str:
     """Why the page does not tell that what was found of ``loc`` in its ``item`` is all there is in it; '' when it does (#437).
 
-    ``unseen``: what is there and not in sight counts too, as it does for a ``count``. Asked after the item was read, so the item is
-    looked for once more: one that left the page meanwhile had nothing in it.
+    ``unseen``: what is there and not in sight counts too, as it does for a ``count``. Asked after the item was read, and the item is
+    looked for once more at the end: one that left the page meanwhile had nothing in it.
     """
     assert loc.within is not None
-    everywhere = _locate(page, await _as_read(page, loc))
-    elements = [everywhere.nth(i) for i in range(min(await everywhere.count(), anyitem.MOST_ASKED + 1))] if unseen else await _visible(everywhere)
+    found = _locate(page, await _as_read(page, loc))
+    everywhere = (found if unseen else found.filter(visible=True)).or_(await _seen_without_a_role(page, page, loc))
+    beyond = await anyitem.beyond(page, loc.within, everywhere)
     scope, listed, problem, _missing_scope = await _item(page, loc)
     if scope is None:
         return problem
-    why = await anyitem.beyond(page, loc.within, elements, scope if listed else None)
-    return why or (await _item(page, loc))[2]
+    if await (await _seen_without_a_role(page, scope, loc)).count():
+        return "one is in sight there, in a part of the page that is hidden from assistive technology"
+    if listed:  # all of it is known then, and only what the rows put beside it in one row, or in a slot of the list, is asked about
+        return "one stands beside that item, in what may be a part of it" if beyond.beside else ""
+    return "one is on the page, and the page does not tell whether it is in that item" if beyond.untold else ""
 
 
 def _in_an_item(exp: Expectation) -> Locator | None:
@@ -2843,7 +2922,8 @@ async def _item_not_told(page: Page, loc: Locator, exp: Expectation | None) -> b
     assert loc.within is not None and loc.within.under
     refused = False
     try:
-        if not await page.get_by_role("heading", name=whole_words(loc.within.under)).count():
+        # Also one behind an open dialog, where no role is found.
+        if not await page.get_by_role("heading", name=whole_words(loc.within.under), include_hidden=True).filter(visible=True).count():
             return False
         scope = (await _item(page, loc))[0]
         refused = scope is None
@@ -3678,6 +3758,10 @@ class _Named:
     acted: set[str] = field(default_factory=set)
 
 
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
 def _items_of(check: Check) -> list[Locator]:
     """Each ``item`` that ``check`` looks inside, whatever its role."""
     targets = [step.target for step in check.steps] + [t for e in check.expect for t in (e.target, e.before)]
@@ -3803,12 +3887,44 @@ async def _seen_as(page: Page, exp: Expectation) -> list[PWLocator]:
     return await _visible(_locate(scope, await _as_read(scope, exp.target))) if scope is not None else []
 
 
-async def _in_its_row(page: Page, step: Step) -> tuple[PWLocator, str] | None:
+async def _is_called_so(page: Page, target: Locator) -> bool:
+    """Whether something on the page, in sight or not, is called what ``target`` says."""
+    return bool(await (await _found(page, target)).count() or await _locate(page, target, hidden=True).count())
+
+
+async def _is_without_its_item(page: Page, pressed: Pressed) -> bool:
+    """Whether the element that the step named with a role of its own, and not as an ``item``, is not on the page."""
+    within = pressed.within
+    return within is not None and within.role != ITEM and not await _locate(page, await _as_read(page, within)).count()
+
+
+async def _gone_with_its_row(page: Page, there: Expectation, pressed: Pressed) -> str:
+    """What was seen when the control of ``there``, which a step pressed, is gone although its row has no answer; '' when that is not told.
+
+    The row was deleted, and the page tells that by the rows beside it. Or the page has no such control at all, as when it was the only row.
+    """
+    assert there.target is not None
+    within = pressed.within
+    if within is not None and within.role == ITEM:
+        is_gone = (await anyitem.told(page, within)).state == "missing"
+    else:  # no rule of the rows tells of it: other items of the list are drawn
+        is_gone = within is not None and await _is_without_its_item(page, pressed) and await _first_seen(_locate(page, Locator(role=within.role))) is not None
+    if is_gone:
+        return f'hidden: the row "{pressed.row}" is gone'
+    anywhere = there.target.model_copy(update={"within": None})
+    found = _locate(page, await _as_read(page, anywhere))
+    left = found if there.kind == "count" else found.filter(visible=True)
+    if await left.count() or await (await _seen_without_a_role(page, page, anywhere)).count():
+        return ""
+    return f"{_MISSING}: nothing on the page is called {anywhere.describe()}"
+
+
+async def _in_its_row(page: Page, step: Step) -> InItsRow | None:
     """What ``step`` means when nothing on the page, in sight or not, is called what it says (``instead.py``)."""
     if step.target is None or not may_be_in_a_row(step):
         return None
     try:
-        if await (await _found(page, step.target)).count() or await _locate(page, step.target, hidden=True).count():
+        if await _is_called_so(page, step.target):
             return None
         scope, _why, _missing = await _within(page, step.target)
         return await control_in_its_row(page, step.target, cast("PWLocator", scope) if step.target.within is not None else None) if scope is not None else None
