@@ -23,7 +23,9 @@ output is a verdict:
 - A criterion a model judged is labelled `LLM-judged` and cannot pass the
   gate on its own (`gate/decision.py: decide`).
 - The Reviewer's notes are advice unless a program backs them
-  (`crew/reviewer.py: prescan`, `holds_pull_request`).
+  (`crew/reviewer.py: prescan`, `holds_pull_request`). One above low may start
+  the one repair turn of a run that passed, within limits that code checks
+  (`crew/model_notes.py`); what comes of it is never called fixed.
 
 ## Alternatives considered
 

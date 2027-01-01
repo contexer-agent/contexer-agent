@@ -2336,7 +2336,7 @@ Per attempt *n*:
 2. **Tamper guard** (`_ContractGuard`): the contract files are compared with
    the bytes saved at the start; any change is put back and the run ends
    `tampered` (a repair of the looks alone is undone instead, and the pass
-   before it stands: `look.py: undo_look_repair`). `finalize` compares them
+   before it stands: `look.py: undo_advised_repair`). `finalize` compares them
    once more, after the app's code ran, and a change always ends the run
    `tampered` there; every replay reads `contexer.toml` from the saved bytes
    (`RunContext.config`).
@@ -2809,7 +2809,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
 | `ensure_app` | Starts the app, or restarts it when files changed since it started (see "The app runs the files it is judged on") | No |
 | `test` | Replays every approved check in Chromium | No |
 | `score` | Scores the attempt, reverts a worse one to the best, ends the run on a pass or when no round is left | No |
-| `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair. A model's note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
+| `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair, also on a model's note alone. Such a note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
 | `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, replays the failing checks first, unless a failing server had them replayed already: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
@@ -3971,8 +3971,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn
-  (`MAX_REVIEW_REPAIRS`), in the session that did the work, with only the
-  backed notes in the prompt. If that turn passes, it is reviewed again
+  (`MAX_REVIEW_REPAIRS`), in the session that did the work, with the
+  backed notes in the prompt and, apart from them, the model's (below). If that turn passes, it is reviewed again
   and the run ends. If it breaks a check, or the agent does not complete
   it (it fails, or is stopped at its time limit, whatever files it had
   changed by then and whether or not the checks would pass on them:
@@ -3981,6 +3981,45 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   `succeeded` on that attempt, and the notes stay in the report. So a
   review can ask for more, and no note can take a pass away: `finalize`
   still recomputes the gate's decision on the attempt that stands.
+  **A note only a model stands behind may start that turn too** (#262,
+  `crew/model_notes.py`). In three live runs the Reviewer named faults no
+  browser check sees (a payment a retrying helper sends twice), and the
+  run said "0 to fix". So its medium and high notes are put to the coding
+  agent, alone or beside the backed ones, and never in a second turn.
+  `may_ask`: code found the line the note quotes, nothing that ran
+  answered it, it is not for a person, and it is not on a test or a
+  manifest. A run that replaces approved looks asks for what is left of
+  that list only. The prompt says it is a model's reading that may be
+  wrong, quotes it as untrusted, and asks to change nothing where the
+  code does not show the fault. What guards the turn is code, as the
+  note may be a compromised model's:
+  - before anything is replayed (`out_of_bounds`), the turn is undone
+    when it changed a file that is not part of the change, a test or a
+    manifest or lock file, deleted a file, wrote a statement that
+    creates, alters or drops a table, or added what the scan notes at
+    medium or above (a secret, a validation taken out). A backed note in
+    the same turn may be mended in the file it names, and one that needs
+    any file (a command that fails, a page) lifts the rules about files;
+  - a protected file (the contracts, the intent, `contexer.toml`) is put
+    back and the turn undone. With no backed note in it the run does not
+    end `tampered`: a model's note cannot cost a pass;
+  - every check is replayed, and a turn that fails one is undone, as is
+    one after which more is broken on the pages;
+  - the review after it runs the project's commands again. Where no
+    backed note was in the turn, one that passed before and does not now
+    (`broke_a_command`), or something new the scan or the form shows
+    (`new_facts`), undoes it, and the first review's record stands.
+  A note is never said to be fixed. `RunOutcome.note_repair` holds what
+  was asked and what became of it: the code was changed, nothing was
+  changed, or the turn was undone. The summary, the report and the pull
+  request say it, and that no program confirmed it. The notes about the
+  code as it was are then listed apart from those of the second reading.
+  A high note whose code was changed keeps the pull request a draft and
+  is in the first line: that the Reviewer does not repeat it shows
+  nothing. Not seen by these rules: a harmful edit inside the files of
+  the change that every check and command passes; a table added through
+  an ORM's schema file that is part of the change.
+  `[review] repair_notes = false` turns it off.
   The Reviewer is also given what was assumed when the checks were
   drafted, and hands in, under `not_done`, which part of the goal the
   change does not do (#371). Code that is missing has no line to quote,
@@ -6388,6 +6427,7 @@ provider's bare error.
 | `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
+| `[review] repair_notes` | `true` | Whether a medium or high note of the model's that no program confirmed may start the one repair turn of a run that passed, or join it (`crew/model_notes.py`). `false`: such a note is only reported |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `repair` | How the pages look, measured in a run: `repair` tells a person and lets what is broken or looks generated start the one repair turn a review may start, `report` only tells, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |

@@ -663,7 +663,20 @@ ends Needs human with exit code 2 and a draft pull request, and its last line
 names the sentence, says that a model drafted the check and nobody approved
 it, and shows the check. If it could not be run, nothing changes. The check
 is kept in `review-check.json` in the run folder and never added to the
-contract. `[review] prove_notes = false` turns the drafted check off. An earlier check that was already failing before
+contract. `[review] prove_notes = false` turns the drafted check off.
+
+The review also names faults no browser check sees, such as a payment that is
+sent twice after a lost connection. A medium or high note of this kind is put
+to the coding agent once, as a model's reading that may be wrong. It may change
+only files the change already touched, and no test, dependency or database
+table. Every check is replayed, and the turn is undone when one fails or when a
+command of the project that passed before does not pass after it. The end of
+the run says what was changed after which note, that the coding agent changed
+nothing, or that the turn was undone. It never says "fixed", because no program
+confirmed the note. The exit code does not change. `[review] repair_notes =
+false` turns it off.
+
+An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. So
 is one that fails when the earlier checks could not be replayed before the
 first turn ("Not judged"): nothing says whether this change broke it. And so
