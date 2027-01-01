@@ -8,10 +8,13 @@ easily, and the check on it never ended. Closing the context ends every call tha
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
+import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
@@ -25,10 +28,36 @@ SILENT_FOR = 15.0
 # Seconds the page may take that another one is opened from. Until the new one is there, the browser answers nothing about
 # the old one, and a dev server compiles a page when it is first asked for: the sign-in gives it 60 s.
 OPENED_WITHIN = 90.0
+# Megabytes of free memory below which it is said beside a silent page. Seen with 30 to 360 MB free: a right page was silent (#629).
+LITTLE_MEMORY = 500
 
 
 class PageStuck(Exception):
-    """The page stopped answering, and its context was closed for it."""
+    """The page stopped answering, and its context was closed for it. ``silent``: it was there, and gave no sign of life."""
+
+    def __init__(self, why: str, silent: bool = False) -> None:
+        super().__init__(why)
+        self.silent = silent
+
+
+def why_silent() -> str:
+    """Both causes of a page that is silent from the start. Nothing in the browser tells them apart."""
+    free = free_memory()
+    little = f"; only {free} MB of memory are free" if free is not None and free < LITTLE_MEMORY else ""
+    return f"a script on it may run in an endless loop, or this computer is too busy to show it{little}"
+
+
+def free_memory() -> int | None:
+    """The megabytes of memory this computer has free; None where that is not known."""
+    try:
+        if sys.platform == "win32":
+            status = (ctypes.c_ulonglong * 8)()  # MEMORYSTATUSEX: its size and the load in the first, then total, free, ...
+            ctypes.cast(status, ctypes.POINTER(ctypes.c_ulong))[0] = ctypes.sizeof(status)
+            return status[2] >> 20 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        lines = Path("/proc/meminfo").read_text(encoding="ascii").splitlines()
+        return next((int(line.split()[1]) >> 10 for line in lines if line.startswith("MemAvailable:")), None)
+    except (OSError, ValueError, IndexError):  # macOS has no such file
+        return None
 
 
 @asynccontextmanager
@@ -56,7 +85,7 @@ async def answering(context: C) -> AsyncIterator[C]:
     finally:
         watching.cancel()
     if watch.why:
-        raise PageStuck(watch.why)
+        raise PageStuck(watch.why, watch.silent)
     if failed is not None:
         raise failed
 
@@ -66,6 +95,7 @@ class _Watch:
 
     def __init__(self, context: Any) -> None:
         self.why = ""  # why the context was closed
+        self.silent = False  # the page was there and did not answer; not one that did not come
         self._context = context
         self._asked: asyncio.Future[Any] | None = None  # the last question
         self._on_its_way: set[Any] = set()  # the documents that were asked for and have no answer yet
@@ -104,5 +134,6 @@ class _Watch:
                 if now - began > OPENED_WITHIN:
                     return f"the page that was being opened did not come within {OPENED_WITHIN:.0f} s"
             elif now - silent > SILENT_FOR:
+                self.silent = True
                 return f"the page stopped answering for {SILENT_FOR:.0f} s: a script on it may run in an endless loop"
         return ""

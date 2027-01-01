@@ -22,7 +22,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from contexer.addresses import credential_values, has_credentials, without_credentials
 from contexer.browser.launch import BrowserStartError, chromium, close_browser
-from contexer.browser.stuck import PageStuck, answering
+from contexer.browser.stuck import PageStuck, answering, why_silent
 from contexer.observer.browser import did_not_start
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
@@ -384,7 +384,13 @@ def _missed_too(result: CheckResult, others: list[CheckResult]) -> bool:
 
 
 class SignInError(Exception):
-    """The configured login flow did not reach a signed-in state."""
+    """The configured login flow did not reach a signed-in state.
+
+    ``page_silent``: its page gave no sign of life twice, before any step was done, so no step and no account is why (#629)."""
+
+    def __init__(self, why: str, page_silent: bool = False) -> None:
+        super().__init__(why)
+        self.page_silent = page_silent
 
 
 # What puts the app's data back before a check. Called with nothing for the default (``[app] reset``) and
@@ -625,6 +631,9 @@ class CheckRunner:
         self.cold = False
         # Set for every sign-in: a click or key that was sent is made, and what the page shows then decides (`_was_sent`, #580).
         self.signs_in = False
+        # Whether a step of the replay under way has begun, and whether its page was silent before one had (#629).
+        self._step_begun = False
+        self._silent_at_first = False
         self.trace = trace
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
@@ -1047,7 +1056,27 @@ class CheckRunner:
         first step (at most ``SIGN_IN_QUIET_SECONDS``): for a sign-in that is tried again (#286).
         ``first_load`` is how long, in seconds, the pages of the sign-in may take together to load and show
         what a step is about, on a dev server that has not compiled them yet (`_first_page`, #337).
+
+        A page that gives no sign of life before the first step is opened once more: nothing was typed or sent by then, and a
+        computer short of memory does that to a right page (#629).
         """
+        how = (base_url, path, flow, screenshot, timeout_scale, quiet_first, first_load)
+        try:
+            return await self._sign_in_once(*how)
+        except SignInError as exc:
+            if not exc.page_silent:
+                raise
+        try:
+            return await self._sign_in_once(*how)
+        except SignInError as exc:
+            if not exc.page_silent:
+                raise
+            raise SignInError(f"the sign-in page stopped answering while it was opened, also when it was opened a second time: {why_silent()}", page_silent=True) from None
+
+    async def _sign_in_once(
+        self, base_url: str, path: str, flow: Check, screenshot: Path | None, timeout_scale: float, quiet_first: bool, first_load: float
+    ) -> dict[str, Any]:
+        """One try of :meth:`sign_in`, in a browser of its own."""
         allow_secret_names(flow.secrets())  # the sign-in steps come from contexer.toml, which the person wrote
 
         async with chromium(self.headless) as browser:
@@ -1080,7 +1109,7 @@ class CheckRunner:
                             except Exception as exc:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
                     with masking(self.secrets), masking(credential_values(base_url)), masking(_typed_values(flow)):
-                        raise SignInError(_without_queries(masked_first("; ".join(problem))))
+                        raise SignInError(_without_queries(masked_first("; ".join(problem))), patient._silent_at_first)
                 self.sign_in_doubt = patient.sign_in_doubt
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
@@ -1267,6 +1296,7 @@ class CheckRunner:
         The evidence too: a page can start its loop when everything was seen, and nobody can use it then.
         """
         result, page = CheckResult(criterion_id=criterion_id, passed=False), None
+        self._step_begun = self._silent_at_first = False
         try:
             async with answering(context):
                 result, page = await self._exercise(context, url, criterion_id, check, **how)
@@ -1274,6 +1304,7 @@ class CheckRunner:
                     await self._capture_evidence(context, page, result, artifacts_dir, tracing)
             return result, page
         except PageStuck as stuck:
+            self._silent_at_first = stuck.silent and not self._step_begun
             with masking(self.secrets), masking(credential_values(url)):
                 return _stopped_answering(result, check, str(stuck)).masked(mask_here()), None
 
@@ -1483,7 +1514,7 @@ class CheckRunner:
             todo = deque(enumerate(check.steps, 1))
             while todo:
                 n, step = todo.popleft()
-                got_to = n
+                got_to, self._step_begun = n, True
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
