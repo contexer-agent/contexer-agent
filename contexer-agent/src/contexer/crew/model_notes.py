@@ -184,19 +184,21 @@ def notes_repair_prompt(notes: Sequence[ReviewNote], ask: Sequence[ReviewNote], 
 
 
 def needs_a_free_hand(backed: Sequence[ReviewNote]) -> bool:
-    """Whether a program's note in the same turn may need any file to mend it: a command that fails, a page, a lost field."""
-    return any(note.source != "scan" or not note.file for note in backed)
+    """Whether a program's note in the same turn may need any file to mend it: a command that fails, a page, a lost field.
+
+    Not a form that a double click sends twice: its page is in the change, or is one of the files beside it."""
+    return any(note.source != "press" and (note.source != "scan" or not note.file) for note in backed)
 
 
-def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], backed: Sequence[ReviewNote] = ()) -> str:
+def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], backed: Sequence[ReviewNote] = (), *, any_file: bool = False) -> str:
     """Why the turn is undone before anything is replayed, or ''. ``diff`` and ``changed`` are that turn's alone.
 
     ``diff`` holds the files whole: a column may be added far below the line that makes the table. ``files`` are those of
     the change before it, and up to ``MAX_OUTSIDE`` plain source files that were there may be changed beside them. ``backed`` are the program's notes the turn was asked to mend as well:
-    a file one of them names may be changed for it, and where one needs a free hand the rules about which files go.
+    a file one of them names may be changed for it, and where one needs a free hand, or with ``any_file``, the rules about which files go.
     """
     parsed, changed = _parse(diff), [path for path in changed if not is_database(path)]  # the running app writes one by itself
-    if not needs_a_free_hand(backed):
+    if not (any_file or needs_a_free_hand(backed)):
         named = {note.file for note in backed}
         rest = [path for path in changed if path not in named]
         if manifests := [path for path in rest if _is_manifest(path)]:
@@ -285,7 +287,7 @@ def new_facts(before: Sequence[ReviewNote], after: Sequence[ReviewNote]) -> str:
     """Why the turn is undone by what a program found in the code or the form after it and not before it, or ''."""
     known = {(note.source, note.category, note.file) for note in before if note.severity != "low"}
     for note in after:
-        if note.source in ("scan", "form") and note.severity != "low" and not note.for_person and (note.source, note.category, note.file) not in known:
+        if note.source in ("scan", "form", "press") and note.severity != "low" and not note.for_person and (note.source, note.category, note.file) not in known:
             return f"a program found this after it: {one_line(note.explanation, _MAX_WHY).rstrip('.')}"
     return ""
 

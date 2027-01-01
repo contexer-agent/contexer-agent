@@ -103,6 +103,7 @@ from contexer.verification.ownnames import own_names, put_back
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
+from contexer.verification.twice import TwoPresses
 from contexer.verification.under import (
     INNER_ITEMS,
     ITEM,
@@ -607,6 +608,9 @@ class CheckRunner:
         self.sign_in_again: SignInAgain | None = None
         self.on_judged: Judged | None = None
         self.before_step: BeforeStep | None = None
+        # Makes one step of the check a double click and reads what that sent (twice.py, #630); and whether the step under way is it.
+        self.twice: TwoPresses | None = None
+        self._double: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
         self.headless = headless
         self.navigation_timeout = navigation_timeout
         self.action_timeout = action_timeout
@@ -1327,6 +1331,9 @@ class CheckRunner:
         # What the app's server did not answer in time, and what the check sent it (#353): evidence, never a failure.
         asked = RequestLog(url, self.network_errors, slow_after=self.action_timeout, unanswered_after=self.expect_timeout, mask=hidden)
         got_to = 0  # how far the check got (CheckResult.got_to)
+        last_press = max((n for n, step in enumerate(check.steps, 1) if step.action in ("click", "press")), default=0)
+        pressed_at: float | None = None  # when that was made, and when the step after it began
+        went_on_at = math.inf
         looked_for: dict[str, str] = {}  # what the step that failed names: the page is cut around it (#376)
 
         def finish(
@@ -1383,6 +1390,7 @@ class CheckRunner:
                 got_to=got_to,
                 server_trouble=asked.trouble(),
                 writes=asked.writes(),
+                press_sent=asked.writes(pressed_at, went_on_at) if pressed_at is not None else [],
                 unanswered=asked.unanswered(),
                 duration_seconds=time.monotonic() - started,
             ).masked(hidden)
@@ -1509,6 +1517,8 @@ class CheckRunner:
                 if step.action in ("goto", "request") and acted_at:
                     left_unanswered += await self._let_it_save(page, open_requests, acted_at)
                     acted_at = []
+                if last_press < n and step.action != "wait" and pressed_at is not None and math.isinf(went_on_at):
+                    went_on_at = time.monotonic()
                 known = dict(firsts)
                 came = (n not in acting and n != first_at) or await self._first_texts(page, compared, step.target, asked_for, firsts)
                 if step.action not in ("goto", "request", "wait"):
@@ -1536,8 +1546,21 @@ class CheckRunner:
 
                     told.begin(_has_one_of(credential_secrets(check)))
                 self._begun[page] = False
+                twice = self.twice if self.twice is not None and self.twice.at == n else None
+                if twice is not None:
+                    await twice.begin(page, url)
+                self._double[page] = twice is not None
+                if n == last_press:
+                    pressed_at = time.monotonic()
                 try:
-                    await self.perform(page, step, url, came=came, leaves=leaves, before_instead=read_again)
+                    try:
+                        await self.perform(page, step, url, came=came, leaves=leaves, before_instead=read_again)
+                    finally:
+                        if twice is not None:
+                            twice.release()
+                    if twice is not None:
+                        await self._let_it_save(page, open_requests, acted_at[-1:])
+                        await twice.read()
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
                     did = did if step.action in ("wait", "request") else f"step {n} '{step.describe()}'"
                 except Exception as exc:
@@ -1877,7 +1900,7 @@ class CheckRunner:
         await self._before_acting(page, control)
         self._begun[page] = True
         try:
-            await _act(control, step.action, "", self.action_timeout * 1000, signs_in=self.signs_in)
+            await _act(control, step.action, "", self.action_timeout * 1000, signs_in=self.signs_in, twice=self._double.get(page, False))
         except Exception as exc:
             raise InsteadNotDone(exc, control) from _Log(str(exc))
         return how
@@ -1980,7 +2003,7 @@ class CheckRunner:
             self._begun[page] = True
             if step.action in ("check", "uncheck"):
                 return await _tick(target, step.action, left, of=timeout, clicked=self._clicked.pop(page, False))
-            await _act(target, step.action, value, left, signs_in=self.signs_in, box=box)
+            await _act(target, step.action, value, left, signs_in=self.signs_in, box=box, twice=self._double.get(page, False))
         except _NotDone:
             raise  # a box: said with all of the step's time already, and whether it was clicked
         except Exception as exc:
@@ -2019,7 +2042,7 @@ class CheckRunner:
                 elif step.action in ("check", "uncheck"):
                     await looks.tick(page, elements[0], clicked=clicked)
                 else:
-                    await _act(elements[0], step.action, value, looks.left(), signs_in=self.signs_in, box=looks.box)
+                    await _act(elements[0], step.action, value, looks.left(), signs_in=self.signs_in, box=looks.box, twice=self._double.get(page, False))
             except Exception as exc:
                 if _had_left(exc) and not looks.over():
                     continue
@@ -3540,9 +3563,11 @@ def _had_left(exc: BaseException) -> bool:
     return isinstance(exc, _Left) or _short(exc).endswith(": Element is not attached to the DOM")
 
 
-async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, signs_in: bool = False, box: bool = False) -> None:
-    """One action of a step. ``signs_in``: what was sent is made (``_was_sent``). A box: ``_click_box``, ``_click``."""
-    if action in ("click", "press"):
+async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, signs_in: bool = False, box: bool = False, twice: bool = False) -> None:
+    """One action of a step. ``signs_in``: what was sent is made (``_was_sent``). A box: ``_click_box``, ``_click``. ``twice``: a double click."""
+    if action == "click" and twice:
+        await on.dblclick(timeout=timeout)
+    elif action in ("click", "press"):
         try:
             await (_click(on, timeout, box=box) if action == "click" else on.press(value, timeout=timeout))
         except Exception as exc:
