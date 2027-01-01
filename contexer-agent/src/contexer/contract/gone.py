@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from contexer.contract.coverage import names_of, needs_its_target
 from contexer.contract.filters import ends_filtered, is_gone
@@ -73,6 +74,8 @@ _NAMED = re.compile(r'^\s*- (\w+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 _LINE = re.compile(r"""^(?P<pad>\s*)- '?(?P<role>\w+)(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?: \[[^\]]*\])*'?(?::(?: (?P<says>.*))?)?$""")
 # The lines inside an item that say what it is called: what a button in it is called is no name of the item.
 _SAYS_THE_ITEM = ("text", "paragraph", "heading", "link", "cell", "strong")
+# What is pressed or filled: whether its name is seen beside the item's, or is a label of an icon, an outline does not say.
+_CONTROLS = frozenset({"button", "checkbox", "combobox", "menuitem", "option", "radio", "searchbox", "slider", "spinbutton", "switch", "tab", "textbox"})
 _QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,80})["'`”’]""")
 _SAYS_EMPTY = re.compile(r"\b(?:no|nothing|none|empty)\b", re.IGNORECASE)
 _TICKED = ("checkbox", "switch", "radio")
@@ -393,6 +396,36 @@ def _done_to(check: Check, names: Sequence[str]) -> set[str]:
 def was_read_whole(seen: str | None) -> bool:
     """Whether the whole page was read, so that what is not in ``seen`` was not on it."""
     return bool((seen or "").strip()) and not was_cut(seen or "") and _STILL_LOADING not in (seen or "")
+
+
+class Said(NamedTuple):
+    """What an element says in the outline of a page: its own name, the lines in it, and whether it has a control or a field in it."""
+
+    name: str
+    lines: list[str]
+    has_control: bool
+
+
+def outline(page: str, role: str) -> list[Said]:
+    """Each element of ``role`` in the outline ``page``. What stands in one that is inside another belongs to the inner one."""
+    found: list[tuple[int, int]] = []
+    said: list[Said] = []
+    for text in page.split("\n"):
+        line = _LINE.match(text)
+        if line is None:
+            continue
+        depth = len(line["pad"])
+        while found and found[-1][0] >= depth:
+            found.pop()
+        name, says = ((part or "").replace('\\"', '"').strip("\"'") for part in (line["name"], line["says"]))
+        if line["role"] == role:
+            said.append(Said(name, [says] if says else [], False))
+            found.append((depth, len(said) - 1))
+        elif found and line["role"] in _CONTROLS:
+            said[found[-1][1]] = said[found[-1][1]]._replace(has_control=True)
+        elif found:
+            said[found[-1][1]].lines.extend(part for part in (name, says) if part)
+    return said
 
 
 def _has(seen: str | None, role: str, name: str) -> bool:

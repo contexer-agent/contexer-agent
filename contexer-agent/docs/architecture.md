@@ -290,6 +290,10 @@ the press, because the page went on while the step waited. The evidence says
 what was pressed. An expectation is never read this way: "Edit Car loan" is
 not visible on a page that says "Edit".
 
+A text is found as a part of any text, so "Resolved" is hidden fails on a button "Mark as resolved". Where the
+check itself expects to see that button in the same place, its name is not read as the word (#603): what is left
+of the text a person sees there must not have it.
+
 A longer name also stands for a shorter one that is expected to be gone
 (`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
 `button "Save" is hidden` fails after the form with "Save" was closed (#346).
@@ -1830,6 +1834,10 @@ because it installs missing dependencies and runs the project's commands.
 
 ### `[app] reset` (`appserver/reset.py`)
 
+A file with data that the command names (`data_files`: `tests/seed.sql`, not the app's own program) is what every
+check starts from. When the change of a run holds one, the run says so beside its result (`data_changed_line`, #354): the
+checks may pass on rows the coding agent wrote for them. It is not put back, because a new column may have to go in there.
+
 A shell command run before every check (120 s limit), with `{url}` and
 `{port}` filled in. Checks share the app's server, so data one check saves is
 there for the next; the reset puts it back. A failing reset blocks its check.
@@ -2068,9 +2076,34 @@ the attempt (`ask_the_found_code`):
   cannot be, the run ends on that and names `contexer restore RUN --attempt N`.
   A database that a program opened in the meantime is named with that command,
   and the run goes on.
+- **What was saved in that time** (`graph/saved_meanwhile.py`, #418): before the
+  attempt's files go back, each file is compared with `<run>/0` and
+  `<run>/asked`. One that is as in neither was written since. It is kept in
+  `<run>/during-asked-1` first: the code as it was found, with only such files in
+  it. The next such time of the run has the number 2, so no text is written over.
+  A new file that is in the way of none of the attempt's is somebody's from then on
+  (`ShadowRepo.made_meanwhile`, read from those snapshots' messages, so a resume
+  and `contexer restore` know it too). It is treated as what was left out when the
+  run began: no later snapshot of the run holds it, so no diff, no model that
+  reads one and no pull request does, and no restore removes it or writes over
+  it. When the attempt's code needs it, the hand-over names it as any untracked
+  file (`left_behind.py`). What a later turn writes into it is in no diff either.
+  Any other file is as in the attempt again, also one that was deleted,
+  and one line names it with `contexer restore RUN --during-asked N`, which brings
+  back those files alone, a new one too when it is not as it was saved then.
+  Letters count as on the disk: on Windows and macOS `docs/` is `Docs/`. Whether a person or the app wrote a file cannot be told,
+  and the line says so. What the snapshots leave out is not in question: logs,
+  build folders, what git ignores, files that hold secrets. Nor is a lock file
+  when no `package.json` was saved and an install ran for the question: that writes it.
+  With nothing saved there is no line and no snapshot. Limits: a check that was
+  replayed while somebody edited that code is believed all the same, and a file
+  that is saved in the moment between that look and the restore is lost.
 - **Who else asks**: a run that replaces how the pages look opens a few of them on
   that code, by the same function (`on_the_found_code`; decision 0008). It starts
   the app again on the attempt's files at once, for the build that start makes.
+- **A file that a program has open** (Windows) is not put back, and is named.
+  `asking.json` then stays and lists it under `left`: the rest is back, so what is
+  written from then on is not taken for a person's (`files_are_back`).
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
   changed and removed when they are back. `runs show` reads it and names the
@@ -2080,8 +2113,9 @@ the attempt (`ask_the_found_code`):
   first snapshot would be the old code, and what the attempt made would be in
   no diff and in no file. The message names the ways out: put the files back,
   resume that run, `contexer restore RUN --attempt 0` to go on without its
-  work, or delete `asking.json` to go on from the files as they are. A restore
-  also removes files made since, and `--undo` brings them back.
+  work, or delete `asking.json` to go on from the files as they are. The restore
+  and the resume keep what was saved since the code was put in, after the kill
+  too, as the run itself does.
   "As the kill left them" is read from the files the attempt changed,
   each as in `<run>/0`, or some as in `<run>/asked` when the kill came while
   they were being replaced. What the app wrote while the checks ran is not
@@ -3091,6 +3125,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
   it does. The expectation may then be left out, as long as something still says
   what stays, or come back as the heading by its role (`still_there`, above).
+- **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
+  flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
+  the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
+  `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
@@ -3413,7 +3451,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   Nothing is said when one of the two still has a mark, or when something
   else was pressed that may have moved them. It goes back,
   and the order may be left out when the check still reads something: after "Unpin", in the item
-  that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. An order against
+  that was unpinned, since "the entry is still there" also holds when "Unpin" does nothing. The same
+  button pressed twice (#601, a "Pin" that stays "Pin") is said too where the check itself says that the mark is off,
+  because it expects an item that nothing was done to before that one. Expected first, it may be a "Like" that counts
+  each press, and nothing is said. "The button is in the item" is no answer there: only that it is off
+  (`aria-pressed` "false", unchecked), beside something else. An order against
   the goal may come back with the same steps and the two turned round.
   The first is only flagged: the flag at approval says to start what the
   check types with a tag that shares no word with the goal, and a person
@@ -4236,7 +4278,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   replacement ref does not change what a restore writes back.
 
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/asked` (the
-attempt's files while the code as it was found is asked), `<run>/stopped`,
+attempt's files while the code as it was found is asked), `<run>/during-asked-<k>`
+(what was saved the k-th such time), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
 
 A snapshot holds a local database only when the project's `.gitignore` takes it
@@ -4838,6 +4881,13 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
   does not need several calls in one reply; it runs however many arrive.
 - An answer that does not fit the schema goes back to the model with what was
   wrong, at most twice (`MAX_CORRECTIONS`).
+- A call whose arguments are not JSON goes back with the place where they
+  break and the text around it (`llm/structured.py: where_json_breaks`, cut
+  from the masked text), not with the client's own error, which begins with
+  all of the arguments. A coding agent's login has no calls of its own: a
+  reply that begins as the object asked for and is not JSON is such a call
+  (`llm/agent_cli.py: _broken_call`, #600), and any other stays text.
+  Nothing is mended.
 - Tool calls in one reply run in order. A tool that raises, an unknown tool
   and bad arguments all become an error result the model can read; none ends
   the run. Results longer than 20,000 characters are cut.
@@ -5179,6 +5229,13 @@ flowchart LR
   by `workflow/criteria.py: _parse_check`, sent back once when invalid, then
   dropped and reported; after a correction only the checks the agent names
   are replaced or removed, and a check a replay confirmed cannot be removed.
+  The assumptions are numbered after a correction too, and the ones named in
+  `remove_assumptions` are taken out (#598). Their count goes on from that of
+  the readings and of what the person said, so a number means one thing. It
+  is a model's choice, so a line names each of them before the next approval
+  (`reading.py: taken_out_line`). A choice between two readings, a person's
+  answer and what code says of a check (a guessed address, "opens no page")
+  have no number: no answer can take them out.
   The tamper guard (`controller/run.py`) covers `intent/` as well as
   `contracts/`.
 - **Diagnoser** (`crew/diagnoser.py`). `fix_prompt(failures, brief)` writes
@@ -5288,7 +5345,11 @@ flowchart LR
   A check that passes alone is not passed yet. Every check is replayed in order, for an
   earlier check always and for one of the goal when nothing else is left to repair (a turn is due
   anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
-  in that replay is a failure of the attempt.
+  in that replay is a failure of the attempt. When it had passed and a server that stalled is all that
+  went wrong there (`only_stalled`, no 5xx at once), it is replayed once more alone and judged on that (#423):
+  seen live, the server was slow in that replay too, and a coding turn of seven minutes rewrote how a page
+  loads its data, which was right. A page the change makes hang fails again. It is not asked where a check after it
+  stored something that nobody puts back: a late answer beside one row too many may be a wrong page.
   A pass counts when the check's data was put back before it (`_data_put_back`, by
   `gate/session.py: data_stays`): by `[app] reset`, by the check's own `data`, or because the
   app is a static site alone. Without that it counts when no other check stored anything since this
@@ -5642,7 +5703,7 @@ turn.json              contexer run: the coding turn under way (attempt, adapter
 stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
                        a resume reads it once and removes it
 asking.json            contexer run: only while the project holds the code as it was found, the attempt whose
-                       files belong there; left by a kill, and removed by a resume, by `contexer restore`, or by
+                       files belong there; left by a kill, or for a file a program had open, and removed by a resume, by `contexer restore`, or by
                        the next run when the files are no longer as the kill left them
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,

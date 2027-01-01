@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -38,7 +39,8 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, InvalidToolCall, SystemMessage, ToolMessage
+from langchain_core.messages.tool import invalid_tool_call
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
@@ -52,7 +54,7 @@ from contexer.llm.base import (
     LLMResponse,
     sanitize_sensitive_text,
 )
-from contexer.llm.structured import parse_json_object
+from contexer.llm.structured import parse_json_object, where_json_breaks
 
 PROVIDER_ID = "claude-code"
 EXECUTABLE = "claude"
@@ -379,6 +381,7 @@ def _message(reply: CLIReply, tools: Sequence[dict[str, Any]], asked: str) -> AI
     return AIMessage(
         content="" if calls else reply.text,
         tool_calls=calls,
+        invalid_tool_calls=_broken_call(reply.text) if tools and not calls else [],
         usage_metadata={
             "input_tokens": reply.input_tokens,
             "output_tokens": reply.output_tokens,
@@ -390,7 +393,7 @@ def _message(reply: CLIReply, tools: Sequence[dict[str, Any]], asked: str) -> AI
 
 
 def _tool_calls(text: str) -> list[dict[str, Any]]:
-    """The calls a reply names, or none when it is not the JSON object asked for (the loop then says so to the model)."""
+    """The calls a reply names, or none when it is not the JSON object asked for."""
     try:
         data = parse_json_object(text, expect_key="calls")
     except ValueError:
@@ -405,6 +408,22 @@ def _tool_calls(text: str) -> list[dict[str, Any]]:
         arguments = item.get("arguments")
         calls.append({"name": item["tool"], "args": arguments if isinstance(arguments, dict) else {}, "id": f"call_{uuid.uuid4().hex[:12]}", "type": "tool_call"})
     return calls
+
+
+# How a reply begins that is meant as the object asked for.
+_MEANT_AS_CALL = re.compile(r"""\A\s*(?:<think>.*?</think>\s*)?(?:```(?:json)?\s*)?\{\s*"(?:calls"\s*:\s*\[\s*\{\s*"tool|tool)"\s*:\s*"([\w.-]{1,80})\"""", re.DOTALL)
+
+
+def _broken_call(text: str) -> list[InvalidToolCall]:
+    """The call of a reply that is meant as one and is not valid JSON; the loop tells the model the place (#600).
+
+    Passed on as text it was called "none of the answer's fields", which is not what is wrong: the model sent the same slip
+    again until the agent gave up. Nothing is mended here.
+    """
+    meant = _MEANT_AS_CALL.match(text)
+    if meant is None or not where_json_breaks(text):
+        return []
+    return [invalid_tool_call(name=meant[1], args=text, id=f"call_{uuid.uuid4().hex[:12]}", error="the reply is not valid JSON")]
 
 
 # -- which login answers -------------------------------------------------------------------------------

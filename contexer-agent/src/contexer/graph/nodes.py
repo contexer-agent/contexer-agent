@@ -31,7 +31,7 @@ from langgraph.types import interrupt
 from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.app import installs_first, is_files
-from contexer.appserver.reset import starting_data
+from contexer.appserver.reset import data_changed_line, data_files, starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import (
@@ -55,7 +55,7 @@ from contexer.contract.lint import approval_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.contract.otherfields import look as opens_it
 from contexer.contract.otherfields import way_in
-from contexer.contract.reading import Narrowed, smaller_choices
+from contexer.contract.reading import Narrowed, smaller_choices, taken_out_line
 from contexer.contract.store import open_readings, settled_readings
 from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
 from contexer.contract.unused import unused_lines
@@ -249,7 +249,11 @@ from contexer.graph.restyle import (
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
-from contexer.graph.untouched_rows import doubt_what_it_always_said, read_before_the_change
+from contexer.graph.untouched_rows import (
+    doubt_what_it_always_said,
+    doubt_what_was_there_several_times,
+    read_before_the_change,
+)
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
@@ -347,6 +351,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
+        if result.taken_out:  # said here, where they left the intent file, and so above the checks when they are shown again
+            ctx.event("strategy", taken_out_line(result.taken_out))
         criteria = _criteria(result.checks, existing)
         # What an earlier draft set aside stays on the list until a check is written for it.
         described = {c.description for c in criteria}
@@ -1102,6 +1108,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         asked = await ask_the_found_code(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
         # And whether a value the goal's own checks expect in a row they do not touch was ever on the page (#404).
         doubt_what_it_always_said(ctx, state, result)
+        doubt_what_was_there_several_times(ctx, state, result)
         attempt.outcome = result.decision.outcome
         attempt.verified, attempt.refuted, attempt.unverified = (
             result.decision.verified,
@@ -1730,6 +1737,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        # And files the change holds, which every check starts from (#354).
+        seeded = data_changed_line(_changed_data(ctx, state, best)) if terminal != "tampered" else ""
+        if seeded and terminal == "succeeded":
+            caveats.append(seeded)
+        elif seeded:
+            reason = f"{reason} {seeded}".strip()
         if secrets_said and terminal == "succeeded":
             caveats.append(secrets_said)
         elif secrets_said:
@@ -2269,6 +2282,19 @@ async def _grounding(ctx: RunContext, goal: str = "", *, data_is_back: bool = Fa
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()
     return await read_goal_pages(session, ctx.app, goal)
+
+
+def _changed_data(ctx: RunContext, state: LoopState, best: int | None) -> list[str]:
+    """The files with the checks' starting data that differ between the project as it was found and the attempt that is kept."""
+    snapshots = state.get("snapshots", {})
+    if best is None or str(best) not in snapshots or "0" not in snapshots:
+        return []
+    try:
+        settings = load_project_config(ctx.project).app
+    except ProjectConfigError:
+        return []
+    named = data_files(ctx.project, settings.reset, settings.data)
+    return [path for path in ctx.shadow.changed_paths(snapshots["0"], snapshots[str(best)]) if path in named] if named else []
 
 
 def _start_data(ctx: RunContext) -> tuple[str, list[str]]:

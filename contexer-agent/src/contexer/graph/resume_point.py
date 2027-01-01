@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint.outside import named
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller.shared import LOCK_FILES
 from contexer.evidence.rundir import RUNS_DIR
@@ -24,6 +25,7 @@ from contexer.graph.baseline_reuse import earlier_runs
 from contexer.graph.build import CHECKPOINT_FILE, shape_only
 from contexer.graph.context import ASKING_FILE, STOPPED_FILE
 from contexer.graph.cut_off import read_turn
+from contexer.graph.saved_meanwhile import asking_mark
 
 # The step a resume begins with, by the node that is next. ``{n}`` is the attempt the state has reached.
 _STEPS = {
@@ -73,11 +75,7 @@ def resume_point(project: Path, run_id: str) -> str:
 
 def asking_attempt(run_dir: Path) -> int | None:
     """The attempt whose files a killed run left out of the project, which holds the code as it was found; None for none (#370)."""
-    try:
-        held = json.loads((run_dir / ASKING_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    n = held.get("attempt") if isinstance(held, dict) else None
+    n = asking_mark(run_dir).get("attempt")
     return n if isinstance(n, int) and n > 0 else None
 
 
@@ -99,6 +97,11 @@ def asking_line(project: Path, run_id: str) -> str:
     n = asking_attempt(folder)
     if n is None or _finished(folder):
         return ""
+    if isinstance(left := asking_mark(folder).get("left"), list):
+        return (
+            f"Run {run_id} put the code as it was found into the project, to compare the attempt with it. The files of attempt {n} are back, "
+            f"except {named([str(path) for path in left])}, which a program had open: `contexer restore {run_id} --attempt {n}` puts back all of that attempt."
+        )
     return (
         f"Run {run_id} was ended while the project held the code as it was found, to compare the attempt with it. The files of attempt "
         f"{n} were not put back: `contexer restore {run_id} --attempt {n}` does that."
@@ -136,9 +139,9 @@ def settle_left_asking(project: Path, resumed: str = "", *, look_only: bool = Fa
         other = f"Run {resumed} would go on from that code" if resumed else "A new run would take that code for the project's own"
         raise FilesNotPutBack(
             f"{asking_line(project, run)} {other}, so it is not started. To go on with run {run} instead: "
-            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`. That also removes files "
-            f"made since, as the restore above does, and `contexer restore {run} --undo` brings them back. To go on from the files as "
-            f"they are now, delete {CONTEXER_DIR}/{RUNS_DIR}/{run}/{ASKING_FILE}."
+            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`. Each of these keeps files "
+            f"made since, and names those it puts back. To go on from the files as they are now, delete "
+            f"{CONTEXER_DIR}/{RUNS_DIR}/{run}/{ASKING_FILE}."
         )
     if look_only:
         return ""

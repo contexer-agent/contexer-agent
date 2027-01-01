@@ -144,6 +144,34 @@ async def test_an_agent_runs_its_tools_and_hands_in_its_answer_on_the_cli(tmp_pa
     assert result.tokens_in == 1800 and result.tokens_out == 80 and result.tokens_cached == 1400
 
 
+SLIP = '{"calls": [{"tool": "submit", "arguments": {"works": "no_errors": null, "why": "2 tasks listed"}}]}'
+
+
+async def test_an_answer_with_a_slip_in_its_json_comes_back_with_the_place(tmp_path: Path) -> None:
+    """Seen live: the model heard that its JSON had none of the answer's fields, sent the same slip three times, and a correction was lost."""
+    claude = Scripted(SLIP, _calls(("submit", {"works": True, "why": "2 tasks listed"})))
+    spec = AgentSpec(name="tester", system_prompt="You test web apps.", output_schema=Verdict)
+    result = await run_agent(spec, ClaudeCodeChatModel(runner=claude), [look], "Does the list show tasks?", run_dir=tmp_path)
+    assert result.status == "ok" and result.corrections == 1, result.error
+    second = claude.calls[1][0]
+    assert SLIP in second and "`submit` call were not valid JSON" in second, second[-900:]
+    assert "Expecting ',' delimiter" in second and '"works": "no_errors"` and before `: null, "why"' in second, second[-900:]
+
+
+@pytest.mark.parametrize("text", [
+    'I would send {"calls": [{"tool": "submit", "arguments": {"works": no}}]} now.', '{"works": tru, "why": "it has no call in it"}', '{"calls": [', "",
+])
+async def test_what_is_no_broken_call_stays_text(text: str) -> None:
+    reply = await ClaudeCodeChatModel(runner=Scripted(text)).bind_tools([add_numbers]).ainvoke([HumanMessage("Add 1 and 2.")])
+    assert isinstance(reply, AIMessage) and not reply.tool_calls and not reply.invalid_tool_calls and reply.text == text
+
+
+async def test_a_broken_call_in_a_fence_or_after_its_thoughts_is_one_too() -> None:
+    for text in (f"```json\n{SLIP}\n```", f"<think>Which one?</think>\n{SLIP}"):
+        reply = await ClaudeCodeChatModel(runner=Scripted(text)).bind_tools([add_numbers]).ainvoke([HumanMessage("Add 1 and 2.")])
+        assert isinstance(reply, AIMessage) and [call["name"] for call in reply.invalid_tool_calls] == ["submit"], text
+
+
 # -- the process ---------------------------------------------------------------------------------------
 
 

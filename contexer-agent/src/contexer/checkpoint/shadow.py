@@ -25,15 +25,17 @@ would run on every file, and its output would be what the snapshot holds.
 from __future__ import annotations
 
 import contextlib
+import copy
 import fnmatch
 import functools
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from contexer.checkpoint import databases
@@ -105,6 +107,8 @@ _ASKED_FILE = "contexer-asked-repository"
 # What a run may be called where its snapshots are listed or dropped: one ref-name component, nothing git reads as a pattern.
 _RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _PRUNE_PROGRAM = "gc.recentObjectsHook"
+# After a run's id, with a number: what was saved in the project one time it held the code as it was found (``graph/saved_meanwhile.py``).
+MEANWHILE = "during-asked"
 
 _IDENTITY = {
     "GIT_AUTHOR_NAME": "contexer",
@@ -216,8 +220,10 @@ class ShadowRepo:
         self.left_out: list[str] | None = None  # what the run's first snapshot left out; None: not known
         self.links: dict[str, str] = {}  # the junctions there when the run began (``fold``) -> where they led
         self.made_links: list[str] = []  # those the run made or led elsewhere, as the last snapshot found them
+        self.made_meanwhile: set[str] = set()  # files somebody made while the run had put other code in: in no later snapshot, as what is left out
         if run:
             self._read(run)
+            self.made_meanwhile = self._made_meanwhile(run)
 
     # -- public API ---------------------------------------------------------------
 
@@ -252,6 +258,41 @@ class ShadowRepo:
         if began is not None:
             self.left_out, self.links = began.left_out, began.links
 
+    def keep_meanwhile(self, run: str, now: str, saved: Collection[str], made: Collection[str]) -> None:
+        """Keep the files ``saved``, as the snapshot ``now`` has them, in the next ``<run>/during-asked-<number>``: the run's first
+        snapshot with only such files in it. Its message names those that were ``made`` then, for whoever opens this run later."""
+        found = self.resolve(f"{run}/0") or now
+        self.keep(f"{run}/{MEANWHILE}-{self.times_kept(run) + 1}", self.with_files(found, now, saved, json.dumps(sorted(made))))
+        self.made_meanwhile |= {*made}
+
+    def times_kept(self, run: str) -> int:
+        """The number of the newest ``<run>/during-asked-<number>``; 0 for none."""
+        if not _RUN_NAME.fullmatch(run):
+            return 0
+        return max((int(ref.rpartition("-")[2]) for ref in self.run_refs(run) if re.fullmatch(rf"{MEANWHILE}-[0-9]{{1,6}}", ref.partition("/")[2])), default=0)
+
+    def _made_meanwhile(self, run: str) -> set[str]:
+        """The files that ``keep_meanwhile`` noted as made. Never one that was there when the run began: that is in the run's diff."""
+        found: set[str] = set()
+        for number in range(1, self.times_kept(run) + 1):
+            kept = self.resolve(f"{run}/{MEANWHILE}-{number}")
+            with contextlib.suppress(SnapshotError, ValueError):
+                made = json.loads(self._git("show", "--no-patch", "--format=%B", kept)) if kept else None
+                found |= self._names(kept).intersection(map(str, made if isinstance(made, list) else ()))
+        began = self.resolve(f"{run}/0") if found else None
+        there = {fold(path) for path in self._names(began)} if began else set[str]()
+        return {path for path in found if fold(path) not in there}
+
+    def made_there(self) -> list[str]:
+        """Those of ``made_meanwhile`` that are still in the project."""
+        return sorted(path for path in self.made_meanwhile if os.path.lexists(self.work_tree / path))
+
+    def whole(self) -> ShadowRepo:
+        """The same project, with the files of ``made_meanwhile`` in its snapshots as any other: for the undo of a restore."""
+        every = copy.copy(self)
+        every.made_meanwhile = set()
+        return every
+
     def begin(self) -> None:
         """Right after a run's first snapshot, before any agent runs: what that left out is the person's.
 
@@ -282,6 +323,7 @@ class ShadowRepo:
         (``databases.put``); one that does not is not touched, because an app may be using it. Returns what is left as it is
         because a program has it open, where that keeps a file from being replaced (Windows): a database, or a file made since.
         A file is not put back where something stands that the index does not hold as it is now; that is said.
+        One of ``made_meanwhile`` is in no snapshot and stays, also where ``commit`` has a file there.
         """
         self._ensure()
         wanted = self._without_secrets(commit)  # no secret file passes through the index
@@ -427,11 +469,11 @@ class ShadowRepo:
             runs = False
         return "100755" if runs else "100644"
 
-    def _index(self, entries: dict[str, tuple[str, str]]) -> None:
+    def _index(self, entries: dict[str, tuple[str, str]], index: Path | None = None) -> None:
         """Put ``entries`` into the index, whatever an ignore file says. The files on disk are not read."""
         if entries:
             given = "".join(f"{mode} {blob}\t{path}\0" for path, (mode, blob) in entries.items())
-            self._git("update-index", "-z", "--index-info", given=given, errors="surrogateescape")
+            self._git("update-index", "-z", "--index-info", given=given, index=index, errors="surrogateescape")
 
     def _write_out(self, commit: str, paths: Sequence[str], folder: Path) -> Path:
         """Write ``paths`` as ``commit`` holds them into a folder in ``folder``, and return that."""
@@ -449,6 +491,21 @@ class ShadowRepo:
             self._git("read-tree", commit, index=index)
             self._forget(paths, index)
             return self._git("write-tree", index=index).strip()
+
+    def with_files(self, commit: str, other: str, paths: Collection[str], message: str = "contexer snapshot") -> str:
+        """A snapshot of ``commit`` in which ``paths`` are as ``other`` has them: gone where it has none. A database goes with its log."""
+        commit, wanted = self._without_secrets(commit), {fold(path) for path in paths}
+
+        def those(of: str) -> dict[str, tuple[str, str]]:
+            return {path: entry for path, entry in self._entries(of).items() if fold(_database_of(path)) in wanted}
+
+        with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+            index = Path(scratch) / "index"
+            self._git("read-tree", commit, index=index)
+            self._forget(sorted(those(commit)), index)
+            self._index(those(self._without_secrets(other)), index)  # a file or a folder in the way of one goes
+            tree = self._git("write-tree", index=index).strip()
+        return self._git("commit-tree", tree, given=message).strip()  # not in the command line, which has a length limit
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""
@@ -477,6 +534,14 @@ class ShadowRepo:
             return paths
         held = self._databases(a) | self._databases(b)
         return sorted({logs.get(path, path) for path in paths if path not in logs or logs[path] in held})
+
+    def unlike(self, now: str, *others: str) -> set[str]:
+        """The files that ``now`` has otherwise than every one of ``others``, or lacks where each has one: by the names on the
+        disk, as ``now`` spells them, and a log as its database."""
+        read = [self._entries(self._without_secrets(commit)) for commit in (now, *others)]
+        spelled = {fold(path): path for entries in reversed(read) for path in entries}
+        here, *there = ({fold(path): entry for path, entry in entries.items()} for entries in read)
+        return {_database_of(path) for name, path in spelled.items() if all(here.get(name) != of.get(name) for of in there)}
 
     def created_paths(self, a: str, b: str) -> list[str]:
         """The files ``b`` holds that ``a`` did not: what was made between the two snapshots."""
@@ -678,12 +743,15 @@ class ShadowRepo:
         """Those of ``paths`` that no snapshot of the run may hold -> the file or folder that is left out for it.
 
         What was there when the run began and its first snapshot left out, a log beside such a database, and what is behind a
-        junction the run made: git reads that as a folder of the project, wherever it leads.
+        junction the run made: git reads that as a folder of the project, wherever it leads. And ``made_meanwhile``, which the
+        run names when it finds them.
         """
         paths = list(paths)
         logs = {path: database for path in paths if (database := _database_of(path)) != path}
         before = among(self.left_out or (), {*paths, *logs.values()})
         found = {path: before.get(path, path) for path in paths if path in before or logs.get(path) in before}
+        made_then = {fold(path) for path in self.made_meanwhile}  # git lists a repository of its own as `lib/`
+        theirs = {path: path for path in paths if fold(_database_of(path.rstrip("/"))) in made_then} if made_then else {}
         looks = self.left_out is not None or then is not None
         there = self._junctions(path for path in paths if path not in found) if looks else {}
         made = [link for link, target in there.items() if self._is_made(link, target, then)]
@@ -693,7 +761,7 @@ class ShadowRepo:
             self._tell(f"Left out of the snapshots, and as it is: {named(sorted({*found.values()}))} (ignored, or a repository of its own, when the run began).")
         for link in self.made_links:
             self._tell(f"Left out of the snapshots, and as it is: {named([link])}, a link to another folder that was not there when the run began.")
-        return found | among((f"{link}/" for link in self.made_links), paths)
+        return theirs | found | among((f"{link}/" for link in self.made_links), paths)
 
     def _tell(self, line: str) -> None:
         """Say ``line`` once."""

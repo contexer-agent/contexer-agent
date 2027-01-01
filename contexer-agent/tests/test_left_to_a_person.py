@@ -955,10 +955,10 @@ def test_a_new_run_is_refused_only_while_the_files_are_as_the_killed_one_left_th
     assert not mark.exists() and first is not None and ShadowRepo(project).read_file(first, "greets.txt") == files["greets_txt"]
 
 
-@pytest.mark.parametrize("way", ["delete the mark", "restore, and undo"])
-def test_files_a_person_wrote_after_the_kill_can_be_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
-    """New files do not say that the project is somebody's again: the rest is still the code as it was found. Every command
-    that puts files back removes them, so the refusal says how to go on without one, and how to get them back.
+@pytest.mark.parametrize("way", ["delete the mark", "restore"])
+def test_files_a_person_wrote_after_the_kill_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
+    """New files do not say that the project is somebody's again: the rest is still the code as it was found. The commands that
+    put files back leave them (tests/test_saved_meanwhile.py), and the refusal says so.
     """
     project, contracts = _app(tmp_path)
     run, _said = asyncio.run(_left_on_the_found_code(project, contracts, monkeypatch))
@@ -967,16 +967,15 @@ def test_files_a_person_wrote_after_the_kill_can_be_kept(tmp_path: Path, monkeyp
         asyncio.run(_run(project, contracts, [{"greets.txt": "new"}]))
     said = str(refused.value)
     assert f"To go on from the files as they are now, delete .contexer/runs/{run}/asking.json." in said
-    assert "also removes files made since" in said and f"`contexer restore {run} --undo` brings them back" in said
+    assert "Each of these keeps files made since, and names those it puts back." in said
     assert _text(project, "mine.txt") == "mine"
 
     # Each does what the text says of it.
     if way == "delete the mark":
         (project / ".contexer" / "runs" / run / ASKING).unlink()
     else:
-        for args, there in ((["--attempt", "0"], False), (["--undo"], True)):
-            assert CliRunner().invoke(cli, ["restore", run, *args, "--dir", str(project)]).exit_code == 0
-            assert (project / "mine.txt").exists() is there
+        assert CliRunner().invoke(cli, ["restore", run, "--attempt", "0", "--dir", str(project)]).exit_code == 0
+        assert _text(project, "mine.txt") == "mine"
     ran = asyncio.run(_run(project, contracts, [{"notes.txt": "x"}], rounds=0))
     first = ShadowRepo(project).resolve(f"{ran.outcome.run_id}/0")
     assert first is not None and ShadowRepo(project).read_file(first, "mine.txt") == "mine" == _text(project, "mine.txt")

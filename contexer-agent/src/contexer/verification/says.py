@@ -207,6 +207,12 @@ TEXT_JS = f"""(root) => {{
   return read(root).replace(/ *[\\u0001-\\u0003][ \\u0001-\\u0003]*/g, between).trim();
 }}"""
 
+# For `evaluate`: the pieces of what a person sees in the element, without what the elements `without` say (#603).
+LEFT_JS = f"""(root, without) => {{
+{_READ_JS}
+  return textOf(root, "seen", without);
+}}"""
+
 # What a person reads of an element; null when it says something and is not drawn: the browser gives all the words of such a
 # one as its text (#565). Asked in one question, for the page may draw anew between two (#549, #556). An option of a closed
 # dropdown is not drawn either, and is what a check names by itself.

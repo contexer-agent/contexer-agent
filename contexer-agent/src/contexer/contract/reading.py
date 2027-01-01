@@ -148,6 +148,17 @@ def without_unanswered(assumptions: Iterable[str]) -> list[str]:
     return [line for line in assumptions if not _NOBODY_SAID.search(line)]
 
 
+def says_who_decided(assumption: str) -> bool:
+    """Whether ``assumption`` is a line :meth:`Narrowed.assumption` or ``chosen_line`` wrote: a choice between two readings of the goal."""
+    return bool(_MARKS.search(assumption))
+
+
+def taken_out_line(assumptions: Sequence[str]) -> str:
+    """What a draft for a correction took out of the assumptions. All of them: a model chose them, and "3 more" would hide one."""
+    named = "; ".join(f"«{one_line(masked_first(line))}»" for line in assumptions)
+    return f"Of the assumptions, the new draft took out {len(assumptions)}: {named}"
+
+
 def smaller_choices(assumptions: Iterable[str], narrowed: Sequence[Narrowed]) -> list[str]:
     """What was assumed and leaves nothing of the goal out: not the readings in ``narrowed``, nor what a person chose."""
     apart = {reading.assumption() for reading in narrowed}

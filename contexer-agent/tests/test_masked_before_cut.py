@@ -188,7 +188,7 @@ async def test_no_part_of_a_secret_is_left_where_a_tools_answer_is_cut(tmp_path:
         """Fails."""
         raise ValueError(at(500))
 
-    unreadable = AIMessage(content="", invalid_tool_calls=[{"name": "page", "args": "{", "id": "x", "error": at(200), "type": "invalid_tool_call"}])
+    unreadable = AIMessage(content="", invalid_tool_calls=[{"name": "page", "args": "", "id": "x", "error": at(200), "type": "invalid_tool_call"}])
     model = ScriptedChatModel(calls(("page", {})), calls(("broken", {})), unreadable, submit(summary="ok"))
     result = await run_agent(SPEC, model, [page, broken], "Go.", run_dir=tmp_path)
     assert result.status == "ok" and result.transcript is not None
@@ -501,6 +501,27 @@ async def test_no_part_of_a_token_is_left_in_why_a_model_could_not_answer() -> N
 
     ran = await run_agent(AgentSpec(name="a", system_prompt="s", output_schema=Done), Refuses(), [], "Go.", run_dir=None)
     assert ran.status == "model_error" and "lorem" in ran.error and left(ran.error) == []
+
+
+@pytest.mark.parametrize("inside", [4, 12, 24])
+async def test_no_part_of_a_token_is_left_around_the_place_where_a_calls_json_breaks(tmp_path: Path, inside: int) -> None:
+    """Fifty characters before the place and twenty-five after it are shown: a token at either edge is masked first."""
+    class Done(BaseModel):
+        ok: bool
+
+    before = f'{{"calls": [{{"tool": "submit", "arguments": {{"ok": "{TOKEN} {"y" * (50 - inside - 2)}"'
+    broken = f"{before}: null, {'z' * (25 - inside - 8)} {TOKEN}\"}}}}]}}"
+    seen: list[str] = []
+
+    def answers(prompt: str, _model: str | None, _timeout: float) -> agent_cli.CLIReply:
+        seen.append(prompt)
+        return agent_cli.CLIReply(text=broken if len(seen) == 1 else '{"calls": [{"tool": "submit", "arguments": {"ok": true}}]}')
+
+    model = agent_cli.ClaudeCodeChatModel(runner=answers)
+    ran = await run_agent(AgentSpec(name="a", system_prompt="s", output_schema=Done), model, [], "Go.", run_dir=tmp_path)
+    told = seen[1].split("## Result of submit")[1].split("# Tools")[0]
+    assert ran.status == "ok" and "delimiter" in told and "yyyy" in told and left(told) == [], told
+    assert left((tmp_path / "agents" / "a.jsonl").read_text(encoding="utf-8")) == []
 
 
 # -- a model's command line ---------------------------------------------------------------------------

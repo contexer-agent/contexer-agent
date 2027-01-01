@@ -654,6 +654,65 @@ def test_such_an_order_goes_back_and_may_be_left_out_for_what_says_it_was_taken_
     assert after({"kind": "visible", "target": {"role": "heading", "name": "Guestbook"}}) == kept  # what could fail is still wanted
 
 
+TWICE = (("Pin", "q7 one"), ("Pin", "q7 one"))
+
+
+def test_an_order_after_the_same_button_was_pressed_twice_is_not_decided_either() -> None:
+    """Seen in a draft: a "Pin" that stays "Pin". Either the mark is off, or it still holds and the goal puts that entry first."""
+    [flag] = _said(_taken_back(*TWICE, before=("q7 two", "q7 one")), ORDER_UNSAID)
+    assert '"pin" pressed again may take back what was done to "q7 one"' in flag and "puts new items last fails" in flag
+    [flag] = _said(_named_with_it(ONE, TWO, pressed=(("Pin", TWO), ("Pin", TWO)), before=((ONE, TWO),)), ORDER_UNSAID)
+    assert "puts new items first fails" in flag
+    third = _pins(ONE, TWO, THREE).model_dump(exclude_none=True)["steps"] + [_press("Pin", TWO), _press("Pin", TWO)]
+    assert len(_said(Check.model_validate({"steps": third, "expect": [_before(ONE, TWO), _before(TWO, THREE)]}), ORDER_UNSAID)) == 2
+
+
+def test_an_item_pressed_twice_that_is_expected_first_is_left_alone() -> None:
+    """A "Like" adds one with each press, and "Pin" may do nothing the second time: only the check says that the mark is off."""
+    liked = _pins(ONE, TWO, THREE).model_dump(exclude_none=True)["steps"] + [_press("Like", TWO), _press("Like", TWO)]
+    right = Check.model_validate({"steps": liked, "expect": [_before(TWO, ONE), _before(TWO, THREE)]})
+    assert _said(right, ORDER_UNSAID, "Each press of 'Like' adds one like. Liked entries are listed before the others.") == []
+    assert _said(_taken_back(*TWICE, before=("q7 one", "q7 two")), ORDER_UNSAID) == []
+    # Nor where the one before it was pressed too, which may be why it is there.
+    both = _taken_back(*TWICE, ("Pin", "q7 two"), ("Pin", "q7 two"), before=("q7 two", "q7 one"))
+    assert _said(both, ORDER_UNSAID) == []
+
+
+def test_nothing_is_said_of_a_button_pressed_twice_where_something_else_counts() -> None:
+    wrong = _taken_back(*TWICE, before=("q7 two", "q7 one"))
+    assert _said(wrong, "", "Pinned entries come first. The rest is sorted by name.") == []
+    assert _said(wrong, "", "A 'Pin' button marks an entry.") == []  # no word of an order
+    for more in (("Pin", "q7 one"), ("Star", "q7 one"), ("Pin", "q7 two")):  # pinned the third time, starred, or the other one is
+        assert _said(_taken_back(*TWICE, more, before=("q7 two", "q7 one")), ORDER_UNSAID) == [], more
+    typed = {"action": "fill", "target": {"label": "Note", "within": _item("q7 one")}, "value": "call back"}
+    assert _said(_taken_back(*TWICE, before=("q7 two", "q7 one"), also=(typed,)), ORDER_UNSAID) == []
+
+
+def test_such_an_order_may_be_left_out_only_for_what_the_second_press_can_change() -> None:
+    wrong = _taken_back(*TWICE, before=("q7 two", "q7 one"))
+    draft = [("back", "Pressing it again takes the pin off", wrong)]
+    [note] = [note for note in notes(GOAL, draft) if ORDER_UNSAID in note.flag]
+    assert "Leave this order out" in note.ask and "aria-pressed" in note.ask and "to be in the item again" not in note.ask
+
+    def after(*expect: Raw) -> Check:
+        answer = Check.model_validate({"steps": wrong.steps, "expect": [*expect, {"kind": "no_errors"}]})
+        return settle(GOAL, draft, [("back", "Pressing it again takes the pin off", answer)])[0][2]
+
+    pin = {"role": "button", "name": "Pin", "within": _item("q7 one")}
+    state = {"kind": "attribute", "target": pin, "attribute": "aria-pressed", "equals": "false"}
+    still = {"kind": "visible", "target": _item("q7 one")}
+    assert after(still, state).expect[1] == _made(state) and after(still, {"kind": "unchecked", "target": pin}).expect[1].kind == "unchecked"
+    assert after(state) == wrong  # a button that does nothing shows that too, and nothing else is read
+    there = {"kind": "count", "target": {"role": "button", "name": "Pin"}, "min": 1, "within": _item("q7 one")}
+    on = {**state, "equals": "true"}
+    others = {**state, "target": {"role": "button", "name": "Star", "within": _item("q7 one")}}
+    plain = {"kind": "attribute", "target": pin, "attribute": "type", "equals": "button"}
+    shown = {"kind": "css", "target": pin, "property": "display", "equals": "block"}
+    no_word = {"kind": "count", "target": {"text": "Zebra"}, "max": 0, "within": _item("q7 one")}
+    for nothing in (there, {"kind": "visible", "target": pin}, on, others, plain, shown, no_word):
+        assert after(still, nothing) == wrong, nothing
+
+
 def _by_name(control: str, name: str) -> Raw:
     return {"action": "click", "target": {"role": "button", "name": f"{control} {name}"}}
 
@@ -676,7 +735,6 @@ def test_a_button_named_with_its_item_is_read_as_pressed_in_it() -> None:
     assert "steps act on the second" in flag
     [flag] = _said(_named_with_it(ONE, TWO, pressed=(("Pin", TWO), ("Unpin", TWO)), before=((ONE, TWO),)), ORDER_UNSAID)
     assert '"unpin" takes back what was done to "q7 two"' in flag
-    assert _said(_named_with_it(ONE, TWO, pressed=(("Pin", TWO), ("Pin", TWO)), before=((ONE, TWO),)), "") == []  # a toggle, or not
     alphabet = {"kind": "order", "target": {"role": "listitem"}}
     by_text = two.model_dump(exclude_none=True) | {"expect": [alphabet, {"kind": "no_errors"}]}
     assert _said(Check.model_validate(by_text), ORDER_AGAINST_GOAL)
