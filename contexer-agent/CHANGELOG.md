@@ -10,6 +10,7 @@
   does, and it falls asleep when the model is silent. One line says what happens now and one who does it; what failed
   stands beside the owl with what the browser saw. A smaller terminal, or one with fewer colours, keeps the block it
   had. Logs, pipes, `--plain` and `--json` do not change. `CONTEXER_NO_MOTION=1` holds the owl still.
+  `contexer demo --fix` shows its repair loop the same way, with no key and no model.
 - **The checks can be read one by one where they are approved (#627).** In such a terminal the arrow keys go through the
   checks under the question, each with its steps and what it expects. Only a typed `y` or `yes` and then Enter approves:
   not an arrow key, an empty Enter, a paste, or a key pressed before the question was there. The owl carries a letter
