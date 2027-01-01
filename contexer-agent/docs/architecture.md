@@ -1410,7 +1410,8 @@ into.
 `CheckRunner.sign_in` runs the `[auth]` steps once per verification and keeps
 `context.storage_state()` (cookies and local storage) in memory only. On
 failure it raises `SignInError` with what did not hold, the final URL, any
-`role=alert` text and a `sign-in.jpg`, with every typed value redacted; the
+`role=alert` text (when the page gives it within `ALERT_SECONDS`, 2 s, #575)
+and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
 The sign-in is tried once, except in a run where the same steps signed in
@@ -1430,8 +1431,10 @@ element until it is there, with one deadline for all steps. It stops earlier
 when the page shows something and is quiet, and after `SIGN_IN_QUIET_SECONDS`
 unless code is on its way or an answer takes over 2 s (`_UnderWay`), so wrong
 steps are not slow to report and a splash is waited behind. A click or key
-press does not wait for the page it opens within its own 3 s
-(`CheckRunner.cold`); `_opened` waits for it after the step, with what is left
+press of a sign-in that was sent counts as made when its 3 s are over, whether
+the page was too busy to answer or the next one is slow to come (`_was_sent`,
+#580); a click that something else took is made again (#543). On a dev server
+(`CheckRunner.cold`) `_opened` waits for it after the step, with what is left
 of the deadline, and the step fails when it does not come: the page that was
 left says nothing about the answer. A form that sends the password with
 `fetch` opens no page: what held before the click still holds, and says nothing
@@ -1449,7 +1452,12 @@ while none that writes was answered. An answer counts from its first byte, befor
 the page's script can send the next request. What follows, and what is still open
 once a write has its answer, gets `QUIET_TIMEOUT_MS` (it may say who is signed
 in, or be of a tracker), so a hashed password that is sent only after a challenge
-was answered has no more than that. A read of what the page asked for before the
+was answered has no more than that. The wait is over 0.3 s after the answer to
+the request with the password. Until one was answered it takes 1 s with nothing
+under way: the answer can be a token's, and the page may need a moment, to hash
+the password for example, before it sends it (#590). A look at the page that took
+0.3 s says nothing of the time before it, in which the page could not send
+anything either. A read of what the page asked for before the
 step is a poll and gets nothing. The wait ends when another page comes. With no
 answer in time to the request with the password the sign-in failed, unless
 another expectation can still tell; any other request that has none may be a
