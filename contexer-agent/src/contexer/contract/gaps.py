@@ -780,6 +780,8 @@ def _not_refused(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     if not saves:
         return []
     tried = {kind: check_id for check_id, kind in reversed(saves) if kind}
+    if untouched := _saves_an_untouched_form(goal, checks):
+        tried.setdefault("empty", untouched)
     like = next((f"the same steps as [{tried[kind]}]" for kind in named if kind in tried), "a check that types it into that field, saves")
     return [
         Gap(
@@ -789,6 +791,25 @@ def _not_refused(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
         for kind in named
         if kind not in tried
     ]
+
+
+def _saves_an_untouched_form(goal: str, checks: Sequence[tuple[str, Check]]) -> str:
+    """The check that opens a form, types nothing, presses what another check saves it with, and expects words the goal quotes; '' for none.
+
+    That is the empty value too. Not with an "Edit", whose form opens with a value in it.
+    """
+    savers = {_called(check.steps[at].target) for _id, check in checks for _step, at in _saved_in(check)} - {""}
+    quoted = {_folded(said) for said in _QUOTED_LONG.findall(goal)}
+    for check_id, check in checks:
+        if any(step.action in ("fill", "select") or opens_an_edit(step) for step in check.steps):
+            continue
+        presses = [_called(step.target) for step in check.steps if step.action == "click"]
+        if len(presses) > 1 and presses[-1] in savers and any(not _is_gone(e) and (quoted - {_folded(name) for name in presses}) & {_folded(said) for said in _said_by(e)} for e in check.expect):
+            return check_id
+    return ""
+
+
+_QUOTED_LONG = re.compile(r"""["“]([^"“”\n]{4,160})["”]""")
 
 
 def saves_nothing(check: Check, seen: str | None) -> Step | None:
