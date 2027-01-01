@@ -1,6 +1,6 @@
 # cli/
 
-The `contexer` command: parses, calls the packages below, prints, exits. Group: Commands
+The `contexer` command: parses, calls the packages below, prints. Group: Commands
 (`docs/decisions/0004-where-code-lives.md`).
 
 ## Files
@@ -8,19 +8,19 @@ The `contexer` command: parses, calls the packages below, prints, exits. Group: 
 | File | What it holds |
 | --- | --- |
 | `gate_cli.py` | `register()` wires every command; `verify`, `replay` and the contract commands. Exit 0 pass, 1 fail, 2 needs action, 3 error |
-| `run_cli.py`, `run_approval.py`, `run_resources.py` | `contexer run`; the approval prompt (only `y` or `yes` approves); its agent, models and budget |
+| `run_cli.py`, `run_approval.py`, `run_resources.py` | `contexer run`; the approval prompt (only `y` or `yes`); its agent, models, budget |
 | `ctrl_c.py` | Ctrl+C in `verify`, `test` and others; not `run` |
-| `lastwords.py` | What an app that did not start said last: the cause, no secret |
-| `leftover.py` | A stopped run's approved contract, for the same goal |
-| `test_cli.py` | `contexer test`: test the app, write the fix prompt. No coding agent |
+| `lastwords.py` | Why an app did not start, no secret |
+| `leftover.py` | A stopped run's approved contract |
+| `test_cli.py` | `contexer test`: the fix prompt. No coding agent |
 | `issue_cli.py` | `contexer issue`: an issue to a pull request |
 | `look_cli.py` | `contexer look`: how pages look. Never a gate |
-| `deslop_cli.py`, `restyle_view.py` | `contexer deslop`: replace what looks generated; its list |
-| `runview.py`, `ending.py`, `term.py` | A run's live view, its end; terminal style |
-| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block, its small face, tokens in words |
-| `owl.py`, `gestures.py` | The large mascot: a drawing for each gesture, and which one a run's events ask for |
+| `deslop_cli.py`, `restyle_view.py` | `contexer deslop`: replace what looks generated |
+| `runview.py`, `ending.py`, `term.py` | A run's live view, its end; style |
+| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block, its small face, tokens |
+| `owl.py`, `gestures.py` | The large mascot's drawings; which one a run's events ask for |
 | `runs_cli.py`, `measure_cli.py` | `runs`, `show`, `prune`, `restore`, `row`, `compare` |
-| `live_site.py`, `live_server.py` | `--allow-remote` for a public `--url`; the question about an app's live server |
+| `live_site.py`, `live_server.py` | `--allow-remote` for a public `--url`; an app's live server |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup`, `models`; `doctor` |
 | `update_cli.py` | `update` |
 | `mcp_cli.py`, `hook_cli.py` | `mcp`, `hook stop`: entries to `integrations/` |
