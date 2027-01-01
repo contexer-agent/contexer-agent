@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -667,16 +668,22 @@ def test_a_request_of_the_page_that_was_left_is_not_waited_for(monkeypatch: pyte
     assert under_way.compiling(0.0) is left_behind
 
 
-@pytest.mark.parametrize("cold", [True, False])
+SENT_BY = {"click": "click action done\n  -   waiting for scheduled navigations to finish", "press": 'elementHandle.press("Enter")'}
+
+
+@pytest.mark.parametrize("signs_in", [True, False])
 @pytest.mark.parametrize("names", [{"role": "button", "name": "Go"}, {"label": "Go"}], ids=["a button", "by its label"])
 @pytest.mark.parametrize("action", ["click", "press"])
 @pytest.mark.anyio
-async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypatch: pytest.MonkeyPatch, action: str, names: dict[str, str], cold: bool) -> None:
-    """A click waits for the page it leads to within its own 3 s, unless it is told not to."""
+async def test_the_page_that_a_step_of_a_sign_in_opens_may_take_longer_than_the_step_has(
+    monkeypatch: pytest.MonkeyPatch, action: str, names: dict[str, str], signs_in: bool
+) -> None:
+    """The driver waits for that page within the step's 3 s. It is never told not to: then it does not say that something took the click (#543)."""
     told: list[dict[str, Any]] = []
 
     async def acts(*_a: Any, **options: Any) -> None:
         told.append(options)
+        raise PlaywrightTimeout(f"Locator.{action}: Timeout 3000ms exceeded.\nCall log:\n  -   {SENT_BY[action]}\n")
 
     async def no_hidden_box(*_a: Any) -> dict[str, Any]:
         return {}
@@ -686,10 +693,11 @@ async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypa
 
     monkeypatch.setattr(runner_module, "_step_target", target)
     runner = CheckRunner()
-    runner.cold = cold
+    runner.signs_in = signs_in
     step = Check.model_validate({"steps": [{"action": action, "target": names, **({"value": "Enter"} if action == "press" else {})}], "expect": CHECK["expect"]}).steps[0]
-    await runner._perform(_Page(), step, _Page.url)  # type: ignore[arg-type]
-    assert told == [{"timeout": pytest.approx(3000.0, abs=500), "no_wait_after": cold}]  # less what the look for a hidden box took
+    with contextlib.nullcontext() if signs_in else pytest.raises(runner_module._OutOfTime, match="Timeout 3000ms"):
+        await runner._perform(_Page(), step, _Page.url)  # type: ignore[arg-type]
+    assert told == [{"timeout": pytest.approx(3000.0, abs=500)}]  # less what the look for a hidden box took
 
 
 # -- nothing the sign-in types is in what is said ----------------------------------------------------------

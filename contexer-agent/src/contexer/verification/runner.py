@@ -159,6 +159,8 @@ _ORDER_SCRIPT = """
 # first sign-in on a dev server waits for the server to compile the page it lands on. Seen on a real
 # project: the sign-in was judged failed on /login, and the screenshot saved a moment later showed the app.
 SIGN_IN_EXPECT_SECONDS = 20.0
+# How long the page is asked for its alerts once a sign-in has failed.
+ALERT_SECONDS = 2.0
 # A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
@@ -608,6 +610,8 @@ class CheckRunner:
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
         self.cold = False
+        # Set for every sign-in: a click or key that was sent is made, and what the page shows then decides (`_was_sent`, #580).
+        self.signs_in = False
         self.trace = trace
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
@@ -1040,7 +1044,7 @@ class CheckRunner:
                 patient.action_timeout *= timeout_scale
                 patient.expect_timeout *= timeout_scale
                 patient.first_text_timeout *= timeout_scale
-                patient.cold = first_load > 0
+                patient.cold, patient.signs_in = first_load > 0, True
                 patient.sign_in_doubt = self.sign_in_doubt = ""
                 result, page = await patient._exercise_until_stuck(
                     context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
@@ -1756,19 +1760,20 @@ class CheckRunner:
 
         The request with the password in it is waited for, and until one that writes has its answer what else the step sent, which can
         be a moment after it. What follows gets ``QUIET_TIMEOUT_MS`` from there: it can be who is signed in, or of a poll or a tracker.
+        Until the password was sent, an answer can be a token's, and the page may need a moment before it sends the password (#590).
         Over when another page is on its way or there. Only a request with the password in it fails a sign-in: another may be a tracker's.
         """
         began = last = since = time.monotonic()  # when it was last waited for, and when anything was last open
         while not (told.left or sent.coming() or page.is_closed()):
-            drawn = False
+            drawn, looked = False, time.monotonic()
             with contextlib.suppress(Exception):  # another page is being opened, or this one is busy with the answer
                 drawn = await asyncio.wait_for(page.evaluate("true"), 2.0)
             now, waits = time.monotonic(), told.waits()
             if waits:
                 last = now
-            if waits or not drawn or (told.answered and told.then()):
-                since = now
-            if now - since >= (_STILL_SECONDS if told.answered else _SENT_WITHIN_MS / 1000):
+            if waits or not drawn or now - looked >= _STILL_SECONDS or (told.answered and told.then()):
+                since = now  # a page that answered this late could send nothing before it did
+            if now - since >= (_STILL_SECONDS if told.proven else _SENT_WITHIN_MS / 1000):
                 break
             if waits and now >= ends:
                 silent = told.silent(mask_here())
@@ -1853,7 +1858,7 @@ class CheckRunner:
         await self._before_acting(page, control)
         self._begun[page] = True
         try:
-            await _act(control, step.action, "", self.action_timeout * 1000, cold=self.cold)
+            await _act(control, step.action, "", self.action_timeout * 1000, signs_in=self.signs_in)
         except Exception as exc:
             raise InsteadNotDone(exc, control) from _Log(str(exc))
         return how
@@ -1944,7 +1949,7 @@ class CheckRunner:
             self._begun[page] = True
             if step.action in ("check", "uncheck"):
                 return await _tick(target, step.action, left, of=timeout, clicked=self._clicked.pop(page, False))
-            await _act(target, step.action, value, left, cold=self.cold, box=box)
+            await _act(target, step.action, value, left, signs_in=self.signs_in, box=box)
         except _NotDone:
             raise  # a box: said with all of the step's time already, and whether it was clicked
         except Exception as exc:
@@ -1983,7 +1988,7 @@ class CheckRunner:
                 elif step.action in ("check", "uncheck"):
                     await looks.tick(page, elements[0], clicked=clicked)
                 else:
-                    await _act(elements[0], step.action, value, looks.left(), cold=self.cold, box=looks.box)
+                    await _act(elements[0], step.action, value, looks.left(), signs_in=self.signs_in, box=looks.box)
             except Exception as exc:
                 if _had_left(exc) and not looks.over():
                     continue
@@ -3080,10 +3085,10 @@ def _may_be_a_box(step: Step) -> bool:
     return step.action != "click" or step.target.role in ("checkbox", "radio", "switch") or bool(step.target.label or step.target.test_id)
 
 
-async def _click(on: PWLocator | ElementHandle, timeout: float, *, cold: bool, box: bool) -> None:
+async def _click(on: PWLocator | ElementHandle, timeout: float, *, box: bool) -> None:
     """One click. ``box``: it may be a checkbox that the app hides and draws with its label, which is clicked then (#517)."""
     if not box:
-        return await on.click(timeout=timeout, no_wait_after=cold)
+        return await on.click(timeout=timeout)
     ends = time.monotonic() + timeout / 1000
 
     def left() -> float:
@@ -3093,10 +3098,10 @@ async def _click(on: PWLocator | ElementHandle, timeout: float, *, cold: bool, b
         el = await cast("PWLocator", on).element_handle(timeout=left()) if hasattr(on, "element_handle") else cast("ElementHandle", on)
         drawn = await label_to_click(el, "click", ends)
         if drawn is None:
-            return await on.click(timeout=left(), no_wait_after=cold)
+            return await on.click(timeout=left())
         label, at = drawn
         try:
-            return await label.click(position=at, timeout=left(), no_wait_after=cold)
+            return await label.click(position=at, timeout=left())
         except Exception as exc:
             if el is on or not _had_left(exc) or time.monotonic() >= ends:
                 raise
@@ -3160,12 +3165,26 @@ def _was_made(action: str, exc: Exception, begun: bool) -> bool | None:
     if action == "upload" or not _short(exc).endswith("ms exceeded."):
         return None
     if action == "press":
-        return any(line.startswith("elementHandle.press(") for line in log)
+        return _was_sent(action, exc)
     if _CLICKED in log:
         return True
-    return None if "performing click action" in log else False
+    return None if _SENT in log else False
 
 
+def _was_sent(action: str, exc: Exception) -> bool:
+    """Whether the driver sent the click or the key before the step failed, and does not say that something else took it.
+
+    Enough for a sign-in, which is tried once and judged by what the page shows then: the page was too busy to answer (#580), or the
+    one that comes next takes longer than a step has (#337). Not for a check, which it could pass though its step never was. The
+    driver is never told not to wait (``no_wait_after``): it does not say then that a cover took the click, and makes none again (#543).
+    """
+    log = [line for line in _log_lines(exc) if line]
+    if action == "press":
+        return any(line.startswith("elementHandle.press(") for line in log)
+    return _CLICKED in log or log[-1] == _SENT
+
+
+_SENT = "performing click action"  # the driver sends the pointer, the press and the release at once
 _CLICKED = "click action done"  # as the driver's log says it, on a line of its own, once the page has the click
 
 
@@ -3220,14 +3239,16 @@ def _had_left(exc: BaseException) -> bool:
     return isinstance(exc, _Left) or _short(exc).endswith(": Element is not attached to the DOM")
 
 
-async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, cold: bool = False, box: bool = False) -> None:
-    """``cold``: the page the action opens is not waited for here, the server may take a minute (#337). A box: ``_click_box``, ``_click``."""
-    if action == "click":
-        await _click(on, timeout, cold=cold, box=box)
+async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float, *, signs_in: bool = False, box: bool = False) -> None:
+    """One action of a step. ``signs_in``: what was sent is made (``_was_sent``). A box: ``_click_box``, ``_click``."""
+    if action in ("click", "press"):
+        try:
+            await (_click(on, timeout, box=box) if action == "click" else on.press(value, timeout=timeout))
+        except Exception as exc:
+            if not signs_in or not _was_sent(action, exc):
+                raise
     elif action == "fill":
         await on.fill(value, timeout=timeout)
-    elif action == "press":
-        await on.press(value, timeout=timeout, no_wait_after=cold)
     elif action == "select":
         await on.select_option(value, timeout=timeout)
     elif action == "hover":
@@ -3782,12 +3803,11 @@ def _typed_values(flow: Check) -> list[str]:
 
 
 async def _alert_text(page: Page) -> str:
-    """Visible role="alert" messages, such as "Invalid email or password"."""
-    try:
-        texts = await page.get_by_role("alert").all_inner_texts()
-    except Exception:
+    """Visible role="alert" messages, such as "Invalid email or password". '' of a page that is being left: it does not answer (#575)."""
+    asking = await answered(page.get_by_role("alert").all_inner_texts(), ALERT_SECONDS)
+    if not asking.done() or asking.exception():
         return ""
-    return " / ".join(t.strip() for t in texts if t.strip())
+    return " / ".join(t.strip() for t in asking.result() if t.strip())
 
 
 # How much of an element's text a failed `text` expectation shows. A card's text starts with its badges, and at
