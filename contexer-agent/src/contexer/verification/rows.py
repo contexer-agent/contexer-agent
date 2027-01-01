@@ -50,8 +50,9 @@ class RowName:
         """The same row for the next question, which then can tell more: the rows beside it say what became of it.
 
         That it is gone is told when all of them are there, nothing else is, and the controls beside the list are set as
-        they were. A form is the row when it stands where the row stood and shows what the row said. It is the caller who
-        keeps this, so it holds after a reload too.
+        they were. A form is the row when it stands where the row stood and shows what the row said. And rows that stood
+        beside it are the other rows still when one of them is in another state. It is the caller who keeps this, so it
+        holds after a reload too.
         """
         return replace(self, seen=found.seen or self.seen)
 
@@ -78,10 +79,14 @@ class Resolved:
 
 @dataclass(frozen=True)
 class Held:
-    """Whether an element is in the row; ``why`` is set when that is ``untold`` because the row itself is not found."""
+    """Whether an element is in the row; ``why`` is set when that is ``untold`` because the row itself is not found.
+
+    ``near``: it is in the largest block that may be the row, and in no other item of a list. That alone tells nothing.
+    """
 
     says: Says
     why: str = ""
+    near: bool = False
 
 
 @dataclass(frozen=True)

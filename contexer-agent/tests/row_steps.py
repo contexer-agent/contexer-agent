@@ -125,4 +125,35 @@ NOT_ITS_FORM: list[Shape] = [
     *pieces("the form names another row", SECOND + ".innerHTML=`<label>Name <input value='Report 3'></label><label>Amount <input value=5></label><button>Save</button>`", doubted=["Report 2"]),
 ]
 
-STEPS = DELETED + NOT_SURE + EDITED + NOT_ITS_FORM
+
+# A step turns one row into another state: it has a text more and a button less than the rows beside it. Seen live (#437):
+# the button of the other loan was not told to be the other loan's any more.
+def payable(name: str, balance: str, third: str, paid: bool = False) -> str:
+    """A loan as an app draws it that lets a person pay it off. Every text is a paragraph."""
+    return (
+        f"<div class=row data-t='{name}'><div><div><p>{name}</p><p>Balance ${balance} | Rate 4.5%</p><p>{third}</p>{'<p>Paid off</p>' if paid else ''}</div>"
+        f"<button aria-label='Delete {name}'>x</button></div>{'' if paid else '<button>Record payment</button>'}</div>"
+    )
+
+
+PAY_CAR, PAY_STU = payable("Car loan", "8,000", "Monthly payment $150"), payable("Student loan", "20,000", "Deferred or grace period")
+PAYABLE = f"<h5>Saved loans</h5><div class=list>{PAY_CAR}{PAY_STU}</div><button>Save profile</button>"
+PAID = payable("Car loan", "0", "Monthly payment $150", paid=True)
+OTHER_STATE: list[Shape] = [
+    Shape("one row is paid off", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"{FIRST}.outerHTML=`{PAID}`"),
+    Shape("one row is paid off, and the rows change places", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"document.querySelector('.list').innerHTML=`{PAY_STU}{PAID}`"),
+    Shape("one row is paid off, and one more loan comes", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "open", act=f"document.querySelector('.list').innerHTML=`{PAID}{PAY_STU}{payable('Boat loan', '90', 'Later')}`"),
+    # What opens below a row may be drawn like a row, and nobody can say whose it is.
+    Shape("a panel of the row opens below it", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "open", act=f"{FIRST}.insertAdjacentHTML('afterend', `<div class=row data-t='?'><div><div><p>Payments</p><p>None yet</p></div><button>Close</button></div><button>Record payment</button></div>`)"),
+    Shape("the other row turns into a panel of this one", PAYABLE, "Saved loans", ["Car loan"], act=f"{SECOND}.dataset.t='Car loan'; {SECOND}.innerHTML='<div><div><p>Payments</p></div><button>Close Car loan</button></div><button>Record payment</button>'"),
+    Shape("a wrong app: the other row is paid off", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"{SECOND}.outerHTML=`{payable('Student loan', '0', 'Later', paid=True)}`"),
+]
+
+# Two people in each block, and the same with a button that names one of them: what else is there may be the other's.
+NAMED: list[Shape] = [
+    Shape("every button names its row, and all texts are paragraphs", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right"),
+    Shape("two people in a block, each with a button that names them", "<h2>Teams</h2>" + "".join(f"<div class=row><p data-t={a}>{a}</p><p data-t={b}>{b}</p><button data-t={a}>Remove {a}</button><button data-t={b}>Remove {b}</button></div>" for a, b in (("Anna", "Bert"), ("Carl", "Dora"))), "Teams", ["Anna", "Carl"]),
+    Shape("a thing of its own behind the button that names the row", "<h2>Customers</h2>" + "".join(f"<div class=row data-t='{n}'><p>{n}</p><button>Delete {n}</button><p data-t='?'>{o}</p><button data-t='?'>Cancel</button></div>" for n, o in (("Ann Lee", "Desk lamp"), ("Bo Chan", "Oak chair"))), "Customers", ["Ann Lee", "Bo Chan"]),
+]
+
+STEPS = DELETED + NOT_SURE + EDITED + NOT_ITS_FORM + OTHER_STATE + NAMED
