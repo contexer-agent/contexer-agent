@@ -22,6 +22,7 @@ import contexer.graph.look as graph_look
 import contexer.graph.nodes as graph_nodes
 from contexer.agents import ScriptedAgent
 from contexer.contract import Contract, ContractStore
+from contexer.contract.reading import said_of_run
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.reviewer import ReviewNote, look_section
 from contexer.graph import GraphController
@@ -112,12 +113,67 @@ async def test_a_purple_gradient_is_reported_and_the_run_succeeds_as_it_would_wi
     assert "Looks generated" in section and HOSTILE in section
 
 
-async def test_a_page_that_breaks_on_a_phone_is_said_and_the_run_still_says_succeeded(project: Path) -> None:
-    wide = {"index.html": PAGE.replace("</footer>", '</footer>\n<p class="wide">All your tasks</p>'), "style.css": STYLE + ".wide{width:900px}\n"}
-    outcome = await _graph(project, RecordingAgent([wide])).run(_contract(project))
+WIDE = {"index.html": PAGE.replace("</footer>", '</footer>\n<p class="wide">All your tasks</p>'), "style.css": STYLE + ".wide{width:900px}\n"}
+BROKEN_FIRST = "Checks passed · read 1 thing before merging: a page is broken: The page is"
+
+
+async def test_a_page_that_breaks_on_a_phone_is_in_the_first_line_and_the_run_succeeds(project: Path) -> None:
+    outcome = await _graph(project, RecordingAgent([WIDE])).run(_contract(project))
     assert outcome.terminal == "succeeded" and outcome.exit_code == 0, outcome.reason
     assert [n.severity for n in _looks_of(outcome) if "wider than the screen" in n.explanation] == ["medium"]
-    assert not outcome.first_line and not outcome.read_first
+    assert outcome.first_line.startswith(BROKEN_FIRST) and "wider than the screen" in outcome.first_line
+    assert not outcome.disputed and not outcome.caveats
+
+    saved = json.loads((Path(outcome.run_dir) / "run.json").read_text(encoding="utf-8"))
+    assert said_of_run(saved) == outcome.first_line  # what `contexer runs` and the MCP status say
+    assert "a page is broken: The page is" in (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("turns", "best"),
+    [
+        ([WIDE, {**WIDE, "app.js": GOOD_JS + "// tried\n"}], 2),  # the one repair turn did not mend it
+        ([WIDE, {**CLEAN, "app.js": BROKEN_JS}], 1),  # it mended the page, broke a check and was undone
+    ],
+)
+async def test_a_page_that_is_broken_after_its_repair_turn_is_in_the_first_line(project: Path, turns: list[Any], best: int) -> None:
+    agent = RecordingAgent([*turns, CLEAN])
+    outcome = await _graph(project, agent, look="repair").run(_contract(project))
+    assert outcome.terminal == "succeeded" and outcome.exit_code == 0 and len(agent.prompts) == 2, outcome.reason
+    assert outcome.best_attempt == best and outcome.first_line.startswith(BROKEN_FIRST)
+
+
+async def test_a_page_that_its_repair_turn_mended_is_not_in_the_first_line(project: Path) -> None:
+    outcome = await _graph(project, RecordingAgent([WIDE, CLEAN]), look="repair").run(_contract(project))
+    assert outcome.terminal == "succeeded" and outcome.best_attempt == 2 and not outcome.first_line
+
+
+async def test_with_the_review_off_a_broken_page_is_in_the_first_line_too(project: Path) -> None:
+    outcome = await _graph(project, RecordingAgent([WIDE]), review=False, look="repair").run(_contract(project))
+    assert outcome.terminal == "succeeded" and outcome.review == [] and outcome.first_line.startswith(BROKEN_FIRST)
+
+
+async def test_a_page_nobody_knows_the_change_broke_is_not_in_the_first_line(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _cannot_start_once(monkeypatch)
+    (project / "style.css").write_text(STYLE + "body{min-width:900px}\n", encoding="utf-8")
+    outcome = await _graph(project, RecordingAgent([JS_ONLY])).run(_contract(project))
+    assert outcome.terminal == "succeeded" and outcome.look is not None and outcome.look.unclear and not outcome.first_line
+
+
+@pytest.mark.parametrize(
+    ("after", "said"),
+    [
+        ({"problem": "the app answered with an error (500)"}, True),
+        ({"problem": "the app answered with an error (500)", "after_checks": True}, False),  # the checks may be why
+        ({"missing": True}, False),  # the goal may have been to take it away
+    ],
+)
+def test_of_the_pages_that_do_not_open_any_more_the_one_with_an_error_is_in_the_first_line(after: dict[str, Any], said: bool) -> None:
+    opened = Look(path="/about", pages=[PageFacts(width=375, height=812)])
+    ctx, _state = _compared(opened, opened)
+    ctx.looks = {0: Looks(looks=[opened], opened={"/about": "/about"}), 1: Looks(looks=[Look(path="/about", **after)], opened={"/about": "/about"})}
+    [found] = graph_look._broke(ctx, 1)
+    assert found.to_read is said
 
 
 async def test_the_coding_agent_is_told_the_look_of_the_app_last_and_the_prompt_is_kept(project: Path) -> None:
@@ -472,6 +528,17 @@ def test_a_page_whose_look_before_was_cut_short_starts_no_repair() -> None:
     assert note.for_person  # what was not seen before may have been there before
     [note] = graph_look.look_notes(*_compared(whole, short))
     assert not note.for_person  # what was seen after the change was seen
+
+
+@pytest.mark.parametrize("mode", ["report", "repair"])
+def test_only_what_is_known_to_be_new_is_in_the_first_line(mode: str) -> None:
+    facts = [PageFacts(width=width, height=812, elements=30) for width in DEFAULT_WIDTHS]
+    whole, short = Look(path="/", pages=facts), Look(path="/", pages=facts[:1], problem=CUT_SHORT)
+    for before, known in ((whole, True), (short, False), (Look(path="/other", pages=facts), False)):
+        ctx, state = _compared(before, whole, mode)
+        ctx.look_findings = {1: [Finding(rule="small-target", family="broken", path="/", widths=[375], said="a click target is only 18 x 18 px")]}
+        summary = graph_look.look_summary(ctx, state, 1)
+        assert summary is not None and [found.to_read for found in summary.found] == [known], summary
 
 
 def test_a_page_that_was_measured_in_part_is_said() -> None:

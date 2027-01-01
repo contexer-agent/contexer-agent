@@ -1408,8 +1408,11 @@ def pull_request_body(
             ]
     if outcome.terminal == "succeeded" and outcome.read_first:
         # What a person has to read, named before what was proven (#355). The notes are under Review.
+        broken = next((found for found in outcome.look.found if found.to_read), None) if outcome.look is not None else None
+        in_a_row = any(note.source == "browser" for note in outcome.review)  # with --no-review it is in none
+        where = "See Review below." if broken is None or in_a_row else f"Where: {_md(broken.seen, 300)}"
         said = "Read before merging" if lines else f"Checks passed · {read_words(outcome.read_first)}"
-        lines += [f"⚠️ **{said}:** {_md(first_of(outcome.read_first))}. See Review below.", ""]
+        lines += [f"⚠️ **{said}:** {_md(first_of(outcome.read_first))}. {where}", ""]
     if outcome.terminal == "succeeded" and decision is not None:
         if decision.stale or decision.not_judged:
             # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.

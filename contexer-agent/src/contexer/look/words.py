@@ -224,9 +224,9 @@ def problem_said(rule: str, count: int, worst: str) -> str:
     if rule == "low-contrast":
         what = f"{n} texts have" if many else "a text has"
         # Cut and not rounded: 4.47:1 is too little, and "4.5:1" would read as enough.
-        return f"{what} a contrast {'as low as' if many else 'of'} {int(numbers[0] * 10) / 10:g}:1" if numbers else f"{what} too little contrast"
+        return f"{what} a contrast {'as low as' if many else 'of only'} {int(numbers[0] * 10) / 10:g}:1" if numbers else f"{what} too little contrast"
     size = f"{amount} x {number_said(numbers[1])} px" if len(numbers) > 1 else "too small"
-    return f"{n} click targets are too small, one of them {size}" if many else f"a click target is {size}"
+    return f"{n} click targets are too small, one of them {size}" if many else f"a click target is only {size}"
 
 
 def decoration_said(rule: str, count: int, detail: str = "") -> str:

@@ -108,12 +108,12 @@ def test_what_sticks_out_of_a_card_is_not_to_be_cut_off() -> None:
         ("covered-control", 1, "64% of it is under something else", "another element covers 64% of a control"),
         ("covered-control", 1, "", "another element covers a control"),
         ("covered-control", 2, "64% of it is under something else", "other elements cover 2 controls, up to 64% of one"),
-        ("low-contrast", 1, "4.47:1", "a text has a contrast of 4.4:1"),  # 4.5 would read as enough
+        ("low-contrast", 1, "4.47:1", "a text has a contrast of only 4.4:1"),  # 4.5 would read as enough
         ("low-contrast", 4, "2.84:1", "4 texts have a contrast as low as 2.8:1"),
         ("low-contrast", MOST_PER_RULE - 1, "", "99 texts have too little contrast"),
         ("low-contrast", MOST_PER_RULE, "2.84:1", "100 or more texts have a contrast as low as 2.8:1"),  # the script stops there
         ("small-target", MOST_PER_RULE, "16 x 14.5 px", "100 or more click targets are too small, one of them 16 x 14.5 px"),
-        ("small-target", 1, "16 x 14.5 px", "a click target is 16 x 14.5 px"),
+        ("small-target", 1, "16 x 14.5 px", "a click target is only 16 x 14.5 px"),
         ("small-target", 2, "16 x 14.5 px", "2 click targets are too small, one of them 16 x 14.5 px"),
         ("broken-image", 2, "", "2 images did not load"),
         ("clipped-text", 1, "12 px of a line cut off", "a text is cut off by its box, 12 px of a line"),
