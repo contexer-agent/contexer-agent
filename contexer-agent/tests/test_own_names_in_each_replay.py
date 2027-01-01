@@ -14,11 +14,13 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import TCPServer, ThreadingMixIn
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from contexer.contract.filters import data_tag
+from contexer.gate.session import app_stores, data_stays
 from contexer.graph.facts import failure_words, same_failure
 from contexer.verification.checks import Check, CheckResult, Locator
 from contexer.verification.models import CriterionResult
@@ -113,9 +115,9 @@ MARKS = _check(*_add("q8k3v beta"), *_add("q8k3v alpha"), DONE, expect=[
 ADDS = _check(*_add("q9m2x gamma"), expect=[{"kind": "visible", "target": _item("q9m2x gamma")}])
 
 
-async def _play(server: _Server, *checks: Check, stays: bool = True) -> list[CheckResult]:
+async def _play(server: _Server, *checks: Check, stays: bool = True, serves: bool = True) -> list[CheckResult]:
     runner = CheckRunner(expect_timeout=2.0)
-    runner.data_stays = stays
+    runner.data_stays, runner.app_stores = stays, serves  # as gate/session.py sets them: no reset, and an app with a server
     return await runner.run(f"http://127.0.0.1:{server.server_address[1]}", [(f"c{n}", check) for n, check in enumerate(checks, 1)])
 
 
@@ -178,8 +180,25 @@ async def test_one_failure_is_known_again_whatever_the_items_are_called_in_each_
 
 
 @pytest.mark.anyio
-async def test_with_a_reset_the_names_are_those_of_the_contract(notes: _Server) -> None:
-    [adds] = await _play(notes, ADDS, stays=False)
+async def test_a_reset_that_leaves_what_a_check_added_fails_no_right_app_and_passes_no_wrong_one(notes: _Server) -> None:
+    for _ in range(3):  # the reset puts other data back, and these rows stay (#614)
+        for result in await _play(notes, MARKS, ADDS, stays=False):
+            assert result.passed and not result.flaky, result.summary()
+    notes.adds = False
+    [after] = await _play(notes, ADDS, stays=False)
+    assert not after.passed
+
+
+@pytest.mark.parametrize(("kind", "restartable", "stores"), [("dev", True, True), ("static", False, False), ("static", True, True)])
+def test_whether_an_app_stores_anything_does_not_ask_for_a_reset(kind: str, restartable: bool, stores: bool) -> None:
+    app: Any = SimpleNamespace(kind=kind, restartable=restartable)
+    assert app_stores(app) is stores
+    assert data_stays(app, None) is stores and data_stays(app, "npm run reset") is False
+
+
+@pytest.mark.anyio
+async def test_in_an_app_without_a_server_the_names_are_those_of_the_contract(notes: _Server) -> None:
+    [adds] = await _play(notes, ADDS, stays=False, serves=False)
     assert adds.passed and adds.own_names == {} and [row["name"] for row in notes.rows] == ["q9m2x gamma"]
 
 

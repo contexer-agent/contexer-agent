@@ -2,7 +2,7 @@
 
 Nothing takes away what an earlier replay added. A check that adds an item and presses the button in its row found two of that
 name the next time and failed a right app, and one that expects the item in the list passed on the old one when adding was
-broken. The guide has a draft begin such names with a tag, "q7k3v alpha". Before a replay code puts other signs in the place
+broken. A reset is no promise that they are gone: one that puts the medicines back left the symptoms there (#614). The guide has a draft begin such names with a tag, "q7k3v alpha". Before a replay code puts other signs in the place
 of its last three, in all the check types and looks for, and what the result says has the approved tag again. The contract is
 not touched.
 
