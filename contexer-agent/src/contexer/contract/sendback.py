@@ -63,8 +63,9 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from contexer.contract.amounts import LETTERS, with_a_number
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags, is_gone
-from contexer.contract.gaps import coverage_gaps, open_gaps
+from contexer.contract.gaps import coverage_gaps, letters_in_amounts, open_gaps, proves_a_cancel
 from contexer.contract.gone import (
     ONLY_SAYS_GONE,
     another_stays,
@@ -221,7 +222,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
     for form in dict.fromkeys(field.form for field in unused):  # one line for a form: one check can change all of its fields
         fields = [field for field in unused if field.form == form]
         found.append(Note("", asked_line(fields), USE_THE_FIELD if len(fields) == 1 else USE_THE_FIELDS, of_the_page=True))
-    return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
+    return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps if gap.ask]  # without one, only a person can say what is right
 
 
 def _says_nothing(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[tuple[Expectation, str]]:
@@ -247,9 +248,9 @@ def _names_of_rows(check: Check, description: str, seen: str | None, goal: str, 
 
 def _cannot_pass(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
-    pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
+    checks = [(check_id, check) for check_id, _d, check in drafts]
     alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + len(several_flags(check, seen, goal)) for _id, _d, check in drafts]
-    return len(pairs) + sum(alone)
+    return len(contradictions(checks)) + len(letters_in_amounts(goal, checks, seen)) + sum(alone)
 
 
 def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
@@ -402,7 +403,9 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             lost = _gaps(goal, candidate, seen) - _gaps(goal, kept, seen) - _gaps(goal, beside, seen)
             now, before = (_flags(goal, drafted, check_id, seen, but=ONLY_SAYS_GONE) for drafted in (candidate, kept))
             no_worse = now <= before and not lost
-            if fewer and no_worse and keeps_the_order(old, check, goal) and acts_in_its_own(old, check, seen) and check.steps and _read(check) >= max(_read(old), 1):
+            as_pairs = [(name, c) for name, _d, c in kept]
+            no_less = (with_a_number(old, check) and proves_a_cancel(as_pairs, check, seen)) if any(n.check_id == check_id and LETTERS in n.flag for n in asked) else _read(check) >= max(_read(old), 1)
+            if fewer and no_worse and no_less and keeps_the_order(old, check, goal) and acts_in_its_own(old, check, seen) and check.steps:
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):
