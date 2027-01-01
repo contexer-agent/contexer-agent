@@ -7,21 +7,25 @@ coding agent, in the one turn a review may start, as what it is: a model's readi
 The note is treated as the text of a compromised model. ``may_ask`` takes only notes about a line code found.
 ``notes_section`` quotes them as data. What bounds the turn is code: ``out_of_bounds`` reads what it changed before
 anything is replayed, the checks are replayed, and ``broke_a_command`` compares the project's own commands. A turn that
-fails one of these is undone and the pass it followed stands (``graph/nodes.py``). None of this makes a note true, so
+fails one of these is undone and the pass it followed stands (``graph/nodes.py``). One thing after the turn can still end the
+run for a person: a fault that a browser saw and that was there before the turn. None of this makes a note true, so
 nothing here says "fixed": ``NoteRepair`` (``gate/models.py``) says what was changed and that no program confirmed it.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Sequence
 
 from contexer.checkpoint.outside import is_database
 from contexer.crew.reviewer import (
+    _CODE_PATH,
     _LOCK_FILES,
     _MANIFEST_LOCKS,
     CommandRun,
     ReviewNote,
+    _FileDiff,
     _parse,
     contradicted,
     is_test_path,
@@ -36,8 +40,24 @@ from contexer.verification.checks import masked_first
 _MAX_NAMED = 3
 _MAX_LISTED = 40
 _MAX_WHY = 160
-# A statement that changes what the database holds. A turn that rests on a model's word alone does not get to do that.
-_SCHEMA = re.compile(r"\b(?:CREATE|ALTER|DROP)\s+(?:(?:TEMP|TEMPORARY|UNIQUE|VIRTUAL)\s+)?(?:TABLE|INDEX)\b", re.IGNORECASE)
+# How many source files that are not part of the change a turn may touch: a fault may sit in a helper the change calls.
+MAX_OUTSIDE = 2
+# What a program reads as settings, wherever it stands: a dot file or folder (CI, hooks), a tool's configuration, a migration.
+_SETTINGS = re.compile(
+    r"(?:^|/)\.|(?:^|/)(?:ci|migrations?|configs?|settings)/|(?:^|/)(?:config|settings)\.\w+$|\.conf(?:ig)?\.|"
+    r"(?:^|/)(?:gulpfile|gruntfile|setup|conftest|noxfile)\.\w+$",
+    re.IGNORECASE,
+)
+# The start of a statement that changes what the database holds. A turn that rests on a model's word alone does not get to do
+# that. By pattern, so not each way to write one: what is missed is said in docs/architecture.md.
+_SQL = re.compile(
+    r"\b(?:CREATE|ALTER|DROP)\s+(?:(?:OR\s+REPLACE|TEMP|TEMPORARY|UNIQUE|VIRTUAL|UNLOGGED|GLOBAL|LOCAL|EXTERNAL)\s+)*(?:TABLE|INDEX|TRIGGER)\b"
+    r"|\bTRUNCATE\s+TABLE\b|\b(?-i:TRUNCATE)\s+[\w\"`$]",
+    re.IGNORECASE,
+)
+_BUILDER = re.compile(r"\bschema\s*\.\s*(?:createTable\w*|alterTable|table|dropTable\w*|renameTable)\s*\(")  # knex and its like
+_COMMENTS = (re.compile(r"^[ \t]*/\*.*?\*/", re.MULTILINE | re.DOTALL), re.compile(r"/\*[^\n]*?\*/"), re.compile(r"^[ \t]*(?://|#|--|\*).*$", re.MULTILINE))
+_MAX_STATEMENT = 300
 
 
 def may_ask(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
@@ -53,12 +73,38 @@ def may_ask(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
         and note.quote
         and not note.backed
         and not note.for_person
-        and not contradicted(note)
-        and not (note.proof is not None and note.proof.status in ("kept", "dropped", "still_fails"))
-        and not (note.check is not None and note.check.status in ("passed", "fixed"))
+        and not _answered(note)
         and not is_test_path(note.file)
         and not _is_manifest(note.file)
     ]
+
+
+def _answered(note: ReviewNote) -> bool:
+    """Whether something that ran has answered the note, whatever it said."""
+    return (
+        contradicted(note)
+        or (note.proof is not None and note.proof.status in ("kept", "dropped", "still_fails"))
+        or (note.check is not None and note.check.status in ("passed", "fixed"))
+    )
+
+
+def left_standing(before: Sequence[ReviewNote], changed: Collection[str], after: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The notes of the review after the turn, with those of the one before it on files the turn did not touch.
+
+    ``changed`` are the turn's files. Such a note is about code that is as it was, so it stands as it did, once, whether the
+    second reading says it again or not: a model that does not repeat a note answers nothing. One that a program has seen or
+    answered since, or that is more serious now, is kept as it is after the turn.
+    """
+    held, now = [], list(after)
+    for note in before:
+        if note.source != "reviewer" or note.severity == "low" or note.backed or _answered(note) or not note.file or note.file in changed:
+            continue
+        again = [n for n in now if n.source == "reviewer" and (n.file, n.quote) == (note.file, note.quote) and (n.category == note.category or n.explanation == note.explanation)]
+        if any(n.backed or _answered(n) or (n.severity == "high" and note.severity != "high") for n in again):
+            continue
+        now = [n for n in now if n not in again]
+        held.append(note)
+    return [*held, *now]
 
 
 def as_asked(note: ReviewNote) -> AskedNote:
@@ -81,8 +127,9 @@ _RULES = (
     "already. If the fault is not there, or the code does not show it, change nothing for that note. If it is there, fix it "
     "with the smallest change. Where a request must not be sent twice, not sending it again is enough: add no table, no "
     "column and no key for it.\n\n"
-    "For these notes, change only the files of your change that the block lists. Add no file and no dependency, and change no "
-    "test. A program looks at that, and a turn that does it is undone."
+    "For these notes, change the files of your change that the block lists. Where the fault is in code that your change calls, "
+    f"you may also change up to {MAX_OUTSIDE} source files that are there already. Add no file and no dependency, and change no test "
+    "and no configuration. A program looks at that, and a turn that does it is undone."
 )
 _REPLY = "When you are done, reply with one line for each note: changed and how, or not there and why."
 
@@ -129,7 +176,8 @@ def needs_a_free_hand(backed: Sequence[ReviewNote]) -> bool:
 def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], backed: Sequence[ReviewNote] = ()) -> str:
     """Why the turn is undone before anything is replayed, or ''. ``diff`` and ``changed`` are that turn's alone.
 
-    ``files`` are those of the change before it. ``backed`` are the program's notes the turn was asked to mend as well:
+    ``diff`` holds the files whole: a column may be added far below the line that makes the table. ``files`` are those of
+    the change before it, and up to ``MAX_OUTSIDE`` plain source files that were there may be changed beside them. ``backed`` are the program's notes the turn was asked to mend as well:
     a file one of them names may be changed for it, and where one needs a free hand the rules about which files go.
     """
     parsed, changed = _parse(diff), [path for path in changed if not is_database(path)]  # the running app writes one by itself
@@ -140,15 +188,59 @@ def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], bac
             return f"it changed the project's dependencies ({_listed(manifests)})"
         if tests := [path for path in rest if is_test_path(path)]:
             return f"it changed a test ({_listed(tests)})"
-        if outside := [path for path in rest if path not in files]:
-            return f"it changed a file that is not part of the change ({_listed(outside)})"
+        outside = [path for path in rest if path not in files]
+        there = {file.path for file in parsed if file.was == file.path and not file.deleted}
+        if barred := [path for path in outside if path not in there or not _CODE_PATH.search(path) or _SETTINGS.search(path)]:
+            return f"it changed a file that is not part of the change, and no source file that was there ({_listed(barred)})"
+        if len(outside) > MAX_OUTSIDE:
+            return f"it changed more than {MAX_OUTSIDE} files that are not part of the change ({_listed(outside)})"
         if gone := [file.path for file in parsed if file.deleted and file.path not in named]:
             return f"it deleted a file ({_listed(gone)})"
-    if altered := [file.path for file in parsed if any(_SCHEMA.search(text) for _line, text in file.added)]:
+    if altered := [file.path for file in parsed if _touches_tables(file)]:
         return f"it changes the tables of the database ({_listed(altered)})"
     if seen := [note for note in prescan(diff) if note.severity != "low"]:
         return f"a program saw this in {one_line(seen[0].file)}: {one_line(seen[0].explanation, _MAX_WHY).rstrip('.')}"
     return ""
+
+
+def _touches_tables(file: _FileDiff) -> bool:
+    """Whether the statements about tables in ``file`` are others after the turn: one came, went or reads differently.
+
+    Compared and not looked for in the added lines: a statement that only moved or was indented again is the same one, and a
+    column added to a table has no such word on its line.
+    """
+    was, now = (_statements("\n".join(row[1:] for row in file.rows if row[:1] != other)) for other in "+-")
+    return was != now
+
+
+def _statements(text: str) -> Counter[str]:
+    """Each statement in ``text`` that makes, changes or drops a table, an index or a trigger, with its spaces as one."""
+    for comment in _COMMENTS:
+        text = comment.sub(" ", text)
+    found = [text[match.start() : _end_of(text, match)] for pattern in (_SQL, _BUILDER) for match in pattern.finditer(text)]
+    return Counter(" ".join(statement.split()) for statement in found)
+
+
+def _end_of(text: str, match: re.Match[str]) -> int:
+    """Where the statement that starts at ``match`` ends, near enough to see that it changed."""
+    words, at = match.group().upper(), match.end()
+    opens = at - 1 if words.endswith("(") else -1
+    if words.startswith("CREATE") and words.endswith("TABLE"):
+        opens = text.find("(", at, at + _MAX_STATEMENT)
+        if ";" in text[at : max(opens, at)]:
+            opens = -1
+    if opens >= 0:
+        depth = 0
+        for place in range(opens, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[place], 0)
+            if depth == 0:
+                return place + 1
+        return len(text)
+    if words.endswith("TRIGGER") and (last := re.compile(r"\bEND\b", re.IGNORECASE).search(text, at)):
+        return last.end()
+    quote = text[: match.start()].rstrip()[-1:]
+    stops = [found for mark in (quote if quote and quote in "'\"`" else ";`") if (found := text.find(mark, at)) >= 0]
+    return min([*stops, at + _MAX_STATEMENT])
 
 
 def broke_a_command(before: Sequence[CommandRun], after: Sequence[CommandRun]) -> str:

@@ -778,7 +778,7 @@ def _surely_new(ctx: RunContext, state: LoopState, f: Finding) -> bool:
 
 def spent_on_advice(state: LoopState) -> bool:
     """Whether the turn that just ended was the repair of a review, and nothing a program saw in the code asked for it: only how
-    the pages look, or notes of a model (crew/model_notes.py). Neither is a verdict, so such a turn cannot cost the pass."""
+    the pages look, or notes of a model (crew/model_notes.py). Neither is a verdict, so what such a turn makes worse is undone."""
     if state.get("review_passed") is None:
         return False
     asked = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review") or []])
@@ -822,7 +822,7 @@ def _measured_whole(looks: Looks | None) -> dict[str, set[str]]:
 def undo_advised_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why: str, go_back: GoBack, restart: Restart) -> dict[str, Any]:
     """Go back to the attempt that passed before the turn, as for any repair a review asked for.
 
-    How a page looks is never a verdict, and neither is a model's note, so a turn spent on those alone cannot cost the pass.
+    How a page looks is never a verdict, and neither is a model's note, so what a turn spent on those alone makes worse does not cost the pass.
     """
     accepted = state.get("review_passed")
     assert accepted is not None and attempt.snapshot is not None

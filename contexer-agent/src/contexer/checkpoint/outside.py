@@ -32,6 +32,9 @@ _DATABASES = (".db", ".sqlite", ".sqlite3")
 _MAX_FILES = 300_000
 # How much of the databases one fingerprint may read; those beyond it are compared by size and time.
 _MAX_READ = 256 * 1024 * 1024
+# What a tool writes by itself in an ignored place, and nobody loads.
+_BY_A_TOOL = (".log", ".tsbuildinfo", ".pyc", "-wal", "-shm", "-journal")
+_MAX_IGNORED = 20_000
 # Paths a sentence names, and how much of each one a restore names; the rest are counted.
 _MAX_NAMED = 6
 _MAX_NAME = 100
@@ -96,6 +99,25 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
                     with contextlib.suppress(OSError):
                         seen += f">{entry.stat().st_size}:{entry.stat().st_mtime_ns}"
                 found[f"{rel}{entry.name}"] = seen
+    return found
+
+
+def ignored_files(project: str | Path, ignored: Sequence[str]) -> dict[str, str]:
+    """Path -> ``size:mtime`` of each file git ignores (``shadow.py: ignored``) that :func:`fingerprint` does not name.
+
+    Not packages, build output and caches, nor the logs of a tool. Up to ``_MAX_IGNORED`` files; none of them is read.
+    """
+    found: dict[str, str] = {}
+    pending = [path for path in ignored if not _NOT_WALKED.union({"node_modules", _ONLY_SECRETS}) & set(path.strip("/").split("/"))]
+    while pending and len(found) < _MAX_IGNORED:
+        path = pending.pop()
+        with contextlib.suppress(OSError):
+            if path.endswith("/"):
+                with os.scandir(Path(project) / path) as entries:
+                    pending += [f"{path}{e.name}{'/' if _is_dir(e) else ''}" for e in entries if e.name not in _NOT_WALKED and e.name != "node_modules"]
+            elif not loadable(path.rpartition("/")[2]) and not path.lower().endswith(_BY_A_TOOL):
+                stat = (Path(project) / path).lstat()
+                found[path] = f"{stat.st_size}:{stat.st_mtime_ns}"
     return found
 
 

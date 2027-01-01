@@ -311,23 +311,33 @@ class NoteRepair(BaseModel):
     notes: list[AskedNote] = Field(default_factory=list)
     became: Literal["changed", "unchanged", "undone"]
     files: list[str] = Field(default_factory=list)  # what the turn changed, where it was kept
+    outside: list[str] = Field(default_factory=list)  # those of ``files`` the work itself had not touched
     why: str = ""  # for one that was undone or changed nothing: the note of its attempt
     read_again: bool = False  # the Reviewer finished reading the code as it is after the turn
     agent_says: str = ""  # the coding agent's own words, masked and on one line: nobody checked them
 
     @property
+    def changed_since(self) -> list[AskedNote]:
+        """The notes whose own file the turn changed. Another one is about code that is as it was, and stands with the review's."""
+        return [note for note in self.notes if note.file in self.files] if self.became == "changed" else []
+
+    @property
     def unsettled(self) -> list[AskedNote]:
         """The high notes whose code was changed since: whether the fault is gone is for a person to read before merging."""
-        return [note for note in self.notes if note.severity == "high"] if self.became == "changed" else []
+        return [note for note in self.changed_since if note.severity == "high"]
 
     @property
     def line(self) -> str:
         count = f"{len(self.notes)} note{'' if len(self.notes) == 1 else 's'} of a model"
         if self.became != "changed":
             return f"The coding agent was asked about {count}. {self.why}".strip()
-        files = ", ".join(one_line(path) for path in self.files[:3]) + (f" and {len(self.files) - 3} more" if len(self.files) > 3 else "")
+        own = [path for path in self.files if path not in self.outside]
+        files = (", ".join(one_line(path) for path in own[:3]) or "another file") + (f" and {len(own) - 3} more" if len(own) > 3 else "")
+        stand = len(self.notes) - len(self.changed_since)
+        standing = f" {stand} of them {'is' if stand == 1 else 'are'} about a file it did not change and stand{'s' if stand == 1 else ''} as before." if stand else ""
+        also = f" Also changed: {', '.join(one_line(path) for path in self.outside)}, which the work itself had not touched." if self.outside else ""
         again = "The review read the code again after it" if self.read_again else "The review did not read the code again after it"
-        return f"Attempt {self.attempt} changed {files} after {count}. {again}. No program confirmed that the fault was there or that it is gone."
+        return f"Attempt {self.attempt} changed {files} after {count}.{standing}{also} {again}. No program confirmed that the fault was there or that it is gone."
 
 
 class CommandRow(BaseModel):

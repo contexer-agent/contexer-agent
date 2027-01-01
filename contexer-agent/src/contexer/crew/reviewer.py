@@ -416,6 +416,8 @@ class _FileDiff:
         self.created = False
         self.added: list[tuple[int, str]] = []  # (line number in the new file, text)
         self.removed: list[tuple[int, str]] = []  # (line number in the old file, text)
+        self.was = ""  # its path before the change; '' for a new file
+        self.rows: list[str] = []  # every line of its hunks as the diff has it, the unchanged ones too
 
 
 def _parse(diff: str) -> list[_FileDiff]:
@@ -439,6 +441,7 @@ def _parse(diff: str) -> list[_FileDiff]:
             current = _FileDiff(new_path or old_path)
             current.deleted = not new_path
             current.created = old_side and not old_path
+            current.was = old_path
             files.append(current)
         elif raw.startswith("@@"):
             match = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?", raw)
@@ -448,11 +451,14 @@ def _parse(diff: str) -> list[_FileDiff]:
             continue
         elif raw.startswith("+"):
             current.added.append((new_line, raw[1:]))
+            current.rows.append(raw)
             new_line += 1
         elif raw.startswith("-"):
             current.removed.append((old_line, raw[1:]))
+            current.rows.append(raw)
             old_line += 1
         elif not raw.startswith("\\"):
+            current.rows.append(raw)
             old_line += 1
             new_line += 1
     return files

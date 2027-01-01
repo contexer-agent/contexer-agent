@@ -8,9 +8,12 @@
   are now put to the coding agent once, also where no program could confirm them. In live runs such notes named a payment
   taken twice after a lost connection and one of two payments lost, and nothing was done about them. The coding agent is
   told that the note may be wrong. The turn is undone when a check fails, when one of the project's own commands no longer
-  passes, or when it touched a test, a dependency, a database table or a file outside the change. The end of a run, the
-  report and the pull request say what was changed after which note and that no program confirmed it; the exit code does
-  not change. A high note whose code was changed keeps the pull request a draft. Off with `[review] repair_notes = false`.
+  passes, or when it touched a test, a dependency, the configuration, a database table or more than two source files outside
+  the change. With a program's finding in the same turn, a broken command does not undo it, and an edit of a protected file
+  ends the run as tampered. The end of a run, the report and the pull request say what was changed after which note, name
+  the files the work had not touched, and say that no program confirmed the fault. The note alone never changes the exit
+  code; a fault that a browser then sees, and that the turn did not cause, ends the run for a person (exit 2). A high note
+  whose code was changed keeps the pull request a draft. Off with `[review] repair_notes = false`.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three

@@ -33,7 +33,8 @@ from contexer.appserver import AppStartError, RunningApp, ServiceStartError, ope
 from contexer.appserver.app import installs_first, is_files
 from contexer.appserver.reset import data_changed_line, data_files, starting_data
 from contexer.checkpoint.outside import changed as changed_outside
-from contexer.checkpoint.outside import fingerprint, outside_line
+from contexer.checkpoint.outside import fingerprint, ignored_files, outside_line
+from contexer.checkpoint.shadow import SnapshotError
 from contexer.config.project import (
     CONFIG_FILE,
     AppSettings,
@@ -88,12 +89,27 @@ from contexer.crew.diagnoser import DEFAULT_MAX_STEPS as DEFAULT_DIAGNOSER_STEPS
 from contexer.crew.diagnoser import brief_section, diagnose, doubt_line, lead_names, tried_for_fresh_session
 from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
-from contexer.crew.model_notes import as_asked, broke_a_command, may_ask, new_facts, notes_repair_prompt, out_of_bounds
+from contexer.crew.model_notes import (
+    as_asked,
+    broke_a_command,
+    left_standing,
+    may_ask,
+    new_facts,
+    notes_repair_prompt,
+    out_of_bounds,
+)
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
 from contexer.crew.proofs import PROOF_TIMEOUT
 from contexer.crew.proofs import write as write_proof
-from contexer.crew.review_check import DEFAULT_CHECKER_STEPS, prove_in_browser, record, refuted_line, replay_again
+from contexer.crew.review_check import (
+    DEFAULT_CHECKER_STEPS,
+    prove_in_browser,
+    record,
+    refuted_line,
+    replay_again,
+    verdict,
+)
 from contexer.crew.review_check import FILE as REVIEW_CHECK_FILE
 from contexer.crew.review_check import FOLDER as REVIEW_CHECK_FOLDER
 from contexer.crew.reviewer import (
@@ -806,6 +822,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ended = state.get("turn_ended")
         idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
         before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project)  # what no snapshot holds (#227)
+        if state.get("note_repair"):  # on a model's word alone: what git ignores is named as well, as an undo does not bring it back
+            before_turn[n] |= await asyncio.to_thread(_ignored, ctx)
         for path in changed_since_the_start(ctx) if begun else ():
             before_turn[n].pop(path, None)  # changed before the stop: it counts as changed in this turn
         quiet = asyncio.create_task(told.say_when_quiet())
@@ -926,7 +944,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # A secret file the turn deleted is put back before the checks, and is still named as changed (``_outside_changes``).
         back = put_back_missing(ctx)
         links = [link for link in ctx.shadow.made_links if link not in state.get("outside_changes", [])]
-        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links])
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links], ignored=bool(state.get("note_repair")))
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -1307,6 +1325,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         n = state["n"]
         updates: dict[str, Any] = {"reviewed": n}
         await look_at_the_rest(ctx, state)  # the pages no check ended on, once the checks are done with the app
+        if state.get("note_repair") and spent_on_advice(state) and not ctx.shadow.changed_paths(state["snapshots"][str(state.get("review_passed"))], state["snapshots"][str(n)]):
+            # The turn moved only what no snapshot holds, and the checks passed on it. The code is what the first review read.
+            ctx.event("strategy", "The repair the review asked for changed no file, so the review's notes stand as they were. The change is not read again.")
+            return updates
         left = await still_open(ctx, state, _run_as_for_a_replay)  # of what a person approved to go from the pages, when the run is for that
         looks = [*left, *without_what_is_open(look_notes(ctx, state), left)]  # said here, with the review off too
         if not ctx.settings.review:
@@ -1414,11 +1436,16 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             updates["note_repair"] = {**asked_about, "read_again": found.status == "ok"}
             before = [ReviewNote.model_validate(note) for note in state.get("review", [])]
             ran_before = [CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]
-            if spent_on_advice(state) and (why := broke_a_command(ran_before, found.commands) or new_facts(before, found.notes)):
+            attempts = _attempts(state)
+            why = ""
+            if spent_on_advice(state):
+                why = broke_a_command(ran_before, found.commands) or new_facts(before, found.notes)
+                why = why or await _made_by_the_turn(ctx, state, contract, updates.get("review_check"))
+            if why:
                 # Worse than before the turn, by what a program saw: the turn goes, and the first review's record stands.
-                attempts = _attempts(state)
                 undone = undo_advised_repair(ctx, state, attempts[-1], why, _go_back, _restart_if_dependencies_changed)
                 return {**undone, "attempts": _dump(attempts), **({"agents": updates["agents"]} if "agents" in updates else {})}
+            found.notes = left_standing(before, attempts[-1].changed_files, found.notes)
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
         # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
         # out (a failing or unfinished command's last lines are in its note); for one that was not run it is why.
@@ -1860,7 +1887,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.approved_readings = settled_readings(ctx.contract) if ctx.contract is not None else []
         outcome.assumed = ctx.assumed(state)
         outcome.unused_fields = [*_unused_lines(ctx, state, best), *state.get("tried_fields", [])]
-        outcome.note_repair = _note_repair(state, attempts, best)
+        outcome.note_repair = _note_repair(ctx, state, attempts, best)
         outcome.read_first = to_read(outcome.review, outcome.look, outcome.note_repair) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
@@ -1968,18 +1995,20 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 # -- helpers ----------------------------------------------------------------------------------------------
 
 
-async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str]) -> list[str]:
+async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str], ignored: bool = False) -> list[str]:
     """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server at ``--url`` that
     reloaded during the turn may still run without that file, and the checks would pass on it. A link to another folder
     that the turn made is one of them: the app reads what is behind it.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
-    changes in ``node_modules`` are not counted. Env files and databases always are.
+    changes in ``node_modules`` are not counted. Env files and databases always are. ``ignored``: and every other file git
+    ignores, for a turn that a model's note had a part in (crew/model_notes.py).
     """
     if before is None:  # the run was stopped between the turn and here: only the copy of the secret files can tell
         moved = changed_since_the_start(ctx)
     else:
-        moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+        after = await asyncio.to_thread(fingerprint, ctx.project)
+        moved = changed_outside(before, {**after, **(await asyncio.to_thread(_ignored, ctx) if ignored else {})})
         if moved:
             _files_changed(ctx)  # this turn's, not the run's list: an app reads its .env and its packages when it starts
     moved = sorted({*moved, *back})
@@ -1988,6 +2017,13 @@ async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, chang
     if moved:
         ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
     return moved
+
+
+def _ignored(ctx: RunContext) -> dict[str, str]:
+    try:
+        return ignored_files(ctx.project, ctx.shadow.ignored())
+    except SnapshotError:  # git cannot say: the files that hold secrets and the databases are named all the same
+        return {}
 
 
 def _config_as_kept(ctx: RunContext) -> bytes | None:
@@ -2375,11 +2411,11 @@ def _past_its_bounds(ctx: RunContext, state: LoopState, snapshot: str, changed: 
         return ""
     passed = snapshots[str(accepted)]
     backed = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review", [])])
-    # All of it, as for the review's scans: they look for a secret in it.
-    return out_of_bounds(ctx.shadow.diff(passed, snapshot, max_chars=None), changed, ctx.shadow.changed_paths(snapshots["0"], passed), backed)
+    # All of it, as for the review's scans: they look for a secret in it. With every line, for a table is made over many.
+    return out_of_bounds(ctx.shadow.diff(passed, snapshot, max_chars=None, whole=True), changed, ctx.shadow.changed_paths(snapshots["0"], passed), backed)
 
 
-def _note_repair(state: LoopState, attempts: list[Attempt], best: int | None) -> NoteRepair | None:
+def _note_repair(ctx: RunContext, state: LoopState, attempts: list[Attempt], best: int | None) -> NoteRepair | None:
     """What became of the turn that a model's notes had a part in, for the record of the run; None when none was made or kept."""
     kept = state.get("note_repair") or {}
     turn = next((a for a in attempts if a.n == kept.get("n")), None)
@@ -2388,11 +2424,14 @@ def _note_repair(state: LoopState, attempts: list[Attempt], best: int | None) ->
     became = "undone" if turn.reverted_to is not None else "changed" if turn.changed_files else "unchanged"
     if became == "changed" and best != turn.n:
         return None
+    files = turn.changed_files if became == "changed" else []
+    work = ctx.shadow.changed_paths(state["snapshots"]["0"], state["snapshots"][str(state.get("review_passed"))]) if files else []
     return NoteRepair(
         attempt=turn.n,
         notes=[AskedNote.model_validate(note) for note in kept["asked"]],
         became=became,
-        files=turn.changed_files if became == "changed" else [],
+        files=files,
+        outside=[path for path in files if path not in work],
         why=turn.note or ("It changed no file that a snapshot holds." if became == "unchanged" else ""),
         read_again=bool(kept.get("read_again")),
         agent_says=one_line(turn.agent.summary, _AGENT_SAYS) if became != "undone" else "",
@@ -2590,6 +2629,26 @@ async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, f
     write_whole(ctx.run.path / REVIEW_CHECK_FILE, json.dumps(record(note), indent=2, ensure_ascii=False))
     ctx.event("strategy", f"The check drafted from the review's note {note.check.summary()}.")
     return {"review_check": note.model_dump(mode="json")}
+
+
+async def _made_by_the_turn(ctx: RunContext, state: LoopState, contract: Contract, drafted: dict[str, Any] | None) -> str:
+    """Why the turn is undone by the check the review after it drafted, or ''. ``drafted``: that note, as the state keeps it.
+
+    A browser saw a sentence of the goal not hold, and that ends the run for a person. Where the same check passes on the code
+    from before the turn, the turn broke it: the code it followed is the better one, and it passed. The files are left as they
+    were found, except where the turn is to be undone.
+    """
+    note = ReviewNote.model_validate(drafted) if drafted else None
+    if note is None or note.check is None or note.check.status != "refuted" or state.get("review_check") or ctx.elapsed() >= ctx.settings.wall_clock:
+        return ""
+    _go_back(ctx, state["snapshots"][str(state.get("review_passed"))])
+    check = Check.model_validate(note.check.check)
+    say = "Replaying the same check on the code from before the repair"
+    result = await _replay_alone(ctx, contract, check, f"{REVIEW_CHECK_FOLDER}-before", "Drafted from the review's note, on the code before the repair", say)
+    if verdict(result)[0] == "passed":
+        return "a check drafted from the review after it fails on its code and passes on the code before it"
+    _go_back(ctx, state["snapshots"][str(state["n"])])
+    return ""
 
 
 def _crew(ctx: RunContext, agent: str) -> dict[str, Any]:

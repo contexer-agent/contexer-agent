@@ -1867,9 +1867,9 @@ def _note_repair_lines(outcome: RunOutcome) -> list[str]:
     done = outcome.note_repair
     if done is None:
         return []
-    lines = [_md(done.line, 600)]
-    if done.became == "changed":
-        lines += ["", *(f"- {note.severity}, `{_code(note.where)}`, as the code was before: {_md(note.explanation, 400)}" for note in done.notes)]
+    lines = [_md(done.line, 1000)]
+    if done.changed_since:
+        lines += ["", *(f"- {note.severity}, `{_code(note.where)}`, as the code was before: {_md(note.explanation, 400)}" for note in done.changed_since)]
     if done.agent_says:
         lines += ["", f"The coding agent's own words, which nobody checked: {_md(done.agent_says, 500)}"]
     return [*lines, ""]

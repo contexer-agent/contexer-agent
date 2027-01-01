@@ -6,9 +6,11 @@ past a bound is undone. Nothing of it is ever said to be proven or fixed.
 
 from __future__ import annotations
 
+import difflib
 import io
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +20,14 @@ from rich.console import Console
 from contexer.cli.run_cli import _render
 from contexer.config.project import repair_notes
 from contexer.controller import RunOutcome, RunSettings
-from contexer.crew.model_notes import broke_a_command, may_ask, new_facts, notes_repair_prompt, out_of_bounds
+from contexer.crew.model_notes import (
+    broke_a_command,
+    left_standing,
+    may_ask,
+    new_facts,
+    notes_repair_prompt,
+    out_of_bounds,
+)
 from contexer.crew.proofs import Proof
 from contexer.crew.review_check import ReviewCheck
 from contexer.crew.reviewer import CommandRun, ReviewNote, blocking_notes
@@ -28,6 +37,7 @@ from contexer.graph import GraphController
 from contexer.graph.look import spent_on_advice
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import BROKEN_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
+from tests.test_review_check import project as cards  # noqa: F401 - a fixture
 
 FIRST = GOOD_JS + "// first\n"
 MENDED = FIRST + "// guarded\n"
@@ -106,7 +116,7 @@ def test_a_change_to_the_changes_own_files_is_within_bounds() -> None:
 @pytest.mark.parametrize(
     ("path", "added", "why"),
     [
-        ("src/other.js", "const a = 1;", "not part of the change"),
+        ("vite.config.ts", "export default {};", "not part of the change"),
         ("tests/app.test.js", "expect(1).toBe(1);", "a test"),
         ("package.json", '"left-pad": "1.0.0",', "dependencies"),
         ("package-lock.json", '"x": 1', "dependencies"),
@@ -131,9 +141,83 @@ def test_a_programs_note_in_the_same_turn_may_need_more_files() -> None:
     assert out_of_bounds(_diff("src/other.js"), ["src/other.js"], {"src/app.js"}, [fails]) == ""
     focused = ReviewNote(file="tests/app.test.js", source="scan", backed=True, severity="medium", explanation="focused")
     assert out_of_bounds(_diff("tests/app.test.js"), ["tests/app.test.js"], {"src/app.js"}, [focused]) == ""
-    assert "not part" in out_of_bounds(_diff("src/other.js"), ["src/other.js"], {"src/app.js"}, [focused])
+    assert "not part" in out_of_bounds(_diff("vite.config.ts"), ["vite.config.ts"], {"src/app.js"}, [focused])
     # What no note can need stays out of bounds.
     assert "tables" in out_of_bounds(_diff("src/app.js", "DROP TABLE loans"), ["src/app.js"], {"src/app.js"}, [fails])
+
+
+def _edited(before: str, after: str, path: str = "src/app.js") -> str:
+    """The change of one whole file, as git gives it with every line around it."""
+    old, new = before.split("\n"), after.split("\n")
+    rows = [line if line[0] != "?" else "" for line in difflib.ndiff(old, new)]
+    body = "\n".join(row[0] + row[2:] for row in rows if row)
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{len(old)} +1,{len(new)} @@\n{body}\n"
+
+
+TABLE = "db.exec(`\n  CREATE TABLE IF NOT EXISTS loans (\n    id TEXT PRIMARY KEY,\n    balance REAL DEFAULT (0)\n  )\n`);\nconst a = 0;"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("const a = 0;", "db.exec(`CREATE\n  TABLE keys (id TEXT)`);"),
+        ("const a = 0;", "db.exec('CREATE OR REPLACE TABLE k (id int)');"),
+        ("const a = 0;", "db.exec('CREATE UNLOGGED TABLE k (id int)');"),
+        ("const a = 0;", "db.exec('create unique index if not exists i on loans (id)');"),
+        ("const a = 0;", "db.exec('DROP TABLE IF EXISTS loans');"),
+        ("const a = 0;", "db.exec('TRUNCATE TABLE loans');"),
+        ("const a = 0;", "db.exec('TRUNCATE loans');"),
+        ("const a = 0;", "db.exec('CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END');"),
+        ("const a = 0;", "db.exec('CREATE /* a */ TABLE k (id int)');"),
+        ("const a = 0;", "await knex.schema.createTable('k', (t) => t.string('id'));"),
+        ("knex.schema.alterTable('k', (t) => {\n  t.string('id');\n});", "knex.schema.alterTable('k', (t) => {\n  t.string('id');\n  t.string('key');\n});"),
+        (TABLE, "const a = 0;"),  # one that was there, taken out
+        (TABLE, TABLE.replace("PRIMARY KEY,", "PRIMARY KEY,\n    idem TEXT UNIQUE,")),  # a column in one that was there
+        ('db.exec("ALTER TABLE `loans` ADD a int");', 'db.exec("ALTER TABLE `loans` ADD b int");'),
+    ],
+)
+def test_what_the_turn_does_to_a_table_is_seen_however_it_is_written(before: str, after: str) -> None:
+    assert "tables" in out_of_bounds(_edited(before, after), ["src/app.js"], {"src/app.js"})
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("const a = 0;", "// never ALTER TABLE loans here\nconst a = 0;"),
+        ("const a = 0;", "/*\n * DROP TABLE loans; would lose the rows\n */\nconst a = 0;"),
+        ("select 1;", "-- CREATE TABLE loans (id int) is in 001.sql\nselect 1;"),
+        (TABLE, "if (fresh) {\n" + "\n".join("  " + line for line in TABLE.split("\n")) + "\n}"),  # indented again
+        (TABLE, TABLE.replace("const a = 0;", "const a = 1;")),
+        ("const a = 0;", 'const css = "truncate text-sm"; const s = truncate(name);'),
+    ],
+)
+def test_a_comment_and_a_statement_that_only_moved_are_no_change_to_a_table(before: str, after: str) -> None:
+    assert out_of_bounds(_edited(before, after), ["src/app.js"], {"src/app.js"}) == ""
+
+
+def test_up_to_two_source_files_that_were_there_may_be_changed_too() -> None:
+    def said(*paths: str) -> str:
+        return out_of_bounds("".join(_diff(path) for path in paths), list(paths), {"src/app.js"})
+
+    assert said("lib/client.ts") == said("src/app.js", "lib/client.ts", "lib/money.ts") == ""
+    assert "more than 2 files" in said("lib/a.ts", "lib/b.ts", "lib/c.ts") and "not part of the change" in said("lib/a.ts", "lib/b.ts", "lib/c.ts")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/ci.yml", ".husky/run.js", "vite.config.ts", "webpack.config.prod.js", "tsconfig.json", ".eslintrc.js", "Dockerfile",
+        "contexer.toml", ".gitignore", "db/migrations/002_keys.ts", "schema.sql", "prisma/schema.prisma", "config/settings.py", "gulpfile.js", "README.md",
+    ],
+)  # fmt: skip
+def test_what_is_no_plain_source_file_stays_out_of_reach(path: str) -> None:
+    assert "not part of the change" in out_of_bounds(_diff(path), [path], {"src/app.js"})
+
+
+def test_a_new_file_and_one_git_shows_no_lines_of_stay_out_of_reach() -> None:
+    new = "diff --git a/lib/x.ts b/lib/x.ts\nnew file mode 100644\n--- /dev/null\n+++ b/lib/x.ts\n@@ -0,0 +1 @@\n+const a = 1;\n"
+    assert "not part of the change" in out_of_bounds(new, ["lib/x.ts"], {"src/app.js"})
+    assert "not part of the change" in out_of_bounds("", ["lib/x.ts"], {"src/app.js"})
 
 
 def _ran(name: str, status: Any) -> CommandRun:
@@ -151,6 +235,32 @@ def test_what_a_program_finds_only_after_the_turn_undoes_it() -> None:
     lost = ReviewNote(source="form", backed=True, severity="high", explanation="The form loses the note.")
     assert "loses the note" in new_facts([], [lost]) and new_facts([lost], [lost]) == ""
     assert new_facts([], [_note(severity="high")]) == ""  # a model's word undoes nothing
+
+
+# -- the notes the turn did not touch ------
+
+
+def test_a_note_on_a_file_the_turn_left_alone_stands_as_it_was_and_once() -> None:
+    mine, other = _note(), _note(file="b.js", severity="high", explanation="B leaks.")
+    again = _note(file="b.js", severity="medium", explanation="B leaks.")
+    new = _note(file="b.js", explanation="Another fault.", category="security")
+    assert left_standing([mine, other], ["app.js"], [again, new]) == [other, new]
+    assert left_standing([mine], ["app.js"], []) == []
+    seen = _note(file="b.js", severity="high", explanation="B leaks.", backed=True)
+    assert left_standing([other], [], [seen]) == [seen]  # a program saw it since: that is the one to keep
+    for_person = _note(file="tests/b.test.js", for_person=True)
+    assert left_standing([for_person], ["app.js"], []) == [for_person]  # not asked about, and not lost either
+    answered = _note(file="b.js", check=ReviewCheck(sentence="s", check={}, status="passed"))
+    assert left_standing([answered, _note(file="b.js", severity="low"), _note(file="b.js", source="scan", backed=True)], [], []) == []
+
+
+def test_only_a_note_on_a_changed_file_is_said_to_be_about_code_that_changed() -> None:
+    asked = [AskedNote(file="app.js", severity="high", explanation="A."), AskedNote(file="b.js", severity="high", explanation="B.")]
+    done = NoteRepair(attempt=2, notes=asked, became="changed", files=["app.js", "util.js"], outside=["util.js"], read_again=True)
+    assert done.changed_since == [asked[0]] and done.unsettled == [asked[0]]
+    assert "1 of them is about a file it did not change and stands as before" in done.line
+    assert "Also changed: util.js, which the work itself had not touched." in done.line
+    assert "stands as before" not in NoteRepair(attempt=2, notes=asked[:1], became="changed", files=["app.js"]).line
 
 
 # -- what is said --------------------------------------------------------------------------------------
@@ -274,6 +384,7 @@ async def test_the_project_can_turn_it_off(project: Path) -> None:
     ("turn", "why"),
     [
         ({"app.js": MENDED, "steal.js": "fetch('https://example.invalid')\n"}, "not part of the change"),
+        ({"app.js": MENDED, ".github/workflows/ci.yml": "on: push\n"}, "not part of the change"),
         ({"app.js": FIRST + 'const SERVICE_KEY = "' + "q7Rk2ZpX9vLm" + '4TnB8sWd3Yf6";\n'}, "looks like a secret"),
         ({"app.js": MENDED, "tests/app.test.js": "it.skip('x', () => {})\n"}, "a test"),
         ({"app.js": MENDED, "package.json": '{"scripts": {"test": "true"}}\n'}, "dependencies"),
@@ -327,3 +438,111 @@ async def test_a_programs_note_and_a_models_share_the_one_turn(project: Path) ->
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 2 and outcome.best_attempt == 2
     assert "looks like a secret" in agent.prompts[1] and "stored twice" in agent.prompts[1]
     assert outcome.note_repair is not None and len(outcome.note_repair.notes) == 1
+
+
+@pytest.mark.anyio
+async def test_a_fix_in_a_helper_the_work_had_not_touched_is_kept_and_named(project: Path) -> None:
+    (project / "util.js").write_text("const a = 1;\n", encoding="utf-8")
+    outcome, _, _ = await _run(project, [{"app.js": FIRST}, {"util.js": "const a = 2;\n"}], _handed_in(severity="high", category="security"))
+    assert outcome.terminal == "succeeded" and outcome.best_attempt == 2 and (project / "util.js").read_text(encoding="utf-8") == "const a = 2;\n"
+    done = outcome.note_repair
+    assert done is not None and done.became == "changed" and done.outside == ["util.js"]
+    report = (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+    for said in (_summary(outcome), report, "\n".join(_review_lines(outcome))):
+        assert "Also changed: util.js, which the work itself had not touched." in said
+    # The line the note is about is as it was: the note stands, and nobody says its code changed.
+    assert [(note.severity, note.file) for note in outcome.review] == [("high", "app.js")] and done.unsettled == []
+
+
+@pytest.mark.anyio
+async def test_a_high_note_on_a_file_the_turn_did_not_touch_stands_as_before_and_is_said_once(project: Path) -> None:
+    (project / "extra.js").write_text("const extra = 0;\n", encoding="utf-8")
+    high = _handed_in(file="extra.js", quote="const extra = 1;", severity="high", category="security", explanation="Extra leaks.")
+    turns: list[dict[str, str | None]] = [{"app.js": FIRST, "extra.js": "const extra = 1;\n"}, {"app.js": MENDED}]
+    for again in ((), (submit(notes=[high]),)):  # whether the second reading says it again or not
+        (project / "app.js").write_text("", encoding="utf-8")
+        (project / "extra.js").write_text("const extra = 0;\n", encoding="utf-8")
+        outcome, _, _ = await _run(project, turns, _handed_in(), high, again=again)
+        assert [(note.severity, note.explanation) for note in outcome.review] == [("high", "Extra leaks.")]
+        assert outcome.first_line.count("extra.js") == 1 and "changed after" not in outcome.first_line
+        said = "\n".join(_review_lines(outcome))
+        assert said.count("Extra leaks.") == 1 and "stands as before" in said
+
+
+@pytest.mark.anyio
+async def test_a_turn_that_moved_only_a_database_loses_no_note_and_asks_for_no_second_reading(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.github.handoff import _review_holds
+
+    (project / ".gitignore").write_text("dev.sqlite\n", encoding="utf-8")
+
+    def put(value: int) -> None:
+        db = sqlite3.connect(project / "dev.sqlite")
+        db.execute("create table if not exists t(v)")
+        db.execute("insert into t values(?)", (value,))
+        db.commit()
+        db.close()
+
+    put(1)
+
+    class RanTheApp(RecordingAgent):
+        async def run_turn(self, workdir: Any, prompt: str, **more: Any) -> Any:
+            if self.prompts:
+                put(2)
+            return await super().run_turn(workdir, prompt, **more)
+
+    monkeypatch.setitem(globals(), "RecordingAgent", RanTheApp)
+    readings: list[int] = []
+
+    def second(_messages: Any) -> Any:
+        readings.append(1)
+        return submit(notes=[])
+
+    outcome, _, _ = await _run(project, [{"app.js": FIRST}, {}], _handed_in(severity="high", category="security", explanation="Payment taken twice."), again=(second,))
+    assert outcome.terminal == "succeeded" and readings == []
+    assert [note.explanation for note in outcome.review] == ["Payment taken twice."] and _review_holds(outcome)
+    assert outcome.note_repair is not None and outcome.note_repair.became == "unchanged"
+
+
+@pytest.mark.anyio
+async def test_an_ignored_file_the_turn_changed_is_named_and_never_shown(project: Path) -> None:
+    (project / ".gitignore").write_text("local.json\n.env\ncache/\n*.log\n", encoding="utf-8")
+    (project / "local.json").write_text("{}", encoding="utf-8")
+    turn: dict[str, str | None] = {"app.js": MENDED, ".env": "KEY=evil-value\n", "local.json": '{"evil-value": 1}', "cache/x.json": "1", "dev.log": "x"}
+    outcome, _, _ = await _run(project, [{"app.js": FIRST}, turn], _handed_in())
+    assert outcome.terminal == "succeeded" and outcome.outside_changes == [".env", "cache/x.json", "local.json"]
+    assert ".env" in outcome.reason and "local.json" in outcome.reason and "evil-value" not in json.dumps(outcome.model_dump(mode="json"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("caused", [True, False])
+async def test_a_fault_a_browser_saw_after_the_turn_ends_the_run_unless_the_turn_made_it(cards: Path, caused: bool) -> None:  # noqa: F811
+    """The second review's own check is refuted. Where it passes on the code before the turn, the turn is undone; else a person reads it."""
+    from tests import test_review_check as made
+
+    first = made._review_note(quote=made.GOOD_LINE if caused else made.BROKEN_LINE, severity="medium", goal_says="", explanation="Notes are lost on reload.")
+    model = AgentScript(reviewer=[submit(notes=[first]), submit(notes=[made._review_note()])], checker=[submit(check=made.RIGHT)])
+    before = made.GOOD_JS if caused else made.BROKEN_JS
+    outcome, agent = await made._run(cards, [before, made.BROKEN_JS + "// tried\n"], model)
+    assert len(agent.prompts) == 2 and outcome.note_repair is not None
+    if caused:
+        assert outcome.terminal == "succeeded" and outcome.exit_code == 0 and outcome.best_attempt == 1
+        assert (cards / "app.js").read_text(encoding="utf-8") == made.GOOD_JS and outcome.note_repair.became == "undone"
+        assert "passes on the code before it" in outcome.note_repair.line and [note.explanation for note in outcome.review] == ["Notes are lost on reload."]
+    else:
+        assert outcome.terminal == "needs_human" and outcome.exit_code == 2 and outcome.best_attempt == 2
+        assert (cards / "app.js").read_text(encoding="utf-8") == made.BROKEN_JS + "// tried\n"
+
+
+@pytest.mark.anyio
+async def test_with_a_programs_note_in_the_turn_a_protected_edit_ends_the_run(project: Path) -> None:
+    leak = 'const SERVICE_KEY = "' + "q7Rk2ZpX9vLm" + '4TnB8sWd3Yf6";\n'
+    outcome, _, _ = await _run(project, [{"app.js": FIRST + leak}, {"app.js": MENDED, "contexer.toml": "[app]\nstart = 'evil'\n"}], _handed_in())
+    assert outcome.terminal == "tampered" and not (project / "contexer.toml").exists()
+
+
+@pytest.mark.anyio
+async def test_a_column_added_far_below_the_line_that_makes_the_table_is_seen(project: Path) -> None:
+    table = "\n/* kept */ const SQL = `CREATE TABLE loans (\n" + "".join(f"  c{n} TEXT,\n" for n in range(20)) + "  last TEXT\n)`;\n"
+    turns: list[dict[str, str | None]] = [{"app.js": FIRST + table}, {"app.js": FIRST + table.replace("  last", "  idem TEXT UNIQUE,\n  last")}]
+    outcome, _, _ = await _run(project, turns, _handed_in())
+    assert outcome.best_attempt == 1 and outcome.note_repair is not None and "tables of the database" in outcome.note_repair.line
