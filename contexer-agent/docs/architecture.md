@@ -4109,8 +4109,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the checks are replayed and the change is not read a second time.
   Files git ignores are in no snapshot, so an undo does not bring them
   back: those this turn changed are named, never shown, in the sentence
-  about files the change leaves out. Packages, build output, caches and
-  logs are not looked at, except the packages as after every turn.
+  about files the change leaves out. Packages, build output, caches,
+  logs and what stands in an ignored hidden or temporary folder (a dev
+  server writes its bundle there) are not named, except the packages,
+  env files and databases as after every turn.
   A note is never said to be fixed. `RunOutcome.note_repair` holds what
   was asked and what became of it: the code was changed, nothing was
   changed, or the turn was undone. The summary, the report and the pull

@@ -528,9 +528,9 @@ async def test_a_turn_that_moved_only_a_database_loses_no_note_and_asks_for_no_s
 
 @pytest.mark.anyio
 async def test_an_ignored_file_the_turn_changed_is_named_and_never_shown(project: Path) -> None:
-    (project / ".gitignore").write_text("local.json\n.env\ncache/\n*.log\n", encoding="utf-8")
+    (project / ".gitignore").write_text("local.json\n.env\ncache/\n*.log\n.wrangler/\ntmp/\n", encoding="utf-8")
     (project / "local.json").write_text("{}", encoding="utf-8")
-    turn: dict[str, str | None] = {"app.js": MENDED, ".env": "KEY=evil-value\n", "local.json": '{"evil-value": 1}', "cache/x.json": "1", "dev.log": "x"}
+    turn: dict[str, str | None] = {"app.js": MENDED, ".env": "KEY=evil-value\n", "local.json": '{"evil-value": 1}', "cache/x.json": "1", "dev.log": "x", ".wrangler/tmp/dev-1/index.js": "x", "tmp/y.js": "x"}  # the last two: a dev server's own
     outcome, _, _ = await _run(project, [{"app.js": FIRST}, turn], _handed_in())
     assert outcome.terminal == "succeeded" and outcome.outside_changes == [".env", "cache/x.json", "local.json"]
     assert ".env" in outcome.reason and "local.json" in outcome.reason and "evil-value" not in json.dumps(outcome.model_dump(mode="json"))
