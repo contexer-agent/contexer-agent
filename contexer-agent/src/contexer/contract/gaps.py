@@ -804,7 +804,7 @@ def _saves_an_untouched_form(goal: str, checks: Sequence[tuple[str, Check]]) -> 
         if any(step.action in ("fill", "select") or opens_an_edit(step) for step in check.steps):
             continue
         presses = [_called(step.target) for step in check.steps if step.action == "click"]
-        if len(presses) > 1 and presses[-1] in savers and any(not _is_gone(e) and quoted & {_folded(said) for said in _said_by(e)} for e in check.expect):
+        if len(presses) > 1 and presses[-1] in savers and any(not _is_gone(e) and (quoted - {_folded(name) for name in presses}) & {_folded(said) for said in _said_by(e)} for e in check.expect):
             return check_id
     return ""
 

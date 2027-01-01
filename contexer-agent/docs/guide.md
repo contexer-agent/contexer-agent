@@ -503,8 +503,8 @@ a few more). A model can write a check but cannot make it run arbitrary code.
 Targets are named the way a user sees them (role and name, label, text,
 test id), not by CSS paths that break.
 
-`textbox` with a name is any field one types a text or a number into, so
-`textbox "Amount"` finds an `<input type="number">` called so too, which a
+Where no `textbox` has that name, a number or search field called so counts:
+`textbox "Amount"` finds `<input type="number">` with the label "Amount" or "Amount (USD)", which a
 browser calls a `spinbutton`. `spinbutton` finds only that.
 
 A role's `name` is matched as whole words of the element's name or of the

@@ -14,7 +14,7 @@ from contexer.verification.checks import Check, Locator
 from contexer.verification.models import AcceptanceCriterion
 
 # The goal says that it is a field for numbers, and not only what is typed there.
-_ASKS_FOR_NUMBERS = re.compile(r"\b(?:number|numeric|numerical)\s+(?:input|field|box|type)s?\b|\bspin\s?(?:button|box|ner)|\bsteppers?\b|type=.?number", re.IGNORECASE)
+_ASKS_FOR_NUMBERS = re.compile(r"(?<!\w )\bnumber\s+(?:input|field|box)(?:e?s)?\b|\b(?:an?|the|as|is) number\s+(?:input|field|box)(?:e?s)?\b|\bnumeric(?:al)?\s+(?:input|field|box)(?:e?s)?\b|\bspin\s?(?:button|box)|type=.?number", re.IGNORECASE)
 
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[Drafted]]:

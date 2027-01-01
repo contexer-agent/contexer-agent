@@ -271,3 +271,8 @@ def test_a_form_that_is_opened_and_saved_untouched_saves_the_empty_value() -> No
 )
 def test_what_does_not_save_an_empty_field_is_still_told(untouched: Check) -> None:
     assert _empty(untouched)
+
+
+def test_the_name_of_the_button_that_is_pressed_is_no_message() -> None:
+    goal = PAID_GOAL.replace("button.", 'button that opens a form with "Save payment".')
+    assert _empty(check([AGAIN, RECORD, PAY], {"kind": "visible", "target": {"role": "button", "name": "Save payment"}}), goal)
