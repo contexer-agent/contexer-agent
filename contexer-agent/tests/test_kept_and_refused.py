@@ -239,3 +239,35 @@ def test_each_missing_value_lets_in_one_check() -> None:
     again = check([AGAIN, OPEN, types("-6"), SAVE], MESSAGE)
     ids = [name for name, _d, _c in settle(GOAL, drafts, [("e", "empty", empty), ("n", "negative", negative), ("m", "more", again)], SEEN)]
     assert ids == [*LIVE, "kept", "e", "n"]
+
+
+RECORD = press("Record payment Car loan")
+PAY = press("Save payment")
+PAID_GOAL = 'A loan has a "Record payment" button. An amount that is empty, zero or negative is not saved and shows "Enter an amount greater than 0.".'
+PAID = check([AGAIN, RECORD, types("100"), PAY], shows("Balance $7,900"))
+
+
+def _empty(untouched: Check, goal: str = PAID_GOAL) -> bool:
+    flags = gap_flags(goal, [("paid", PAID), ("untouched", untouched)], SEEN)
+    return any("an empty value is refused" in flag for flag in flags)
+
+
+def test_a_form_that_is_opened_and_saved_untouched_saves_the_empty_value() -> None:
+    """Seen live: the draft pressed "Save payment" with nothing typed and read the message, and was told nothing checks it."""
+    assert not _empty(check([AGAIN, RECORD, PAY], MESSAGE))
+
+
+@pytest.mark.parametrize(
+    "untouched",
+    [
+        check([AGAIN, RECORD, PAY], shows("Balance $8,000 | Rate 4.5%")),  # the refusal is not read
+        check([AGAIN, RECORD, PAY], gone("Enter an amount greater than 0.")),
+        check([AGAIN, RECORD, CANCEL], MESSAGE),  # nothing is saved
+        check([AGAIN, PAY], MESSAGE),  # no form was opened
+        check([AGAIN, press("Edit Car loan"), PAY], MESSAGE),  # its fields open with values in them
+        check([AGAIN, RECORD, types("0"), PAY], MESSAGE),
+    ],
+    ids=["no message", "message gone", "cancelled", "not opened", "an edit", "a zero"],
+)
+def test_what_does_not_save_an_empty_field_is_still_told(untouched: Check) -> None:
+    assert _empty(untouched)
