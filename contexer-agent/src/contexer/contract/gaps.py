@@ -35,7 +35,14 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.amounts import ask_for_a_number, cancels_a_number, letters_typed, no_cents, only_numbers
+from contexer.contract.amounts import (
+    ask_for_a_number,
+    cancels_a_number,
+    letters_typed,
+    no_cents,
+    only_numbers,
+    shows_as_another,
+)
 from contexer.contract.filters import (
     ACROSS,
     PAIRS,
@@ -401,12 +408,12 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
     numbers, saved = only_numbers(checks, letters), _all_saved(checks)
     for name, control in said.items():
         answers = [_answers_a_question(check, press) for _id, check in checks for press in _presses(check) if press.name == name]
-        if (answers and all(answers)) or any(check_id not in letters and (_cancels_typed(check, name, commas) or _cancels_an_amount(check, name, saved, seen)) for check_id, check in checks):
+        if (answers and all(answers)) or any(check_id not in letters and ((_cancels_typed(check, name, commas) and not shows_as_another(check, saved, seen)) or _cancels_an_amount(check, name, saved, seen)) for check_id, check in checks):
             continue
         gaps.append(
             Gap(
                 f"{ACROSS}{NOT_CANCELLED} {control}: no check types into a field, presses it and expects the typed text to be hidden",
-                f"Add a check that opens what {control} belongs to, {ask_for_a_number(control, saved, seen)}."
+                f"Add a check that opens what {control} belongs to, {ask_for_a_number(control, checks, saved, seen)}."
                 if numbers
                 else f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
                 "expects that text to be hidden (a `hidden` expectation on the text"
@@ -440,6 +447,11 @@ def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
         if gone and any(_has(said, text) or (not commas and _has(_as_typed(said), text)) for text in typed):
             return True
     return False
+
+
+def proves_a_cancel(checks: Sequence[tuple[str, Check]], check: Check, seen: str | None) -> bool:
+    """Whether ``check`` types an amount, cancels, and reads that the number of its row, as the others of ``checks`` say which, is as it was."""
+    return any(_CANCEL_NAME.search(p.name) and _cancels_an_amount(check, p.name, _all_saved(checks), seen) for p in _presses(check))
 
 
 def _cancels_an_amount(check: Check, name: str, saved: Sequence[tuple[str, Check, Sequence[Step]]], seen: str | None) -> bool:

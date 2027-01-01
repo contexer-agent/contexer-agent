@@ -126,7 +126,9 @@ def test_letters_in_a_field_that_gets_only_numbers_are_flagged_and_close_nothing
     assert flagged.check_id == "letters" and '"q7k3v 375"' in flagged.flag and '"Payment amount"' in flagged.flag
     assert len(_said(NOT_CANCELLED, pays=PAYS, letters=TYPES_LETTERS)) == 1
     assert _said(LETTERS, letters=TYPES_LETTERS) == []  # no check says what the field is for
-    assert _said(LETTERS, pays=PAYS, more=_pays("-5"), cents=_pays("1,000.50"), empty=_pays("")) == []
+    assert _said(LETTERS, pays=PAYS, more=_pays("-5"), cents=_pays("1000.50"), empty=_pays("")) == []
+    for value in ("$375", "59,90", "1,000"):  # a browser refuses these in a field for numbers too
+        assert len(_said(LETTERS, pays=PAYS, sign=_pays(value))) == 1
 
 
 def test_the_round_takes_a_check_with_a_number_and_refuses_one_with_letters() -> None:
@@ -164,12 +166,64 @@ def test_a_field_that_got_a_number_once_is_no_field_for_amounts(number: str, wor
         _pays("375", shows=CAR),
         {**TYPES_LETTERS, "steps": [GO, OPEN, _fill("375"), CANCEL], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Saved loans"}}]},
         {"steps": [GO, OPEN, _fill("375")], "expect": [_sees(CAR), CLEAN]},
+        {**CANCELS, "steps": [GO, OPEN, _fill("9000"), CANCEL]},
+        {**CANCELS, "steps": [GO, OPEN, _fill("$375"), CANCEL]},
     ],
-    ids=["nothing typed", "saved", "the balance is not read", "not cancelled"],
+    ids=["nothing typed", "saved", "the balance is not read", "not cancelled", "more than is owed", "a sign"],
 )
 def test_a_rewrite_of_the_letters_keeps_what_the_check_is_for(check: dict[str, Any]) -> None:
     drafted = _drafts(pays=PAYS, cents=CENTS, cancel=TYPES_LETTERS)
     assert dict((name, c) for name, _d, c in settle(GOAL, drafted, _drafts(cancel=check), SEEN))["cancel"] == Check.model_validate(TYPES_LETTERS)
+
+
+def test_a_check_that_saves_letters_is_flagged_for_a_person_and_goes_to_no_model() -> None:
+    """A rewrite with a number would expect the message of a refusal, and no app could pass it."""
+    refused = {"steps": [GO, OPEN, _fill("abc"), SAVE], "expect": [_sees("Enter an amount greater than 0.")]}
+    drafted = _drafts(pays=PAYS, cents=CENTS, cancels=CANCELS, refused=refused)
+    assert [gap.ask for gap in _said(LETTERS, pays=PAYS, refused=refused)] == [""]
+    assert not any(LETTERS in note.flag for note in notes(GOAL, drafted, SEEN))
+    number = {**refused, "steps": [GO, OPEN, _fill("375"), SAVE]}
+    assert dict((name, c) for name, _d, c in settle(GOAL, drafted, _drafts(refused=number), SEEN))["refused"] == Check.model_validate(refused)
+
+
+def test_an_amount_that_is_hidden_proves_nothing_where_it_is_taken_off_another() -> None:
+    hidden = {**CANCELS, "expect": [{"kind": "hidden", "target": {"text": "375"}}, CLEAN]}
+    assert len(_said(NOT_CANCELLED, pays=PAYS, hidden=hidden)) == 1
+    # No check says which number a payment changes: then every number of the row is asked for, and counts.
+    all_of_it = _pays("8000", shows="Paid off")
+    [gap] = _said(NOT_CANCELLED, all=all_of_it)
+    assert "each text with a number" in gap.ask and "hidden" not in gap.ask
+    assert len(_said(NOT_CANCELLED, all=all_of_it, cancels=CANCELS)) == 1
+    assert _said(NOT_CANCELLED, all=all_of_it, cancels={**CANCELS, "expect": [_sees(CAR), _sees("Monthly payment $150")]}) == []
+
+
+def _page_of(*rows: PageRow) -> str:
+    return "\n".join(fact_lines(list(rows), [], GOAL))
+
+
+def test_a_text_that_stands_twice_on_the_page_says_nothing_of_the_row() -> None:
+    twice = ROWS[0].model_copy(update={"texts": ["Car loan", "Original $8,000", "Balance $8,000"]})
+    pays = _pays("500", shows="Balance $7,500")
+    page = _page_of(twice, ROWS[1])
+    assert len(_said(NOT_CANCELLED, seen=page, pays=pays, cancels={**CANCELS, "expect": [_sees("$8,000")]})) == 1
+    assert _said(NOT_CANCELLED, seen=page, pays=pays, cancels={**CANCELS, "expect": [_sees("Balance $8,000")]}) == []
+    same = ROWS[1].model_copy(update={"texts": ["Student loan", CAR]})
+    page = _page_of(ROWS[0], same)
+    assert len(_said(NOT_CANCELLED, seen=page, pays=PAYS, cancels=CANCELS)) == 1
+    inside = {"kind": "visible", "target": {"text": CAR, "within": {"role": "listitem", "name": "Car loan"}}}
+    assert _said(NOT_CANCELLED, seen=page, pays=PAYS, cancels={**CANCELS, "expect": [inside]}) == []
+
+
+def test_the_row_and_the_field_are_known_however_the_check_says_them() -> None:
+    touched = {**CANCELS, "steps": [GO, OPEN, {"action": "click", "target": FIELD}, _fill("375"), CANCEL]}
+    by_role = {**CANCELS, "steps": [GO, OPEN, _fill("375", {"role": "spinbutton", "name": "Payment amount"}), CANCEL]}
+    for check in (touched, by_role):
+        assert _said(NOT_CANCELLED, pays=PAYS, cancels=check) == []
+    for other in (PageRow(heading="Saved loans", name="Car loan 10", texts=["Car loan 10", "Balance $90"]), PageRow(heading="Old loans", name="Car loan", texts=["Car loan", "Balance $90"])):
+        assert _said(NOT_CANCELLED, seen=_page_of(*ROWS, other), pays=PAYS, cancels=CANCELS) == []
+        assert len(_said(NO_CENTS, seen=_page_of(*ROWS, other), pays=PAYS)) == 1
+    numbered = ROWS[0].model_copy(update={"texts": ["Car loan", "Invoice #12 | Balance $8,000"]})
+    assert len(_said(NO_CENTS, seen=_page_of(numbered, ROWS[1]), pays=_pays("500", shows="Invoice #12 | Balance $7,500"))) == 1
 
 
 def test_where_a_number_is_added_to_a_list_it_has_to_be_hidden() -> None:
@@ -236,6 +290,7 @@ def test_nothing_is_said_where_the_goal_says_nothing_of_a_balance_of_0(zero: str
 
 
 def test_nothing_is_said_of_cents_where_no_check_takes_money_off() -> None:
+    assert _said(NO_CENTS, f"{GOAL} Only whole dollars can be paid.", pays=PAYS) == []
     assert _said(NO_CENTS, seen=None, pays=PAYS) == []
     assert _said(NO_CENTS, opens={"steps": [GO, OPEN], "expect": [_sees(CAR)]}) == []
     assert _said(NO_CENTS, pays=_pays("7500")) == []  # the new balance is typed, and nothing is taken off
