@@ -332,6 +332,14 @@ def pressed_again(check: Check) -> bool:
     return any(clicks.count(one) % 2 == 0 for one in clicks)
 
 
+def pressed_twice(check: Check) -> list[tuple[Locator, str]]:
+    """Each item in which one control was clicked twice, or four times, and nothing else was done, with the name of that control."""
+    done = _done_to_items(check)
+    clicks = [(scope, control) for scope, control, action in done if action == "click"]
+    twice = [one for at, one in enumerate(clicks) if one not in clicks[:at] and clicks.count(one) % 2 == 0]
+    return [(scope, control) for scope, control in twice if clicks.count((scope, control)) == sum(s == scope for s, _control, _action in done)]
+
+
 def hidden_item_flags(check: Check, goal: str) -> list[str]:
     """A flag for each item a step of ``check`` acts inside while a filter is on and nothing gave the item what it keeps."""
     if check.data is not None:

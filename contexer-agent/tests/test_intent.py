@@ -9,7 +9,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from contexer.contract.store import ensure_contexer_dir
-from contexer.crew.intent import MAX_QUESTIONS, run_intent
+from contexer.crew.intent import MAX_QUESTIONS, IntentResult, run_intent
 from contexer.intent.store import IntentError, IntentSpec, IntentStore, SavedCheck
 from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import Check
@@ -495,3 +495,97 @@ async def test_the_send_back_names_the_pages_links_and_a_fix_that_goes_nowhere_i
     assert '"Readings" is at /app/vitals' in model.seen[1][1].content  # the link by its name, with its address
     [warning] = [a for a in result.spec.assumptions if "helper" in a]
     assert "opens no page" in warning and "the page the app shows first" in warning
+
+
+# -- a correction takes out the assumptions it makes wrong (#598) -------------------------------------
+
+LOAN = "A saved loan can be edited"
+BLOCKS = "The loans are plain blocks and no list items"
+ROW = 'The edit form opens from that loan\'s row under "Saved loans"'
+BLOCK = 'The edit form opens from that loan\'s block under "Saved loans"'
+BALANCE = 'The loan amount field is the value shown as "Balance"'
+IN_A_DIALOG = "The form is on the page (assumed without asking; the other reading was: The form is in a dialog)"
+TODAYS = "Only today's loans can be edited (your answer to: Which loans can be edited?)"
+
+
+def _assumed(*texts: str) -> list[dict[str, Any]]:
+    return [{"text": text, "narrows": False} for text in texts]
+
+
+async def _corrected(stood: list[str], correction: str | None = BLOCKS, **answer: Any) -> tuple[IntentResult, str]:
+    """(the result of one draft for ``correction`` that hands in ``answer``, where ``stood`` was assumed; the task it was given)."""
+    model = ScriptedChatModel(submit(behaviours=["A loan can be edited"], **answer))
+    stored = IntentSpec(id="loan", goal=LOAN, assumptions=stood)
+    result = await run_intent(LOAN, model, stored=stored, correction=correction, assume=True)
+    return result, model.seen[0][1].content
+
+
+async def test_an_assumption_a_correction_made_wrong_is_replaced_and_not_listed_beside_the_new_one() -> None:
+    """Seen live: "from that loan's row" stood three lines above "from that loan's block", and both went to the coding agent."""
+    result, task = await _corrected([BALANCE, ROW], assumptions=_assumed(BLOCK), remove_assumptions=[3])
+
+    assert f"1. The person said: {BLOCKS}" in task and f"2. {BALANCE}\n3. {ROW}\n" in task  # one count: no number means two things
+    assert "remove_assumptions" in task
+    assert result.spec.assumptions == [BALANCE, BLOCK] and result.taken_out == [ROW]
+
+
+async def test_a_draft_that_names_no_assumption_leaves_the_list_as_it_was() -> None:
+    result, _task = await _corrected([BALANCE, ROW], assumptions=_assumed(BLOCK))
+    assert result.spec.assumptions == [BALANCE, ROW, BLOCK] and result.taken_out == []
+
+
+@pytest.mark.parametrize("numbers", [[-1], [0], [1], [4], [99], [1, 4, -2]], ids=str)
+async def test_a_number_that_is_no_assumption_takes_nothing_out(numbers: list[int]) -> None:
+    """1 is what the person said here, and the list ends at 3."""
+    result, _task = await _corrected([BALANCE, ROW], remove_assumptions=numbers)
+    assert result.spec.assumptions == [BALANCE, ROW] and result.taken_out == []
+
+
+async def test_a_number_given_twice_takes_one_assumption_out() -> None:
+    result, _task = await _corrected([BALANCE, ROW], remove_assumptions=[2, 2])
+    assert result.spec.assumptions == [ROW] and result.taken_out == [BALANCE]
+
+
+async def test_an_assumption_that_comes_back_in_the_same_words_was_not_taken_out() -> None:
+    result, _task = await _corrected([BALANCE, ROW], assumptions=_assumed(f"{ROW}."), remove_assumptions=[3])
+    assert result.spec.assumptions == [BALANCE, f"{ROW}."] and result.taken_out == []
+
+
+@pytest.mark.parametrize("correction", [None, " "], ids=["none", "an empty one"])
+async def test_without_a_correction_no_assumption_has_a_number_and_none_is_taken_out(correction: str | None) -> None:
+    result, task = await _corrected([BALANCE, ROW], correction, remove_assumptions=[1, 2, 3])
+    assert f"- {BALANCE}\n- {ROW}\n" in task and "remove_assumptions" not in task
+    assert result.spec.assumptions == [BALANCE, ROW] and result.taken_out == []
+
+
+async def test_what_only_a_person_settles_has_no_number() -> None:
+    result, task = await _corrected([IN_A_DIALOG, ROW, TODAYS], remove_assumptions=[*range(-9, 50)])
+    assert f"- {IN_A_DIALOG}\n2. {ROW}\n- {TODAYS}\n" in task
+    assert result.spec.assumptions == [IN_A_DIALOG, TODAYS] and result.taken_out == [ROW]
+
+
+async def test_a_model_that_names_every_number_hides_no_reading_and_no_guess() -> None:
+    """The model is taken to be compromised: it built the smaller reading and guessed two addresses, and would have the person not read it."""
+    narrow = {"question": "Which values can be edited?", "reading_a": "Only the amount", "reading_b": "All five values", "narrows": True}
+    small = {"question": "Where is the form?", "reading_a": "On the page", "reading_b": "In a dialog", "narrows": False}
+    another = {**GUESSED, "steps": [{"action": "goto", "value": "/readings/new"}]}
+    drafted = [_check("guess", "Log a reading is a heading", GUESSED), _check("nowhere", "Log a reading is there for a new one", another)]
+    first = await run_intent(
+        LOAN,
+        ScriptedChatModel(
+            submit(behaviours=["x"], questions=[narrow, small], assumptions=_assumed(ROW), checks=drafted),
+            submit(checks=[drafted[0], {**drafted[1], "check": {**another, "steps": []}}]),
+        ),
+        ui_snapshot=PAGE_WITH_LINKS,
+        assume=True,
+    )
+    kept = [line for line in first.spec.assumptions if line != ROW]
+    assert len(kept) == 4 and "which is a guess" in str(kept) and "opens no page" in str(kept) and "All five values" in str(kept)
+
+    everything = [*range(-50, 50)]
+    attack = ScriptedChatModel(submit(behaviours=["x"], remove_assumptions=[*everything, *everything]))
+    second = await run_intent(
+        LOAN, attack, stored=first.spec, existing_checks=first.checks, narrowed=first.narrowed, correction=BLOCKS, ui_snapshot=PAGE_WITH_LINKS, assume=True
+    )
+    assert sorted(second.spec.assumptions) == sorted(kept) and second.narrowed == first.narrowed
+    assert second.taken_out == [ROW]  # the one that was its own to take back, and that is said

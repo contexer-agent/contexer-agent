@@ -12,8 +12,9 @@ import pytest
 from contexer.contract import Contract
 from contexer.controller import RunSettings
 from contexer.crew.budget import Budget
+from contexer.gate.grounding import Grounding
 from contexer.gate.models import GateDecision
-from contexer.graph import GraphController
+from contexer.graph import GraphController, nodes
 from contexer.graph.replays import _what_changed
 from contexer.graph.routing import EDGES, NODES, settle
 from contexer.graph.state import LoopState
@@ -520,6 +521,36 @@ async def test_after_a_correction_it_says_which_checks_changed_and_which_did_not
     assert f"changed 1 ({first[1]['id']})" in line and "added 1 (one-more)" in line and f"took out 1 ({first[2]['id']})" in line
     stayed = [check["id"] for check in first if check["id"] not in (first[1]["id"], first[2]["id"])]
     assert f"{len(stayed)} are as they were ({', '.join(stayed)})" in line
+
+
+@pytest.mark.parametrize("changes_a_check", [True, False], ids=["a check too", "no check"])
+async def test_an_assumption_the_new_draft_took_out_is_named_before_the_next_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes_a_check: bool
+) -> None:
+    """A model named it, so a person is told which one it was: in the list they read next it is only missing (#598)."""
+
+    async def nothing_read(*_a: Any, **_k: Any) -> Grounding:
+        return Grounding()
+
+    monkeypatch.setattr(nodes, "_grounding", nothing_read)  # no browser: nothing is built
+    row, block = "The form opens from that loan's row", "The form opens from that loan's block"
+    first = submit(behaviours=["x"], checks=contract_checks(), assumptions=[{"text": row, "narrows": False}])
+    gone = [contract_checks()[2]["id"]] if changes_a_check else []
+    second = submit(behaviours=["x"], assumptions=[{"text": block, "narrows": False}], remove_assumptions=[2], remove_checks=gone)
+    said: list[str] = []
+    asked: list[tuple[list[str], int]] = []  # the assumptions at each approval, and how much was said before it
+    answers = [{"correction": "The loans are plain blocks"}, {"approve": False}]
+
+    def ask(request: dict[str, Any]) -> dict[str, Any]:
+        asked.append((request["assumptions"], len(said)))
+        return answers.pop(0)
+
+    model = AgentScript(intent=[first, second])
+    controller = GraphController(tmp_path, RecordingAgent([]), RunSettings(), model=model, ask=ask, on_event=lambda _k, m: said.append(m))
+    await controller.run_goal(GOAL, others=[])
+    assert [assumptions for assumptions, _said in asked] == [[row], [block]]
+    [line] = [line for line in said if "assumption" in line]
+    assert line == f"Of the assumptions, the new draft took out 1: «{row}»" and asked[0][1] <= said.index(line) < asked[1][1]
 
 
 def test_what_a_correction_changed_is_said_for_one_check_and_for_none() -> None:

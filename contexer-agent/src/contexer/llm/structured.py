@@ -50,6 +50,26 @@ def parse_json_object(text: str, expect_key: str | None = None) -> dict[str, Any
     return max(found, key=lambda item: (item[0], item[1]))[2]
 
 
+def where_json_breaks(text: str) -> str:
+    """Why the JSON that ``text`` is, alone or in a fence, cannot be read, with the text around the place; "" when it can.
+
+    Give it a masked text: a piece is cut out of it.
+    """
+    raw = _THINK_BLOCK.sub("", text).strip()
+    fenced = _WHOLE_FENCE.match(raw)
+    raw = fenced["body"].strip() if fenced else raw
+    if not raw:
+        return ""
+    try:
+        json.loads(raw)
+    except json.JSONDecodeError as exc:
+        before, after = (" ".join(part.split()) for part in (raw[max(0, exc.pos - 50) : exc.pos], raw[exc.pos : exc.pos + 25]))
+        return f"{exc.msg} after `{before}` and before `{after}`"
+    except (ValueError, RecursionError):  # a number of thousands of digits, or thousands of brackets: the parser has its own limits
+        return "it is too long or nested too deep: a number of thousands of digits, or thousands of brackets"
+    return ""
+
+
 # -- a tool call a server returned as text -----------------------------------------------------------
 
 # Keys a model uses for a call's name and for its arguments when it writes the call out.

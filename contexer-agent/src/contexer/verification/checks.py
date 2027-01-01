@@ -1211,6 +1211,8 @@ class CheckResult(BaseModel):
     # change, for every expectation that failed. Such a check is doubted (crew/checkfacts.py).
     page_says: dict[str, str] = Field(default_factory=dict)
     page_said_as_found: bool = False
+    # What the check acts in matched several elements, and as many had that name on the page it was drafted from (#604).
+    several_as_found: bool = False
     # The item, named with the heading it is ``under``, that a step was refused for; `near` then says why (#350). Not
     # `missing_target`: a step with that goes back to the drafting model (gate/redraft.py), which would guess again.
     refused_item: str = ""
@@ -1309,6 +1311,8 @@ class CheckResult(BaseModel):
 
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
+        if self.several_as_found:
+            return "the page had several items of the name it acts in before this change"
         failed = [o for o in self.outcomes if not o.passed]
         whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
         if self.not_told or "" in whys:

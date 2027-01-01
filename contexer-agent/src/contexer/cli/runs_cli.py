@@ -26,7 +26,7 @@ from rich.pager import Pager, SystemPager
 from rich.table import Table
 from rich.text import Text
 
-from contexer.checkpoint import PartlyRestored, ShadowRepo, SnapshotError
+from contexer.checkpoint import MEANWHILE, PartlyRestored, ShadowRepo, SnapshotError
 from contexer.checkpoint.kept import KeptSecrets, every_copy
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.outside import named, written_since
@@ -806,6 +806,8 @@ def _say_only_copies(console: Console, project: Path, shadow: ShadowRepo, run: s
 
 def _flag(name: str) -> str:
     """The option of `contexer restore` that names a snapshot."""
+    if name.startswith(f"{MEANWHILE}-"):
+        return f"--{MEANWHILE} {name.removeprefix(f'{MEANWHILE}-')}"
     return f"--attempt {name}" if name.isdigit() else f"--{name}"
 
 
@@ -926,6 +928,9 @@ def restore(
     stopped: bool = typer.Option(False, "--stopped", help="The unfinished work of a run you stopped."),
     undo: bool = typer.Option(False, "--undo", help="The files as they were before the last restore from this run."),
     before_resume: bool = typer.Option(False, "--before-resume", help="The files as they were when the run was last resumed."),
+    during_asked: int | None = typer.Option(
+        None, "--during-asked", min=1, help="Only the files saved while the run had put the code as it was found back into the project, by the number it printed."
+    ),
     secrets: bool = typer.Option(
         False, "--secrets", help="Only the files that hold secrets (.env, .npmrc, keys), as before the run. What is there is kept first."
     ),
@@ -938,13 +943,14 @@ def restore(
     first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched, nor is a local
     database (*.db, *.sqlite) the snapshot does not hold: one that was written to since is named.
     """
-    chosen = sum((attempt is not None, stopped, undo, before_resume, kept_as is not None))
+    chosen = sum((attempt is not None, stopped, undo, before_resume, during_asked is not None, kept_as is not None))
     if chosen > 1 or not (chosen or secrets) or (kept_as is not None and not secrets):
-        raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo; or --secrets, alone or with --kept N")
+        raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume, --during-asked N or --undo; or --secrets, alone or with --kept N")
     console, project = Console(), project_dir.resolve()
     if not project.is_dir():
         raise typer.BadParameter(f"{project} is not a folder")
-    name = "stopped" if stopped else "undo" if undo else "before-resume" if before_resume else "" if attempt is None else str(attempt)
+    flags = {"stopped": stopped, "undo": undo, "before-resume": before_resume, f"{MEANWHILE}-{during_asked}": during_asked is not None}
+    name = next((flag for flag, given in flags.items() if given), "" if attempt is None else str(attempt))
     try:
         with run_lock(project, "contexer restore"):  # a run writes these files, and prune deletes what this keeps
             _restore(console, project, run_id, name, secrets, kept_as or 0)
@@ -987,12 +993,22 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
     if secrets:
         _write_lost(console, shadow, commit)
         return
+    only = ""
+    every, meanwhile = shadow.whole(), name.startswith(MEANWHILE)
+    if meanwhile:  # on the files as they are now: what was saved then, and is not there as it was saved
+        shadow = every
+        there = shadow.snapshot()
+        wanted = shadow.unlike(commit, shadow.resolve(f"{run_id}/0") or there) & shadow.unlike(commit, there)
+        if not wanted:
+            console.print(f"[green]✓[/] Nothing to bring back: each file that was saved then is still there ({run}).")
+            return
+        commit, only = shadow.with_files(there, commit, wanted), f", only {escape(named(sorted(wanted)))}"
     in_use = shadow.open_databases(commit)
     if in_use:
         what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
         term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
         raise typer.Exit(code=2)
-    before, beside = shadow.snapshot(message="before a restore"), shadow.beside_snapshot()
+    before, beside = every.snapshot(message="before a restore"), every.beside_snapshot()
 
     def keep_undo() -> None:  # with what it left out: the ignore files go back too, so that may not be ignored when it is undone
         shadow.keep(f"{run_id}/undo", before)
@@ -1003,17 +1019,28 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
 
     if name != "undo":
         keep_undo()
+    whole = name != "undo" and not meanwhile and _RUN_ID.fullmatch(run_id) is not None
+    asking = whole and bool(_asking_line(project, run_id))
+    if asking:  # the code as it was found may still be there: what was saved since is kept, as the run does it
+        from contexer.graph.saved_meanwhile import keep_saved
+
+        keep_saved(shadow, run_id)
     left = shadow.restore(commit)
     if name == "undo":  # only now: one that git could not finish is run again, and goes back to the same
         keep_undo()
-    if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
-        from contexer.graph.context import ASKING_FILE
+    if whole:
+        from contexer.graph.saved_meanwhile import files_are_back
 
-        (project / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
+        files_are_back(project / CONTEXER_DIR / RUNS_DIR / run_id, left)
     but = f", except {escape(_names(left))}" if left else ""
-    console.print(f"[green]✓[/] Files restored to {run} {name}{but}. Undo: `contexer restore {run} --undo`")
+    console.print(f"[green]✓[/] Files restored to {run} {_flag(name).removeprefix('--') if meanwhile else name}{only}{but}. Undo: `contexer restore {run} --undo`")
     for line in stays:
         term.note(console, "warn", escape(line))
+    if whole and (asking or shadow.made_there()):
+        from contexer.graph.saved_meanwhile import what_became
+
+        if became := what_became(shadow, run_id, shadow.times_kept(run_id), commit, "in this snapshot"):
+            term.note(console, "info", escape(became))
     if left:  # opened after the question above, or a file made since
         what = f"Not restored: {escape(_names(left))}. A program has it open. Stop that program, undo, and restore again."
         term.note(console, "warn", what)

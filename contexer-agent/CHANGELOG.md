@@ -12,7 +12,7 @@
   side by side is read by rows, and where those do not tell which is first the check is left to you. A message such as
   "Pinned q7 two" is not taken for the item. A check that proves less, with two items
   or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. So is one that
-  expects an order of two items after "Unpin", or of two that nothing was done to: where the app puts new items decides
+  expects an order of two items after "Unpin" or a second press of "Pin" (#601), or of two that nothing was done to: where the app puts new items decides
   that, and the goal does not say it. Contracts you approved keep their approval.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
@@ -157,11 +157,40 @@
 
 ### Fixed
 
+- **A run says when the coding agent changed the data the checks start from (#354).** A file such as `tests/seed.sql` that `[app] reset`
+  loads was rewritten in a repair so that it held the rows the checks look for, and no line named it. The file stays as the agent
+  left it, and the result tells you to read that part of the change.
+- **A drafted check that acts in an entry the page has several times is flagged, and no repair is paid for it (#604).** A list that
+  kept the entries of earlier runs had one of them nine times, and all eleven drafted checks pressed a button in such an entry. None
+  could run, whatever was built. The approval says so now, with the number, and the model is asked once to let the check add an entry
+  of its own. In a run such a check is left to a person when the page had these entries before the change.
+- **A check that a word is gone no longer fails on the button that has the word in its name (#603).** "Reopen" takes "Resolved" off
+  an entry and brings "Mark as resolved" back. A draft expects both, and "Resolved" was found in the button, so a right app was
+  repaired and failed. The name of a control that the same check expects to see in the same place is not read as that word now. A
+  mark that stays beside the button still fails the check.
+- **A check that passed is no longer sent for a repair because the app's server was slow in a second look (#423).** When one
+  failing check passes alone, every check is replayed to confirm it. A check that had passed and met a server that stalled in
+  that replay counted as failed, and a coding turn rewrote what was right. It is replayed once more alone now, and judged on
+  that. One that passes then is named flaky, with the request that was late. An error of the server stays a failure, and so
+  does this one where another check changed the data and no `[app] reset` puts it back.
+- **An answer with one slip in its JSON no longer costs your correction (#600).** A model that answers through OpenCode or Claude
+  Code and wrote `"no_errors": null` in the wrong place was told that its answer had none of the expected fields. It had, so it
+  sent the same slip again until the agent gave up, and a correction typed at the approval changed nothing. It is now told where the
+  JSON breaks, with the text around the place, and so is a model that is reached with a key. With DeepSeek the answer that failed
+  came right in 8 of 9 tries, and in 1 of 9 before. Nothing is mended for the model: an answer is taken only when it is valid.
 - **In an app that keeps its data, a check no longer meets the items its own last run added (#585).** Without an
   `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
   since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
   attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
   place. The contract is not changed and results have its names. A contract you have already approved is played as before.
+- **A file you save while a run looks at the code as it was found is no longer lost (#418).** To learn whether the change broke
+  an earlier check, a run puts the files from before it back into the project for some seconds to minutes, and then the
+  attempt's again. A file you made in that time was gone afterwards and an edit was written over, without a word. A new file
+  now stays, also when the attempt is undone later, and is in no diff and no pull request of the run. One you edited or deleted
+  is as in the attempt again, and the run names it: the new `contexer restore RUN --during-asked 1` brings back those files and
+  touches no other. What you save the next time the run does this has the number 2, so both can be had. After Ctrl+C or a kill in that
+  time `contexer restore` and `--resume` do the same; until now they removed what you had made since. What git ignores is
+  never touched and not named. The app may write files of its own that git does not ignore, and those are named too.
 - **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the
   item is saved, or fill a form once its values are there. Contexer typed the next value before that, the page took it away,
   and an empty item was saved: with a button that is off while the app saves, every check that adds two items failed, at any
@@ -342,6 +371,11 @@
 - **A correction reaches the checks it is about (#375).** The model that redrafts your checks was shown their names and
   descriptions, not the steps and expectations you had read and corrected, so it wrote new checks and left the wrong ones.
   It sees them now. A line then says which checks your correction changed, added and took out, and which stayed.
+- **A correction can take out the assumptions it made wrong (#598).** Seen live: two corrections made 12 lines of 5 under
+  "Assumed without asking", with the same assumption three times in other words and one that the correction had just called
+  wrong. All of them went to the coding agent. The new draft can now take out those your correction made wrong or that it
+  words anew, and a line above the checks names each one it took out. What it does not name stays. A choice between two
+  readings of your goal, an answer you gave and an address that was guessed are never taken out this way.
 - **Two checks with the same steps that expect the opposite are flagged at the approval (#499).** Both pass only on something
   that is shown for a moment, and it was noticed only after the coding agent had worked for them. You decide which one is wrong.
 - **A check that looks inside a list item your page does not have is flagged (#501).** On a page whose rows are plain blocks,

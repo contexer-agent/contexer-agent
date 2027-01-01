@@ -192,6 +192,12 @@ def _flaky(found: CriterionResult, first_failure: str, how: str = "") -> None:
     found.evidence = found.check_result.summary()
 
 
+def _with_requests(row: CriterionResult) -> str:
+    """What ``row`` failed on, with the requests that were late or had no answer."""
+    asked = [] if row.check_result is None else row.check_result.server_trouble[:3]
+    return f"{row.evidence} ({', '.join(asked)})" if asked else row.evidence
+
+
 async def _replay_only(ctx: RunContext, n: int, labels: set[str], *, twice: bool = False) -> dict[str, CriterionResult]:
     """Replay only the checks named in ``labels`` (``contract/check``), each once, on the app as it runs now.
 
@@ -238,6 +244,7 @@ _ALONE = "passed when replayed alone"  # and not proven with the others: another
 _LEFT = LEFT_BY_OTHERS
 _STOPPED = "could not be checked then, so the failure seen before stands"
 _BROKE = "failed when every check was replayed"
+_SLOW_THERE = "passed, failed on a server that stalled when every check was replayed, and passed when replayed once more"
 _NOT_COUNTED = f" {PUT_IT_BACK}"
 
 
@@ -440,7 +447,10 @@ async def _replay_failing(
     in order, and only one that passes there too counts as passed, and is named flaky. For a check of the goal that is
     done only when nothing else is left to repair: a coding turn is due then, and it stays failed and says that it
     passed alone. No turn is due for a check a rule doubts (``doubt.py``), so that one does not keep it from being proven.
-    An earlier check that fails is held against the attempt, which may be undone for it. One that passed on data nobody
+    An earlier check that fails is held against the attempt, which may be undone for it. One that had passed and now fails while
+    all that went wrong is a server that stalled (``CheckResult.only_stalled``) is replayed once more alone, and judged on that:
+    seen live, the server was slow again in this very replay, and a coding turn rewrote what was right (#423). Not where a check after
+    it stored something that nobody puts back: the page may have been wrong too, and on other data it is another page. One that passed on data nobody
     put back (``_data_put_back``) stays failed too when another check stored something since: it may fail only on the data it
     first ran on. With nothing stored by another, that data is what it passed on.
 
@@ -493,7 +503,13 @@ async def _replay_failing(
         # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
         every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - _stale(ctx, state)
         passed_before = {label for label, r in _verdicts(result).items() if r.verdict == "verified"}
-        for label, now in (await _replay_only(ctx, n, every)).items():
+        with_all = await _replay_only(ctx, n, every)
+        slow = {label for label in passed_before & with_all.keys() if (seen := with_all[label].check_result) and not seen.passed and not seen.limited and seen.only_stalled()}
+        stays = {label for label in slow if not _data_put_back(ctx, label)}
+        slow -= {label for label in stays if _stored(with_all, label, after=True)}
+        replayed = await _replay_only(ctx, n, slow) if slow else {}
+        once_more = {label: row for label, row in replayed.items() if label not in stays or not _stored(replayed, label, after=False)}
+        for label, now in with_all.items():
             if label in alone and now.verdict == "verified":
                 was = failed[label]
                 twice = was.check_result is not None and was.check_result.failed_twice
@@ -502,8 +518,12 @@ async def _replay_failing(
                 came[label], rows[label] = _PASSED, now
             elif label in alone and not now.limited:
                 came[label], rows[label] = _MIXED, _later_failure(failed[label], now)
+            elif label in once_more and once_more[label].verdict == "verified":
+                came[label], rows[label] = _SLOW_THERE, once_more[label]
+                _flaky(rows[label], _with_requests(now), "passed, then failed once while the app's server stalled, then passed when replayed again")
             elif label in passed_before and now.verdict != "verified" and not now.limited:
-                came[label], rows[label] = _BROKE, now
+                last = once_more.get(label, now)
+                came[label], rows[label] = _BROKE, now if last.limited else last
 
     seen_then = {label for label, r in rows.items() if r is not failed.get(label) and not (r.check_result and r.check_result.other_replay)}
     for label, how in came.items():
@@ -513,7 +533,7 @@ async def _replay_failing(
     _put_rows(ctx, state, result, rows)
     _log_of_the_replay(ctx, state, result, since, seen_then)
 
-    passed = sorted(label for label, how in came.items() if how == _PASSED)
+    passed = sorted(label for label, how in came.items() if how in (_PASSED, _SLOW_THERE))
     here = {_OTHER: "fails now for another reason", _OTHERWISE: "fails now for another reason, on the data the other checks left"}
     now_said = _said({label: here.get(how, how) for label, how in came.items()})
     ctx.event(
