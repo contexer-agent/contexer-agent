@@ -428,6 +428,22 @@ def outline(page: str, role: str) -> list[Said]:
     return said
 
 
+def under_heading(page: str, heading: str) -> str:
+    """What the outline ``page`` has under ``heading``: up to the next heading, or to the end of what the heading stands in. '' when
+    not exactly one heading says it. Fewer than the page may have there, and never what is under another (``verification/under.py``)."""
+    lines = [(text, _LINE.match(text)) for text in page.split("\n")]
+    headings = [(at, line) for at, (_text, line) in enumerate(lines) if line is not None and line["role"] == "heading"]
+    called = [(at, len(line["pad"])) for at, line in headings if _folded((line["name"] or "").replace('\\"', '"')) == _folded(heading)]
+    if len(called) != 1:
+        return ""
+    [(start, depth)], found = called, list[str]()
+    for text, line in lines[start + 1 :]:
+        if line is not None and (line["role"] == "heading" or len(line["pad"]) < depth):
+            break
+        found.append(text)
+    return "\n".join(found)
+
+
 def _has(seen: str | None, role: str, name: str) -> bool:
     """Whether the page has an element of that very role and that very name: ``heading "Tasks"``, ``listitem: Buy milk``.
 

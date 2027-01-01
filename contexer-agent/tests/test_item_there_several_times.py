@@ -87,6 +87,40 @@ def test_nothing_is_said_where_one_is_meant_or_the_page_is_not_known(check: Chec
     assert items_there_several_times(check, SEEN) == {} and items_there_several_times(check, None) == {}
 
 
+HEADED = """- main:
+  - heading "Today" [level=2]
+  - paragraph: 3 logged.
+  - list:
+    - listitem:
+      - paragraph: cold
+      - button "Delete cold"
+    - listitem:
+      - paragraph: cold
+      - button "Delete cold"
+  - heading "Earlier" [level=2]
+  - list:
+    - listitem:
+      - paragraph: cold
+    - listitem:
+      - paragraph: flu"""
+
+
+def test_an_item_that_is_twice_under_the_heading_it_is_named_with_is_flagged() -> None:
+    assert items_there_several_times(_under("cold", "Today"), HEADED) == {'listitem "cold" under "Today"': 2}
+    for name, heading, page in (
+        ("cold", "Earlier", HEADED),
+        ("flu", "Today", HEADED),
+        ("cold", "Tomorrow", HEADED),
+        ("cold", "Today", HEADED.replace("Earlier", "Today")),  # two headings say it: that is another fault
+        ("cold", "Earlier", HEADED.replace("  - list:\n    - listitem:\n      - paragraph: cold\n    - listitem:\n      - paragraph: flu", "")),
+    ):
+        assert items_there_several_times(_under(name, heading), page) == {}, (name, heading)
+
+
+def _under(name: str, heading: str) -> Check:
+    return Check.model_validate({"steps": [_press(name, under=heading)], "expect": [{"kind": "no_errors"}]})
+
+
 def test_it_goes_back_once_and_only_a_check_with_an_item_of_its_own_is_taken() -> None:
     drafts = [("marks", "Pressing it marks the entry", _check("cold"))]
     [note] = [note for note in notes(GOAL, drafts, SEEN) if SEVERAL in note.flag]

@@ -9,8 +9,8 @@ doubt (``graph/untouched_rows.py``), because the items were there before the cha
 
 Said only of what surely looks at the page of the draft: until a step presses something outside of such an item, the list is the one
 that was read. An item called exactly that is taken before one that only holds the name, as in the replay (``runner.py: _scopes``).
-Not of an item that a heading tells apart (``under``), nor where the goal is about what is there twice: then the change is what
-leaves one. An outline does not say all that the replay sees, so the count is the least there surely are (``_of_that_name``).
+Of an item named ``under`` a heading, those under it count (#611). Nothing is said where the goal is about what is there twice: then
+the change is what leaves one. An outline does not say all that the replay sees, so the count is the least there surely are (``_of_that_name``).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from itertools import product, takewhile
 
-from contexer.contract.gone import outline, page_after
+from contexer.contract.gone import outline, page_after, under_heading
 from contexer.verification.checks import Check, Locator, Step, whole_words
 from contexer.verification.under import ITEM_ROLES
 
@@ -42,9 +42,9 @@ def items_there_several_times(check: Check, seen: str | None, goal: str = "") ->
         return {}
     found: dict[str, int] = {}
     for item, page in _looked_in(check, seen):
-        if item.under or not (item.name or "").strip():
+        if not (item.name or "").strip():
             continue
-        if (n := _of_that_name(page, item.role or "", item.name or "")) > 1:
+        if (n := _of_that_name(under_heading(page, item.under) if item.under else page, item.role or "", item.name or "")) > 1:
             found[item.alone()] = n
     return found
 
