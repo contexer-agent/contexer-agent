@@ -81,6 +81,7 @@ _SAYS_EMPTY = re.compile(r"\b(?:no|nothing|none|empty)\b", re.IGNORECASE)
 _TICKED = ("checkbox", "switch", "radio")
 # What an outline may have between a heading and the items of its list: what holds them, what filters them, and how many there are.
 _HOLDS_ITEMS = ("list", "table", "rowgroup", "feed", "generic")
+_LISTS = ("list", "table", "feed")
 _FILTERS = ("checkbox", "switch", "textbox", "searchbox", "combobox")
 _COUNTS = re.compile(r"(?!.*\b(?:no|none|nothing|not|empty|yet)\b)[1-9][\d,.]* .*[.!?]$")
 # What is seen wherever it is, whatever else is on the page. A list, a table or a region only holds others: empty it takes no
@@ -444,8 +445,9 @@ def under_heading(page: str, heading: str) -> str:
     if len(called) != 1:
         return ""
     [start] = called
-    (title, _line, depth), (before, its, _depth) = lines[start], lines[start - 1] if start else ("", None, 0)
-    if its is not None and its["role"] == "heading" and _level(before) == _level(title):
+    title, _line, depth = lines[start]
+    above = next(((text, its) for text, its, _depth in reversed(lines[:start]) if its is not None and not _let_pass(its)), None)
+    if above is not None and above[1]["role"] == "heading" and _level(above[0]) == _level(title):
         return ""
     found, inside, fields = list[str](), -1, set[str]()
     for text, line, at in lines[start + 1 :]:
@@ -455,9 +457,9 @@ def under_heading(page: str, heading: str) -> str:
         inside, role, said = -1, line["role"], _folded(line["says"] or "")
         if at < depth or not (
             role in ITEM_ROLES
-            or (role in _HOLDS_ITEMS and not line["name"])
+            or (role in _HOLDS_ITEMS and not line["name"] and not (found and role in _LISTS))
             or (not found and role in _FILTERS)
-            or (not found and ((role == "paragraph" and _COUNTS.match(said)) or (role == "text" and said in fields)))
+            or (not found and (_let_pass(line) or (role == "text" and said in fields)))
         ):
             break
         if role in ITEM_ROLES:
@@ -466,6 +468,11 @@ def under_heading(page: str, heading: str) -> str:
         elif role in _FILTERS:
             fields.add(_folded(_name_of(line)))
     return "\n".join(found)
+
+
+def _let_pass(line: re.Match[str]) -> bool:
+    """Whether the line says how many there are, and is no title."""
+    return line["role"] == "paragraph" and bool(_COUNTS.match(_folded(line["says"] or "")))
 
 
 def _name_of(line: re.Match[str]) -> str:

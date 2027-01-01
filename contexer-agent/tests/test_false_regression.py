@@ -49,9 +49,10 @@ from contexer.gate.models import AsFound
 from contexer.github.handoff import pull_request_body
 from contexer.graph import GraphController, facts
 from contexer.graph.context import RunEvent
+from contexer.graph.found_code import sign_in_of
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
-from contexer.verification.checks import CheckResult, ExpectationOutcome
+from contexer.verification.checks import CheckResult, Expectation, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
 from tests.test_outlived_service import _Docker, docker  # noqa: F401 - a fixture
 from tests.test_stale_server import (
@@ -366,6 +367,10 @@ async def test_a_check_of_the_sign_in_page_that_is_sent_away_from_it_there_is_no
         assert "another reason" in said and ran.outcome.regressions == {KEEPS: 1}
         return
     assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and ran.outcome.regressions == {}
+    about = contracts[1].criteria[0].check
+    assert about is not None and sign_in_of(about, at) == at
+    sent_on = about.model_copy(update={"expect": [*about.expect, Expectation(kind="url", contains="/app")]})
+    assert sign_in_of(sent_on, at) is None  # that it is sent on is what such a check is about
     assert len(ran.prompts) == 1 and '"login": false' in said and "the checks stored" not in said and '"login": false' in ran.outcome.reason
 
 

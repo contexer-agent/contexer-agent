@@ -140,7 +140,9 @@ def test_an_item_that_is_twice_under_the_heading_it_is_named_with_is_flagged() -
         ("cold", "Tomorrow", HEADED),
         ("cold", "Today", HEADED.replace("Earlier", "Today")),  # two headings say it: that is another fault
         *(("cold", "Today", BETWEEN.replace("LINE", line)) for line in ("text: Stopped", 'button "Stopped"', "paragraph: Stopped", 'region "Stopped":', "separator")),
+        ("cold", "Today", BETWEEN.replace("  - LINE\n", "")),  # the second list is in a section that an outline does not say
         ("cold", "Later", GRID),
+        ("cold", "Later", GRID.replace("  - list:", "  - paragraph: 3 logged.\n  - list:", 1).replace('  - heading "Later"', '  - paragraph: 3 logged.\n  - heading "Later"')),
         ("cold", "Today", GRID),
         ("cold", "Today", HEADED.replace("3 logged.", "No entries yet.")),
         ("cold", "Earlier", HEADED.replace("  - list:\n    - listitem:\n      - paragraph: cold\n    - listitem:\n      - paragraph: flu", "")),
@@ -163,6 +165,17 @@ def test_it_goes_back_once_and_only_a_check_with_an_item_of_its_own_is_taken() -
     less = Check.model_validate({"steps": [*ADDS, _press("q7k3v cold")], "expect": [{"kind": "visible", "target": _item("q7k3v cold")}]})
     for wrong in (_check("dry", *ADDS), _check("cold", *ADDS), late, less, Check.model_validate({"steps": ADDS, "expect": [{"kind": "no_errors"}]})):
         assert settle(GOAL, drafts, [("marks", "", wrong)], SEEN) == drafts
+
+
+def test_a_text_that_is_the_items_name_is_called_as_the_item_of_its_own() -> None:
+    def hides(name: str, **gone: Any) -> Check:
+        return Check.model_validate({"steps": [*(ADDS if name != "cold" else []), _press(name)], "expect": [{"kind": "count", "target": {"text": name}, **gone}]})
+
+    drafts = [("hides", "A resolved entry is hidden", hides("cold", min=0))]
+    for right in (hides("q7k3v cold", max=0), hides("q7k3v cold", min=0)):
+        assert settle(GOAL, drafts, [("hides", "", right)], SEEN)[0][2] == right
+    other = hides("q7k3v cold", max=0).model_copy(update={"expect": hides("dry", max=0).expect})
+    assert settle(GOAL, drafts, [("hides", "", other)], SEEN) == drafts
 
 
 def test_an_answer_is_not_taken_for_another_old_item_or_a_name_that_says_the_result() -> None:

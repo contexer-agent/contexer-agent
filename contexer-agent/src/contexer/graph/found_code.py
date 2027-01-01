@@ -67,6 +67,7 @@ from contexer.graph.replays import (
 )
 from contexer.graph.saved_meanwhile import files_are_back, keep_saved, what_became
 from contexer.graph.state import LoopState
+from contexer.verification.checks import Check
 from contexer.verification.models import CriterionResult
 
 # What else can come of the question, for one check (``facts.py``: FAILS_THERE, FAILS_OTHERWISE).
@@ -102,9 +103,11 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
     problem = problem or ("" if rows else "nothing could be replayed on it")
 
     config = ctx.config()
-    sign_in = config.auth.url if config is not None and config.auth is not None else None
-    came = {label: _answer(was, rows.get(label), sign_in) for label, was in failing.items()}
-    new = {label: _kept(n, how, failing[label], rows.get(label), sign_in) for label, how in came.items()}
+    at = config.auth.url if config is not None and config.auth is not None else None
+    checks = {f"{o.contract.id}/{c.id}": c.check for o in result.contracts for c in o.contract.criteria}
+    sign_in = {label: sign_in_of(checks.get(label), at) for label in failing}
+    came = {label: _answer(was, rows.get(label), sign_in[label]) for label, was in failing.items()}
+    new = {label: _kept(n, how, failing[label], rows.get(label), sign_in[label]) for label, how in came.items()}
     updates: dict[str, Any] = {"asked_as_found": {**asked, **new}}
     _say(ctx, came, new, rows, problem or "the app stopped the replay", went_back)
     if FAILS_THERE in came.values():
@@ -324,6 +327,11 @@ def _answer(was: CriterionResult, there: CriterionResult | None, sign_in: str | 
     if there.check_result.server_failed():
         return _SERVER_FAILED
     return FAILS_THERE if _sent_away(there, sign_in) or same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
+
+
+def sign_in_of(check: Check | None, sign_in: str | None) -> str | None:
+    """The ``[auth]`` sign-in page for ``_sent_away``. None for a check that expects an address: where it is sent is what that is about."""
+    return None if check is None or any(e.kind == "url" for e in check.expect) else sign_in
 
 
 def _sent_away(there: CriterionResult, sign_in: str | None) -> str:

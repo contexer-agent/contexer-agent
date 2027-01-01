@@ -452,13 +452,13 @@ found by its name and its heading, never by its position):
   with "Current medicines" empty and not drawn, "Stopped" and its list come
   next. A line of description in that place cannot be told from a title, so
   such a page is refused too.
-  Let pass, up to the first item after the heading, are a `<p>` that counts
+  Let pass, up to the first item after the heading, are one `<p>` that counts
   ("37 symptoms logged in the last 7 days.") and the label of a field that is
   there, such as the box that filters the list (#612). The first version let
   every sentence pass: "0 logged this week.", "You are all caught up!" and the
   same in German then stood for an empty list that is not drawn, and the entry of
   the next list was read as one of the heading's. What is left: a count or a
-  field, a list that is not drawn, and the next list with no title.
+  field, a list that is not drawn, and the next list with no title, or with such a one.
 - The block the heading is in has no other heading: two headings in a row over
   two columns say nothing of either column.
 - No table row before the item titles a group: one cell across several columns.
@@ -1059,7 +1059,9 @@ into.
   answers; that needs a check of two presses.
 - Where the app has a server (`app_stores`), each replay names what it adds anew
   (`ownnames.py`, #585), with an `[app] reset` too: one often covers only a part
-  of the data, and a right app then failed from its second replay on (#614). A check that added "q8 alpha" and pressed the button
+  of the data, and a right app then failed from its second replay on (#614). A tag
+  that a file of the project has stays (`gate/session.py: tags_in_project`): a
+  seeded "s4v3n coupon" is there from the start, and is looked for as such. A check that added "q8 alpha" and pressed the button
   in its row found two of them from its second replay on, and one that expects the
   item in the list passed on the old one once adding was broken. Code changes the
   last three signs of the tag the guide asks for ("q7k3v") in a copy of the check,
@@ -2141,8 +2143,8 @@ the attempt (`ask_the_found_code`):
   judged, and one that opens the `[auth]` sign-in page while it is signed in and
   that the app sent away from it there (#613, `found_code.py: _sent_away`): when
   that happens is a matter of milliseconds, so it fails in other words each time.
-  Not one that is sent on from another page: any visitor of "/" may be, and a
-  check can pass that way. The same way is the same step, failed expectations with what they
+  Not one that is sent on from another page, since any visitor of "/" may be, and
+  not one that expects an address: such a check can pass that way. The same way is the same step, failed expectations with what they
   saw, closest elements, first exception and failed requests
   (`facts.py: same_failure`). Of a `count` that failed only "too few" or "too
   many" is compared (`facts.py: _too_few_or_many`): one more row is another

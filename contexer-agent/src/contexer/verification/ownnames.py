@@ -90,16 +90,21 @@ def _on_its_own(check: Check, other: Check, tag: str) -> bool:
     return all(any(_alike(text, value) for value in own) for text in _texts(check, tag))
 
 
+def typed_tags(check: Check) -> set[str]:
+    """The tags in what ``check`` types, as they are written in small letters."""
+    return {tag for step in check.steps if step.action == "fill" for tag in _TAG.findall(step.value or "") if tag.islower()}
+
+
 def own_names(check: Check, beside: Sequence[Check], *, stubs: str = "", taken: Collection[str] = ()) -> tuple[Check, dict[str, str]]:
     """``check`` as it is played in one replay, and the tags that were changed: the approved one -> the one of this replay.
 
-    ``beside``: the checks played with it. ``stubs``: what requests are answered with from files. A tag that a stub has stays, and
+    ``beside``: the checks played with it. ``stubs``: what requests are answered with from files, and the tags that files of the
+    project have (``gate/session.py: tags_in_project``): a row that is there from the start. A tag that is in it stays, and
     so does one with which another check, or this one, speaks of an item it did not add: that one keeps its name. Drafts often
     have one tag in all their checks, each for items of its own. ``taken``: tags of earlier replays.
     """
-    typed = " ".join(step.value for step in check.steps if step.action == "fill" and step.value)
     others = [other for other in beside if other is not check]
-    tags = sorted({tag for tag in _TAG.findall(typed) if tag.islower() and tag not in stubs.lower()})
+    tags = sorted(tag for tag in typed_tags(check) if tag not in stubs.lower())
     tags = [tag for tag in tags if all(_on_its_own(check, other, tag) and _on_its_own(other, check, tag) for other in others if _texts(other, tag))]
     named = [*(step.target for step in check.steps), *(one for e in check.expect for one in (e.target, e.before))]
     if check.data is not None or not tags or any(map(_says_a_place, named)):

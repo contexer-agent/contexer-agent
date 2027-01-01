@@ -223,6 +223,7 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "a sentence that counts nothing": (f"<div>{H}<p>Medicines you add will appear here.</p><ul>{HERE}</ul></div>", NOW, ""),
     "a sentence of another language": (f"<div>{H}<p>Sie haben keine Medikamente.</p><ul>{HERE}</ul></div>", NOW, ""),
     "a sentence that begins with an ordinal": (f"<div>{H}<p>2nd choice medicines.</p><ul>{HERE}</ul></div>", NOW, ""),
+    "a sentence that counts, and one that titles the next list": (f"<div>{H}<p>5 taken this week.</p><p>4 were stopped this week.</p><ul>{HERE}</ul></div>", NOW, ""),
     "a sentence after the heading's own list": (f"<div>{H}<ul>{OTHER}</ul><p>3 were stopped last year.</p><ul>{HERE}</ul></div>", NOW, ""),
     "a label after the heading's own list": (f"<div>{H}<ul>{OTHER}</ul><input type=checkbox id=s><label for=s>Stopped</label><ul>{HERE}</ul></div>", NOW, ""),
     "a label of a tab": (f"<div>{H}<input type=radio id=s><label for=s>Stopped</label><ul>{HERE}</ul></div>", NOW, ""),

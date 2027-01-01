@@ -620,6 +620,7 @@ class CheckRunner:
         # (#614), and not where a page is read for the approved names while a check is played. The checks of this run, and the
         # tags its replays gave.
         self.app_stores = False
+        self.seeded_tags: set[str] = set()  # those that files of the project have: names of rows that are there from the start
         self.names_anew = True
         self._beside: list[Check] = []
         self._tags: set[str] = set()
@@ -1089,7 +1090,7 @@ class CheckRunner:
         Where the app may keep what the check adds, that has names of its own in each replay (``ownnames.py``, #585)."""
         names: dict[str, str] = {}
         if (self.app_stores or self.data_stays) and self.names_anew:
-            stubs = " ".join(route.fixture.body.decode("utf-8", "replace") for route in self.routes)
+            stubs = " ".join([*(route.fixture.body.decode("utf-8", "replace") for route in self.routes), *self.seeded_tags])
             check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags)
             self._tags.update(names.values())
         again = (lambda result: at_once(put_back(result, names))) if at_once is not None else None

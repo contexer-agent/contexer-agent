@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from socketserver import TCPServer, ThreadingMixIn
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +22,7 @@ from typing import Any
 import pytest
 
 from contexer.contract.filters import data_tag
-from contexer.gate.session import app_stores, data_stays
+from contexer.gate.session import app_stores, data_stays, tags_in_project
 from contexer.graph.facts import failure_words, same_failure
 from contexer.verification.checks import Check, CheckResult, Locator
 from contexer.verification.models import CriterionResult
@@ -115,9 +117,10 @@ MARKS = _check(*_add("q8k3v beta"), *_add("q8k3v alpha"), DONE, expect=[
 ADDS = _check(*_add("q9m2x gamma"), expect=[{"kind": "visible", "target": _item("q9m2x gamma")}])
 
 
-async def _play(server: _Server, *checks: Check, stays: bool = True, serves: bool = True) -> list[CheckResult]:
+async def _play(server: _Server, *checks: Check, stays: bool = True, serves: bool = True, seeded: Collection[str] = ()) -> list[CheckResult]:
     runner = CheckRunner(expect_timeout=2.0)
     runner.data_stays, runner.app_stores = stays, serves  # as gate/session.py sets them: no reset, and an app with a server
+    runner.seeded_tags = set(seeded)
     return await runner.run(f"http://127.0.0.1:{server.server_address[1]}", [(f"c{n}", check) for n, check in enumerate(checks, 1)])
 
 
@@ -187,6 +190,27 @@ async def test_a_reset_that_leaves_what_a_check_added_fails_no_right_app_and_pas
     notes.adds = False
     [after] = await _play(notes, ADDS, stays=False)
     assert not after.passed
+
+
+@pytest.mark.anyio
+async def test_a_row_the_reset_puts_there_is_looked_for_by_its_own_name(notes: _Server) -> None:
+    notes.rows.append({"name": "s4v3n coupon", "done": False})
+    finds = _check({"action": "fill", "target": {"label": "Name"}, "value": "s4v3n coupon"}, expect=[{"kind": "visible", "target": _item("s4v3n coupon")}])
+    [result] = await _play(notes, finds, stays=False, seeded={"s4v3n"})
+    assert result.passed and result.own_names == {}
+
+
+@pytest.mark.parametrize("repository", [True, False])
+def test_a_tag_that_a_file_of_the_project_has_is_no_new_name(tmp_path: Path, repository: bool) -> None:
+    if repository:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "seed.sql").write_text("INSERT INTO notes VALUES ('S4V3N coupon');", encoding="utf-8")
+    (tmp_path / ".contexer").mkdir()
+    (tmp_path / ".contexer" / "one.json").write_text('"q9m2x gamma"', encoding="utf-8")  # the contract itself
+    finds = _check({"action": "fill", "target": {"label": "Name"}, "value": "s4v3n coupon"}, expect=[{"kind": "visible", "target": _item("s4v3n coupon")}])
+    assert tags_in_project(tmp_path, [finds, ADDS]) == {"s4v3n"}
+    assert tags_in_project(tmp_path, []) == set()
 
 
 @pytest.mark.parametrize(("kind", "restartable", "stores"), [("dev", True, True), ("static", False, False), ("static", True, True)])

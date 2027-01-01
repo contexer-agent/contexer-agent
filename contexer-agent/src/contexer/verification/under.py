@@ -12,14 +12,14 @@ An item is under the last heading above it, and nothing is guessed when the page
 * no other text stands between the heading and the item, outside other items and outside the heading's own block. It may
   be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
   next list on the page is not that one. A line of description there cannot be told from such a title. Let pass are, before the
-  first item after the heading (#612), a sentence that counts (``_COUNTS``: "37 symptoms logged in the last 7 days.") and the label
+  first item after the heading (#612), one sentence that counts (``_COUNTS``: "37 symptoms logged in the last 7 days.") and the label
   of a field ("Show only open" above the list it filters);
 * the heading's own block has no other heading: a row of two headings over two columns tells nothing of either;
 * no table row before the item titles a group: a row of one cell across several columns;
 * on the screen, no other heading stands above the item where this one does not (``OTHER_ABOVE``): in a grid of two
   headings and then their two lists, the last heading before the first list is the second one, and not its title.
 
-What it cannot see: a list that is not drawn where such a count or a field stands, and the next list follows with no title; a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
+What it cannot see: a list that is not drawn where such a count or a field stands, and the next list follows with no title, or with such a one; a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
 nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block. Nor, in a grid
 of two titles and then their two lists, a first title that is no heading: the first list is read under the second.
 
@@ -142,7 +142,8 @@ def item_xpath(heading: str, *, titled: bool = True) -> str:
             # Of it, what is no title of a list is let pass up to the first item after the heading: after one, it may be the next title.
             first = f"count(preceding::*[{_ITEM}])=count({one}/preceding::*[{_ITEM}])"
             passed = f"{own_block}/following::*[{_COUNTS} or {_OF_A_FIELD}][{first}]/descendant::{text.removeprefix('following::')}"
-            rules.append(f"(count({own_block}/{text})=count({text}) or count({own_block}/{text})=count({text})+count({passed}))")
+            one_count = f"count({own_block}/following::*[{_COUNTS}][{first}])<2"  # the second may be the title of the next list
+            rules.append(f"(count({own_block}/{text})=count({text}) or ({one_count} and count({own_block}/{text})=count({text})+count({passed})))")
             rules.append(f"count({own_block}/descendant-or-self::*[{_HEADING}])=1")
             rules.append(f"not({_TITLE_ROW})")
         ways.append(f"({' and '.join(rules)})")

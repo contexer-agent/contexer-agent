@@ -115,7 +115,8 @@ def _renamed(target: Locator | None, names: dict[str, str]) -> Locator | None:
     if target is None:
         return None
     name = names.get(target.name or "", target.name) if target.role in ITEM_ROLES else target.name
-    return target.model_copy(update={"name": name, "within": _renamed(target.within, names)})
+    text = names.get(target.text or "", target.text)  # the item, called by its text
+    return target.model_copy(update={"name": name, "text": text, "within": _renamed(target.within, names)})
 
 
 def _looked_in(check: Check, seen: str | None) -> Iterator[tuple[Locator, str]]:
