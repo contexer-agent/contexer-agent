@@ -687,9 +687,11 @@ def _broke(ctx: RunContext, n: int) -> list[LookFound]:
         if look is None or path not in opened:
             continue
         status = _STATUS.search(look.problem)
+        fails = False
         of_an_item = ":id" in path or re.search(r"\d", path) is not None or (look.after_checks and path != "/")
         if status is not None and int(status.group(1)) >= 500:
             said = f"The app answers with an error ({status.group(1)}) where it had a page before this change."
+            fails = not look.after_checks
         elif look.missing and not of_an_item:
             said = "The app has no page any more where it had one before this change."
         else:
@@ -697,7 +699,8 @@ def _broke(ctx: RunContext, n: int) -> list[LookFound]:
         said += " No check ends on that page."
         if look.after_checks:
             said += " The checks had changed the app's data by then, which may be why."
-        found.append(LookFound(rule="", family="broken", said=said, seen=path))
+        # In the run's first line only what no goal asks for: a page that is gone may have been taken away on purpose.
+        found.append(LookFound(rule="", family="broken", said=said, seen=path, to_read=fails))
     return found
 
 
@@ -750,12 +753,19 @@ def _note(ctx: RunContext, state: LoopState, f: Finding) -> ReviewNote:
 def _may_repair(ctx: RunContext, state: LoopState, f: Finding) -> bool:
     """Whether a coding turn may be spent on it: asked for in the settings, broken or generated, and known to be new.
 
+    A colour that is new is for a person to judge: the goal may need it.
+    """
+    return ctx.settings.look == "repair" and f.family != "drift" and _surely_new(ctx, state, f)
+
+
+def _surely_new(ctx: RunContext, state: LoopState, f: Finding) -> bool:
+    """Whether a finding that is held to be the change's is known to be it, and not only on an element the diff names.
+
     Known: the page was looked at before the first turn (an address that answered 404 then was looked at too), and each of
-    its looks would have shown such a thing: what was not seen may have been there. Or there was no app. A colour that is
-    new is for a person to judge: the goal may need it.
+    its looks would have shown such a thing: what was not seen may have been there. Or there was no app.
     """
     first = state.get("look_before") or {}
-    if ctx.settings.look != "repair" or f.family == "drift" or not first:
+    if not first:
         return False
     before = _looks(ctx, 0)
     then = [look for look in before.looks if look.path == f.path] if before is not None else []
@@ -867,7 +877,10 @@ def look_summary(ctx: RunContext, state: LoopState, n: int) -> LookSummary | Non
         found = _findings(ctx, state, n)
         mine = _said_of(ctx, state, n)
         listed = _broke(ctx, n) + [
-            LookFound(rule=f.rule, family=f.family, said=explain(f), seen=seen(f), asked_for=f.asked_for) for f in mine
+            LookFound(
+                rule=f.rule, family=f.family, said=explain(f), seen=seen(f), asked_for=f.asked_for, to_read=f.family == "broken" and _surely_new(ctx, state, f)
+            )
+            for f in mine
         ]
         summary.found = listed[:MAX_LISTED]
         summary.more = max(0, len(listed) - MAX_LISTED)

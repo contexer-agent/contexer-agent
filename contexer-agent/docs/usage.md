@@ -226,7 +226,7 @@ The first line of a run whose checks passed says what to do with it:
 | --- | --- |
 | `Succeeded · Every check proven in the browser.` | Nothing was found that you have to read first |
 | `Checks passed for a model's reading of the goal: ...` | Your goal can also mean more than was built and checked, and nobody was asked; what, is under it. The pull request is a draft |
-| `Checks passed · read 2 things before merging: ...` | A high note of the review, a part of your goal that is not done, or a text of your app that is gone; the first two are named, all are under it |
+| `Checks passed · read 2 things before merging: ...` | A high note of the review, a part of your goal that is not done, a text of your app that is gone, or a page the change broke; the first two are named, all are under it |
 | `Checks passed; the review disputes: «...»` | A model read the change and says it does not do that sentence of your goal |
 
 In all four the run succeeded, and the exit code is 0. "A model's reading" in
@@ -237,7 +237,10 @@ after a failure that named it, when it is nowhere in the source any more, your
 goal does not name it and no check you approved expects it to be gone (a button
 renamed so that a check passes). A model's medium note stays in the `Review` row
 and does not change the first line. `--no-review` turns the review off, and with it
-these notes. `contexer runs` and `contexer runs show <run>` say the same first line.
+these notes. "A page is broken" stands there when the change left a page wider than a
+phone, a text too pale to read or a control that is covered, for example, and it is still
+so at the end of the run; also with `--no-review`. A page that is gone, or that nobody
+could measure before the change, is only in the rows under it. `contexer runs` and `contexer runs show <run>` say the same first line.
 
 A `Covers` row says for which reading of your goal the checks are, when you chose
 it or approved the checks with it. An `Assumed` row writes out what was taken
@@ -1591,7 +1594,9 @@ What is broken or looks generated, and is new for certain, goes back to the codi
 repairs it unless you set `mode = "report"`. That is one more coding turn, with its time and cost, and only
 when something was found. New colours, fonts and sizes are only reported, because your goal may need them.
 It is the same turn that the review of the diff may ask for: a run has one for both, and none with
-`--no-review`. What is still there after it is reported, and the run's result stays what the checks say.
+`--no-review`. What is still there after it is reported. When a page is still broken, the first line of
+the run says so: `Checks passed · read 1 thing before merging: a page is broken: ...`. The run's result and
+its exit code stay what the checks say.
 
 "Looks generated" is a habit and not a mistake. A row of equal cards can be the right
 choice, for the services of a practice for example: `allow = ["feature-cards"]` turns

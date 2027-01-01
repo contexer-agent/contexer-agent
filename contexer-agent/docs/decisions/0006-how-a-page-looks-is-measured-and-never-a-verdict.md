@@ -115,6 +115,8 @@ same app before the change (`look/`).
   true but unwanted finding (a row of cards that fits the goal) starts a turn is not counted;
   `[look] allow` turns a rule off.
 - A run has one such turn, for the looks and the review's notes together, and none with
-  `--no-review`. A look that is still broken after it is reported, and the run succeeds all the same.
+  `--no-review`. A page that is still broken after it is in the first line of the run, among what a person
+  has to read before merging, and the run succeeds all the same. That holds for what is broken only, in
+  Contexer's words; what looks generated and new values stay in rows of their own.
 - A place that shows review notes has to show these as measured in the browser,
   not as an opinion.

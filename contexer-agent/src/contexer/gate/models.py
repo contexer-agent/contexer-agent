@@ -314,6 +314,7 @@ class LookFound(BaseModel):
     said: str = ""  # Contexer's own words and numbers
     seen: str = ""  # the page and its elements as the page names them: page text, masked; escaped where it is shown
     asked_for: bool = False  # the goal asks for it in words
+    to_read: bool = False  # broken, by this change for certain: the first line of the run says it (crew/to_read.py)
 
 
 class LookRow(BaseModel):

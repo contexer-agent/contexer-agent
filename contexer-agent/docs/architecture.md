@@ -4005,7 +4005,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   from the source and masked after that. A test file does not count.
   Three things are said at the end beside that decision (#314, #355).
   What the first line names is what code saw, a high note, and a part of
-  the goal a model quotes as not done, while they are open: `to_read`
+  the goal a model quotes as not done, while they are open, and what this
+  change broke on a page and the run leaves broken, as one item (#602;
+  not a page that is gone, which a goal can ask for): `to_read`
   makes one short line of each, facts first, a model's marked "a model's
   reading". A model's other medium notes are in the Review rows and in
   the report, and change nothing of the first line: the three good runs

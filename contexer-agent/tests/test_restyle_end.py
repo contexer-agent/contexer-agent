@@ -572,7 +572,7 @@ def _pale(many: int, widths: Sequence[int] = WIDTHS, ratio: str = "1.6:1") -> Lo
     ("left", "said"),
     [
         (2, "2 of 7 texts have a contrast as low as 1.6:1"),
-        (1, "a text has a contrast of 1.6:1 (1 of 7)"),
+        (1, "a text has a contrast of only 1.6:1 (1 of 7)"),
         (7, "7 texts have a contrast as low as 1.6:1"),
     ],
 )
