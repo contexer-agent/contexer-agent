@@ -2885,7 +2885,8 @@ async def _seen_without_a_role(page: Page, scope: Page | PWLocator, loc: Locator
     if not loc.role:
         return page.locator(_NOWHERE)
     left_out = page.locator(_NOT_FOR_ROLES)
-    if not await scope.get_by_role(cast(Any, loc.role), include_hidden=True).and_(left_out).count():
+    roles = [loc.role, *(_INSTEAD_OF_A_TEXT_BOX if loc.role == "textbox" else ())]
+    if not await reduce(lambda found, other: found.or_(other), [scope.get_by_role(cast(Any, role), include_hidden=True) for role in roles]).and_(left_out).count():
         return page.locator(_NOWHERE)
     return _locate(scope, await _as_read(scope, loc, hidden=True), hidden=True).and_(left_out).filter(visible=True)
 
@@ -2922,9 +2923,15 @@ def _needs_all_of_it(exp: Expectation, actual: str) -> bool:
     return exp.kind == "hidden" or is_list or exp.max is not None or exp.changed is not None or actual.startswith((_MISSING, NOT_VISIBLE))
 
 
+# A count that a heading ends with: "Saved loans (3)".
+_ITS_COUNT = re.compile(r"\s*[(\[]\s?\d{1,3}(?:,\d{3})*\s?[)\]]$")
+
+
 async def _has_heading(page: Page, item: Locator) -> bool:
     """Whether a heading in sight says what ``item`` is under. Also one behind an open dialog, where no role is found."""
-    return bool(await page.get_by_role("heading", name=whole_words(item.under or ""), include_hidden=True).filter(visible=True).count())
+    under = item.under or ""
+    bare = _ITS_COUNT.sub("", under) or under  # the page may count otherwise now (rows.js: headingSaying)
+    return bool(await page.get_by_role("heading", name=whole_words(bare), include_hidden=True).filter(visible=True).count())
 
 
 async def _item_not_told(page: Page, loc: Locator, exp: Expectation | None) -> bool:
@@ -3669,9 +3676,10 @@ def _by_their_roles(item: Locator) -> list[Locator]:
 
 # What may follow a name without making it another one: "Payment amount (USD)", "Payment amount *".
 _A_UNIT = r"\s*(?:\([^()]{1,20}\))?[\s:*]*"
+_INSTEAD_OF_A_TEXT_BOX = ("spinbutton", "searchbox")
 
 
-def _typed_into(page: Page | PWLocator, loc: Locator, of_its_role: PWLocator) -> PWLocator:
+def _typed_into(page: Page | PWLocator, loc: Locator, of_its_role: PWLocator, *, hidden: bool = False) -> PWLocator:
     """``of_its_role``, what ``loc`` names, and for a text box that is not there the number or search field that is called so (#619).
 
     A browser calls ``<input type=number>`` a spinbutton, and whoever wrote the check before the field was built could not
@@ -3683,8 +3691,9 @@ def _typed_into(page: Page | PWLocator, loc: Locator, of_its_role: PWLocator) ->
     called = re.compile(rf"^\s*{for_the_browser(loc.name)}{_A_UNIT}$", re.IGNORECASE)
     holds = getattr(page, "page", None)  # the page of an element
     whole, inside = cast("Page", holds or page), cast("PWLocator", page) if holds else page.locator("html")
-    without = inside.filter(has_not=whole.get_by_role("textbox", name=whole_words(loc.name)))
-    return of_its_role.or_(without.get_by_role("spinbutton", name=called)).or_(without.get_by_role("searchbox", name=called))
+    unseen = hidden or None
+    without = inside.filter(has_not=whole.get_by_role("textbox", name=whole_words(loc.name), include_hidden=unseen))
+    return reduce(lambda found, role: found.or_(without.get_by_role(cast(Any, role), name=called, include_hidden=unseen)), _INSTEAD_OF_A_TEXT_BOX, of_its_role)
 
 
 def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads: says.Reads = "seen") -> PWLocator:
@@ -3712,7 +3721,7 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads
         if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
             return of_role.locator(says.selector(loc.role, loc.name, loc._spelled, reads=reads))  # noqa: SLF001
         by_name = page.get_by_role(role, name=words, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, words, reads=reads, named=True))
-        return _typed_into(page, loc, by_name.or_(of_role.locator(says.selector(loc.role, loc.name, words, reads=reads))))
+        return _typed_into(page, loc, by_name.or_(of_role.locator(says.selector(loc.role, loc.name, words, reads=reads))), hidden=hidden)
     if loc.text:
         return page.get_by_text(loc.text)
     if loc.label:
@@ -3739,7 +3748,7 @@ def _locate_exact(page: Page | PWLocator, loc: Locator, *, hidden: bool = False)
         by_name = page.get_by_role(role, name=loc.name, exact=True, include_hidden=hidden or None)
         by_name = by_name.locator(says.selector(loc.role, loc.name, whole, reads=reads, named=True))
         of_its_role = by_name.or_(page.get_by_role(role, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, whole, reads=reads)))
-        return _typed_into(page, loc, of_its_role)
+        return _typed_into(page, loc, of_its_role, hidden=hidden)
     if loc.text:
         return page.get_by_text(loc.text, exact=True)
     if loc.label:
@@ -3938,12 +3947,24 @@ async def _is_without_its_item(page: Page, pressed: Pressed) -> bool:
 
 # Whether one of the controls `found` may be of a row that is called as one of `said`, texts in sight, says: what is around the control, up
 # to the first block that has such a text too, holds no other item. `names` are those of the other rows, `items` the selector of an item.
-_MAY_BE_ITS_OWN_JS = """(found, { said, names, items }) => {
-  const bare = (el) => el.textContent.replace(/\\s+/g, " ").trim().toLowerCase();
-  return found.some((control) => said.some((text) => {
+# A text that says the name of another row, "Car loan 2" for "Car loan", is that row's.
+_MAY_BE_ITS_OWN_JS = """(found, { said, row, names, items }) => {
+  const bare = (el) => {  // what stands in two elements is two words
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), parts = [];
+    while (walk.nextNode()) parts.push(walk.currentNode.data);
+    return parts.join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
+  };
+  const isLetter = (c) => !!c && /[\\p{L}\\p{N}]/u.test(c);
+  const says = (words, name) => {
+    for (let at = words.indexOf(name); at >= 0; at = words.indexOf(name, at + 1))
+      if (!(isLetter(name[0]) && isLetter(words[at - 1])) && !(isLetter(name[name.length - 1]) && isLetter(words[at + name.length]))) return true;
+    return false;
+  };
+  const own = said.filter((text) => !names.some((name) => name.includes(row) && says(bare(text), name)));
+  return found.some((control) => own.some((text) => {
     let inner = control;
     while (inner.parentElement && !inner.parentElement.contains(text)) inner = inner.parentElement;
-    const isOfAnother = names.some((name) => bare(inner).includes(name)) || (!!items && (inner.matches(items) || !!inner.querySelector(items)));
+    const isOfAnother = names.some((name) => says(bare(inner), name)) || (!!items && (inner.matches(items) || !!inner.querySelector(items)));
     return !!inner.parentElement && !isOfAnother;
   }));
 }"""
@@ -3954,9 +3975,12 @@ async def _went_with_it(page: Page, control: Locator, pressed: Pressed) -> bool:
     within = pressed.within
     assert within is not None
     is_item = within.role == ITEM
-    said = page.get_by_text(re.compile(rf"^\s*{for_the_browser(pressed.row)}\s*$", re.IGNORECASE)).filter(visible=True)
+    # There it may say more: "Car loan (paid)", "✓ Car loan". Only the rows of an `item` are known by name, so elsewhere no other word may stand with it.
+    more = whole_words(pressed.row) if is_item else re.compile(rf"^[^\w(]*{for_the_browser(pressed.row)}\s*(?:\([^()]{{1,20}}\))?[^\w(]*$", re.IGNORECASE)
+    said = page.get_by_text(more).filter(visible=True)
     asked = {
         "said": await said.element_handles(),
+        "row": " ".join(pressed.row.split()).lower(),
         "names": anyitem.beside(page, within) if is_item else [],
         "items": "" if is_item else {"listitem": "li, [role=listitem]", "row": "tr, [role=row]", "article": "article, [role=article]"}.get(within.role or "", ""),
     }

@@ -24,7 +24,8 @@
   the row "Car loan" when nothing is called the whole name (#435). A check that then expected it to be gone passed while the button
   was still there, as nothing was ever called that. It now looks in the same row, and is left to you where the page does not
   tell, as when the row went to another list and may have taken the button along, or another page is open. The row is found again
-  when its heading counts the rows ("Saved loans (3)"), and "Buy" that became "Buy again" is gone. A check you approved can fail for this where it passed before.
+  when its heading counts the rows ("Saved loans (3)"), and "Buy" that became "Buy again" is gone. A check
+  that expects it to be still there looks in that row too, and passes where it could not before. A check you approved can fail or be left to you for this where it passed before.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's

@@ -583,6 +583,25 @@ async def test_a_button_that_went_with_its_row_to_another_list_is_not_gone(tmp_p
             assert right.passed, right.summary()
 
 
+@pytest.mark.parametrize("tag", ["div", "li"])
+@pytest.mark.parametrize("now", ["${name} (paid)", "✓ ${name}", "${name}:"])
+async def test_a_row_that_went_with_its_button_may_be_called_a_little_differently_there(tmp_path: Path, tag: str, now: str) -> None:
+    wrong = await _paid(tmp_path, _moved(tag, "<button>Record payment</button>", 3).replace("<p class=name>${name}</p><p>Paid off</p>", f"<p>{now}</p>"), ENDS[0])
+    assert not wrong.passed and wrong.in_doubt(), wrong.summary()
+    right = await _paid(tmp_path, _moved(tag, "", 3).replace("<p class=name>${name}</p><p>Paid off</p>", f"<p>{now}</p>"), ENDS[0])
+    assert right.passed, right.summary()
+
+
+async def test_another_row_is_told_by_its_whole_name(tmp_path: Path) -> None:
+    """ "Car" is no row that "Cargo" is in, and the row "Car loan 2" is not "Car loan", which is gone."""
+    beside = "<button>Delete ${name}</button><button>Record payment</button>"
+    wrong = await _paid(tmp_path, _moved("div", beside, 3).replace('"Home loan"', '"Car"').replace('"Boat loan"', '"Loan"'), ENDS[0])
+    assert not wrong.passed and wrong.in_doubt(), wrong.summary()
+    for tag in ("div", "li"):
+        right = await _paid(tmp_path, loans(tag, press="loans.splice(i, 1)", count=3).replace('"Home loan"', '"Car loan 2"'), ENDS[0])
+        assert right.passed, right.summary()
+
+
 async def test_on_a_page_without_that_list_the_same_button_may_be_of_something_else(tmp_path: Path) -> None:
     (tmp_path / "bills.html").write_text(f"{HEAD}<h1>Bills</h1><p>Water</p><button>Record payment</button></body></html>", encoding="utf-8")
     html = loans(press="loans[i].paid = true; location = 'bills.html'")

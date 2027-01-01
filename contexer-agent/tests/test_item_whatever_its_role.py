@@ -369,6 +369,24 @@ async def test_what_roles_do_not_see_behind_an_open_dialog_is_not_gone(tmp_path:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["text", "number", "search"])
+async def test_a_field_of_any_kind_behind_an_open_dialog_is_not_gone(tmp_path: Path, kind: str) -> None:
+    """A number field stands in for the text box a check names (#619), and is no less there than one."""
+    field = {"role": "textbox", "name": "Payment amount"}
+    for gone in ({"kind": "count", "target": field, "within": item(), "max": 0}, {"kind": "hidden", "target": {**field, "within": item()}}):
+        wrong = await replay(tmp_path, hidden_rows("div", f"<input type={kind} aria-label='Payment amount'>", "aria-hidden=true", "class=name"), check([GO], gone))
+        assert not wrong.passed and wrong.in_doubt(), said(wrong)
+
+
+@pytest.mark.anyio
+async def test_a_row_that_is_not_told_is_left_to_a_person_whatever_its_heading_counts_now(tmp_path: Path) -> None:
+    rows = "<div>" + "".join(block(name) for name in ("Car loan", "Car loan", "Student loan")) + "</div>"
+    for under in ("Saved loans", "Saved loans (2)", "Saved loans (3)"):
+        result = await replay(tmp_path, still(f"<h5>Saved loans (3)</h5>{rows}"), check([GO], {**HIDDEN, "target": {**RECORD, "within": item(under=under)}}))
+        assert not result.passed and result.in_doubt(), said(result)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("shape", ["div", "ul", "table"])
 async def test_a_button_that_only_roles_do_not_see_is_not_gone(tmp_path: Path, shape: str) -> None:
     for gone in (NO_BUTTON, HIDDEN):
