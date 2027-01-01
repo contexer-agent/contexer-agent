@@ -54,6 +54,7 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import CheckResult, Expectation, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
+from contexer.verification.runner import CheckRunner
 from tests.test_outlived_service import _Docker, docker  # noqa: F401 - a fixture
 from tests.test_stale_server import (
     EARLIER,
@@ -328,9 +329,6 @@ class _SentAway(_Asks):
 
     sent = "from /login to /app"
 
-    async def sign_in(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {"cookies": [], "origins": []}
-
     def _ask(self, url: str, cid: str) -> CheckResult:
         seen = super()._ask(url, cid)
         if cid == "keeps" and not seen.passed and _text(type(self).project) == "old":
@@ -357,7 +355,13 @@ expect = [{{ kind = "url", contains = "/app" }}]
         ("", "from /login to /app", False),
     ],
 )
-async def test_a_check_of_the_sign_in_page_that_is_sent_away_from_it_there_is_not_the_changes(tmp_path: Path, at: str, sent: str, excused: bool) -> None:
+async def test_a_check_of_the_sign_in_page_that_is_sent_away_from_it_there_is_not_the_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, sent: str, excused: bool
+) -> None:
+    async def sign_in(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"cookies": [], "origins": []}
+
+    monkeypatch.setattr(CheckRunner, "sign_in", sign_in)  # the run signs in with a runner of its own before the first turn
     project, contracts = _app(tmp_path, SIGNS_IN.format(at=at) if at else "")
     base = type("_Away", (_SentAway,), {"sent": sent})
     ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "broken"}, {"keeps.txt": "broken again"}], rounds=1, base=base)
