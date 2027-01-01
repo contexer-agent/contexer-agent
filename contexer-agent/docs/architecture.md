@@ -452,6 +452,9 @@ found by its name and its heading, never by its position):
   with "Current medicines" empty and not drawn, "Stopped" and its list come
   next. A line of description in that place cannot be told from a title, so
   such a page is refused too.
+  A `<p>` that is a sentence is no such text (#612): it has several words, ends
+  with ".", "!" or "?", and does not say that there is nothing ("No current
+  medicines." stands for a list that is not drawn).
 - The block the heading is in has no other heading: two headings in a row over
   two columns say nothing of either column.
 - No table row before the item titles a group: one cell across several columns.
@@ -3129,6 +3132,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
   the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
   `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
+  Of an item named `under` a heading, those under it in the page's outline count (#611).
+- **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
+  place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which every page meets (#610). It goes back once. An
+  answer is taken when it has another line in place of the wrong one: a line that is only left out is not. `--yes` goes on with such a
+  check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
