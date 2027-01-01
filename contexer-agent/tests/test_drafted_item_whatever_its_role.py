@@ -173,3 +173,19 @@ def test_a_goal_that_says_what_the_rows_are_to_be_keeps_the_role(goal: str) -> N
     "Add a mailing list signup and a Record payment button", "On the page with a loan list, add Record payment", "Add a Record payment button to a loan in the list"])
 def test_a_goal_that_only_speaks_of_a_list_does_not(goal: str) -> None:
     assert all(w.role == "item" for w in scopes(mend(LIVE["a paid loan says so"], goal=goal)))
+
+
+@pytest.mark.parametrize(("heading", "under"), [
+    ("Saved loans (2)", "Saved loans"), ("Saved loans [2]", "Saved loans"), ("Saved loans 2", "Saved loans"), ("2 loans", "loans"),
+    ("Week 7", "Week 7"), ("5 Main Street", "5 Main Street"), ("2026 (2)", "2026 (2)"), ("(2)", "(2)"),
+])
+def test_the_count_in_a_heading_is_left_out(heading: str, under: str) -> None:
+    """The work changes it. A number in brackets is one, and another one only when it is how many rows there are."""
+    seen = page([line.replace('"Saved loans"', f'"{heading}"') for line in OUTLINE], [row.model_copy(update={"heading": heading}) for row in ROWS])
+    draft = drafted([GO, press(scope())], *GONE)
+    made = mend(draft, seen)
+    assert [(w.role, w.under) for w in scopes(made)] == [("item", under)] * 3
+    assert item_flags(made, seen) == [] and mend(made, seen) == made
+    for other in (f'  - heading "{under}" [level=2]', f'  - heading "{under} (7)" [level=2]'):
+        two = mend(draft, seen.replace("- main:", f"- main:\n{other}", 1))
+        assert under == heading or {w.under for w in scopes(two)} == {heading}

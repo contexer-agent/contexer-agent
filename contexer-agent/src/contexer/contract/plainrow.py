@@ -100,15 +100,15 @@ def as_items(check: Check, seen: str | None, goal: str) -> Check:
     for item, page in named:
         row = _plain_row(item, page, rows_in(page)) if item is not None and item.role in ITEM_ROLES else None
         if row is not None:
-            headings[page, _folded(row.name)] = row.heading
-    if not headings or any(not heading or _folded(page).count(f'heading "{_folded(heading)}"') != 1 for (page, _name), heading in headings.items()):
+            headings[page, _folded(row.name)] = _without_count(row.heading, page)
+    if not headings or any(not heading or len(_headings_saying(heading, page)) != 1 for (page, _name), heading in headings.items()):
         return check
     if any(target is not None and target.role in ITEM_ROLES and (page, _folded(target.name or "")) in headings for target, page in [*targets, *ends]):
         return check
 
     def found(was: Locator | None, page: str) -> Locator | None:
         heading = headings.get((page, _folded(was.name or ""))) if was is not None and was.role in ITEM_ROLES else None
-        if was is None or heading is None or (was.under and _folded(was.under) != _folded(heading)):
+        if was is None or heading is None or (was.under and not _is_same(was.under, heading, page)):
             return was
         return was.model_copy(update={"role": ITEM, "under": heading})
 
@@ -238,11 +238,40 @@ def _plain_row(item: Locator | None, page: str, rows: Sequence[PageRow]) -> Page
     if item is None or item.role not in ITEMS or not item.name:
         return None
     found = [row for row in rows if _folded(row.name) == _folded(item.name)]
-    if len(found) != 1 or (item.under and _folded(item.under) != _folded(found[0].heading)):
+    if len(found) != 1 or (item.under and not _is_same(item.under, found[0].heading, page)):
         return None
     if any(_has_item(page, role, item.name) for role in (ITEM_ROLES if item.role == ITEM else (item.role,))):
         return None
     return found[0]
+
+
+# A count in a heading, which the work changes: in brackets behind the words, or a number before or behind them.
+_HEADING = re.compile(r'^\s*- heading "((?:[^"\\]|\\.)*)"')
+_IN_BRACKETS = re.compile(r"\s*[(\[]\s?\d{1,3}(?:,\d{3})*\s?[)\]]$")
+_NUMBER = re.compile(r"^(\d{1,3}) +|(?<=\S) +(\d{1,3})$")
+
+
+def _without_count(heading: str, page: str) -> str:
+    """``heading`` of a list of ``page`` without its count, as ``rows.js: headingSaying`` finds it again whatever the count is then.
+
+    A number without brackets is one only when it is how many rows the list has: "Week 7" and "5 Main Street" are names. As it is
+    when that leaves no word, or a text that another heading says too.
+    """
+    bare, number = _IN_BRACKETS.sub("", heading), _NUMBER.search(heading)
+    if bare == heading and number is not None and int(number[1] or number[2]) == sum(row.heading == heading for row in rows_in(page)):
+        bare = _NUMBER.sub("", heading, count=1)
+    is_it = any(c.isalpha() for c in bare) and not bare[-1].isdigit() and len(_headings_saying(bare, page)) == 1
+    return bare if is_it else heading
+
+
+def _headings_saying(wanted: str, page: str) -> list[str]:
+    """The headings of ``page`` that say ``wanted``, or that with a count."""
+    said = [found[1].replace('\\"', '"') for line in page.splitlines() if (found := _HEADING.match(line)) is not None]
+    return [one for one in said if _folded(wanted) in {_folded(text) for text in (one, _IN_BRACKETS.sub("", one), _NUMBER.sub("", one, count=1))}]
+
+
+def _is_same(under: str, heading: str, page: str) -> bool:
+    return _folded(under) in (_folded(heading), _folded(_without_count(heading, page)))
 
 
 def _has_item(page: str, role: str, name: str) -> bool:
