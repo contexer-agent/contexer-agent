@@ -454,7 +454,8 @@ found by its name and its heading, never by its position):
   such a page is refused too.
   A `<p>` that is a sentence is no such text (#612): it has several words, ends
   with ".", "!" or "?", and does not say that there is nothing ("No current
-  medicines." stands for a list that is not drawn).
+  medicines." stands for a list that is not drawn). Nor is the label of a field
+  that is there, such as the box that filters the list.
 - The block the heading is in has no other heading: two headings in a row over
   two columns say nothing of either column.
 - No table row before the item titles a group: one cell across several columns.

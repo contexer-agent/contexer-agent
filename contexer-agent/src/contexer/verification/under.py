@@ -12,7 +12,8 @@ An item is under the last heading above it, and nothing is guessed when the page
 * no other text stands between the heading and the item, outside other items and outside the heading's own block. It may
   be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
   next list on the page is not that one. A line of description there cannot be told from such a title, but for a paragraph
-  that is a sentence (``_SENTENCE``, #612): "37 symptoms logged in the last 7 days.";
+  that is a sentence (``_SENTENCE``, #612): "37 symptoms logged in the last 7 days.". Nor is the label of a field one: "Show only
+  open" above the list it filters;
 * the heading's own block has no other heading: a row of two headings over two columns tells nothing of either;
 * no table row before the item titles a group: a row of one cell across several columns;
 * on the screen, no other heading stands above the item where this one does not (``OTHER_ABOVE``): in a grid of two
@@ -55,6 +56,9 @@ _SENTENCE = (
     + "".join(f' and not(contains({_IN_SMALL}, "{word}"))' for word in (" no ", " none", " nothing", " not ", "n't ", " empty", " yet"))
     + "]"
 )
+# The label of a field that is there: a filter above its list.
+_FIELD = "self::input or self::select or self::textarea or @role='checkbox' or @role='switch' or @role='combobox'"
+_OF_A_FIELD = f"self::label[.//*[{_FIELD}] or id(@for)[{_FIELD}]]"
 # Every item inside the one the search starts from.
 INNER_ITEMS = f".//*[{_ITEM}]"
 # The last heading before the item the search starts from, by the same rule as below: one inside another item is not it.
@@ -126,7 +130,7 @@ def item_xpath(heading: str, *, titled: bool = True) -> str:
     ways: list[str] = []
     for depth in range(_MAX_DEPTH + 1):
         beside = f"[count(ancestor::*[{_ITEM}])={depth}]"  # in no item that the heading is not in too
-        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])][not(ancestor::*[{_SENTENCE}])]"
+        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])][not(ancestor::*[{_SENTENCE} or {_OF_A_FIELD}])]"
         rules = [f"count(ancestor::*[{_ITEM}])={depth}", f"preceding::*[{_HEADING}]{beside}[1]{named}"]
         if titled:
             # What follows the heading's own block, up to the item: as much as follows the item.

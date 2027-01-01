@@ -157,10 +157,10 @@
 
 ### Fixed
 
-- **A check finds an item under its heading when a sentence stands between the heading and the list (#612).** On a page with "History",
-  "37 symptoms logged in the last 7 days." and then the list, no check could find `listitem "..." under "History"`, whatever was
-  built, and all nine checks of a live draft named their item so. A text there that is no sentence may be the title of another list
-  and still keeps the item from being found, and so does a sentence that says there is nothing.
+- **A check finds an item under its heading when a sentence or a filter stands between the heading and the list (#612).** On a page with
+  "History", "37 symptoms logged in the last 7 days.", a box "Show only open" and then the list, no check could find `listitem "..."
+  under "History"`, whatever was built, and all nine checks of a live draft named their item so. Any other text there may be the
+  title of another list and still keeps the item from being found, and so does a sentence that says there is nothing.
 - **A drafted check that contradicts itself, or expects "at least 0" of something, is flagged (#609, #610).** One check wanted the button
   "Reopen" to be there and not there. Another said that an entry is hidden by expecting at least 0 of it, which every page meets, so a
   filter that does nothing passed. The model is asked once to put the line right.
