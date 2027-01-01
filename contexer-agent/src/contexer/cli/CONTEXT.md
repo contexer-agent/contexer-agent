@@ -17,8 +17,8 @@ The `contexer` command: parses, calls the packages below, prints. Group: Command
 | `look_cli.py` | `contexer look`: how pages look. Never a gate |
 | `deslop_cli.py`, `restyle_view.py` | `contexer deslop`: replace what looks generated |
 | `runview.py`, `ending.py`, `term.py` | A run's live view, its end; style |
-| `runblock.py`, `mascot.py`, `usage.py` | The redrawn block, its small face, tokens |
-| `owl.py`, `gestures.py` | The large mascot's drawings; which one a run's events ask for |
+| `runblock.py`, `mascot.py`, `usage.py` | The block of a small terminal, its face, tokens |
+| `stage.py`, `owl.py`, `gestures.py` | The large block; its owl; which gesture events ask for |
 | `runs_cli.py`, `measure_cli.py` | `runs`, `show`, `prune`, `restore`, `row`, `compare` |
 | `live_site.py`, `live_server.py` | `--allow-remote` for a public `--url`; an app's live server |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup`, `models`; `doctor` |

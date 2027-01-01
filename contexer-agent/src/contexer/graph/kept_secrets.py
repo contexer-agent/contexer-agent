@@ -48,18 +48,20 @@ def put_back_missing(ctx: RunContext) -> list[str]:
     return back
 
 
-def put_back_at_the_end(ctx: RunContext, outside: Sequence[str], earlier: Sequence[str]) -> tuple[str, list[str]]:
-    """At an end and a stop: what to say of the secret files, and what is still not as it was before the run.
+def put_back_at_the_end(ctx: RunContext, outside: Sequence[str], earlier: Sequence[str]) -> tuple[str, list[str], bool]:
+    """At an end and a stop: what to say of the secret files, what is still not as it was before the run,
+    and whether any was put back just now.
 
     ``outside``: what the run's turns changed that no snapshot holds, installed packages and databases among it.
     ``earlier``: what was put back after a turn.
     """
     kept, found = _kept(ctx), _put(ctx)
+    put_back = any(how == "back" for how, _why in found.values())
     if kept.files() is None:
         found = {path: ("lost", "there is no copy of it from before the run") for path in outside if is_secret_file(path)}
     found |= {path: ("back", "") for path in earlier if found.get(path) == ("same", "")}
     as_before = {path for path, (how, _why) in found.items() if how in ("same", "back")}
-    return _line(ctx.run.run_id, found), sorted({*outside, *changed_since_the_start(ctx)} - as_before)
+    return _line(ctx.run.run_id, found), sorted({*outside, *changed_since_the_start(ctx)} - as_before), put_back
 
 
 def drop_when_as_before(ctx: RunContext) -> None:

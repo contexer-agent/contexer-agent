@@ -119,6 +119,7 @@ class RunView:
         *,
         verbose: bool = False,
         project: Path | None = None,
+        goal: str = "",
         drafts: bool = False,
         max_attempts: int | None = None,
         budget_usd: float | None = None,
@@ -136,11 +137,14 @@ class RunView:
         # Whether that step is a command of the project that Contexer runs.
         self.in_command = False
         self.contract_id = ""
-        self.goal = ""
+        # What the run is for: known from the start, or named by the checks.
+        self.goal = " ".join(goal.split())
         # The browser that replays the checks, as it said of itself: ``Chromium 131.0 (headless)``.
         self.browser = ""
         # A replay that is under way: how many checks, how many are behind it, how many of those failed, the
-        # one it is at, and whether the line that names the browser was printed. None: no replay is running.
+        # one it is at, whether the line that names the browser was printed, which of this run's own checks ended
+        # last ("": one of an earlier contract), and whether the browser is at something else for the moment.
+        # None: no replay is running.
         self.replay: dict[str, Any] | None = None
         # This run's own checks as the replay under way has left them, by id: passed or not.
         self.replayed: dict[str, bool] = {}
@@ -257,6 +261,8 @@ class RunView:
             self._now(event.message, event.at, actor, data if actor == "contexer" else None)
             if actor == "chromium" and data.get("proving"):  # the earlier checks, replayed before the first turn
                 self._begin_replay(int(data["proving"]))
+            elif self.replay is not None:
+                self.replay["aside"] = True  # pages are looked at, or a replay of a few checks is about to begin
             if not self.console.is_terminal:
                 who = self._crew_name(data)
                 self._line(f"  [dim]{escape(f'{who}: ' if who else '')}{escape(event.message)}[/]")
@@ -407,7 +413,7 @@ class RunView:
     # -- a replay, check by check (issue 234) -----------------------------------------------------
 
     def _begin_replay(self, total: int) -> None:
-        self.replay = {"total": total, "done": 0, "failed": 0, "running": False, "said": False}
+        self.replay = {"total": total, "done": 0, "failed": 0, "running": False, "said": False, "last": "", "aside": False}
         self.replayed, self.replay_verdicts, self.running_check = {}, {}, ""
 
     def _replaying(self, event: RunEvent) -> None:
@@ -430,13 +436,14 @@ class RunView:
         if replay is None:
             return
         if kind == "check-start":
-            replay["running"] = True
+            replay["running"], replay["aside"] = True, False
             self.running_check = check if own else ""
             return
         passed = bool(data.get("passed"))
         verdict = str(data.get("verdict") or ("verified" if passed else "refuted"))  # an older event says only whether it passed
         replay["running"] = False
         replay["done"] += 1
+        replay["last"] = check if own else ""
         replay["failed"] += 1 if verdict == "refuted" else 0
         self.running_check = ""
         if own:

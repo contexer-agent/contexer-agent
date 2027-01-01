@@ -4,6 +4,12 @@
 
 ### Added
 
+- **An owl shows what a run is doing (#625, #626).** In a terminal of at least 84 columns and 24 rows the block that is
+  redrawn is mostly a picture now: the steps of the run, a wire with a mark for each check, and an owl that flies to the
+  check the browser replays. While the coding agent works it reads, searches, writes or runs a command as the agent
+  does, and it falls asleep when the model is silent. One line says what happens now and one who does it; what failed
+  stands beside the owl with what the browser saw. A smaller terminal, or one with fewer colours, keeps the block it
+  had. Logs, pipes, `--plain` and `--json` do not change. `CONTEXER_NO_MOTION=1` holds the owl still.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
@@ -161,6 +167,9 @@
 
 ### Fixed
 
+- **A check that could not be tried is not drawn as a failure while the browser is at work (#625).** When a button a
+  check clicks is not on the page, the run view marked it `✗` and counted it in red until the verdict came and called it
+  "could not be checked". It is marked `?` from the start now.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

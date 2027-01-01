@@ -40,8 +40,8 @@ TERMINAL_STYLE = {
     "internal_error": "red",
 }
 
-_MARKS = {"pass": ("✓", "+"), "fail": ("✗", "x"), "open": ("?", "?"), "warn": ("!", "!"), "info": ("›", ">"), "todo": ("·", "-")}
-_MARK_STYLE = {"pass": "green", "fail": "red", "open": "yellow", "warn": "yellow", "info": "dim", "todo": "dim"}
+_MARKS = {"pass": ("✓", "+"), "fail": ("✗", "x"), "open": ("?", "?"), "warn": ("!", "!"), "info": ("›", ">"), "todo": ("·", "-"), "at": ("●", "*"), "wait": ("○", "o")}
+_MARK_STYLE = {"pass": "green", "fail": "red", "open": "yellow", "warn": "yellow", "info": "dim", "todo": "dim", "at": "cyan", "wait": "dim"}
 
 
 def _encodable(char: str) -> bool:

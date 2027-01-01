@@ -1071,6 +1071,7 @@ def execute_graph(
         console,
         verbose=verbose,
         project=project,
+        goal=subject,
         drafts=contract is None and not resume,
         max_attempts=settings.max_repair_rounds + 1,
         budget_usd=settings.budget_usd,

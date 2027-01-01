@@ -9,16 +9,19 @@ is named for what it counts.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from rich.console import Group, RenderableType
 from rich.text import Text
 
-from contexer.cli import mascot, term
+from contexer.cli import mascot, stage, term
 from contexer.cli.usage import count, usage_parts
 
 if TYPE_CHECKING:
     from contexer.cli.runview import RunView
+
+logger = logging.getLogger(__name__)
 
 # Checks shown one per line before the rest are counted; the ones that failed always come first.
 MAX_CHECK_LINES = 12
@@ -47,6 +50,16 @@ CREW_NAMES = {"intent": "Intent agent", "planner": "Planner", "triage": "Triage"
 
 
 def draw(view: RunView, now: float) -> RenderableType:
+    """The block of ``view``: the stage where the terminal has room for it (``stage.py``), else the lanes."""
+    if stage.fits(view.console):
+        try:
+            return stage.draw(view, now)
+        except Exception:  # noqa: BLE001 - a picture never breaks a run; tests/test_stage.py asks the stage itself
+            logger.debug("The stage could not be drawn", exc_info=True)
+    return _lanes_block(view, now)
+
+
+def _lanes_block(view: RunView, now: float) -> RenderableType:
     """The block of ``view`` as it is drawn ``now`` seconds into the run: at any height, one row shorter than the terminal.
 
     A terminal cannot go up into its scrollback. The block is erased from the row under it, so a block as tall
@@ -332,9 +345,8 @@ def _check_line(view: RunView, check: dict[str, Any], width: int) -> Text:
     if view.replay is not None:
         # A replay is under way: each check is marked as it ends, before the verdict (issue 234). What the
         # last attempt saw is not this replay's, so it is not shown beside a check that waits its turn.
-        done = view.replayed.get(key)
-        kind = "info" if key == view.running_check else "todo" if done is None else "pass" if done else "fail"
-        verdict, why = ("verified" if done else ""), ""
+        verdict, why = view.replay_verdicts.get(key, ""), ""
+        kind = "info" if key == view.running_check else STATE_MARK.get(verdict, "open") if verdict else "todo"
     else:
         kind = STATE_MARK.get(verdict, "open") if verdict else "todo"
     char, style = term.plain_mark(kind)

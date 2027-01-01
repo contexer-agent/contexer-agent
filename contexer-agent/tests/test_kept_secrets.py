@@ -39,6 +39,7 @@ from contexer.controller import RunSettings
 from contexer.controller.models import RunOutcome
 from contexer.crew.diagnoser import known_of_the_change
 from contexer.graph import GraphController
+from contexer.graph.context import RunEvent
 from contexer.graph.engine import ResumeError
 from contexer.graph.kept_secrets import _line, drop_when_as_before
 from contexer.observer.models import BrowserObservation
@@ -251,6 +252,20 @@ class _Person(ScriptedAgent):
         turn = await super().run_turn(workdir, prompt, **kwargs)
         _write(workdir, ENV, "TYPED=by the person\n")
         return turn
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("wrote", "put_back"), [("theirs\n", False), (None, True)])
+async def test_the_event_says_whether_a_file_was_put_back(project: Path, monkeypatch: pytest.MonkeyPatch, wrote: str | None, put_back: bool) -> None:
+    """The run view shows files that go back; a file that was only named did not (``cli/gestures.py``)."""
+    monkeypatch.setattr("contexer.graph.nodes.put_back_missing", lambda ctx: [])  # it is missing until the end
+    events: list[RunEvent] = []
+    controller = GraphController(
+        project, ScriptedAgent([{ENV: wrote, "app.js": "//1\n"}]), RunSettings(max_repair_rounds=0, review=False),
+        runner=_Checks(project, lambda _project: True), on_detail=events.append,
+    )  # fmt: skip
+    await controller.run(ContractStore(project).load(CONTRACT_ID))
+    assert [event.data.get("put_back") for event in events if event.kind == "revert" and ENV in event.message] == [put_back]
 
 
 @pytest.mark.anyio

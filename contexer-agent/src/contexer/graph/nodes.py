@@ -1673,12 +1673,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         elif terminal != "succeeded" and best is None and final_n > 0:
             _go_back(ctx, baseline)
         # The files that hold secrets are in no snapshot: a missing one comes back from its own copy (kept_secrets.py).
-        secrets_said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
+        secrets_said, remains, secrets_back = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
         if terminal not in ("succeeded", "tampered") and best is None and final_n > 0:
             but = f", except {named(remains)}, which no snapshot holds" if remains else ""
             ctx.event("revert", f"No attempt produced a working app; restored the project as it was{but}.")
         if secrets_said:
-            ctx.event("revert", secrets_said)
+            ctx.event("revert", secrets_said, put_back=secrets_back)
         waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?

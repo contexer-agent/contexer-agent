@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import io
 import re
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from rich.console import Console
@@ -38,6 +38,13 @@ def _a_terminal_that_is_still(monkeypatch: pytest.MonkeyPatch) -> None:
     what was written depend on the clock."""
     monkeypatch.setattr(term, "_encodable", lambda char: True)
     monkeypatch.setattr(runview, "Live", lambda block, **options: Live(block, **{**options, "auto_refresh": False}))
+
+
+class Tty(io.StringIO):
+    """A file that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
 
 
 class Terminal:
@@ -86,9 +93,9 @@ class Terminal:
         return [row.rstrip() for row in [*self.scrollback, *self.rows] if row.strip()]
 
 
-def _view(height: int, width: int = 80) -> tuple[RunView, io.StringIO]:
-    written = io.StringIO()
-    console = Console(file=written, width=width, height=height, force_terminal=True, color_system=None, legacy_windows=False, _environ={})
+def _view(height: int, width: int = 80, colour: Literal["truecolor"] | None = None) -> tuple[RunView, io.StringIO]:
+    written = Tty()
+    console = Console(file=written, width=width, height=height, force_terminal=True, color_system=colour, legacy_windows=False, _environ={})
     return RunView(console, max_attempts=3, agent=AGENT), written
 
 
@@ -150,6 +157,35 @@ def test_no_frame_is_as_tall_as_the_terminal(height: int) -> None:
         assert len(_block_lines(view, height, 231.0)) <= height - 1  # between two steps
     finally:
         view.stop()
+
+
+# With colours and this much room the block is the stage (``stage.py``): the owl, its wire, its own last line.
+STAGE_MARKS = ("▀", "▄", "○", "●", "hand off", "ctrl+c")
+
+
+@pytest.mark.parametrize("count", [0, 1, 7, 17, 40])
+@pytest.mark.parametrize(("width", "height"), [(84, 24), (84, 25), (120, 40)])
+def test_the_stage_is_never_as_tall_as_the_terminal_and_leaves_no_row_of_itself(width: int, height: int, count: int) -> None:
+    checks = [{"id": f"c{n}", "description": f"Check {n} {LONG}", "executable": True} for n in range(count)]
+    view, written = _view(height, width, "truecolor")
+    _a_turn_at_its_fullest(view)
+    _send(view, "checks", at=211, contract_id="todo", goal="A todo list", checks=checks, earlier_checks=0)
+    assert any("ctrl+c" in line for line in _block_lines(view, height, 215.0, width))
+    _send(view, "phase", "Attempt 1: proving", at=221, n=1, proving=count, actor="chromium")
+    heights = []
+    for n in range(count):
+        _send(view, "check-start", at=222 + n, actor="chromium", contract="todo", id=f"c{n}")
+        heights += [len(_block_lines(view, height, 222.1 + n + part / 5, width)) for part in range(4)]
+        _send(view, "check-done", at=222.9 + n, actor="chromium", contract="todo", id=f"c{n}", passed=n % 3 > 0)
+    assert all(tall <= height - 1 for tall in [*heights, len(_block_lines(view, height, 300.0, width))])
+    view.stop()
+    view.console.print("the line after")
+
+    terminal = Terminal(width, height)
+    terminal.feed(written.getvalue())
+    held = terminal.held()
+    assert [row for row in held if any(mark in row for mark in STAGE_MARKS)] == []
+    assert held[-2:] == [f"› Attempt 1 · implementing with {AGENT}", "the line after"]
 
 
 def test_a_small_terminal_keeps_what_says_who_works_and_on_what() -> None:

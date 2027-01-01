@@ -23,6 +23,9 @@ is in the air has it there at once. So it is never more than one flight behind t
 
 Agents say that a call began and when all of them are over, not which one ended: of calls that run side by side
 the one that began last is shown until then.
+
+A check of an earlier contract has no place on the wire: the mascot tests while it runs and makes no gesture of how
+it ended, which would stand over the mark of a check of this run that ended another way.
 """
 
 from __future__ import annotations
@@ -219,7 +222,7 @@ def _moment(view: RunView, event: RunEvent) -> str:
     """The gesture of something that was over when it was reported; "" when the event is not that."""
     if event.kind == "revert":
         return "" if event.data.get("put_back") is False else "back"
-    if event.kind == "check-done" and view.replay is not None:
+    if event.kind == "check-done" and view.replay is not None and _index(view, event) is not None:
         verdict = event.data.get("verdict")
         if not verdict:  # an older event says only whether it passed
             return "pass" if event.data.get("passed") else "fail"

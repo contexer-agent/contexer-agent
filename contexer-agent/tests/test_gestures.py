@@ -357,8 +357,10 @@ def test_checks_of_an_earlier_contract_have_no_place_and_it_stays(view: RunView)
     _done(view, "count", at=8)
     _start(view, "delete", at=10, contract="older")  # the same id in another contract is another check
     assert gesture(view, 10.0) == Gesture("test", 10.0) and replay_place(view, 10.1)[1:] == (1, 1.0)
-    _done(view, "delete", at=12, passed=False, contract="older")
-    assert _mood(view, 12.0) == "fail" and replay_place(view, 12.0)[1:] == (1, 1.0)
+    for at, passed in ((12, False), (14, True)):
+        _done(view, "delete", at=at, passed=passed, contract="older")
+        # No result over the mark of a check of this run, which ended another way: the words say what failed.
+        assert _mood(view, at) == _mood(view, at + 1.0) == "idle" and replay_place(view, at)[1:] == (1, 1.0)
 
 
 def test_a_new_attempt_has_it_at_the_first_again(view: RunView) -> None:
