@@ -340,8 +340,17 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 )
             )
     gaps += unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
-    saved = [(check_id, [step for step, _at in _saved_in(check)]) for check_id, check in checks if _reads(check)]
-    return gaps + _not_refused(goal, checks) + letters_typed(goal, checks) + no_cents(plain(goal), saved, seen)
+    return gaps + _not_refused(goal, checks) + letters_in_amounts(goal, checks, seen) + no_cents(plain(goal), _all_saved(checks), seen)
+
+
+def _all_saved(checks: Sequence[tuple[str, Check]]) -> list[tuple[str, Check, list[Step]]]:
+    """The checks that read something, each with what it puts into fields and saves."""
+    return [(check_id, check, [step for step, _at in _saved_in(check)]) for check_id, check in checks if _reads(check)]
+
+
+def letters_in_amounts(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None) -> list[Gap]:
+    """``amounts.letters_typed`` of ``checks``."""
+    return letters_typed(goal, checks, _all_saved(checks), seen)
 
 
 def _typed_for_two(check: Check, verb: str) -> bool:
@@ -388,16 +397,16 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
             said.setdefault(_folded(name), f'"{name}"')
     gaps: list[Gap] = []
     commas = any(_THOUSANDS.search(text) for row in rows_in(seen or "") for text in row.texts)
-    letters = {gap.check_id for gap in letters_typed(goal, checks)}  # a right app may not be able to run those
-    numbers = only_numbers(checks)
+    letters = {gap.check_id for gap in letters_in_amounts(goal, checks, seen)}  # a right app may not be able to run those
+    numbers, saved = only_numbers(checks, letters), _all_saved(checks)
     for name, control in said.items():
         answers = [_answers_a_question(check, press) for _id, check in checks for press in _presses(check) if press.name == name]
-        if (answers and all(answers)) or any(check_id not in letters and _cancels_typed(check, name, commas, seen) for check_id, check in checks):
+        if (answers and all(answers)) or any(check_id not in letters and (_cancels_typed(check, name, commas) or _cancels_an_amount(check, name, saved, seen)) for check_id, check in checks):
             continue
         gaps.append(
             Gap(
                 f"{ACROSS}{NOT_CANCELLED} {control}: no check types into a field, presses it and expects the typed text to be hidden",
-                f"Add a check that opens what {control} belongs to, {ask_for_a_number(control, checks, seen)}."
+                f"Add a check that opens what {control} belongs to, {ask_for_a_number(control, saved, seen)}."
                 if numbers
                 else f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
                 "expects that text to be hidden (a `hidden` expectation on the text"
@@ -414,8 +423,8 @@ def _answers_a_question(check: Check, press: _Press) -> bool:
     return before is not None and before.verb in TAKES_AWAY and all(step.action == "wait" for step in check.steps[before.at + 1 : press.at])
 
 
-def _cancels_typed(check: Check, name: str, commas: bool, seen: str | None) -> bool:
-    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone, or a number, as ``amounts.py`` says.
+def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
+    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone.
 
     ``commas``: the rows of the page have numbers with commas. "9999" is then never there, saved or not: it reads "9,999".
     """
@@ -430,7 +439,12 @@ def _cancels_typed(check: Check, name: str, commas: bool, seen: str | None) -> b
         said = _folded(((target.text or target.name) if target is not None else None) or "")
         if gone and any(_has(said, text) or (not commas and _has(_as_typed(said), text)) for text in typed):
             return True
-    return cancels_a_number(check, pressed, seen)
+    return False
+
+
+def _cancels_an_amount(check: Check, name: str, saved: Sequence[tuple[str, Check, Sequence[Step]]], seen: str | None) -> bool:
+    pressed = next((p.at for p in _presses(check) if p.name == name), None)
+    return pressed is not None and cancels_a_number(check, pressed, saved, seen)
 
 
 def _with_nothing(check: Check, makes: bool) -> bool:

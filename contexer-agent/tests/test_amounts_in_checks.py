@@ -5,6 +5,7 @@ The goal, the page and the checks are those of a live draft on a page with two l
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +81,7 @@ def _said(marker: str, goal: str = GOAL, seen: str | None = SEEN, **checks: dict
 # -- Cancel, and a field for a number (#616) ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("check", [AGAIN, CANCELS], ids=["with the form open again", "with the form closed"])
+@pytest.mark.parametrize("check", [AGAIN, CANCELS, {**CANCELS, "expect": [_sees("Balance $8,000")]}], ids=["with the form open again", "closed", "a part of the text"])
 def test_a_number_that_changed_nothing_in_the_row_is_a_cancel_that_was_checked(check: dict[str, Any]) -> None:
     assert _said(NOT_CANCELLED, pays=PAYS, check=check) == []
 
@@ -94,6 +95,9 @@ def test_a_number_that_changed_nothing_in_the_row_is_a_cancel_that_was_checked(c
         {**AGAIN, "steps": [GO, OPEN, CANCEL, OPEN]},  # nothing was typed
         {**CANCELS, "steps": [GO, _press("Record payment", "Student loan"), *CANCELS["steps"][2:]]},  # typed for the other loan
         {**AGAIN, "steps": [*AGAIN["steps"], _fill("")]},  # emptied by the check itself
+        {**CANCELS, "expect": [_sees("Monthly payment $150")]},  # a payment does not change it
+        {**CANCELS, "expect": [_sees("Rate 4.5%")]},
+        *({**CANCELS, "steps": [GO, OPEN, _fill(value), CANCEL]} for value in ("0", "-5", "9000")),  # refused when it is saved too
     ],
 )
 def test_a_check_that_an_app_passes_which_saves_on_cancel_does_not_count(check: dict[str, Any]) -> None:
@@ -102,7 +106,7 @@ def test_a_check_that_an_app_passes_which_saves_on_cancel_does_not_count(check: 
 
 def test_where_only_numbers_are_typed_a_number_is_asked_for_and_else_a_text() -> None:
     [gap] = _said(NOT_CANCELLED, pays=PAYS, opens={"steps": [GO, OPEN, CANCEL], "expect": [_sees(CAR)]})
-    assert "a number no other check uses" in gap.ask and "letters" in gap.ask and CAR in gap.ask and "a text no other check uses" not in gap.ask
+    assert "a number no other check uses" in gap.ask and "letters" in gap.ask and CAR in gap.ask and "[pays]" in gap.ask and "smaller" in gap.ask
     named = {"steps": [GO, _press("Add loan"), _fill("Boat", {"label": "Loan name"}), _fill("900"), SAVE], "expect": [_sees("Boat")]}
     [gap] = _said(NOT_CANCELLED, pays=PAYS, named=named)
     assert "types a text no other check uses" in gap.ask
@@ -121,10 +125,7 @@ def test_letters_in_a_field_that_gets_only_numbers_are_flagged_and_close_nothing
     [flagged] = _said(LETTERS, pays=PAYS, letters=TYPES_LETTERS)
     assert flagged.check_id == "letters" and '"q7k3v 375"' in flagged.flag and '"Payment amount"' in flagged.flag
     assert len(_said(NOT_CANCELLED, pays=PAYS, letters=TYPES_LETTERS)) == 1
-    # One check alone says nothing of the field, a field that gets a name is for words, and a goal may speak of letters itself.
-    assert _said(LETTERS, letters=TYPES_LETTERS) == []
-    assert _said(LETTERS, pays=PAYS, letters=TYPES_LETTERS, words=_pays("rent")) == []
-    assert _said(LETTERS, GOAL + " Letters are refused too.", pays=PAYS, letters=TYPES_LETTERS) == []
+    assert _said(LETTERS, letters=TYPES_LETTERS) == []  # no check says what the field is for
     assert _said(LETTERS, pays=PAYS, more=_pays("-5"), cents=_pays("1,000.50"), empty=_pays("")) == []
 
 
@@ -144,6 +145,43 @@ def test_the_round_takes_a_check_with_a_number_and_refuses_one_with_letters() ->
 # -- cents (#617) ------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("said", ["Letters are refused too.", "Numbers only.", "It must be a number.", "It must be numeric.", "Invalid amounts are refused."])
+def test_a_goal_that_says_what_comes_of_letters_may_have_them_typed(said: str) -> None:
+    assert _said(LETTERS, f"{GOAL} {said}", pays=PAYS, letters=TYPES_LETTERS) == []
+
+
+@pytest.mark.parametrize(("number", "words"), [("1984", "Dune"), ("90210", "SW1A 1AA"), ("5551234", "555-1234"), ("1001", "A-17")])
+def test_a_field_that_got_a_number_once_is_no_field_for_amounts(number: str, words: str) -> None:
+    field = {"label": "Title"}
+    adds = {name: {"steps": [GO, _press("Add"), _fill(value, field), SAVE], "expect": [_sees(value)]} for name, value in (("one", number), ("two", words))}
+    assert _said(LETTERS, **adds) == []
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"steps": [GO], "expect": [_sees(CAR), CLEAN]},
+        _pays("375", shows=CAR),
+        {**TYPES_LETTERS, "steps": [GO, OPEN, _fill("375"), CANCEL], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Saved loans"}}]},
+        {"steps": [GO, OPEN, _fill("375")], "expect": [_sees(CAR), CLEAN]},
+    ],
+    ids=["nothing typed", "saved", "the balance is not read", "not cancelled"],
+)
+def test_a_rewrite_of_the_letters_keeps_what_the_check_is_for(check: dict[str, Any]) -> None:
+    drafted = _drafts(pays=PAYS, cents=CENTS, cancel=TYPES_LETTERS)
+    assert dict((name, c) for name, _d, c in settle(GOAL, drafted, _drafts(cancel=check), SEEN))["cancel"] == Check.model_validate(TYPES_LETTERS)
+
+
+def test_where_a_number_is_added_to_a_list_it_has_to_be_hidden() -> None:
+    goal = 'The page has "Add weight" with a field "Weight", "Save" and "Cancel".'
+    adds = {"steps": [GO, _press("Add weight"), _fill("72", {"label": "Weight"}), _press("Save")], "expect": [_sees("72 kg")]}
+    page = "\n".join(fact_lines([PageRow(heading="Weights", name=f"{n} kg", texts=[f"{n} kg"]) for n in (70, 71)], [], goal))
+    [gap] = _said(NOT_CANCELLED, goal, page, adds=adds)
+    assert "a number no other check uses" in gap.ask and "to be hidden" in gap.ask and "70 kg" not in gap.ask
+    cancels = {"steps": [GO, _press("Add weight"), _fill("64", {"label": "Weight"}), CANCEL], "expect": [{"kind": "hidden", "target": {"text": "64 kg"}}]}
+    assert _said(NOT_CANCELLED, goal, page, adds=adds, cancels=cancels) == []
+
+
 def _left(first: float, *paid: float) -> float:
     for amount in paid:
         first -= amount
@@ -156,9 +194,9 @@ def test_two_amounts_with_cents_are_asked_for_that_a_sum_without_rounding_gets_w
     assert _left(8000, 5999.90, 2000.10) != 0  # the app of the live run leaves this, and says "Balance $0" without "Paid off"
 
 
-@pytest.mark.parametrize("whole", ["$100", "$20,000", "€ 7", "$1,234", "$999,999", "£3"])
+@pytest.mark.parametrize("whole", ["$100", "$20,000", "€ 7", "$1,234", "$999,999", "£3", "$100.30"])
 def test_the_two_amounts_come_to_the_whole_and_a_plain_subtraction_does_not(whole: str) -> None:
-    parts = two_parts(whole)
+    parts = two_parts(Decimal(whole.strip("$€£ ").replace(",", "")))
     assert parts is not None
     number = float(whole.strip("$€£ ").replace(",", ""))
     assert round(float(parts[0]) + float(parts[1]), 2) == number and _left(number, *map(float, parts)) != 0
@@ -169,17 +207,41 @@ def test_a_check_with_cents_closes_it_and_one_payment_with_cents_does_not() -> N
     assert _said(NO_CENTS, pays=PAYS, cents=CENTS) == []
     assert len(_said(NO_CENTS, pays=PAYS, one=_pays("500.25"))) == 1
     assert len(_said(NO_CENTS, pays=PAYS, whole=_pays("5000.00", "3000.00", shows="Paid off"))) == 1
+    assert len(_said(NO_CENTS, pays=PAYS, little=_pays("1.50", "2.50", shows="Paid off"))) == 1
     kept = settle(GOAL, _drafts(pays=PAYS, again=AGAIN), _drafts(cents=CENTS), SEEN)
     assert [name for name, _d, _c in kept] == ["pays", "again", "cents"]
 
 
-def test_nothing_is_said_where_no_money_has_to_come_to_nothing() -> None:
-    guests = 'Each room has "Add guests" with a field "Guests". Saving takes the number off the free places. When there are 0 left, it shows "Full".'
-    places = fact_lines([PageRow(heading="Rooms", name="Blue", texts=["Blue", "8 places"]), PageRow(heading="Rooms", name="Red", texts=["Red", "5 places"])], [], guests)
-    assert _said(NO_CENTS, guests, "\n".join(places), pays=PAYS) == []
-    assert _said(NO_CENTS, GOAL.split(" When the balance is 0")[0], pays=PAYS) == []  # nothing is said of 0 but as a value that is refused
+def test_the_balance_is_meant_and_no_other_amount_of_the_row() -> None:
+    row = ROWS[0].model_copy(update={"texts": ["Car loan", "Monthly payment $150", "Original $10,000 | Balance $8,000"]})
+    page = "\n".join(fact_lines([row, ROWS[1]], [], GOAL))
+    added = {"steps": [GO, _press("Add loan"), _fill("900", {"label": "Loan amount"}), SAVE], "expect": [_sees("Balance $900")]}
+    [gap] = _said(NO_CENTS, seen=page, adds=added, pays=_pays("500", shows="Original $10,000 | Balance $7,500"))
+    assert "$8,000" in gap.ask and "[pays]" in gap.ask
+
+
+@pytest.mark.parametrize(
+    "zero",
+    [
+        "",
+        'If the amount is 0, it shows "Enter an amount".',
+        "When the balance is 0 or less it is refused.",
+        "The rate is 0% at first.",
+        'When the stock is 0, the product shows "Sold out".',
+    ],
+)
+def test_nothing_is_said_where_the_goal_says_nothing_of_a_balance_of_0(zero: str) -> None:
+    goal = f"{GOAL.split(' When the balance is 0')[0]} {zero}"
+    assert _said(NO_CENTS, goal, pays=PAYS) == []
+
+
+def test_nothing_is_said_of_cents_where_no_check_takes_money_off() -> None:
     assert _said(NO_CENTS, seen=None, pays=PAYS) == []
-    assert _said(NO_CENTS, opens={"steps": [GO, OPEN], "expect": [_sees(CAR)]}) == []  # no check saves an amount
+    assert _said(NO_CENTS, opens={"steps": [GO, OPEN], "expect": [_sees(CAR)]}) == []
+    assert _said(NO_CENTS, pays=_pays("7500")) == []  # the new balance is typed, and nothing is taken off
+    for sign in ("¥", ""):
+        rows = [row.model_copy(update={"texts": [text.replace("$", sign) for text in row.texts]}) for row in ROWS]
+        assert _said(NO_CENTS, seen="\n".join(fact_lines(rows, [], GOAL)), pays=_pays("500", shows=f"Balance {sign}7,500 | Rate 4.5%")) == []
 
 
 # -- in a browser ------------------------------------------------------------------------------------------------
