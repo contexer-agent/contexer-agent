@@ -63,6 +63,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from contexer.contract.amounts import LETTERS, about_the_letters, letters_typed
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags, is_gone
 from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.gone import (
@@ -247,9 +248,9 @@ def _names_of_rows(check: Check, description: str, seen: str | None, goal: str, 
 
 def _cannot_pass(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
-    pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
+    checks = [(check_id, check) for check_id, _d, check in drafts]
     alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + len(several_flags(check, seen, goal)) for _id, _d, check in drafts]
-    return len(pairs) + sum(alone)
+    return len(contradictions(checks)) + len(letters_typed(goal, checks)) + sum(alone)
 
 
 def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
@@ -402,7 +403,8 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             lost = _gaps(goal, candidate, seen) - _gaps(goal, kept, seen) - _gaps(goal, beside, seen)
             now, before = (_flags(goal, drafted, check_id, seen, but=ONLY_SAYS_GONE) for drafted in (candidate, kept))
             no_worse = now <= before and not lost
-            if fewer and no_worse and keeps_the_order(old, check, goal) and acts_in_its_own(old, check, seen) and check.steps and _read(check) >= max(_read(old), 1):
+            no_less = _read(check) >= max(_read(old) - (about_the_letters(old) if LETTERS in " ".join(n.flag for n in asked if n.check_id == check_id) else 0), 1)
+            if fewer and no_worse and no_less and keeps_the_order(old, check, goal) and acts_in_its_own(old, check, seen) and check.steps:
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):

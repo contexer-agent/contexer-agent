@@ -3225,6 +3225,14 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   text `hidden` (or counted as none). Not when every check that presses
   it does so right after a control that takes something away ("Delete"):
   it answers a question then, and nothing is typed there (#477).
+  Where the checks type only numbers, a number is asked for, and the text of
+  the row has to be as it was (#616, `contract/amounts.py`): letters cannot be
+  typed into a field for numbers, so a live run had a right app changed for
+  such a check. Words in a field that gets numbers from every other check are
+  flagged, and go back. *Cents* (#617): a goal that says what is shown at 0, a
+  page that shows money and checks that save whole numbers only. Asked for are
+  two amounts that come to all that is there, and that a program which
+  subtracts without rounding gets wrong. Code picks them (`two_parts`).
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
   `Rename` (not one a check expects gone) and some check types a value,

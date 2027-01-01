@@ -157,6 +157,11 @@
 
 ### Fixed
 
+- **A check of an amount types numbers, and cents where they matter (#616, #617).** For "Cancel" the drafting model was asked
+  for a check that types a text. In a field for numbers no browser does that, so a run had a right app changed until the
+  check passed. Now a number is asked for, and the row has to read as before. Letters in a field that gets numbers from every
+  other check are flagged. And where the goal says what is shown when nothing is left ("when the balance is 0"), two amounts with
+  cents are asked for that come to all that is there: an app that does not round leaves a tiny rest then, and was proven so far.
 - **A check finds an item under its heading when a count or a filter stands between the heading and the list (#612).** On a page with
   "History", "37 symptoms logged in the last 7 days.", a box "Show only open" and then the list, no check could find `listitem "..."
   under "History"`, whatever was built, and all nine checks of a live draft named their item so. Any other text there may be the

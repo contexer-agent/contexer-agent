@@ -35,6 +35,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from contexer.contract.amounts import ask_for_a_number, cancels_a_number, letters_typed, no_cents, only_numbers
 from contexer.contract.filters import (
     ACROSS,
     PAIRS,
@@ -338,7 +339,9 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                     f"and expects exactly what the page shows then: the empty message, or that no item is listed.{_AND_WHAT_STAYS}",
                 )
             )
-    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen) + _not_refused(goal, checks)
+    gaps += unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
+    saved = [(check_id, [step for step, _at in _saved_in(check)]) for check_id, check in checks if _reads(check)]
+    return gaps + _not_refused(goal, checks) + letters_typed(goal, checks) + no_cents(plain(goal), saved, seen)
 
 
 def _typed_for_two(check: Check, verb: str) -> bool:
@@ -385,14 +388,18 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
             said.setdefault(_folded(name), f'"{name}"')
     gaps: list[Gap] = []
     commas = any(_THOUSANDS.search(text) for row in rows_in(seen or "") for text in row.texts)
+    letters = {gap.check_id for gap in letters_typed(goal, checks)}  # a right app may not be able to run those
+    numbers = only_numbers(checks)
     for name, control in said.items():
         answers = [_answers_a_question(check, press) for _id, check in checks for press in _presses(check) if press.name == name]
-        if (answers and all(answers)) or any(_cancels_typed(check, name, commas) for _id, check in checks):
+        if (answers and all(answers)) or any(check_id not in letters and _cancels_typed(check, name, commas, seen) for check_id, check in checks):
             continue
         gaps.append(
             Gap(
                 f"{ACROSS}{NOT_CANCELLED} {control}: no check types into a field, presses it and expects the typed text to be hidden",
-                f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
+                f"Add a check that opens what {control} belongs to, {ask_for_a_number(control, checks, seen)}."
+                if numbers
+                else f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
                 "expects that text to be hidden (a `hidden` expectation on the text"
                 f"{', a number with its commas as the page writes it' if commas else ''}). Where something was there before "
                 f"(a saved note being edited), expect it to be visible still.{_AND_WHAT_STAYS}",
@@ -407,8 +414,8 @@ def _answers_a_question(check: Check, press: _Press) -> bool:
     return before is not None and before.verb in TAKES_AWAY and all(step.action == "wait" for step in check.steps[before.at + 1 : press.at])
 
 
-def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
-    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone.
+def _cancels_typed(check: Check, name: str, commas: bool, seen: str | None) -> bool:
+    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone, or a number, as ``amounts.py`` says.
 
     ``commas``: the rows of the page have numbers with commas. "9999" is then never there, saved or not: it reads "9,999".
     """
@@ -423,7 +430,7 @@ def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
         said = _folded(((target.text or target.name) if target is not None else None) or "")
         if gone and any(_has(said, text) or (not commas and _has(_as_typed(said), text)) for text in typed):
             return True
-    return False
+    return cancels_a_number(check, pressed, seen)
 
 
 def _with_nothing(check: Check, makes: bool) -> bool:
