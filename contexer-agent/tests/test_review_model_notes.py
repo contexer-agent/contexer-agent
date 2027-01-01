@@ -62,6 +62,9 @@ def test_a_models_note_on_a_line_code_found_may_ask_and_is_still_no_fact(severit
         {"source": "scan"},
         {"proof": Proof(file="a.test.js", code="x", quote="y", status="passed")},
         {"proof": Proof(file="a.test.js", code="x", quote="y", status="set_aside")},
+        {"proof": Proof(file="a.test.js", code="x", quote="y", status="kept")},
+        {"proof": Proof(file="a.test.js", code="x", quote="y", status="dropped")},
+        {"proof": Proof(file="a.test.js", code="x", quote="y", status="still_fails")},
         {"check": ReviewCheck(sentence="s", check={}, status="passed")},
         {"file": "tests/app.test.js"},  # the turn may not change a test
         {"file": "package.json"},
