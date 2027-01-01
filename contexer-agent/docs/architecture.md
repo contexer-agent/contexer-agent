@@ -3972,15 +3972,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   medium or high severity, and a repair round, budget and time are left,
   the review asks the coding agent for **one** more turn
   (`MAX_REVIEW_REPAIRS`), in the session that did the work, with the
-  backed notes in the prompt and, apart from them, the model's (below). If that turn passes, it is reviewed again
-  and the run ends. If it breaks a check, or the agent does not complete
+  backed notes in the prompt and, apart from them, the model's (below).
+  If that turn passes, it is reviewed again and the run ends. If it breaks a check, or the agent does not complete
   it (it fails, or is stopped at its time limit, whatever files it had
   changed by then and whether or not the checks would pass on them:
   `guard_snapshot` undoes it without a replay), the files go back to the
   attempt that passed, the run ends
   `succeeded` on that attempt, and the notes stay in the report. So a
-  review can ask for more, and no note can take a pass away: `finalize`
-  still recomputes the gate's decision on the attempt that stands.
+  review can ask for more, and a repair that fails takes no pass away:
+  `finalize` recomputes the gate's decision on the attempt that stands.
+  A fault a browser saw in the code handed over still ends the run for a
+  person (below, and #314).
   **A note only a model stands behind may start that turn too** (#262,
   `crew/model_notes.py`). In three live runs the Reviewer named faults no
   browser check sees (a payment a retrying helper sends twice), and the
@@ -3994,21 +3996,43 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   code does not show the fault. What guards the turn is code, as the
   note may be a compromised model's:
   - before anything is replayed (`out_of_bounds`), the turn is undone
-    when it changed a file that is not part of the change, a test or a
-    manifest or lock file, deleted a file, wrote a statement that
-    creates, alters or drops a table, or added what the scan notes at
-    medium or above (a secret, a validation taken out). A backed note in
+    when it changed a test or a manifest or lock file, deleted a file,
+    changed a statement about a table, an index or a trigger, or added
+    what the scan notes at medium or above (a secret, a validation taken
+    out). Beside the files of the change it may edit two source files
+    that were there (`MAX_OUTSIDE`), as a fault may sit in a helper, and
+    no new one, no configuration, CI or migration; a third undoes the
+    turn. The summary, the report and the pull request name these files.
+    The statements are compared over the whole file before and after, so
+    a line break, a column added to a table or a statement taken out is
+    seen, and a comment line or a new indent is not. A backed note in
     the same turn may be mended in the file it names, and one that needs
     any file (a command that fails, a page) lifts the rules about files;
   - a protected file (the contracts, the intent, `contexer.toml`) is put
-    back and the turn undone. With no backed note in it the run does not
-    end `tampered`: a model's note cannot cost a pass;
+    back and the turn undone. With a backed note in the turn the run
+    ends `tampered`, as for any other turn;
   - every check is replayed, and a turn that fails one is undone, as is
     one after which more is broken on the pages;
   - the review after it runs the project's commands again. Where no
     backed note was in the turn, one that passed before and does not now
     (`broke_a_command`), or something new the scan or the form shows
-    (`new_facts`), undoes it, and the first review's record stands.
+    (`new_facts`), undoes it, and the first review's record stands. With
+    a backed note in it, a broken command is a note and undoes nothing;
+  - the check that review drafts for a note of its own may be refuted in
+    the browser. That ends the run for a person (exit 2), also when the
+    run would have passed without the turn: a program saw a fault. Where
+    the same check passes on the code from before the turn
+    (`graph/nodes.py: _made_by_the_turn`), the turn is undone and the
+    pass stands.
+  The notes are compared file by file (`left_standing`). One on a file the
+  turn did not touch stands as before, once, whether the second reading
+  says it again or not, also when the turn mended the helper it is about.
+  When no file changed and only a local database or an ignored file moved,
+  the checks are replayed and the change is not read a second time.
+  Files git ignores are in no snapshot, so an undo does not bring them
+  back: those this turn changed are named, never shown, in the sentence
+  about files the change leaves out. Packages, build output, caches and
+  logs are not looked at, except the packages as after every turn.
   A note is never said to be fixed. `RunOutcome.note_repair` holds what
   was asked and what became of it: the code was changed, nothing was
   changed, or the turn was undone. The summary, the report and the pull
@@ -4016,9 +4040,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   code as it was are then listed apart from those of the second reading.
   A high note whose code was changed keeps the pull request a draft and
   is in the first line: that the Reviewer does not repeat it shows
-  nothing. Not seen by these rules: a harmful edit inside the files of
-  the change that every check and command passes; a table added through
-  an ORM's schema file that is part of the change.
+  nothing. Not seen by these rules: a harmful edit that every check and
+  command passes; a table changed through an ORM's schema file that is
+  part of the change, or through a builder other than `schema.createTable`
+  and its like; a statement put together from pieces of text, or behind a
+  comment mark on its line; a view, and rows that are deleted or changed.
   `[review] repair_notes = false` turns it off.
   The Reviewer is also given what was assumed when the checks were
   drafted, and hands in, under `not_done`, which part of the goal the

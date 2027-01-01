@@ -26,6 +26,8 @@ output is a verdict:
   (`crew/reviewer.py: prescan`, `holds_pull_request`). One above low may start
   the one repair turn of a run that passed, within limits that code checks
   (`crew/model_notes.py`); what comes of it is never called fixed.
+  A check drafted from a later note can still end that run for a person, once
+  a browser refuted it on code the turn did not break.
 
 ## Alternatives considered
 

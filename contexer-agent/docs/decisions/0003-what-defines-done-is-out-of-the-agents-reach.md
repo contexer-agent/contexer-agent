@@ -24,7 +24,7 @@ does can change it without that showing.
   program saw in the code asked for, but how the pages look or a model's note,
   is undone whole instead, and the run ends on the pass before it with the
   file named in its reason, because neither a look (0006) nor a model's note
-  may cost a verdict and nothing of that turn is kept
+  is a verdict and nothing of that turn is kept
   (`graph/look.py: undo_advised_repair`). The app's own code runs after
   that check (the dev server, an install), so `finalize` compares them once
   more, and a change found then ends the run as tampered too, with no

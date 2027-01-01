@@ -668,13 +668,19 @@ contract. `[review] prove_notes = false` turns the drafted check off.
 The review also names faults no browser check sees, such as a payment that is
 sent twice after a lost connection. A medium or high note of this kind is put
 to the coding agent once, as a model's reading that may be wrong. It may change
-only files the change already touched, and no test, dependency or database
-table. Every check is replayed, and the turn is undone when one fails or when a
-command of the project that passed before does not pass after it. The end of
-the run says what was changed after which note, that the coding agent changed
-nothing, or that the turn was undone. It never says "fixed", because no program
-confirmed the note. The exit code does not change. `[review] repair_notes =
-false` turns it off.
+the files the change already touched and up to two other source files that were
+there, which the end of the run names. It may change no test, dependency,
+configuration or database table. Every check is replayed, and the turn is
+undone when one fails or when a command of the project that passed before does
+not pass after it. When a program's own finding is in the same turn, a broken
+command is reported and undoes nothing, and an edit of a protected file ends
+the run as tampered. The end of the run says what was changed after which note,
+that the coding agent changed nothing, or that the turn was undone. It never
+says "fixed", because no program confirmed the note. The note alone does not
+change the exit code. The review after the turn can: if its own check shows in
+the browser that something in the goal does not work, the run ends with exit
+code 2 for a person to read, unless the turn caused it, and then the turn is
+undone. `[review] repair_notes = false` turns it off.
 
 An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. So
