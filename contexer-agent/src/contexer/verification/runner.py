@@ -3421,6 +3421,22 @@ async def _missing(page: Page, loc: Locator) -> tuple[str, str]:
     return loc.describe(), await describe_missing(page, loc, None if scope is page else cast("PWLocator", scope))
 
 
+def _of_role(page: Page | PWLocator, loc: Locator, *, name: str | re.Pattern[str] | None = None, exact: bool | None = None, hidden: bool = False) -> PWLocator:
+    """The elements of ``loc``'s role, and with ``name`` those called so.
+
+    A text box with a name is any field one types into (#619): a browser calls ``<input type=number>`` a spinbutton, and whoever
+    wrote the check before the field was built could not know. Without a name it is the kind that is asked for.
+    """
+    asked: dict[str, Any] = {"include_hidden": hidden or None} | ({"name": name, "exact": exact} if name is not None else {})
+    found = page.get_by_role(cast(Any, loc.role), **asked)
+    for role in _ALSO_TYPED_INTO if loc.role == "textbox" and loc.name else ():
+        found = found.or_(page.get_by_role(cast(Any, role), **asked))
+    return found
+
+
+_ALSO_TYPED_INTO = ("spinbutton", "searchbox")
+
+
 def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads: says.Reads = "seen") -> PWLocator:
     """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here.
 
@@ -3429,8 +3445,7 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads
     counts, to say why nothing was found; nothing is acted on or read that way.
     """
     if loc.role:
-        role = cast(Any, loc.role)
-        of_role = page.get_by_role(role, include_hidden=hidden or None)
+        of_role = _of_role(page, loc, hidden=hidden)
         if not loc.name:
             return of_role
         # The accessible name wins over visible text (aria-label="Delete Buy milk"
@@ -3440,7 +3455,7 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads
         words, reads = whole_words(loc.name), "all" if hidden else reads
         if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
             return of_role.locator(says.selector(loc.role, loc.name, loc._spelled, reads=reads))  # noqa: SLF001
-        by_name = page.get_by_role(role, name=words, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, words, reads=reads, named=True))
+        by_name = _of_role(page, loc, name=words, hidden=hidden).locator(says.selector(loc.role, loc.name, words, reads=reads, named=True))
         return by_name.or_(of_role.locator(says.selector(loc.role, loc.name, words, reads=reads)))
     if loc.text:
         return page.get_by_text(loc.text)
@@ -3459,10 +3474,9 @@ def _locate_exact(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     if loc.role and loc.name and loc._spelled is not None:  # noqa: SLF001 - nothing is called exactly that
         return None
     if loc.role and loc.name:
-        role = cast(Any, loc.role)
         whole = re.compile(rf"^\s*{for_the_browser(loc.name)}\s*$")
-        by_name = page.get_by_role(role, name=loc.name, exact=True).locator(says.selector(loc.role, loc.name, whole, named=True))
-        return by_name.or_(page.get_by_role(role).locator(says.selector(loc.role, loc.name, whole)))
+        by_name = _of_role(page, loc, name=loc.name, exact=True).locator(says.selector(loc.role, loc.name, whole, named=True))
+        return by_name.or_(_of_role(page, loc).locator(says.selector(loc.role, loc.name, whole)))
     if loc.text:
         return page.get_by_text(loc.text, exact=True)
     if loc.label:
@@ -3476,8 +3490,7 @@ def _holds_letters(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     """The elements of the role whose name or text has ``loc``'s name anywhere in it, also inside a word; None for a target with no role and name."""
     if not (loc.role and loc.name):
         return None
-    role = cast(Any, loc.role)
-    return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).locator(says.selector(loc.role, loc.name)))
+    return _of_role(page, loc, name=loc.name).or_(_of_role(page, loc).locator(says.selector(loc.role, loc.name)))
 
 
 # What an element is called: as near to its accessible name as its own attributes say it, and never what is typed in a field.
@@ -3661,6 +3674,8 @@ async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = 
     """
     exact = _locate_exact(page, loc)
     candidates = await _in_sight(exact, box=box) if exact is not None else []
+    if loc.role == "textbox" and len(candidates) > 1:  # beside a number field of that name, the field for text is meant, as it was before #619
+        candidates = [one for one in candidates if await one.and_(page.get_by_role("textbox")).count()] or candidates
     if candidates:
         return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)

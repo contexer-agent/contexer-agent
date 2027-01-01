@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from contexer.contract.gone import closed_before_a_reload
@@ -9,7 +10,11 @@ from contexer.contract.models import Contract
 from contexer.contract.openform import apart_from_the_form
 from contexer.contract.sendback import Drafted
 from contexer.contract.unused import find_unused
+from contexer.verification.checks import Check, Locator
 from contexer.verification.models import AcceptanceCriterion
+
+# The goal says that it is a field for numbers, and not only what is typed there.
+_ASKS_FOR_NUMBERS = re.compile(r"\b(?:number|numeric|numerical)\s+(?:input|field|box|type)s?\b|\bspin\s?(?:button|box|ner)|\bsteppers?\b|type=.?number", re.IGNORECASE)
 
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[Drafted]]:
@@ -18,9 +23,28 @@ def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[
 
     ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
+    drafts = [(name, said, as_text_boxes(goal, check, seen)) for name, said, check in drafts]
     apart = apart_from_the_form(goal, drafts, seen)
     beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts], goal, seen))
     return [[made for _draft in parts for made in next(beside)] for parts in apart]
+
+
+def as_text_boxes(goal: str, check: Check, seen: str | None) -> Check:
+    """``check`` with ``textbox`` for each ``spinbutton`` that ``seen`` does not have: which kind of field will be built, nobody knows (#619).
+
+    The replay finds a field for numbers by that word too. Not when the goal asks for one.
+    """
+    if _ASKS_FOR_NUMBERS.search(goal):
+        return check
+
+    def named(target: Locator | None) -> Locator | None:
+        if target is None or target.role != "spinbutton" or not target.name or f'spinbutton "{target.name}"'.casefold() in (seen or "").casefold():
+            return target
+        return target.model_copy(update={"role": "textbox"})
+
+    steps = [step.model_copy(update={"target": named(step.target)}) for step in check.steps]
+    expect = [e.model_copy(update={"target": named(e.target), "before": named(e.before)}) for e in check.expect]
+    return check if steps == check.steps and expect == check.expect else check.model_copy(update={"steps": steps, "expect": expect})
 
 
 def as_drafted(contract: Contract, seen: str | None) -> Contract:

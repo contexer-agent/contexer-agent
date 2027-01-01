@@ -161,6 +161,10 @@
 
 ### Fixed
 
+- **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
+  field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
+  repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
+- **A form that is saved with nothing typed counts as the empty value.** The draft was told that no check tries it.
 - **A check of an amount types numbers, and cents where they matter (#616, #617).** For "Cancel" the drafting model was asked
   for a check that types a text. In a field for numbers no browser does that, so a run had a right app changed until the
   check passed. Now a number is asked for, and the balance it would change has to read as before. Letters in a field that
