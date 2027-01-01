@@ -5,7 +5,7 @@ files from before the run, and then the attempt's are put back. That took away a
 one they had edited: it was in no snapshot, and nothing said so.
 
 So what is there is looked at first. A new file stays, also when the run goes back to another attempt later, is stopped, or is
-resumed. Any other is as the attempt has it, and the run names it with the command that brings it back: each test here that is told
+resumed, and is no part of what the run changes from then on. Any other is as the attempt has it, and the run names it with the command that brings it back: each test here that is told
 one runs it. After a kill in that time `contexer restore` and a resume do the same.
 
 The app is a real process and the snapshots are real git; the checks are asked over HTTP, with no browser.
@@ -14,9 +14,12 @@ The app is a real process and the snapshots are real git; the checks are asked o
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import shutil
 import signal
 import sqlite3
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,12 +35,14 @@ from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.cli import app as cli
 from contexer.cli.run_cli import _CtrlC
 from contexer.contract import Contract
+from contexer.contract.store import ContractStore
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
 from contexer.graph.saved_meanwhile import keep_saved, what_became
 from tests.test_false_regression import (
     _app,
     _Asks,
+    _contract,
     _no_page,  # noqa: F401 - a fixture every test here needs
     _packages,
     _run,
@@ -87,7 +92,7 @@ def _contexer(project: Path, *args: str) -> str:
 
 def _bring_back(project: Path, line: str) -> str:
     """Run the command that ``line`` names, as it stands there."""
-    [command] = re.findall(r"`contexer (restore \S+ --during-asked)`", line)
+    [command] = re.findall(r"`contexer (restore \S+ --during-asked \d+)`", line)
     return _contexer(project, *command.split())
 
 
@@ -148,7 +153,11 @@ async def test_a_file_that_was_kept_stays_when_the_run_goes_back_to_an_earlier_a
     assert (project / "mine.txt").read_bytes() == b"more of it" and _text(project) == "old" and '"mine.txt" is kept' in told
     _contexer(project, "restore", ran.outcome.run_id, "--attempt", "2")
     assert _text(project, "more.txt") == "x" and (project / "mine.txt").read_bytes() == b"more of it"
-    assert "Nothing to bring back" in _contexer(project, "restore", ran.outcome.run_id, "--during-asked")
+    # Who asks for it as it was then gets that, and can undo it.
+    told = _contexer(project, "restore", ran.outcome.run_id, "--during-asked", "1")
+    assert (project / "mine.txt").read_bytes() == MINE and 'only "mine.txt"' in told
+    assert "Nothing to bring back" in _contexer(project, "restore", ran.outcome.run_id, "--during-asked", "1")
+    _contexer(project, "restore", ran.outcome.run_id, "--undo")
     assert (project / "mine.txt").read_bytes() == b"more of it"
 
 
@@ -208,18 +217,20 @@ async def test_what_was_saved_in_two_such_times_of_a_run_is_all_brought_back(tmp
     shadow, run = ShadowRepo(project), "20261224-100000-aaaa"
     (project / "words.txt").write_bytes(b"a")
     shadow.snapshot(f"{run}/0")
-    held = ""
-    for name in ("greets.txt", "words.txt"):
+    said: list[str] = []
+    for number, name in enumerate(("greets.txt", "words.txt"), 1):
         held = shadow.snapshot(f"{run}/asked")
         (project / name).write_bytes(MINE)
         (project / f"new {name}").write_bytes(MINE)
-        assert keep_saved(shadow, run)
+        assert keep_saved(shadow, run) == number
         assert shadow.restore(held) == []
-    said = what_became(shadow, run, held, "in attempt 1")
+        said.append(what_became(shadow, run, number, held, "in attempt 1"))
 
     assert _text(project) == "old" and _text(project, "words.txt") == "a"
-    assert '"greets.txt", "words.txt" are as in attempt 1 again' in said and '"new greets.txt", "new words.txt" are kept' in said
-    _bring_back(project, said)
+    assert '"greets.txt" is as in attempt 1 again' in said[0] and '"words.txt" is as in attempt 1 again' in said[1]
+    assert '"new greets.txt", "new words.txt" are kept' in said[1]
+    for line in said:
+        _bring_back(project, line)
     assert [(project / name).read_bytes() for name in ("greets.txt", "words.txt")] == [MINE, MINE]
 
 
@@ -265,6 +276,19 @@ async def test_a_lock_file_is_a_persons_only_beside_a_package_json(tmp_path: Pat
     if by_hand:
         _bring_back(project, said[0])
         assert {name: _files(project)[name] for name in mine} == mine
+
+
+@pytest.mark.anyio
+async def test_a_lock_file_saved_while_no_install_ran_is_a_persons(tmp_path: Path) -> None:
+    """The attempt changed no package file, so nothing was installed for the question."""
+    project, contracts = _app(tmp_path)
+    (project / "package-lock.json").write_bytes(b"as found")
+    ran = await _run(project, contracts, [{"greets.txt": "new"}], before=_meanwhile(project, _saves(project, {"package-lock.json": MINE})))
+
+    assert _text(project, "package-lock.json") == "as found"
+    [said] = [line for line in ran.said if SAID in line]
+    _bring_back(project, said)
+    assert (project / "package-lock.json").read_bytes() == MINE
 
 
 # -- the run is ended in that time ------------------------------------------------------------------------------------------------------
@@ -357,7 +381,7 @@ def test_a_file_the_kill_left_half_put_back_is_nobodys(tmp_path: Path, monkeypat
     (project / "greets.txt").write_bytes(b"new")
 
     told = _contexer(project, "restore", run, "--attempt", "1")
-    assert SAID not in told and _text(project) == "new" and _text(project, "words.txt") == "b" and "during-asked" not in _refs(project)
+    assert SAID not in told and _text(project) == "new" and _text(project, "words.txt") == "b" and "during-asked-1" not in _refs(project)
 
 
 def test_what_was_saved_can_be_asked_for_while_the_files_are_still_not_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,7 +390,7 @@ def test_what_was_saved_can_be_asked_for_while_the_files_are_still_not_back(tmp_
     run = asyncio.run(_killed(project, contracts, monkeypatch, _meanwhile(project, _saves(project, {"words.txt": MINE}))))
     (project / "words.txt").write_bytes(b"typed over")
 
-    _contexer(project, "restore", run, "--during-asked")
+    _contexer(project, "restore", run, "--during-asked", "1")
     assert (project / "words.txt").read_bytes() == MINE and _text(project) == "old"
     assert (project / ".contexer" / "runs" / run / ASKING).is_file()
 
@@ -374,8 +398,8 @@ def test_what_was_saved_can_be_asked_for_while_the_files_are_still_not_back(tmp_
 def test_a_run_in_which_nothing_was_saved_then_has_no_such_snapshot(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)
     ran = asyncio.run(_run(project, contracts, [{"greets.txt": "new"}]))
-    shown = CliRunner().invoke(cli, ["restore", ran.outcome.run_id, "--during-asked", "--dir", str(project)], env={"COLUMNS": "400"})
-    assert shown.exit_code == 1 and "No snapshot 'during-asked'" in shown.output and _text(project) == "new"
+    shown = CliRunner().invoke(cli, ["restore", ran.outcome.run_id, "--during-asked", "1", "--dir", str(project)], env={"COLUMNS": "400"})
+    assert shown.exit_code == 1 and "No snapshot 'during-asked-1'" in shown.output and _text(project) == "new"
 
 
 def test_a_folder_of_many_files_made_then_is_kept_and_the_files_still_go_back(tmp_path: Path) -> None:
@@ -392,13 +416,217 @@ def test_a_folder_of_many_files_made_then_is_kept_and_the_files_still_go_back(tm
     assert ShadowRepo(tmp_path, run).made_meanwhile == names
 
 
+# -- what the person has written since ----------------------------------------------------------------------------------------------------
+
+RUN = "20261224-100000-aaaa"
+
+
+def _an_attempt(project: Path, **files: str) -> tuple[ShadowRepo, str]:
+    """The snapshots of a run whose first attempt wrote ``files`` too, as they are when the code as it was found is about to go in."""
+    (project / "app.js").write_bytes(b"0")
+    shadow = ShadowRepo(project, RUN)
+    shadow.snapshot(f"{RUN}/0")
+    (project / "app.js").write_bytes(b"1")
+    for name, text in files.items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(text, encoding="utf-8")
+    return shadow, shadow.snapshot(f"{RUN}/1")
+
+
+def _a_time(shadow: ShadowRepo, save: Callable[[], None]) -> str:
+    """``save`` while the project holds the code as it was found, and the line the run says after it."""
+    held, found = shadow.snapshot(f"{RUN}/asked"), shadow.resolve(f"{RUN}/0")
+    assert found is not None and shadow.restore(found) == []
+    save()
+    number = keep_saved(shadow, RUN)
+    assert shadow.restore(held) == []
+    return what_became(shadow, RUN, number, held, "in attempt 1") if number else ""
+
+
+@pytest.mark.anyio
+async def test_every_text_saved_in_two_such_times_of_a_run_can_be_had_by_the_command_it_was_named_with(tmp_path: Path) -> None:
+    project, contracts = _app(tmp_path, server=SERVER)
+    (project / "adds.txt").write_text("new", encoding="utf-8")
+    (project / "words.txt").write_text("as found", encoding="utf-8")
+    other = _contract(ContractStore(project), "another", "adds")
+    turns: list[Turn] = [{"greets.txt": "x", "keeps.txt": "broken"}, {"greets.txt": "new", "keeps.txt": "new", "adds.txt": "broken"}, {"adds.txt": "new"}]
+    times: list[str] = []
+
+    def before(_ask: str) -> None:
+        mark = next(iter(project.glob(f".contexer/runs/*/{ASKING}")), None)
+        attempt = str(json.loads(mark.read_text(encoding="utf-8"))["attempt"]) if mark is not None else ""
+        if attempt and attempt not in times:
+            times.append(attempt)
+            _saves(project, {"mine.txt": b"mine %d" % len(times), "words.txt": b"words %d" % len(times)})()
+
+    ran = await _run(project, (*contracts, other), turns, before=before, rounds=3)
+
+    assert ran.outcome.terminal == "succeeded" and len(times) == 2, ran.outcome.reason
+    first, second = (line for line in ran.said if SAID in line)
+    assert _text(project, "mine.txt") == "mine 2" and _text(project, "words.txt") == "as found"  # the person's newest is not taken away
+    assert '"mine.txt" is kept' in first and '"words.txt" is as in attempt 1 again' in first
+    _bring_back(project, second)
+    assert _text(project, "words.txt") == "words 2" and _text(project, "mine.txt") == "mine 2"
+    _bring_back(project, first)
+    assert _text(project, "words.txt") == "words 1"
+
+
+def test_a_kept_file_the_agent_wrote_over_is_brought_back_after_its_attempt_was_undone(tmp_path: Path) -> None:
+    shadow, one = _an_attempt(tmp_path)
+    assert '"mine.js" is kept' in _a_time(shadow, _saves(tmp_path, {"mine.js": MINE}))
+    _saves(tmp_path, {"mine.js": b"the agent's", "app.js": b"2"})()
+    shadow.snapshot(f"{RUN}/2")
+    assert shadow.restore(one) == [] and _text(tmp_path, "app.js") == "1"
+
+    assert 'only "mine.js"' in _contexer(tmp_path, "restore", RUN, "--during-asked", "1")
+    assert (tmp_path / "mine.js").read_bytes() == MINE
+
+
+def test_a_second_such_time_in_which_nothing_was_saved_says_nothing(tmp_path: Path) -> None:
+    shadow, _one = _an_attempt(tmp_path)
+    assert _a_time(shadow, _saves(tmp_path, {"mine.txt": MINE}))
+    assert _a_time(shadow, lambda: None) == "" and [ref for ref in shadow.run_refs(RUN) if "during" in ref] == [f"{RUN}/during-asked-1"]
+
+
+def test_undoing_a_restore_leaves_a_kept_file_there(tmp_path: Path) -> None:
+    shadow, _one = _an_attempt(tmp_path)
+    _a_time(shadow, _saves(tmp_path, {"mine.txt": MINE}))
+    before = _files(tmp_path)
+    _contexer(tmp_path, "restore", RUN, "--attempt", "0")
+    assert _files(tmp_path) == {"app.js": b"0", "mine.txt": MINE}
+    _contexer(tmp_path, "restore", RUN, "--undo")
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.skipif(fold("A") != "a", reason="two folders where the case of a letter counts")
+def test_a_file_made_in_the_attempts_folder_in_other_letters_is_kept(tmp_path: Path) -> None:
+    """Git lists it in the letters of the folder it knows, `Docs`, and not in those it was made in."""
+    shadow, _one = _an_attempt(tmp_path, **{"Docs/a.txt": "the agent's"})
+    said = _a_time(shadow, _saves(tmp_path, {"docs/mine.txt": MINE}))
+    assert "is kept" in said and "again" not in said and (tmp_path / "docs/a.txt").exists()
+
+    found = shadow.resolve(f"{RUN}/0")
+    assert found is not None and shadow.restore(found) == []
+    assert (tmp_path / "docs/mine.txt").read_bytes() == MINE and not (tmp_path / "docs/a.txt").exists()
+
+
+def test_a_folder_that_is_a_repository_of_its_own_and_was_made_then_stays(tmp_path: Path) -> None:
+    shadow, _one = _an_attempt(tmp_path)
+
+    def clone() -> None:
+        git = ["git", "-c", "user.name=x", "-c", "user.email=x@localhost", "-C", str(tmp_path / "lib")]
+        (tmp_path / "lib").mkdir()
+        for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run([*git, *args], check=True, capture_output=True)
+        (tmp_path / "lib" / "f.txt").write_bytes(MINE)
+
+    assert '"lib" is kept' in _a_time(shadow, clone)
+    _contexer(tmp_path, "restore", RUN, "--attempt", "0")
+    assert (tmp_path / "lib" / "f.txt").read_bytes() == MINE
+
+
+# -- it is no part of the run's change --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("touched", [False, True], ids=["left alone", "written to by the next turn"])
+async def test_a_kept_file_is_in_no_change_of_a_later_attempt(tmp_path: Path, touched: bool) -> None:
+    """The hand-over commits the files of the change, and models read its diff. This one is a person's, whoever wrote to it since."""
+    project, contracts = _app(tmp_path, server=SERVER, goal=("greets", "adds"))
+    later: Turn = {"adds.txt": "new", "keeps.txt": "new"} | ({"private notes.txt": "of the agent"} if touched else {})
+    turns: list[Turn] = [{"greets.txt": "new", "keeps.txt": "broken"}, later]
+    ran = await _run(project, contracts, turns, before=_meanwhile(project, _saves(project, {"private notes.txt": MINE})), rounds=2)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.outcome.changed_files == ["adds.txt", "greets.txt"]
+    assert "private notes" not in (ran.outcome.diff or "") and "private notes.txt" not in ran.outcome.created_files
+    assert "private notes.txt" not in ran.outcome.attempts[1].changed_files
+    [said] = [line for line in ran.said if SAID in line]
+    assert "no part of the run's change" in said and (project / "private notes.txt").exists()
+
+
+# -- a file that a program had open -----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_what_the_agent_writes_after_a_file_stayed_open_is_the_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows a file a program has open is not put back, and the mark of that stays. All the others are back, and the run goes on."""
+    was, calls, copied = ShadowRepo.restore, [], tmp_path / "killed"
+
+    def restore(self: ShadowRepo, commit: str) -> list[str]:
+        calls.append(commit)
+        return [*was(self, commit), *(["old.txt"] if len(calls) == 2 else [])]
+
+    monkeypatch.setattr(ShadowRepo, "restore", restore)
+    project, contracts = _app(tmp_path, server=SERVER, goal=("greets", "adds"))
+    turns: list[Turn] = [{"greets.txt": "new", "keeps.txt": "broken"}, {"adds.txt": "new", "keeps.txt": "new", "agent.txt": "x"}]
+
+    def before(_ask: str) -> None:
+        if (project / "agent.txt").exists() and not copied.exists():
+            shutil.copytree(project, copied)  # what a kill leaves there
+
+    ran = await _run(project, contracts, turns, before=before, rounds=2)
+    assert any("except" in line and "old.txt" in line for line in ran.said)
+    shown = _contexer(copied, "runs", "show", ran.outcome.run_id)
+    assert '"old.txt"' in shown and "had open" in shown and "were not put back" not in shown
+    told = _contexer(copied, "restore", ran.outcome.run_id, "--attempt", "0")
+    assert SAID not in told and not (copied / "agent.txt").exists() and _text(copied) == "old"
+
+
+def test_a_resume_names_the_file_that_is_still_open_and_does_not_say_it_was_put_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The others were put back before the run was ended, so this resume is not one that puts the attempt's files back."""
+    project, contracts = _app(tmp_path)
+    run = asyncio.run(_killed(project, contracts, monkeypatch))
+    asking = project / ".contexer" / "runs" / run / ASKING
+    asking.write_text(json.dumps({**json.loads(asking.read_text(encoding="utf-8")), "left": ["words.txt"]}), encoding="utf-8")
+    was, calls = ShadowRepo.restore, []
+
+    def restore(self: ShadowRepo, commit: str) -> list[str]:
+        calls.append(commit)
+        if len(calls) > 1:  # the program is closed by then
+            return was(self, commit)
+        held = (project / "words.txt").read_bytes() if (project / "words.txt").exists() else None
+        was(self, commit)
+        (project / "words.txt").unlink(missing_ok=True) if held is None else (project / "words.txt").write_bytes(held)
+        return ["words.txt"]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ShadowRepo, "restore", restore)
+        lines = asyncio.run(_resumed(project, run))
+    assert any("words.txt" in line and "a program has" in line and "open" in line for line in lines), lines
+    assert not [line for line in lines if line.startswith("Resuming put") and "words.txt" in line]
+
+
+def test_a_restore_that_leaves_an_open_file_does_not_make_later_files_a_persons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, contracts = _app(tmp_path)
+    run = asyncio.run(_killed(project, contracts, monkeypatch))
+    was = ShadowRepo.restore
+    with monkeypatch.context() as patched:
+        patched.setattr(ShadowRepo, "restore", lambda self, commit: [*was(self, commit), "app.db"])
+        _contexer(project, "restore", run, "--attempt", "1")
+    assert (project / ".contexer" / "runs" / run / ASKING).is_file()
+    (project / "later.txt").write_bytes(b"x")
+
+    assert SAID not in _contexer(project, "restore", run, "--attempt", "1")
+    assert not (project / "later.txt").exists() and "during-asked-1" not in _refs(project)
+    assert not (project / ".contexer" / "runs" / run / ASKING).exists()
+
+
+def test_a_note_that_names_a_file_of_the_project_leaves_it_in_the_snapshots(tmp_path: Path) -> None:
+    """The coding agent's shell can write such a note. A file from before the run that no snapshot held would be in no diff."""
+    shadow, _one = _an_attempt(tmp_path)
+    shadow.snapshot(f"{RUN}/during-asked-1", '["app.js"]')
+    again = ShadowRepo(tmp_path, RUN)
+    assert again.made_meanwhile == set() and "app.js" in again.paths(again.snapshot())
+
+
 @pytest.mark.parametrize("note", ["no list", "7", '["made.txt"]', '[["app.js"], {"app.js": 1}, null]'])
 def test_a_snapshot_somebody_else_wrote_there_keeps_no_file_unnamed(tmp_path: Path, note: str) -> None:
     """The snapshots are in the project, where the coding agent's shell can write. A file that only the note names is removed as any other."""
     run, shadow = "20261224-100000-aaaa", ShadowRepo(tmp_path)
     (tmp_path / "app.js").write_bytes(b"1")
     found = shadow.snapshot(f"{run}/0")
-    shadow.snapshot(f"{run}/during-asked", note)
+    shadow.snapshot(f"{run}/during-asked-1", note)
     (tmp_path / "made.txt").write_bytes(b"x")
     again = ShadowRepo(tmp_path, run)
 
@@ -419,9 +647,9 @@ def test_a_database_is_kept_and_brought_back_with_its_log(tmp_path: Path) -> Non
     _killed_after(tmp_path, "seed.db", 3)
     assert Path(f"{seed}-wal").stat().st_size
 
-    assert keep_saved(shadow, run) and shadow.restore(held) == []
+    assert keep_saved(shadow, run) == 1 and shadow.restore(held) == []
     assert not Path(f"{seed}-wal").exists()
-    said = what_became(shadow, run, held, "in attempt 1")
+    said = what_became(shadow, run, 1, held, "in attempt 1")
     assert '"seed.db" is as in attempt 1 again' in said and "-wal" not in said
     _bring_back(tmp_path, said)
     with sqlite3.connect(seed) as rows:

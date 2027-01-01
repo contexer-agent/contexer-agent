@@ -186,8 +186,9 @@
 - **A file you save while a run looks at the code as it was found is no longer lost (#418).** To learn whether the change broke
   an earlier check, a run puts the files from before it back into the project for some seconds to minutes, and then the
   attempt's again. A file you made in that time was gone afterwards and an edit was written over, without a word. A new file
-  now stays, also when the attempt is undone later. One you edited or deleted is as in the attempt again, and the run names it:
-  the new `contexer restore RUN --during-asked` brings back those files and touches no other. After Ctrl+C or a kill in that
+  now stays, also when the attempt is undone later, and is in no diff and no pull request of the run. One you edited or deleted
+  is as in the attempt again, and the run names it: the new `contexer restore RUN --during-asked 1` brings back those files and
+  touches no other. What you save the next time the run does this has the number 2, so both can be had. After Ctrl+C or a kill in that
   time `contexer restore` and `--resume` do the same; until now they removed what you had made since. What git ignores is
   never touched and not named. The app may write files of its own that git does not ignore, and those are named too.
 - **A right app no longer fails because a check types faster than the app answers (#584).** Many pages empty a field once the

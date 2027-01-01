@@ -64,7 +64,7 @@ from contexer.graph.facts import take_up
 from contexer.graph.kept_secrets import put_back_missing
 from contexer.graph.replays import saved_so_far
 from contexer.graph.resume_point import asking_attempt, settle_left_asking
-from contexer.graph.saved_meanwhile import keep_saved, what_became
+from contexer.graph.saved_meanwhile import asking_mark, keep_saved, what_became
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
 from contexer.verification.checks import masking
@@ -330,11 +330,12 @@ class GraphController:
                 ctx.shadow.restore(stopped_work)
             return
         # Whatever a cut-off turn left behind was kept above; the files go back to the state the next node expects.
-        asking = asking_attempt(ctx.run.path)
-        saved = asking is not None and keep_saved(ctx.shadow, ctx.run.run_id, found)
-        stays = ctx.shadow.made_meanwhile - ctx.shadow.paths(current) if ctx.shadow.made_meanwhile else set[str]()
-        put_back = [path for path in ctx.shadow.changed_paths(found, current) if path not in stays]
+        asking = None if asking_mark(ctx.run.path).get("left") else asking_attempt(ctx.run.path)
+        put_back = ctx.shadow.changed_paths(found, current)
+        if asking is not None and keep_saved(ctx.shadow, ctx.run.run_id, found):
+            put_back = [path for path in put_back if path not in ctx.shadow.made_meanwhile]
         left = ctx.shadow.restore(current)
+        put_back = [path for path in put_back if path not in left]
         (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
         if asking is not None:
             but = f", except {', '.join(left)}, which a program has open: it is as that replay left it" if left else ""
@@ -342,8 +343,11 @@ class GraphController:
                 "revert",
                 f"This run was ended while the project held the code as it was found, to compare the attempt with it. The files of attempt {asking} are back{but}.",
             )
-        if saved:
-            ctx.event("revert", what_became(ctx.shadow, ctx.run.run_id, current, f"in attempt {asking}"))
+            # What the run had kept and could not say any more is said too.
+            if became := what_became(ctx.shadow, ctx.run.run_id, ctx.shadow.times_kept(ctx.run.run_id), current, f"in attempt {asking}"):
+                ctx.event("revert", became)
+        elif left:
+            ctx.event("revert", f"Not put back to where the run left off, because a program has it open: {', '.join(left)}. This run goes on with it as it is.")
         said = ""
         if put_back:
             # It may be what a cut-off turn left, or what the person changed since. Code cannot tell which, so it

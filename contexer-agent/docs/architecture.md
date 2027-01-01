@@ -2079,22 +2079,31 @@ the attempt (`ask_the_found_code`):
 - **What was saved in that time** (`graph/saved_meanwhile.py`, #418): before the
   attempt's files go back, each file is compared with `<run>/0` and
   `<run>/asked`. One that is as in neither was written since. It is kept in
-  `<run>/during-asked` first: the code as it was found, with only such files in
-  it. A new file then stays, and no later restore of the run removes it
-  (`ShadowRepo.made_meanwhile`, read from that snapshot's message, so a resume and
-  `contexer restore` know it too), unless the attempt has a file at that path or
-  in its way. Any other is as in the attempt again, also one that was deleted,
-  and one line names it with `contexer restore RUN --during-asked`, which brings
-  back those files alone. Whether a person or the app wrote a file cannot be told,
+  `<run>/during-asked-1` first: the code as it was found, with only such files in
+  it. The next such time of the run has the number 2, so no text is written over.
+  A new file that is in the way of none of the attempt's is somebody's from then on
+  (`ShadowRepo.made_meanwhile`, read from those snapshots' messages, so a resume
+  and `contexer restore` know it too). It is treated as what was left out when the
+  run began: no later snapshot of the run holds it, so no diff, no model that
+  reads one and no pull request does, and no restore removes it or writes over
+  it. When the attempt's code needs it, the hand-over names it as any untracked
+  file (`left_behind.py`). What a later turn writes into it is in no diff either.
+  Any other file is as in the attempt again, also one that was deleted,
+  and one line names it with `contexer restore RUN --during-asked N`, which brings
+  back those files alone, a new one too when it is not as it was saved then.
+  Letters count as on the disk: on Windows and macOS `docs/` is `Docs/`. Whether a person or the app wrote a file cannot be told,
   and the line says so. What the snapshots leave out is not in question: logs,
   build folders, what git ignores, files that hold secrets. Nor is a lock file
-  when no `package.json` was saved: the install made for the question writes it.
+  when no `package.json` was saved and an install ran for the question: that writes it.
   With nothing saved there is no line and no snapshot. Limits: a check that was
   replayed while somebody edited that code is believed all the same, and a file
   that is saved in the moment between that look and the restore is lost.
 - **Who else asks**: a run that replaces how the pages look opens a few of them on
   that code, by the same function (`on_the_found_code`; decision 0008). It starts
   the app again on the attempt's files at once, for the build that start makes.
+- **A file that a program has open** (Windows) is not put back, and is named.
+  `asking.json` then stays and lists it under `left`: the rest is back, so what is
+  written from then on is not taken for a person's (`files_are_back`).
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
   changed and removed when they are back. `runs show` reads it and names the
@@ -4267,8 +4276,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   replacement ref does not change what a restore writes back.
 
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/asked` (the
-attempt's files while the code as it was found is asked), `<run>/during-asked`
-(what was saved in that time), `<run>/stopped`,
+attempt's files while the code as it was found is asked), `<run>/during-asked-<k>`
+(what was saved the k-th such time), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
 
 A snapshot holds a local database only when the project's `.gitignore` takes it
@@ -5692,7 +5701,7 @@ turn.json              contexer run: the coding turn under way (attempt, adapter
 stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
                        a resume reads it once and removes it
 asking.json            contexer run: only while the project holds the code as it was found, the attempt whose
-                       files belong there; left by a kill, and removed by a resume, by `contexer restore`, or by
+                       files belong there; left by a kill, or for a file a program had open, and removed by a resume, by `contexer restore`, or by
                        the next run when the files are no longer as the kill left them
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,

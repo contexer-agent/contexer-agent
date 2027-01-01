@@ -63,7 +63,7 @@ from contexer.graph.replays import (
     _told,
     _verdicts,
 )
-from contexer.graph.saved_meanwhile import keep_saved, what_became
+from contexer.graph.saved_meanwhile import files_are_back, keep_saved, what_became
 from contexer.graph.state import LoopState
 from contexer.verification.models import CriterionResult
 
@@ -192,8 +192,8 @@ async def on_the_found_code(
         return None, "the app did not end when it was stopped", []
     held = ctx.shadow.snapshot(f"{ctx.run.run_id}/asked", "before the code as it was found was asked")
     # Files the app wrote since the turn, its data among them, are in the snapshots and go back with the code.
-    went_back = [path for path in ctx.shadow.changed_paths(turned, held) if path not in ctx.shadow.made_meanwhile] if turned else []
-    write_whole(ctx.run.path / ASKING_FILE, json.dumps({"attempt": n}))
+    went_back = ctx.shadow.changed_paths(turned, held) if turned else []
+    write_whole(ctx.run.path / ASKING_FILE, json.dumps({"attempt": n, "install": due}))
     problem = ""
     try:
         problem = _put_in(ctx, found)
@@ -249,8 +249,8 @@ def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
     """Put the files of ``held`` back, and take away the file that says they are not there.
 
     An app that does not end is no reason not to try. When the files cannot be put back the run ends on it, and that file
-    stays: the project holds code nobody left there on purpose. It stays for a database too that a program opened in the
-    meantime: the run goes on, and names it.
+    stays: the project holds code nobody left there on purpose. It stays for a file too that a program opened in the
+    meantime, and names it: the run goes on, and what is written from then on is no longer saved in that time.
     """
     try:
         app.stop()
@@ -271,10 +271,9 @@ def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
                 f"The files of attempt {n} are back, except {named(left)}, which a program has open: it is as the code as it was found left it. "
                 f"To put it back, close that program and run `contexer restore {ctx.run.run_id} --attempt {n}` when this run has ended.",
             )
-        else:
-            (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
-        if saved:
-            ctx.event("revert", what_became(ctx.shadow, ctx.run.run_id, held, f"in attempt {n}"))
+        files_are_back(ctx.run.path, left)
+        if saved and (became := what_became(ctx.shadow, ctx.run.run_id, saved, held, f"in attempt {n}")):
+            ctx.event("revert", became)
 
 
 def _first_line(exc: Exception) -> str:
