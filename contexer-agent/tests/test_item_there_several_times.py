@@ -87,6 +87,73 @@ def test_nothing_is_said_where_one_is_meant_or_the_page_is_not_known(check: Chec
     assert items_there_several_times(check, SEEN) == {} and items_there_several_times(check, None) == {}
 
 
+HEADED = """- main:
+  - heading "Today" [level=2]
+  - paragraph: 3 logged.
+  - list:
+    - listitem:
+      - paragraph: cold
+      - button "Delete cold"
+    - listitem:
+      - paragraph: cold
+      - button "Delete cold"
+  - heading "Earlier" [level=2]
+  - list:
+    - listitem:
+      - paragraph: cold
+    - listitem:
+      - paragraph: flu"""
+
+
+# Each list has the item once, and no heading says where the second begins.
+BETWEEN = """- main:
+  - heading "Today" [level=2]
+  - list:
+    - listitem:
+      - paragraph: cold
+  - LINE
+  - list:
+    - listitem:
+      - paragraph: cold"""
+# Two titles side by side, and then their two lists.
+GRID = """- main:
+  - heading "Today" [level=2]
+  - heading "Later" [level=2]
+  - list:
+    - listitem:
+      - paragraph: cold
+  - list:
+    - listitem:
+      - paragraph: cold"""
+FILTERED = HEADED.replace("  - paragraph: 3 logged.\n", '  - paragraph: 3 logged in the last 7 days.\n  - checkbox "Show only open"\n  - text: Show only open\n')
+
+
+def test_a_filter_above_the_list_does_not_hide_that_the_item_is_there_twice() -> None:
+    assert items_there_several_times(_under("cold", "Today"), FILTERED) == {'listitem "cold" under "Today"': 2}
+
+
+def test_an_item_that_is_twice_under_the_heading_it_is_named_with_is_flagged() -> None:
+    assert items_there_several_times(_under("cold", "Today"), HEADED) == {'listitem "cold" under "Today"': 2}
+    for name, heading, page in (
+        ("cold", "Earlier", HEADED),
+        ("flu", "Today", HEADED),
+        ("cold", "Tomorrow", HEADED),
+        ("cold", "Today", HEADED.replace("Earlier", "Today")),  # two headings say it: that is another fault
+        *(("cold", "Today", BETWEEN.replace("LINE", line)) for line in ("text: Stopped", 'button "Stopped"', "paragraph: Stopped", 'region "Stopped":', "separator")),
+        ("cold", "Today", BETWEEN.replace("  - LINE\n", "")),  # the second list is in a section that an outline does not say
+        ("cold", "Later", GRID),
+        ("cold", "Later", GRID.replace("  - list:", "  - paragraph: 3 logged.\n  - list:", 1).replace('  - heading "Later"', '  - paragraph: 3 logged.\n  - heading "Later"')),
+        ("cold", "Today", GRID),
+        ("cold", "Today", HEADED.replace("3 logged.", "No entries yet.")),
+        ("cold", "Earlier", HEADED.replace("  - list:\n    - listitem:\n      - paragraph: cold\n    - listitem:\n      - paragraph: flu", "")),
+    ):
+        assert items_there_several_times(_under(name, heading), page) == {}, (name, heading)
+
+
+def _under(name: str, heading: str) -> Check:
+    return Check.model_validate({"steps": [_press(name, under=heading)], "expect": [{"kind": "no_errors"}]})
+
+
 def test_it_goes_back_once_and_only_a_check_with_an_item_of_its_own_is_taken() -> None:
     drafts = [("marks", "Pressing it marks the entry", _check("cold"))]
     [note] = [note for note in notes(GOAL, drafts, SEEN) if SEVERAL in note.flag]
@@ -98,6 +165,17 @@ def test_it_goes_back_once_and_only_a_check_with_an_item_of_its_own_is_taken() -
     less = Check.model_validate({"steps": [*ADDS, _press("q7k3v cold")], "expect": [{"kind": "visible", "target": _item("q7k3v cold")}]})
     for wrong in (_check("dry", *ADDS), _check("cold", *ADDS), late, less, Check.model_validate({"steps": ADDS, "expect": [{"kind": "no_errors"}]})):
         assert settle(GOAL, drafts, [("marks", "", wrong)], SEEN) == drafts
+
+
+def test_a_text_that_is_the_items_name_is_called_as_the_item_of_its_own() -> None:
+    def hides(name: str, **gone: Any) -> Check:
+        return Check.model_validate({"steps": [*(ADDS if name != "cold" else []), _press(name)], "expect": [{"kind": "count", "target": {"text": name}, **gone}]})
+
+    drafts = [("hides", "A resolved entry is hidden", hides("cold", min=0))]
+    for right in (hides("q7k3v cold", max=0), hides("q7k3v cold", min=0)):
+        assert settle(GOAL, drafts, [("hides", "", right)], SEEN)[0][2] == right
+    other = hides("q7k3v cold", max=0).model_copy(update={"expect": hides("dry", max=0).expect})
+    assert settle(GOAL, drafts, [("hides", "", other)], SEEN) == drafts
 
 
 def test_an_answer_is_not_taken_for_another_old_item_or_a_name_that_says_the_result() -> None:

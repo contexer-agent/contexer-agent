@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import subprocess
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
@@ -42,10 +43,12 @@ from contexer.procutil import ProcessTree
 from contexer.verification.checks import (
     DEV_SERVER_TIMEOUT_SCALE,
     RATE_LIMIT_WAIT,
+    Check,
     allow_secret_names,
     mask_here,
     masking,
 )
+from contexer.verification.ownnames import typed_tags
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
@@ -107,15 +110,40 @@ class _FromProject:
 FROM_PROJECT = _FromProject()
 
 
+def app_stores(app: RunningApp | None) -> bool:
+    """Whether the app has a server that may store what a check sends: a static site alone stores nothing on one."""
+    return not (app is not None and app.kind == "static" and not app.restartable)
+
+
+def tags_in_project(project: Path, checks: Sequence[Check]) -> set[str]:
+    """Which tags that ``checks`` type are in a file of the project: a row with that name may be there from the start, put there by a
+    seed, and is looked for by its own name (``verification/ownnames.py``, #614). All of them when the files cannot be searched.
+
+    What git ignores is not searched, and the contracts themselves are not. Only whether a file has it is asked, nothing is read out.
+    """
+    found: set[str] = set()
+    for tag in sorted({tag for check in checks for tag in typed_tags(check)}):
+        for where in (["--untracked"], ["--no-index", "--exclude-standard"]):  # the second where the project is in no repository
+            asked = ["git", "grep", "-q", "-i", "-F", *where, "-e", tag, "--", ".", ":(exclude).contexer"]
+            try:
+                code = subprocess.run(asked, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=False).returncode
+            except (OSError, subprocess.SubprocessError):
+                code = 128
+            if code in (0, 1):
+                break
+        if code != 1:
+            found.add(tag)
+    return found
+
+
 def data_stays(app: RunningApp | None, reset: str | None) -> bool:
     """Whether what one check stores is there for the next one: no ``[app] reset``, and an app with a server.
 
     The one rule for whether a pass after a failure can be the work of other data (#364, #366): the runner asks it for a
     second replay (``verification/runner.py: _replay``), a run for the replays of an attempt (``graph/replays.py``). A check
-    that names its own ``data`` begins from that either way. A static site alone stores nothing on a server.
+    that names its own ``data`` begins from that either way.
     """
-    static = app is not None and app.kind == "static" and not app.restartable
-    return not static and not reset
+    return app_stores(app) and not reset
 
 
 # What a check is told when the [app] reset failed before it for the reason it failed with before an earlier check.
@@ -538,6 +566,9 @@ class VerificationSession:
             state = await self.signed_in_state(app)
             before_each = self.reset_before_each(app)
             self.verifier.runner.data_stays = data_stays(app, self.reset)
+            self.verifier.runner.app_stores = app_stores(app)
+            typing = [criterion.check for contract in contracts for criterion in contract.criteria if criterion.check is not None]
+            self.verifier.runner.seeded_tags = await asyncio.to_thread(tags_in_project, self.project_dir, typing)
             for contract in contracts:
                 self.verifier.runner.contract_id = contract.id
                 extra: dict[str, Any] = {"artifacts_dir": self.run.checks_dir(contract.id)}

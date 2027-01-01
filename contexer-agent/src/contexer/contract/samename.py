@@ -9,8 +9,8 @@ doubt (``graph/untouched_rows.py``), because the items were there before the cha
 
 Said only of what surely looks at the page of the draft: until a step presses something outside of such an item, the list is the one
 that was read. An item called exactly that is taken before one that only holds the name, as in the replay (``runner.py: _scopes``).
-Not of an item that a heading tells apart (``under``), nor where the goal is about what is there twice: then the change is what
-leaves one. An outline does not say all that the replay sees, so the count is the least there surely are (``_of_that_name``).
+Of an item named ``under`` a heading, those under it count (#611). Nothing is said where the goal is about what is there twice: then
+the change is what leaves one. An outline does not say all that the replay sees, so the count is the least there surely are (``_of_that_name``).
 """
 
 from __future__ import annotations
@@ -20,7 +20,8 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from itertools import product, takewhile
 
-from contexer.contract.gone import outline, page_after
+from contexer.contract.gone import outline, page_after, under_heading
+from contexer.contract.itself import says_gone_instead
 from contexer.verification.checks import Check, Locator, Step, whole_words
 from contexer.verification.under import ITEM_ROLES
 
@@ -42,9 +43,9 @@ def items_there_several_times(check: Check, seen: str | None, goal: str = "") ->
         return {}
     found: dict[str, int] = {}
     for item, page in _looked_in(check, seen):
-        if item.under or not (item.name or "").strip():
+        if not (item.name or "").strip():
             continue
-        if (n := _of_that_name(page, item.role or "", item.name or "")) > 1:
+        if (n := _of_that_name(under_heading(page, item.under) if item.under else page, item.role or "", item.name or "")) > 1:
             found[item.alone()] = n
     return found
 
@@ -81,7 +82,8 @@ def acts_in_its_own(old: Check, new: Check, seen: str | None) -> bool:
         renamed = dict(zip(names, called, strict=True))
         steps = [step.model_copy(update={"target": _renamed(step.target, renamed)}) for step in then]
         expect = [e.model_copy(update={k: _renamed(getattr(e, k), renamed) for k in ("target", "before", "within")}) for e in old.expect]
-        if new.steps[len(added) :] == steps and all(e in new.expect for e in expect):
+        its = old.model_copy(update={"expect": expect})
+        if new.steps[len(added) :] == steps and all(e in new.expect or says_gone_instead(e, its, new) for e in expect):
             return True
     return False
 
@@ -113,7 +115,8 @@ def _renamed(target: Locator | None, names: dict[str, str]) -> Locator | None:
     if target is None:
         return None
     name = names.get(target.name or "", target.name) if target.role in ITEM_ROLES else target.name
-    return target.model_copy(update={"name": name, "within": _renamed(target.within, names)})
+    text = names.get(target.text or "", target.text)  # the item, called by its text
+    return target.model_copy(update={"name": name, "text": text, "within": _renamed(target.within, names)})
 
 
 def _looked_in(check: Check, seen: str | None) -> Iterator[tuple[Locator, str]]:

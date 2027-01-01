@@ -616,8 +616,11 @@ class CheckRunner:
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
         self.data_stays = False
-        # Whether each replay then names what it adds anew (ownnames.py, #585): not where a page is read for the approved
-        # names while a check is played. The checks of this run, and the tags its replays gave.
+        # Whether each replay names what it adds anew (ownnames.py, #585): where the app may store it, whatever a reset puts back
+        # (#614), and not where a page is read for the approved names while a check is played. The checks of this run, and the
+        # tags its replays gave.
+        self.app_stores = False
+        self.seeded_tags: set[str] = set()  # those that files of the project have: names of rows that are there from the start
         self.names_anew = True
         self._beside: list[Check] = []
         self._tags: set[str] = set()
@@ -1084,10 +1087,10 @@ class CheckRunner:
     ) -> CheckResult:
         """One replay of ``check`` in a browser context of its own. ``at_once``: whether the check is replayed again right after a result.
 
-        Where nothing puts the data back, what the check adds has names of its own in each replay (``ownnames.py``, #585)."""
+        Where the app may keep what the check adds, that has names of its own in each replay (``ownnames.py``, #585)."""
         names: dict[str, str] = {}
-        if self.data_stays and self.names_anew:
-            stubs = " ".join(route.fixture.body.decode("utf-8", "replace") for route in self.routes)
+        if (self.app_stores or self.data_stays) and self.names_anew:
+            stubs = " ".join([*(route.fixture.body.decode("utf-8", "replace") for route in self.routes), *self.seeded_tags])
             check, names = own_names(check, self._beside, stubs=stubs, taken=self._tags)
             self._tags.update(names.values())
         again = (lambda result: at_once(put_back(result, names))) if at_once is not None else None

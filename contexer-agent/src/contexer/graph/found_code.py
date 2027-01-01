@@ -9,7 +9,8 @@ So such a check is replayed once on the code as it was found, on the data as it 
 
 * Once for a check in a run. It costs one start of the app and one replay of those checks alone, and a later attempt is
   compared with what was seen then (``facts.py: _fails_as_found``).
-* Only a check that fails there in the same way (``facts.py: same_failure``) is taken off the change's account. It is
+* Only a check that fails there in the same way (``facts.py: same_failure``), or a check of the sign-in page that the app
+  sent away from it before it did anything there (``_sent_away``), is taken off the change's account. It is
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
   another reason, whose server failed there, or that could not be asked stays a regression. No answer is taken from an app
   that may not be that code: its install failed, a service outlived its command, or a program kept a database open.
@@ -34,6 +35,7 @@ import subprocess
 from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 from contexer.appserver import RunningApp
 from contexer.appserver.services import ServiceError
@@ -65,6 +67,7 @@ from contexer.graph.replays import (
 )
 from contexer.graph.saved_meanwhile import files_are_back, keep_saved, what_became
 from contexer.graph.state import LoopState
+from contexer.verification.checks import Check
 from contexer.verification.models import CriterionResult
 
 # What else can come of the question, for one check (``facts.py``: FAILS_THERE, FAILS_OTHERWISE).
@@ -99,8 +102,12 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
     rows = came_back or {}
     problem = problem or ("" if rows else "nothing could be replayed on it")
 
-    came = {label: _answer(was, rows.get(label)) for label, was in failing.items()}
-    new = {label: _kept(n, how, failing[label], rows.get(label)) for label, how in came.items()}
+    config = ctx.config()
+    at = config.auth.url if config is not None and config.auth is not None else None
+    checks = {f"{o.contract.id}/{c.id}": c.check for o in result.contracts for c in o.contract.criteria}
+    sign_in = {label: sign_in_of(checks.get(label), at) for label in failing}
+    came = {label: _answer(was, rows.get(label), sign_in[label]) for label, was in failing.items()}
+    new = {label: _kept(n, how, failing[label], rows.get(label), sign_in[label]) for label, how in came.items()}
     updates: dict[str, Any] = {"asked_as_found": {**asked, **new}}
     _say(ctx, came, new, rows, problem or "the app stopped the replay", went_back)
     if FAILS_THERE in came.values():
@@ -307,7 +314,7 @@ async def _reset_on_these_files(ctx: RunContext, n: int) -> None:
         ctx.event("app", f"The [app] reset did not work once the files were put back: {problem}")
 
 
-def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
+def _answer(was: CriterionResult, there: CriterionResult | None, sign_in: str | None = None) -> str:
     """What the failure ``was`` came to on the code as it was found.
 
     A server that failed there answered nothing: a row the change stored may be what the page of before cannot show, and
@@ -319,14 +326,34 @@ def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
         return _PASSES
     if there.check_result.server_failed():
         return _SERVER_FAILED
-    return FAILS_THERE if same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
+    return FAILS_THERE if _sent_away(there, sign_in) or same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
 
 
-def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None) -> dict[str, Any]:
+def sign_in_of(check: Check | None, sign_in: str | None) -> str | None:
+    """The ``[auth]`` sign-in page for ``_sent_away``. None for a check that expects an address: where it is sent is what that is about."""
+    return None if check is None or any(e.kind == "url" for e in check.expect) else sign_in
+
+
+def _sent_away(there: CriterionResult, sign_in: str | None) -> str:
+    """Where the app sent a check of the ``[auth]`` sign-in page (``sign_in``) before it did anything on the code as it was found, and
+    what to do; '' otherwise (#613).
+
+    It started signed in. The app does that to both codes, some milliseconds sooner or later, so the check fails in other words each
+    time and tells nothing of the change. Only for that page: any visitor of "/" may be sent on, and a check can pass that way.
+    """
+    seen, at = there.check_result, (urlsplit(sign_in).path.rstrip("/") if sign_in is not None else "")
+    if not at or seen is None or not seen.redirect_advice or not seen.redirect.startswith(f"from {at}") or seen.redirect.split()[1].rstrip("/") != at:
+        return ""
+    return f"the app sent the browser {seen.redirect}; {seen.redirect_advice}"
+
+
+def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None, sign_in: str | None = None) -> dict[str, Any]:
     """What the state keeps of one check that was asked about (``state.py: asked_as_found``)."""
     kept: dict[str, Any] = {"n": n, "came": how, "failure": failure_words(was)}
     if how in (FAILS_THERE, FAILS_OTHERWISE) and there is not None and there.check_result is not None:
         kept.update(there=failure_words(there), saw=what_it_saw(there))
+        if away := _sent_away(there, sign_in):
+            kept.update(away=away, saw=away)
     return kept
 
 
@@ -348,6 +375,15 @@ def _say(
         named, it, them = ", ".join(labels), _verb(labels, "it", "they"), _verb(labels, "it", "them")
         counts = f"so {it} {_verb(labels, 'counts', 'count')} as broken by the change"
         fails = _verb(labels, "fails", "fail")
+        if how == FAILS_THERE and (away := {label: kept[label]["away"] for label in labels if kept[label].get("away")}):
+            ctx.event(
+                "strategy",
+                f"{', '.join(away)} passed before this change and {_verb(away, 'fails', 'fail')} now, and on the code as it was found too: "
+                f"{'; '.join(dict.fromkeys(away.values()))}. Not judged, and nobody is asked to repair {_verb(away, 'it', 'them')}: if the goal is proven, a person decides.",
+            )
+            if not (labels := [label for label in labels if label not in away]):
+                continue
+            named, it, them, fails = ", ".join(labels), _verb(labels, "it", "they"), _verb(labels, "it", "them"), _verb(labels, "fails", "fail")
         if how == FAILS_THERE:
             said = (
                 f"{named} passed before this change and {fails} now, and {it} also {fails} on the code as it was found, {data}. {WHOSE_DATA} "

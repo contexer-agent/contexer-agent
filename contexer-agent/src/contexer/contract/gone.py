@@ -79,6 +79,11 @@ _CONTROLS = frozenset({"button", "checkbox", "combobox", "menuitem", "option", "
 _QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,80})["'`”’]""")
 _SAYS_EMPTY = re.compile(r"\b(?:no|nothing|none|empty)\b", re.IGNORECASE)
 _TICKED = ("checkbox", "switch", "radio")
+# What an outline may have between a heading and the items of its list: what holds them, what filters them, and how many there are.
+_HOLDS_ITEMS = ("list", "table", "rowgroup", "feed", "generic")
+_LISTS = ("list", "table", "feed")
+_FILTERS = ("checkbox", "switch", "textbox", "searchbox", "combobox")
+_COUNTS = re.compile(r"(?!.*\b(?:no|none|nothing|not|empty|yet)\b)[1-9][\d,.]* .*[.!?]$")
 # What is seen wherever it is, whatever else is on the page. A list, a table or a region only holds others: empty it takes no
 # space, and what takes no space is not visible. An option is not visible while its list is closed.
 _SHOWS_ITSELF = (
@@ -426,6 +431,56 @@ def outline(page: str, role: str) -> list[Said]:
         elif found:
             said[found[-1][1]].lines.extend(part for part in (name, says) if part)
     return said
+
+
+def under_heading(page: str, heading: str) -> str:
+    """The list the outline ``page`` has under ``heading``, up to the first line that is in none of its items. '' when not exactly
+    one heading says it, when another stands right beside it (two titles, and then their two lists), and when something stands
+    before the list that may be the title of another.
+
+    Never more than the replay finds there (``verification/under.py``), and fewer where an outline does not tell.
+    """
+    lines = [(text, line, len(line["pad"]) if line is not None else -1) for text in page.split("\n") for line in [_LINE.match(text)]]
+    called = [n for n, (_text, line, _depth) in enumerate(lines) if line is not None and line["role"] == "heading" and _folded(_name_of(line)) == _folded(heading)]
+    if len(called) != 1:
+        return ""
+    [start] = called
+    title, _line, depth = lines[start]
+    above = next(((text, its) for text, its, _depth in reversed(lines[:start]) if its is not None and not _let_pass(its)), None)
+    if above is not None and above[1]["role"] == "heading" and _level(above[0]) == _level(title):
+        return ""
+    found, inside, fields = list[str](), -1, set[str]()
+    for text, line, at in lines[start + 1 :]:
+        if line is None or (0 <= inside < at):
+            found.append(text)
+            continue
+        inside, role, said = -1, line["role"], _folded(line["says"] or "")
+        if at < depth or not (
+            role in ITEM_ROLES
+            or (role in _HOLDS_ITEMS and not line["name"] and not (found and role in _LISTS))
+            or (not found and role in _FILTERS)
+            or (not found and (_let_pass(line) or (role == "text" and said in fields)))
+        ):
+            break
+        if role in ITEM_ROLES:
+            found.append(text)
+            inside = at
+        elif role in _FILTERS:
+            fields.add(_folded(_name_of(line)))
+    return "\n".join(found)
+
+
+def _let_pass(line: re.Match[str]) -> bool:
+    """Whether the line says how many there are, and is no title."""
+    return line["role"] == "paragraph" and bool(_COUNTS.match(_folded(line["says"] or "")))
+
+
+def _name_of(line: re.Match[str]) -> str:
+    return (line["name"] or "").replace('\\"', '"')
+
+
+def _level(text: str) -> str:
+    return "".join(re.findall(r"\[level=\d+\]", text)[:1])
 
 
 def _has(seen: str | None, role: str, name: str) -> bool:

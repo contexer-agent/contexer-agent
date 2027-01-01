@@ -161,6 +161,18 @@
 
 ### Fixed
 
+- **A check finds an item under its heading when a count or a filter stands between the heading and the list (#612).** On a page with
+  "History", "37 symptoms logged in the last 7 days.", a box "Show only open" and then the list, no check could find `listitem "..."
+  under "History"`, whatever was built, and all nine checks of a live draft named their item so. Any other text there may be the
+  title of another list, or say that there is nothing, and still keeps the item from being found.
+- **A drafted check that contradicts itself, or expects "at least 0" of something, is flagged (#609, #610).** One check wanted the button
+  "Reopen" to be there and not there. Another said that an entry is hidden by expecting at least 0 of it, which any number meets, so a
+  filter that does nothing passed. The model is asked once to put the second right; of two lines against each other you choose.
+- **No repair is paid for an earlier check that the app sends away from the sign-in page (#613).** A check of the sign-in page that starts signed in
+  is sent on to the app, now before its first step and now after it. Its two failures read differently, so the change was said to have
+  broken it, and the coding agent began to rewrite a sign-in page nobody had asked about. Such a check is not judged now, and the
+  run says to give it `"login": false`.
+- **An entry the page has several times is flagged also when the check names its heading (#611).**
 - **A run says when the coding agent changed the data the checks start from (#354).** A file such as `tests/seed.sql` that `[app] reset`
   loads was rewritten in a repair so that it held the rows the checks look for, and no line named it. The file stays as the agent
   left it, and the result tells you to read that part of the change.
@@ -186,7 +198,7 @@
   `[app] reset` a check that adds an item and presses the button in its row passed once and failed from the second run on,
   since two items had that name. The other way round, "the added item is in the list" passed on the item left before when an
   attempt had broken adding. New drafts give such items a tag ("q7k3v alpha"), and each replay types another one in its
-  place. The contract is not changed and results have its names. A contract you have already approved is played as before.
+  place, with a reset too, since one may not cover what a check adds (#614). The contract is not changed and results have its names. A contract you have already approved is played as before.
 - **A file you save while a run looks at the code as it was found is no longer lost (#418).** To learn whether the change broke
   an earlier check, a run puts the files from before it back into the project for some seconds to minutes, and then the
   attempt's again. A file you made in that time was gone afterwards and an edit was written over, without a word. A new file

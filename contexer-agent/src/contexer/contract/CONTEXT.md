@@ -18,12 +18,12 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `lint.py` | What always passes, or cannot pass |
 | `kinds.py` | The flags `--yes` stops at |
 | `gaps.py` | What the checks leave out |
-| `marks.py` | What a goal plainly says of a mark |
-| `filters.py` | Checks no correct app passes |
+| `marks.py` | What a goal says of a mark |
+| `filters.py`, `itself.py` | Checks no correct app passes |
 | `owndata.py` | A check that finds its own data; orders |
 | `untouched.py` | A value an untouched row lacks |
 | `stays.py` | Whether a check says so: other rows stay |
-| `openform.py` | An open form: its row and values |
+| `openform.py` | An open form's row, values |
 | `leftout.py` | Values the new form lacks |
 | `plainrow.py`, `samename.py` | An item the page lacks, or has twice |
 | `gone.py` | Checks on what is gone |

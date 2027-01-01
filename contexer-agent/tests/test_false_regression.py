@@ -49,10 +49,12 @@ from contexer.gate.models import AsFound
 from contexer.github.handoff import pull_request_body
 from contexer.graph import GraphController, facts
 from contexer.graph.context import RunEvent
+from contexer.graph.found_code import sign_in_of
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
-from contexer.verification.checks import CheckResult, ExpectationOutcome
+from contexer.verification.checks import CheckResult, Expectation, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
+from contexer.verification.runner import CheckRunner
 from tests.test_outlived_service import _Docker, docker  # noqa: F401 - a fixture
 from tests.test_stale_server import (
     EARLIER,
@@ -320,6 +322,60 @@ async def test_a_check_that_fails_for_another_reason_on_the_code_as_it_was_found
     assert ran.asked.count("keeps") == 1 + IN_AN_ATTEMPT + FOUND
     [said] = ran.found
     assert "another reason" in said and "5 rows" in said  # what the second of its two tries saw
+
+
+class _SentAway(_Asks):
+    """`keeps` starts signed in, and the app sends it from `/login` to `/app`: at times before its first step, at times after."""
+
+    sent = "from /login to /app"
+
+    def _ask(self, url: str, cid: str) -> CheckResult:
+        seen = super()._ask(url, cid)
+        if cid == "keeps" and not seen.passed and _text(type(self).project) == "old":
+            seen.redirect, seen.redirect_advice = type(self).sent, 'it started signed in with the [auth] account: give it "login": false'
+        return seen
+
+
+SIGNS_IN = """
+[auth]
+url = "{at}"
+steps = [{{ action = "click", target = {{ role = "button", name = "Sign in" }} }}]
+expect = [{{ kind = "url", contains = "/app" }}]
+"""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("at", "sent", "excused"),
+    [
+        ("/login", "from /login to /app", True),
+        ("http://localhost:9/login/?next=%2F", "from /login to /app", True),
+        ("/login", "from / to /home", False),  # every visitor is sent on there, and the check passed that way
+        ("/", "from / to /home", False),
+        ("", "from /login to /app", False),
+    ],
+)
+async def test_a_check_of_the_sign_in_page_that_is_sent_away_from_it_there_is_not_the_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, sent: str, excused: bool
+) -> None:
+    async def sign_in(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"cookies": [], "origins": []}
+
+    monkeypatch.setattr(CheckRunner, "sign_in", sign_in)  # the run signs in with a runner of its own before the first turn
+    project, contracts = _app(tmp_path, SIGNS_IN.format(at=at) if at else "")
+    base = type("_Away", (_SentAway,), {"sent": sent})
+    ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "broken"}, {"keeps.txt": "broken again"}], rounds=1, base=base)
+
+    [said] = ran.found[:1]
+    if not excused:
+        assert "another reason" in said and ran.outcome.regressions == {KEEPS: 1}
+        return
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and ran.outcome.regressions == {}
+    about = contracts[1].criteria[0].check
+    assert about is not None and sign_in_of(about, at) == at
+    sent_on = about.model_copy(update={"expect": [*about.expect, Expectation(kind="url", contains="/app")]})
+    assert sign_in_of(sent_on, at) is None  # that it is sent on is what such a check is about
+    assert len(ran.prompts) == 1 and '"login": false' in said and "the checks stored" not in said and '"login": false' in ran.outcome.reason
 
 
 @pytest.mark.anyio
