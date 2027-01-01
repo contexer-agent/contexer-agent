@@ -35,6 +35,14 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from contexer.contract.amounts import (
+    ask_for_a_number,
+    cancels_a_number,
+    letters_typed,
+    no_cents,
+    only_numbers,
+    shows_as_another,
+)
 from contexer.contract.filters import (
     ACROSS,
     PAIRS,
@@ -339,7 +347,18 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                     f"and expects exactly what the page shows then: the empty message, or that no item is listed.{_AND_WHAT_STAYS}",
                 )
             )
-    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen) + _not_refused(goal, checks)
+    gaps += unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
+    return gaps + _not_refused(goal, checks) + letters_in_amounts(goal, checks, seen) + no_cents(plain(goal), _all_saved(checks), seen)
+
+
+def _all_saved(checks: Sequence[tuple[str, Check]]) -> list[tuple[str, Check, list[Step]]]:
+    """The checks that read something, each with what it puts into fields and saves."""
+    return [(check_id, check, [step for step, _at in _saved_in(check)]) for check_id, check in checks if _reads(check)]
+
+
+def letters_in_amounts(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None) -> list[Gap]:
+    """``amounts.letters_typed`` of ``checks``."""
+    return letters_typed(goal, checks, _all_saved(checks), seen)
 
 
 def _typed_for_two(check: Check, verb: str) -> bool:
@@ -386,14 +405,18 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str |
             said.setdefault(_folded(name), f'"{name}"')
     gaps: list[Gap] = []
     commas = any(_THOUSANDS.search(text) for row in rows_in(seen or "") for text in row.texts)
+    letters = {gap.check_id for gap in letters_in_amounts(goal, checks, seen)}  # a right app may not be able to run those
+    numbers, saved = only_numbers(checks, letters), _all_saved(checks)
     for name, control in said.items():
         answers = [_answers_a_question(check, press) for _id, check in checks for press in _presses(check) if press.name == name]
-        if (answers and all(answers)) or any(_cancels_typed(check, name, commas) for _id, check in checks):
+        if (answers and all(answers)) or any(check_id not in letters and ((_cancels_typed(check, name, commas) and not shows_as_another(check, saved, seen)) or _cancels_an_amount(check, name, saved, seen)) for check_id, check in checks):
             continue
         gaps.append(
             Gap(
                 f"{ACROSS}{NOT_CANCELLED} {control}: no check types into a field, presses it and expects the typed text to be hidden",
-                f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
+                f"Add a check that opens what {control} belongs to, {ask_for_a_number(control, checks, saved, seen)}."
+                if numbers
+                else f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
                 "expects that text to be hidden (a `hidden` expectation on the text"
                 f"{', a number with its commas as the page writes it' if commas else ''}). Where something was there before "
                 f"(a saved note being edited), expect it to be visible still.{_AND_WHAT_STAYS}",
@@ -425,6 +448,16 @@ def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
         if gone and any(_has(said, text) or (not commas and _has(_as_typed(said), text)) for text in typed):
             return True
     return False
+
+
+def proves_a_cancel(checks: Sequence[tuple[str, Check]], check: Check, seen: str | None) -> bool:
+    """Whether ``check`` types an amount, cancels, and reads that the number of its row, as the others of ``checks`` say which, is as it was."""
+    return any(_CANCEL_NAME.search(p.name) and _cancels_an_amount(check, p.name, _all_saved(checks), seen) for p in _presses(check))
+
+
+def _cancels_an_amount(check: Check, name: str, saved: Sequence[tuple[str, Check, Sequence[Step]]], seen: str | None) -> bool:
+    pressed = next((p.at for p in _presses(check) if p.name == name), None)
+    return pressed is not None and cancels_a_number(check, pressed, saved, seen)
 
 
 def _with_nothing(check: Check, makes: bool) -> bool:
@@ -748,6 +781,8 @@ def _not_refused(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     if not saves:
         return []
     tried = {kind: check_id for check_id, kind in reversed(saves) if kind}
+    if untouched := _saves_an_untouched_form(goal, checks):
+        tried.setdefault("empty", untouched)
     like = next((f"the same steps as [{tried[kind]}]" for kind in named if kind in tried), "a check that types it into that field, saves")
     return [
         Gap(
@@ -757,6 +792,25 @@ def _not_refused(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
         for kind in named
         if kind not in tried
     ]
+
+
+def _saves_an_untouched_form(goal: str, checks: Sequence[tuple[str, Check]]) -> str:
+    """The check that opens a form, types nothing, presses what another check saves it with, and expects words the goal quotes; '' for none.
+
+    That is the empty value too. Not with an "Edit", whose form opens with a value in it.
+    """
+    savers = {_called(check.steps[at].target) for _id, check in checks for _step, at in _saved_in(check)} - {""}
+    quoted = {_folded(said) for said in _QUOTED_LONG.findall(goal)}
+    for check_id, check in checks:
+        if any(step.action in ("fill", "select") or opens_an_edit(step) for step in check.steps):
+            continue
+        presses = [_called(step.target) for step in check.steps if step.action == "click"]
+        if len(presses) > 1 and presses[-1] in savers and any(not _is_gone(e) and (quoted - {_folded(name) for name in presses}) & {_folded(said) for said in _said_by(e)} for e in check.expect):
+            return check_id
+    return ""
+
+
+_QUOTED_LONG = re.compile(r"""["“]([^"“”\n]{4,160})["”]""")
 
 
 def saves_nothing(check: Check, seen: str | None) -> Step | None:

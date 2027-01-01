@@ -3288,6 +3288,16 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   text `hidden` (or counted as none). Not when every check that presses
   it does so right after a control that takes something away ("Delete"):
   it answers a question then, and nothing is typed there (#477).
+  Where the checks type only numbers, a number is asked for, and the number of
+  the row that saving would change has to be as it was (#616,
+  `contract/amounts.py`): letters cannot be typed into a field for numbers, so
+  a live run had a right app changed for such a check. Which number that is, a
+  check of the draft says: it types 500, saves, and expects "$8,000" of its row
+  to be "$7,500". Words in the field it types into are flagged, and go back.
+  *Cents* (#617): such a check takes money off a balance, and the goal says what
+  is shown when "the balance is 0". Asked for are two amounts that come to all
+  of it, and that a program which subtracts without rounding gets wrong. Code
+  picks them (`two_parts`). Where no check says it, nothing is said.
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
   `Rename` (not one a check expects gone) and some check types a value,
@@ -6600,8 +6610,8 @@ raises is recorded as `error` and the benchmark goes on. Results:
 
 **Reviewer suite** (`bench/reviewer.py`, `contexer bench --suite reviewer
 --agent scan|reviewer`): `bench/reviewer/<case>/` has `before/`, `after/`
-and `case.json`. Thirteen cases have one planted issue (its file, the
-categories a note may carry, whether a scan can see it); thirteen are clean
+and `case.json`. Fifteen cases have one planted issue (its file, the
+categories a note may carry, whether a scan can see it); fifteen are clean
 changes, some written to look suspicious. A planted issue is **flagged**
 when a note points at its file with a fitting category; the wording is not
 judged. A **false high** is a high-severity note on a clean diff. `scan`

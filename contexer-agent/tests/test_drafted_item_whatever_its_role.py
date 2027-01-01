@@ -142,7 +142,7 @@ def test_the_fields_of_a_form_are_still_asked_about() -> None:
     right = made.model_copy(update={"steps": [*made.steps[:2], fill.model_copy(update={"target": fill.target.model_copy(update={"within": None})}), made.steps[3]]})
     [(_id, _said, kept)] = settle(GOAL, [("edits", "Editing", made)], [("edits", "", right)], SEEN)
     assert kept == as_on_the_page(made, SEEN)
-    assert [step.describe() for step in kept.steps[2:]] == ['fill spinbutton "New amount" with "5000"', 'click button "Save" (the one called exactly that)']
+    assert [step.describe() for step in kept.steps[2:]] == ['fill textbox "New amount" with "5000"', 'click button "Save" (the one called exactly that)']
 
 
 def test_an_item_that_a_model_wrote_itself_is_counted_as_any_other() -> None:

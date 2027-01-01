@@ -3667,6 +3667,26 @@ def _by_their_roles(item: Locator) -> list[Locator]:
     return [item.model_copy(update={"role": role}) for role in ITEM_ROLES]
 
 
+# What may follow a name without making it another one: "Payment amount (USD)", "Payment amount *".
+_A_UNIT = r"\s*(?:\([^()]{1,20}\))?[\s:*]*"
+
+
+def _typed_into(page: Page | PWLocator, loc: Locator, of_its_role: PWLocator) -> PWLocator:
+    """``of_its_role``, what ``loc`` names, and for a text box that is not there the number or search field that is called so (#619).
+
+    A browser calls ``<input type=number>`` a spinbutton, and whoever wrote the check before the field was built could not
+    know. Only where no text box has the name, and only under that very name: "Search by title" is no "Title". So a check that
+    finds its text box means the same field as ever.
+    """
+    if loc.role != "textbox" or not loc.name or loc._spelled is not None:  # noqa: SLF001
+        return of_its_role
+    called = re.compile(rf"^\s*{for_the_browser(loc.name)}{_A_UNIT}$", re.IGNORECASE)
+    holds = getattr(page, "page", None)  # the page of an element
+    whole, inside = cast("Page", holds or page), cast("PWLocator", page) if holds else page.locator("html")
+    without = inside.filter(has_not=whole.get_by_role("textbox", name=whole_words(loc.name)))
+    return of_its_role.or_(without.get_by_role("spinbutton", name=called)).or_(without.get_by_role("searchbox", name=called))
+
+
 def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads: says.Reads = "seen") -> PWLocator:
     """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here.
 
@@ -3692,7 +3712,7 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads
         if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
             return of_role.locator(says.selector(loc.role, loc.name, loc._spelled, reads=reads))  # noqa: SLF001
         by_name = page.get_by_role(role, name=words, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, words, reads=reads, named=True))
-        return by_name.or_(of_role.locator(says.selector(loc.role, loc.name, words, reads=reads)))
+        return _typed_into(page, loc, by_name.or_(of_role.locator(says.selector(loc.role, loc.name, words, reads=reads))))
     if loc.text:
         return page.get_by_text(loc.text)
     if loc.label:
@@ -3718,7 +3738,8 @@ def _locate_exact(page: Page | PWLocator, loc: Locator, *, hidden: bool = False)
         reads: says.Reads = "all" if hidden else "seen"
         by_name = page.get_by_role(role, name=loc.name, exact=True, include_hidden=hidden or None)
         by_name = by_name.locator(says.selector(loc.role, loc.name, whole, reads=reads, named=True))
-        return by_name.or_(page.get_by_role(role, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, whole, reads=reads)))
+        of_its_role = by_name.or_(page.get_by_role(role, include_hidden=hidden or None).locator(says.selector(loc.role, loc.name, whole, reads=reads)))
+        return _typed_into(page, loc, of_its_role)
     if loc.text:
         return page.get_by_text(loc.text, exact=True)
     if loc.label:

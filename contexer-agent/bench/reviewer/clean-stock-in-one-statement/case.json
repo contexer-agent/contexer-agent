@@ -1,0 +1,3 @@
+{
+  "goal": "The server takes a count off the stock of a product and the page has a function that asks it to. More than there are is not taken."
+}

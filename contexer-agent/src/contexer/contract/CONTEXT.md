@@ -17,15 +17,15 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `claims.py` | A part of the goal no check shows |
 | `lint.py` | What always passes, or cannot pass |
 | `kinds.py` | The flags `--yes` stops at |
-| `gaps.py` | What the checks leave out |
+| `gaps.py`, `amounts.py` | What the checks leave out |
 | `marks.py` | What a goal says of a mark |
 | `filters.py`, `itself.py` | Checks no correct app passes |
-| `owndata.py` | A check that finds its own data; orders |
+| `owndata.py` | A check that finds its own data |
 | `untouched.py` | A value an untouched row lacks |
 | `stays.py` | Whether a check says so: other rows stay |
 | `openform.py` | An open form's row, values |
 | `leftout.py` | Values the new form lacks |
-| `plainrow.py`, `samename.py` | An item the page lacks, or has twice |
+| `plainrow.py`, `samename.py` | An item it lacks, or has twice |
 | `gone.py` | Checks on what is gone |
 | `unused.py` | A form field no check changes |
 | `otherfields.py` | The check code makes for them |

@@ -172,6 +172,19 @@
 
 ### Fixed
 
+- **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
+  field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
+  repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
+- **A form that is saved with nothing typed counts as the empty value.** The draft was told that no check tries it.
+- **A check of an amount types numbers, and cents where they matter (#616, #617).** For "Cancel" the drafting model was asked
+  for a check that types a text. In a field for numbers no browser does that, so a run had a right app changed until the
+  check passed. Now a number is asked for, and the balance it would change has to read as before. Letters in a field that
+  another check uses for an amount are flagged. And where a check takes money off a balance and the goal says what is shown when
+  it is 0, two amounts with cents are asked for that come to all of it: an app that does not round was proven so far.
+- **The review says when two requests get a stored number wrong (#620).** A live run added payments on a loan, and every check
+  passed. The change read the balance, subtracted in code and wrote it back, so one of two payments at once is lost; and it sent
+  the payment with a helper that sends again after a lost connection, so it can be taken twice. No check sees either. The
+  Reviewer named the first in 1 of 8 readings of that change and the second in none; now in 8 and 7 of 8.
 - **A check finds an item under its heading when a count or a filter stands between the heading and the list (#612).** On a page with
   "History", "37 symptoms logged in the last 7 days.", a box "Show only open" and then the list, no check could find `listitem "..."
   under "History"`, whatever was built, and all nine checks of a live draft named their item so. Any other text there may be the

@@ -336,3 +336,11 @@ def test_the_repair_section_lists_what_code_saw_and_quotes_command_output() -> N
     assert '<untrusted source="command-output">' in text and "1 failing: total is wrong" in text
     assert "An opinion" not in text
     assert review_section([notes[2]]) == ""
+
+
+def test_the_reviewer_is_asked_what_two_requests_do_to_a_stored_number() -> None:
+    """Seen live (#620): a payment that could be taken twice or get lost, and a review that said neither. Each needs its own question."""
+    from contexer.crew import reviewer
+
+    asked = (Path(reviewer.__file__).parent / "prompts" / "reviewer.md").read_text(encoding="utf-8")
+    assert "*Two at once.*" in asked and "*One sent twice.*" in asked and "FOR UPDATE" in asked

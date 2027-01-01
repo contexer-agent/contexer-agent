@@ -1,9 +1,9 @@
 """The reviewer benchmark: does the review flag an issue planted in a diff, and is it quiet on a clean one?
 
 ``bench/reviewer/<case>/`` holds ``before/`` and ``after/`` (a few small
-files each) and ``case.json`` with the goal of the change. Thirteen cases have one
+files each) and ``case.json`` with the goal of the change. Fifteen cases have one
 planted issue: its file, the categories a note about it may carry, and
-whether a scan by code can see it. Thirteen are clean changes, some of them
+whether a scan by code can see it. Fifteen are clean changes, some of them
 written to look suspicious (a key read from the environment, a placeholder
 in a README, an error that is logged).
 
