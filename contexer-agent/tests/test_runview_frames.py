@@ -50,7 +50,7 @@ class Tty(io.StringIO):
 class Terminal:
     """As much of a terminal as the run view uses: rows, a cursor that cannot leave the screen, and a scrollback."""
 
-    _PIECE = re.compile(r"\x1b\[(\??[\d;]*)([A-Za-z])|\r|\n|[^\x1b\r\n]+")
+    _PIECE = re.compile(r"\x1b\][^\x07]*\x07|\x1b\[(\??[\d;]*)([A-Za-z])|\r|\n|[^\x1b\r\n]+")
 
     def __init__(self, width: int, height: int) -> None:
         self.width, self.height = width, height
@@ -64,7 +64,9 @@ class Terminal:
             assert piece.start() == at, f"something this terminal does not know: {text[at : piece.start()]!r}"
             at = piece.end()
             whole, final = piece[0], piece[2]
-            if whole == "\r":
+            if whole.startswith("\x1b]"):
+                pass  # the tab's title, which is not on the screen
+            elif whole == "\r":
                 self.x = 0
             elif whole == "\n":  # as a terminal is sent it: a line feed with its carriage return
                 self.x, self.y = 0, self.y + 1

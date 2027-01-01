@@ -146,6 +146,22 @@ def test_y_at_a_terminal_approves_and_names_the_person(
     assert stored.status == "approved" and stored.approval.by != AUTOMATIC_APPROVAL
 
 
+def test_y_at_a_terminal_does_not_approve_checks_that_json_did_not_show(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: None
+) -> None:
+    """A resume with a correction has new checks to approve, and --json prints none of them: the y was for nothing anybody saw."""
+    _goal_run(project, tmp_path, monkeypatch, input="")  # left at the question
+    run_id = str(_latest(project)["run_id"])
+    args = ["run", "--dir", str(project), "--agent", "scripted", "--model", _turns(tmp_path), "--resume", run_id]
+
+    result = CliRunner().invoke(cli, [*args, "--correct", "Tasks can be added with Enter too", "--json"], input="y\ny\n")
+
+    end = json.loads(result.stdout.splitlines()[-1])
+    assert end["event"] == "end" and end["terminal"] == "needs_human" and result.exit_code == end["exit_code"] != 0
+    assert "without --json" in end["reason"] and "--yes" in end["reason"]
+    assert _only(project).status == "draft"
+
+
 def test_y_on_a_pipe_with_no_terminal_does_not_approve(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     result = _goal_run(project, tmp_path, monkeypatch, input="y\n")
     out = _plain(result.output)

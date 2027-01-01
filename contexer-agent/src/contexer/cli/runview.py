@@ -176,6 +176,7 @@ class RunView:
         self._before_command: tuple[str, float, str, dict[str, Any]] = ("", 0.0, "", {})
         # What the mascot's gestures need of the events beside the rest of this view (``gestures.py``).
         self.cues = gestures.Cues()
+        self._tab_says = ""
         self.spent_usd = 0.0
         self._turn(None)
         self._started = time.monotonic()
@@ -302,7 +303,21 @@ class RunView:
             self._now("", event.at)
             self.stop()
         self._mascot(gestures.follow, event, shown)
+        if kind != "end":
+            self._tab(self._far())
         self._refresh()
+
+    def _far(self) -> str:
+        """How far the run is, for the terminal's tab: ``prove, 3 of 7``."""
+        if self.replay is not None and self.replay["total"]:
+            return f"{self.step}, {self.replay['done']} of {self.replay['total']}"
+        of = f" of {self.max_attempts}" if self.max_attempts else ""
+        return f"{self.step}, attempt {self.attempt}{of}" if self.attempt else self.step
+
+    def _tab(self, text: str) -> None:
+        if text != self._tab_says:
+            self._tab_says = text
+            term.tab(self.console, text)
 
     def _mascot(self, ask: Callable[..., Any], *about: Any) -> Any:
         """What ``gestures.py`` answers. A fault in it is no reason to lose an event or stop a run: then it is None."""
@@ -558,6 +573,7 @@ class RunView:
     def stop(self) -> None:
         """Take the live block away, for a question to the person or at the end. ``handle`` brings it back."""
         with self._lock:
+            self._tab("")
             if self._live is not None:
                 # Rich's stop only tells its refresh thread to end. Waiting for it means nothing redraws the
                 # block once this returns: the thread never waits for the view (``live_block``), so it cannot hang.

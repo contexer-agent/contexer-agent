@@ -6174,6 +6174,17 @@ the values a view needs). Two things come from the same events:
   window made lower during a run scrolls the top rows of the stage away before
   the view hears of it, and those few rows stay in the scrollback.
 
+  *The question* (`cli/ask_panel.py`). Under the list of checks to approve, a
+  terminal with room for the stage has a panel: the owl with its sign, the
+  chosen check with its steps (the arrow keys choose) and the line being typed.
+  The panel decides nothing. It gives back the line that was typed when Enter
+  is pressed, and `run_approval.py` judges it as it judges a prompt's. Keys
+  pressed before the panel was drawn are thrown away, and an Enter that arrives
+  with other text, or within 50 ms of it, is part of a paste and becomes a
+  space. Where the keys cannot be read the prompt asks. While the pull request
+  is opened the owl carries a letter (`stage.handing_over`), and the terminal's
+  tab says how far the run is (`term.tab`).
+
   The block is always at least one row shorter than the terminal
   (`runblock.draw`). It is erased from the row under it, and a terminal
   cannot go up into its scrollback: a block as tall as the screen has

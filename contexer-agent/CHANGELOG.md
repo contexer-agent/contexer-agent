@@ -10,6 +10,11 @@
   does, and it falls asleep when the model is silent. One line says what happens now and one who does it; what failed
   stands beside the owl with what the browser saw. A smaller terminal, or one with fewer colours, keeps the block it
   had. Logs, pipes, `--plain` and `--json` do not change. `CONTEXER_NO_MOTION=1` holds the owl still.
+- **The checks can be read one by one where they are approved (#627).** In such a terminal the arrow keys go through the
+  checks under the question, each with its steps and what it expects. Only a typed `y` or `yes` and then Enter approves:
+  not an arrow key, an empty Enter, a paste, or a key pressed before the question was there. The owl carries a letter
+  while the pull request is opened, and the terminal's tab says how far the run is and when it waits for you. A script
+  that types at the question should use `--yes`: a `y` and Enter sent at once count as a paste.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
@@ -170,6 +175,10 @@
 - **A check that could not be tried is not drawn as a failure while the browser is at work (#625).** When a button a
   check clicks is not on the page, the run view marked it `✗` and counted it in red until the verdict came and called it
   "could not be checked". It is marked `?` from the start now.
+- **Checks that were never shown cannot be approved (#627).** `contexer run --resume ID --correct "..." --json` at a
+  terminal asked for an approval without printing the checks, and a `y` approved them. Nothing is asked there now: the
+  run ends not approved and says to run without `--json`, or to add `--yes`. And a `y` that was typed or pasted before
+  the second question, for checks drafted without seeing the app, is no answer to it any more.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

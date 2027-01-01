@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from contexer.cli import owl, runblock, stage, term
 from contexer.cli.gestures import FLIGHT
 from contexer.cli.runview import RunView
 from contexer.graph.context import RunEvent
+from tests.test_runview_frames import Terminal
 
 AGENT = "opencode (azure/DeepSeek-V4.1)"
 NAMES = ["Delete opens a dialog", "The dialog names the task", "Confirm removes the task", "Cancel keeps the task", "Escape keeps the task", "The count drops by one", "Still gone after a reload"]
@@ -575,3 +577,62 @@ def test_the_goal_heads_the_stage_before_the_first_checks_are_known() -> None:
     view._refresh = lambda: None  # type: ignore[method-assign]
     _send(view, "phase-quiet", "Reading the project to plan the work", actor="contexer", agent="planner")
     assert "Ask before a task is deleted" in _lines(view, 2.0)[1]
+
+
+# -- the hand-off, and the terminal's tab ---------------------------------------------------------------------
+
+
+def test_the_owl_carries_the_letter_while_the_pull_request_is_opened_and_leaves_nothing() -> None:
+    console = _console(100, 30)
+    with stage.handing_over(console, "Opening a pull request"):
+        pass
+    written = console.file.getvalue()  # type: ignore[attr-defined]
+    assert "Opening a pull request" in written and "▀" in written
+    terminal = Terminal(100, 30)
+    terminal.feed(written)
+    assert not "".join(terminal.held()).strip()
+
+
+def test_every_moment_of_the_hand_off_has_one_height_and_fits() -> None:
+    for tenth in range(80):
+        lines = stage._letter("Opening a pull request " * 9, tenth / 10, 84, still=False)
+        assert len(lines) == len(stage._letter("x", 0.0, 84, still=False))
+        assert all(line.cell_len <= 84 for line in lines)
+    assert stage._letter("x", 1.0, 84, still=True) == stage._letter("x", 7.3, 84, still=True)
+
+
+def test_a_small_terminal_hands_over_with_the_line_it_had(monkeypatch: pytest.MonkeyPatch) -> None:
+    console = _console(60, 20)
+    with stage.handing_over(console, "Opening a pull request"):
+        pass
+    written = console.file.getvalue()  # type: ignore[attr-defined]
+    assert "Opening a pull request" in written and "▀" not in written
+
+
+def _titles(view: RunView) -> list[str]:
+    return re.findall(r"\x1b]0;(.*?)\x07", view.console.file.getvalue())  # type: ignore[attr-defined]
+
+
+def test_the_tab_says_how_far_the_run_is_and_is_given_back() -> None:
+    view = _view(3)
+    _turn(view, 1.0)
+    _call(view, "read", "src/app.js", 2.0)
+    _replay(view, 3.0)
+    _start(view, 0, 4.0)
+    _done(view, 0, 5.0)
+    _verdict(view, 6.0, {1: "got 2 left"})
+    view.stop()
+    titles = _titles(view)
+    assert "contexer: build, attempt 1 of 3" in titles
+    assert "contexer: prove, 1 of 3" in titles
+    assert titles[-1] == ""
+    assert all(one != two for one, two in zip(titles, titles[1:]))  # said once, not at every event
+
+
+def test_the_tab_is_left_alone_without_a_terminal_of_its_own() -> None:
+    file = io.StringIO()  # FORCE_COLOR in a CI job: Rich calls it a terminal, and it is a log
+    view = RunView(Console(file=file, force_terminal=True, color_system="truecolor", _environ={}), agent=AGENT, max_attempts=3)
+    view._refresh = lambda: None  # type: ignore[method-assign]
+    _turn(view, 1.0)
+    view.stop()
+    assert "\x1b]0;" not in file.getvalue()

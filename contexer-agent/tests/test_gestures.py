@@ -158,7 +158,7 @@ def test_files_are_put_back_for_a_short_while(view: RunView) -> None:
     assert _mood(view, 5 + MOMENT) == "idle"
 
 
-@pytest.mark.parametrize(("outcome", "mood"), [("pass", "pass"), ("fail", "fail"), ("error", "fail"), ("needs_action", "idle")])
+@pytest.mark.parametrize(("outcome", "mood"), [("pass", "pass"), ("fail", "fail"), ("error", "fail"), ("needs_action", "warn")])
 def test_a_verdict_stays_until_something_else_begins(view: RunView, outcome: str, mood: str) -> None:
     _replay(view, at=1)
     _verdict(view, outcome, at=5)

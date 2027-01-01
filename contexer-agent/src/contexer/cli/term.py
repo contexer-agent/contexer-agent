@@ -149,6 +149,14 @@ def is_plain(console: Console) -> bool:
     return isinstance(console.file, _PlainFile)
 
 
+def tab(console: Console, text: str) -> None:
+    """Name the terminal's tab ``contexer: text``; "" gives it back. Only a terminal of a person's own has one.
+
+    ``FORCE_COLOR`` in a CI job makes Rich call a log a terminal, so the file itself is asked."""
+    if console.is_terminal and not console.is_dumb_terminal and console.file.isatty() and not is_plain(console):
+        console.set_window_title(f"contexer: {text}" if text else "")
+
+
 def header(console: Console, command: str, subject: str = "") -> None:
     """``contexer run · Users can export their data``: the first line of a command's output."""
     console.print()

@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from contexer.cli.runview import RunView
     from contexer.graph.context import RunEvent
 
-# Every mood there is. ask, letter, warn and glad are for the approval and the end of a run: no event gives them yet.
+# Every mood there is. ask, letter and glad are for the approval and the hand-off, which no event of a run tells of.
 MOODS = (
     "idle", "draft", "ask", "think", "read", "search", "write", "run", "quiet", "asleep",
     "fly", "test", "pass", "fail", "puzzle", "back", "review", "letter", "warn", "glad",
@@ -72,8 +72,8 @@ _TOOLS = {
     "shell": "run",
 }
 _CREW = {"intent": "draft", "planner": "read", "triage": "puzzle", "diagnoser": "puzzle", "reviewer": "review"}
-# A verdict that needs a person is neither green nor red.
-_VERDICTS = {"pass": "pass", "fail": "fail", "error": "fail"}
+# A verdict that needs a person is neither green nor red: the mascot holds up its one yellow sign.
+_VERDICTS = {"pass": "pass", "fail": "fail", "error": "fail", "needs_action": "warn"}
 # How a check ended. One that could not be tried, or that passed only on its second replay, is neither: it is puzzled.
 _ENDED = {"verified": "pass", "refuted": "fail"}
 _RESULTS = ("pass", "fail", "puzzle")

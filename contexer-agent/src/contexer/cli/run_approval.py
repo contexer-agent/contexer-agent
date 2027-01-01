@@ -12,12 +12,13 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+from collections.abc import Sequence
 from typing import Any
 
 import typer
 from rich.console import Console
 
-from contexer.cli import term
+from contexer.cli import ask_panel, term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.kinds import CannotPass, InShort, in_short, named, none_can_pass, why_none
@@ -54,16 +55,31 @@ def read_decision(typed: str) -> tuple[str, str]:
     return "correction", text
 
 
-def _ask_approval(console: Console, *, can_correct: bool = True, again: bool = False, question: str = "") -> tuple[str, str]:
+def _ask_approval(
+    console: Console, *, can_correct: bool = True, again: bool = False, question: str = "", checks: Sequence[str] = ()
+) -> tuple[str, str]:
     """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used.
 
     ``again``: a run that was built against these checks asks about them again, so only y and n are answers.
-    ``question`` is asked where more is approved than checks (``deslop_cli.py``).
+    ``question`` is asked where more is approved than checks (``deslop_cli.py``). ``checks``: the lines of the list
+    above, to read them check by check in a panel where the terminal can show one (``ask_panel.py``). Its answer is
+    a typed line like the prompt's, and is judged here. A console that prints nothing showed no checks: that is a no.
     """
-    keys = f"y approve · n do not approve{'' if again else ' · e edit the checks in your editor'}"
-    console.print(f"  [dim]{keys}{' · or type what to change' if can_correct and not again else ''}[/]")
+    if console.quiet:
+        return "reject", ""
+    asked = question or APPROVE_QUESTION
+    correct = " · or type what to change" if can_correct and not again else ""
+    panel_keys = f"y approve · n do not approve{'' if again else ' · e edit'}{correct}"
+    first, keys_said = True, False
     while True:
-        kind, text = read_decision(typer.prompt(question or APPROVE_QUESTION, default="", show_default=False))
+        typed = ask_panel.ask(console, asked, checks, panel_keys, bell=first) if checks else None
+        if typed is None:
+            if not keys_said:
+                console.print(f"  [dim]y approve · n do not approve{'' if again else ' · e edit the checks in your editor'}{correct}[/]")
+            checks, keys_said = (), True
+            typed = typer.prompt(asked, default="", show_default=False)
+        first = False
+        kind, text = read_decision(typed)
         if kind == "unclear":
             console.print(f"  '{escape(text)}' is not one of the keys. Nothing was approved.")
         elif again and kind in ("edit", "correction"):
@@ -80,6 +96,9 @@ def approve_unseen(console: Console, question: str = UNSEEN_QUESTION) -> bool:
     Seen in a real run: checks drafted for an app that had not started were approved 44 seconds later, and two
     repair rounds were spent on a button the app never had.
     """
+    if console.quiet:
+        return False
+    ask_panel.forget_typed()  # a y that was typed before this question is no answer to it
     kind, _ = read_decision(typer.prompt(question, default="", show_default=False))
     if kind != "approve":
         console.print("  Not approved: the second answer was not y.")
@@ -132,6 +151,15 @@ def _not_at_a_terminal(contract_id: str) -> tuple[str, str]:
     return (
         "this is not a terminal, so nobody read the checks",
         f"read them, then `contexer contract approve {contract_id}`. Or pass --yes: "
+        "that approves without a reading and is recorded as not reviewed by a person.",
+    )
+
+
+def _not_shown(contract_id: str) -> tuple[str, str]:
+    """Why nothing was approved where the output is JSON: nothing above the question was printed, so nobody read it."""
+    return (
+        "--json prints no checks to read, so nobody was asked about them",
+        f"run the same command without --json to read the checks of {contract_id} and answer. Or add --yes: "
         "that approves without a reading and is recorded as not reviewed by a person.",
     )
 

@@ -8,7 +8,7 @@ The `contexer` command: parses, calls the packages below, prints. Group: Command
 | File | What it holds |
 | --- | --- |
 | `gate_cli.py` | `register()` wires every command; `verify`, `replay` and the contract commands. Exit 0 pass, 1 fail, 2 needs action, 3 error |
-| `run_cli.py`, `run_approval.py`, `run_resources.py` | `contexer run`; the approval prompt (only `y` or `yes`); its agent, models, budget |
+| `run_cli.py`, `run_approval.py`, `ask_panel.py`, `run_resources.py` | `contexer run`; the approval (only `y` or `yes`), its panel; agent, models, budget |
 | `ctrl_c.py` | Ctrl+C in `verify`, `test` and others; not `run` |
 | `lastwords.py` | Why an app did not start, no secret |
 | `leftover.py` | A stopped run's approved contract |

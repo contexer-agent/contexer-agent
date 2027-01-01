@@ -129,6 +129,13 @@ the browser replays them:
 - It nods off after 30 seconds with nothing from the model and sleeps after three
   minutes.
 
+When the checks are ready to approve, the owl holds up a sign and the arrow keys
+go through the checks, each with its steps. Type `y` and press Enter to approve,
+or `n`, `e` or a sentence, as at the prompt of a smaller terminal. No key
+approves by itself, and neither does pasted text: a paste waits in the line until
+you press Enter. The terminal's tab says how far the run is and when it waits for
+you.
+
 To hold it still, set `CONTEXER_NO_MOTION=1`: the words stay the same.
 
 The pictures below are from real runs with Claude Code and were made before

@@ -11,10 +11,15 @@ from __future__ import annotations
 
 import math
 import os
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from rich.cells import cell_len
 from rich.console import Console, Group
+from rich.live import Live
+from rich.style import Style
 from rich.text import Text
 
 from contexer.cli import gestures, owl, runblock, term  # runblock: the module, not its names, it imports this one
@@ -49,10 +54,15 @@ def fits(console: Console) -> bool:
     return size.width >= MIN_WIDTH and size.height >= MIN_HEIGHT and owl.can_draw(console)
 
 
+def is_still() -> bool:
+    """Whether the person asked for a picture that does not move."""
+    return os.environ.get(STILL_SWITCH, "").strip().lower() not in ("", "0", "false", "no")
+
+
 def draw(view: RunView, now: float) -> Group:
     """The stage of ``view``, ``now`` seconds into the run: ``HEIGHT`` rows, none wider than the terminal."""
     width = view.console.size.width
-    still = os.environ.get(STILL_SWITCH, "").strip().lower() not in ("", "0", "false", "no")
+    still = is_still()
     first, posts = _posts(view, width)
     steps, bars = _steps(view, now, width, still)
     lines = [
@@ -127,6 +137,34 @@ def _steps(view: RunView, now: float, width: int, still: bool) -> tuple[Text, Te
     return names, bars
 
 
+# -- the hand-off ----------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def handing_over(console: Console, text: str) -> Iterator[None]:
+    """While a pull request is opened: the owl carries the letter, and nothing of it stays. Without the room for it, a line."""
+    if not fits(console):
+        with console.status(f"[dim]{term.escape(text)}...[/]"):
+            yield
+        return
+    began, still = time.monotonic(), is_still()
+
+    def picture() -> Group:
+        return Group(*_letter(text, time.monotonic() - began, console.size.width, still))
+
+    with Live(get_renderable=picture, console=console, refresh_per_second=8, transient=True):
+        yield
+
+
+def _letter(text: str, now: float, width: int, still: bool) -> list[Text]:
+    """The owl in the air with the letter, over what is being done."""
+    lift = 2 if still else 2 + round(2 * math.sin(now * 2))
+    sprite = owl.frame("letter", STILL_AT if still else now, lift=lift)
+    sprite = [[None] * owl.COLUMNS] * (owl.height(4) - len(sprite)) + sprite
+    lines = [_row((MARGIN, _picture(cells))) for cells in sprite]
+    return [Text(), *lines, Text(), _row((MARGIN, _cut(_said(text), width - 2 * MARGIN, "bold")))]
+
+
 # -- the checks ---------------------------------------------------------------------------------------------
 
 
@@ -193,11 +231,17 @@ def _area(view: RunView, now: float, width: int, still: bool, first: int, posts:
     aside += [Text()] * (AREA - len(aside))
     rows = []
     for cells, text in zip(sprite, aside):
-        picture = Text()
-        for cell in cells:
-            picture.append(*(cell or (" ", None)))
+        picture = _picture(cells)
         rows.append(_row((left, picture), (column, text)) if on_the_right else _row((column, text), (left, picture)))
     return rows
+
+
+def _picture(cells: Sequence[tuple[str, Style] | None]) -> Text:
+    """One row of the owl."""
+    picture = Text()
+    for cell in cells:
+        picture.append(*(cell or (" ", None)))
+    return picture
 
 
 def _aside(view: RunView, room: int) -> list[Text]:
