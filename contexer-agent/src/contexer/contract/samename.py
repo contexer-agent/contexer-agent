@@ -23,7 +23,7 @@ from itertools import product, takewhile
 from contexer.contract.gone import outline, page_after, under_heading
 from contexer.contract.itself import says_gone_instead
 from contexer.verification.checks import Check, Locator, Step, whole_words
-from contexer.verification.under import ITEM_ROLES
+from contexer.verification.under import ITEM, ITEM_ROLES, ITEMS
 
 SEVERAL = "items of that name are on the page the draft read, and a step has to be told which one, so this cannot run as long as they are there"
 ADD_ONE = (
@@ -108,13 +108,13 @@ def _item_names(check: Check) -> list[str]:
     """What ``check`` calls the items of lists it names, each once."""
     targets = [step.target for step in check.steps] + [t for e in check.expect for t in (e.target, e.before, e.within)]
     targets += [t.within for t in targets if t is not None]
-    return list(dict.fromkeys(t.name for t in targets if t is not None and t.role in ITEM_ROLES and t.name))
+    return list(dict.fromkeys(t.name for t in targets if t is not None and t.role in ITEMS and t.name))
 
 
 def _renamed(target: Locator | None, names: dict[str, str]) -> Locator | None:
     if target is None:
         return None
-    name = names.get(target.name or "", target.name) if target.role in ITEM_ROLES else target.name
+    name = names.get(target.name or "", target.name) if target.role in ITEMS else target.name
     text = names.get(target.text or "", target.text)  # the item, called by its text
     return target.model_copy(update={"name": name, "text": text, "within": _renamed(target.within, names)})
 
@@ -125,7 +125,7 @@ def _looked_in(check: Check, seen: str | None) -> Iterator[tuple[Locator, str]]:
     After one press outside of an item, still the items whose name the check typed: adding one more leaves those of that name."""
     for at, step in enumerate(check.steps):
         item = step.target.within if step.target is not None else None
-        of_a_list = item is not None and item.role in ITEM_ROLES
+        of_a_list = item is not None and item.role in ITEMS
         if of_a_list and item is not None:
             yield item, page_after(check.steps[:at], seen)
         elif step.action not in ("goto", "wait", "hover"):  # a filter, a tab or a search: the list may be another one now
@@ -133,13 +133,13 @@ def _looked_in(check: Check, seen: str | None) -> Iterator[tuple[Locator, str]]:
             typed = [_plain(one.value) for one in takewhile(lambda one: one.action == "fill", rest)]
             sent, then = rest[len(typed) : len(typed) + 1], rest[len(typed) + 1 : len(typed) + 2]
             item = then[0].target.within if then and then[0].target is not None else None
-            if sent and sent[0].action in ("click", "press") and item is not None and item.role in ITEM_ROLES and _plain(item.name) in typed:
+            if sent and sent[0].action in ("click", "press") and item is not None and item.role in ITEMS and _plain(item.name) in typed:
                 yield item, page_after(check.steps[:at], seen)
             return
     page = page_after(check.steps, seen)
     for expectation in check.expect:
         for target in (expectation.target, expectation.before):
-            if target is not None and target.within is not None and target.within.role in ITEM_ROLES:
+            if target is not None and target.within is not None and target.within.role in ITEMS:
                 yield target.within, page
 
 
@@ -150,6 +150,8 @@ def _of_that_name(page: str, role: str, name: str) -> int:
     The page's text has no space between two lines ("coldMark as resolved"), and the replay reads it so. An item with a control is
     not taken for one without: of the two only one may be called exactly that.
     """
+    if role == ITEM:  # a list item that holds an article of that name is one item, so they are not added up
+        return max(_of_that_name(page, one, name) for one in ITEM_ROLES)
     wanted, holds = _plain(name), whole_words(name)
     items = outline(page, role)
     exact = sum(_plain(item.name) == wanted or (not item.has_control and _plain("".join(item.lines)) == wanted) for item in items)

@@ -46,6 +46,7 @@ from dataclasses import dataclass
 
 from contexer.contract.marks import form_of, keeps_marked, mark_of
 from contexer.verification.checks import Check, Expectation, Locator, Step
+from contexer.verification.under import same_kind
 
 # The start of every line that is about the checks together, so it is told from a flag about one check.
 ACROSS = "across these checks, "
@@ -171,7 +172,7 @@ def _may_have(before: Sequence[Step], scope: Locator, mark: Sequence[str], goal:
         target = step.target
         if target is None or step.action not in _ACTS:
             continue
-        inside = target.within if target.within is not None and target.within.role == scope.role else None
+        inside = target.within if target.within is not None and same_kind(target.within.role, scope.role) else None
         name, after_a_value, was_typed = _name(target), was_typed, step.action == "fill"
         if inside is not None:
             of_another = not (_holds_name(_name(inside), item) or _holds_name(item, _name(inside)))

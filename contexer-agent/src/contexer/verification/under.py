@@ -31,6 +31,9 @@ from __future__ import annotations
 
 # The roles an ``under`` can be given for: the elements of a list, a table or a feed.
 ITEM_ROLES = ("listitem", "row", "article")
+# No role of a page: the item of a list whatever its role, one of these or plain blocks (``anyitem.py``, #437). Only in a ``within``.
+ITEM = "item"
+ITEMS = (*ITEM_ROLES, ITEM)
 # How many items may lie around a heading and its list: a card written as an <article> is one. Deeper is not looked at.
 _MAX_DEPTH = 1
 
@@ -99,6 +102,11 @@ OTHER_ABOVE = f"""(found, ours) => found.some((item) => {{
 }})"""
 
 
+def same_kind(one: str | None, other: str | None) -> bool:
+    """Whether two roles can be of one list: the same, or one is ``item``, which stands for each that an item has."""
+    return one == other or (ITEM in (one, other) and one in ITEMS and other in ITEMS)
+
+
 def _literal(text: str) -> str:
     """``text`` as a string of XPath, which has no way to escape a quote."""
     if "'" not in text:
@@ -117,6 +125,11 @@ def _named(heading: str) -> str:
     """The predicates of an element that is a heading and says exactly ``heading``."""
     wanted = _literal(" ".join(heading.split()))
     return f"[{_HEADING}][{_said('.')}={wanted} or {_said('@aria-label')}={wanted}]"
+
+
+def said_under(heading: str) -> str:
+    """Keeps the texts that come after ``heading`` and before the next one, but for what a control, a message or a choice says."""
+    return f"self::*[not(ancestor-or-self::*[self::a or self::button or {_NO_TITLE}])][preceding::*[{_HEADING}][1]{_named(heading)}]"
 
 
 def heading_xpath(heading: str) -> str:
