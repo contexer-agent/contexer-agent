@@ -6531,8 +6531,8 @@ raises is recorded as `error` and the benchmark goes on. Results:
 
 **Reviewer suite** (`bench/reviewer.py`, `contexer bench --suite reviewer
 --agent scan|reviewer`): `bench/reviewer/<case>/` has `before/`, `after/`
-and `case.json`. Thirteen cases have one planted issue (its file, the
-categories a note may carry, whether a scan can see it); thirteen are clean
+and `case.json`. Fifteen cases have one planted issue (its file, the
+categories a note may carry, whether a scan can see it); fifteen are clean
 changes, some written to look suspicious. A planted issue is **flagged**
 when a note points at its file with a fitting category; the wording is not
 judged. A **false high** is a high-severity note on a clean diff. `scan`

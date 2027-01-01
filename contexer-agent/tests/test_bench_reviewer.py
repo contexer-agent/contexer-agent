@@ -27,10 +27,10 @@ OFF_BY_ONE = {
 STYLE = {"file": "src/cart.css", "line": 1, "quote": ".cart { display: grid; gap: 12px; }"}
 
 
-def test_there_are_thirteen_planted_and_thirteen_clean_cases_and_each_is_a_real_diff() -> None:
+def test_there_are_fifteen_planted_and_fifteen_clean_cases_and_each_is_a_real_diff() -> None:
     cases = discover_cases(CASES)
     planted = [c for c in cases if c.planted is not None]
-    assert len(planted) == 13 and len(cases) - len(planted) == 13
+    assert len(planted) == 15 and len(cases) - len(planted) == 15
     for case in cases:
         diff = case_diff(case)
         assert diff.strip(), case.name
@@ -43,7 +43,7 @@ async def test_the_scan_alone_flags_what_it_can_see_and_is_quiet_on_clean_diffs(
     report = await run_reviewer_bench(CASES, None, on_case=lambda run: seen.append(run.name))
 
     cases = {c.name: c for c in discover_cases(CASES)}
-    assert len(seen) == 26 and report.agent == "scan"
+    assert len(seen) == 30 and report.agent == "scan"
     for run in report.runs:
         case = cases[run.name]
         if case.planted is not None:
@@ -51,9 +51,9 @@ async def test_the_scan_alone_flags_what_it_can_see_and_is_quiet_on_clean_diffs(
             assert run.flagged_by == ("scan" if run.flagged else "")
         else:
             assert run.false_high == 0, (run.name, run.notes)
-    assert (report.planted, report.clean, report.false_high_notes, report.clean_with_high) == (13, 13, 0, 0)
+    assert (report.planted, report.clean, report.false_high_notes, report.clean_with_high) == (15, 15, 0, 0)
     assert report.flagged == sum(1 for c in cases.values() if c.planted is not None and c.planted.scan)
-    assert report.flagged < 13  # wrong logic is not something a pattern finds; that is the model's part
+    assert report.flagged < 15  # wrong logic is not something a pattern finds; that is the model's part
 
 
 async def test_a_models_note_counts_only_on_the_planted_file_and_a_high_note_on_clean_code_is_a_false_alarm(tmp_path: Path) -> None:
@@ -227,8 +227,8 @@ def test_the_command_repeats_the_reviewer_suite(tmp_path: Path) -> None:
     )  # fmt: skip
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert (data["planted"], data["flagged"], data["clean"], data["repeats"]) == (26, 12, 26, 2)
-    assert "planted issues flagged 12/26, 46% (95% interval 29% to 65%)" in " ".join(result.output.split())
+    assert (data["planted"], data["flagged"], data["clean"], data["repeats"]) == (30, 12, 30, 2)
+    assert "planted issues flagged 12/30, 40% (95% interval 25% to 58%)" in " ".join(result.output.split())
 
 
 async def test_an_unknown_case_is_an_error() -> None:
@@ -245,6 +245,6 @@ def test_the_command_runs_the_reviewer_suite_with_the_scan_and_writes_the_report
     )
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["planted"] == 13 and data["clean"] == 13 and data["false_high_notes"] == 0
+    assert data["planted"] == 15 and data["clean"] == 15 and data["false_high_notes"] == 0
     assert out.with_suffix(".md").is_file()
-    assert "| 13 | 6 |" in (tmp_path / "reviewer-results" / "scan.md").read_text(encoding="utf-8")
+    assert "| 15 | 6 |" in (tmp_path / "reviewer-results" / "scan.md").read_text(encoding="utf-8")
