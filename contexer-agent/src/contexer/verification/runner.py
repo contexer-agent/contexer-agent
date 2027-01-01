@@ -15,7 +15,7 @@ import weakref
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import partial, reduce
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import unquote, urljoin, urlsplit
@@ -37,7 +37,7 @@ from contexer.observer.network import (
     watch_requests,
 )
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
-from contexer.verification import says, sight
+from contexer.verification import anyitem, says, sight
 from contexer.verification.before import MESSAGE, stands_before
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
@@ -103,7 +103,16 @@ from contexer.verification.ownnames import own_names, put_back
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
-from contexer.verification.under import INNER_ITEMS, LAST_HEADING, OTHER_ABOVE, heading_xpath, item_xpath
+from contexer.verification.under import (
+    INNER_ITEMS,
+    ITEM,
+    ITEM_ROLES,
+    LAST_HEADING,
+    OTHER_ABOVE,
+    heading_xpath,
+    item_xpath,
+    said_under,
+)
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -583,6 +592,8 @@ class CheckRunner:
         self._reading: set[asyncio.Task[None]] = set()
         # What the check on each page saw of the names it expects to be gone, while its steps ran (#346).
         self._names: weakref.WeakKeyDictionary[Any, list[_Named]] = weakref.WeakKeyDictionary()
+        # The items a check looks inside whatever their role (#437): asked before each step, for what it does to them.
+        self._items: weakref.WeakKeyDictionary[Any, list[Locator]] = weakref.WeakKeyDictionary()
         # What the check on each page expects to come with its last press, from that step on (sight.py, #508).
         self._awaited: weakref.WeakKeyDictionary[Any, sight.Awaited] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
@@ -1462,6 +1473,7 @@ class CheckRunner:
                     with contextlib.suppress(Exception):  # that the address or the title is another one now is certain
                         at_home[i] = await self._read_or_none(page, exp, 0.0) if exp.target is not None else None
 
+            self._items[page] = _items_of(check)
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             answers = sight.last_press(check) if stay_on_app else 0  # a sign-in ends on another page
             given_up: set[Any] = set()  # the requests no field waits for any more, and their addresses
@@ -1564,7 +1576,8 @@ class CheckRunner:
                         # The target is not on the page: either the feature is
                         # missing or the check named it differently. Inconclusive.
                         # What it has instead, found in code: the closest elements by role and by name (#257).
-                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=await _missing(page, step.target)), page
+                        doubt = step.target.within is not None and step.target.within.role == ITEM and await _not_told(page, step.target)
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=await _missing(page, step.target), not_told=doubt), page
                     # The target was there and the action did not take effect
                     # (state did not change, element disabled or covered): that
                     # is observed behaviour, not a lookup problem.
@@ -2035,6 +2048,9 @@ class CheckRunner:
         """
         await self._note_holders(page, target)
         awaited, began = self._awaited.get(page), time.monotonic()
+        for item in self._items.get(page, []):  # what stands beside an item now tells more of it after the step (#437)
+            with contextlib.suppress(Exception):  # a page that is being replaced says nothing
+                await anyitem.told(page, item)
         if awaited is not None:
             await sight.look(page, awaited, partial(_seen_as, page))
         return time.monotonic() - began
@@ -2139,13 +2155,25 @@ class CheckRunner:
                 if held:
                     actual = f"{actual.partition(':')[0]}: {held}"
                 scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
-                not_told = not passed and (actual.endswith(UNTOLD) or any([await _not_told(page, t) for t in (scoped, exp.before) if t is not None]))
+                not_told = not passed and (actual.endswith(UNTOLD) or any([await _not_told(page, t, exp) for t in (scoped, exp.before) if t is not None]))
                 return ExpectationOutcome(
                     description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name, held_before=bool(held), not_told=not_told
                 )
             await asyncio.sleep(0.1)
 
     async def _probe(self, page: Page, exp: Expectation, before: _First, patience: Patience | None = None) -> tuple[bool, str]:
+        """Whether ``exp`` holds now, and what was seen. In an ``item``, not by what may be there and was not told (#437)."""
+        passed, actual = await self._looked(page, exp, before, patience)
+        target = _in_an_item(exp)
+        if not passed or target is None or not _needs_all_of_it(exp, actual):
+            return passed, actual
+        try:
+            why = await _may_hold_more(page, target, unseen=exp.kind == "count")
+        except Exception as exc:  # the page changed under the look
+            return False, f"error: {_short(exc)}"
+        return not why, f"{actual}, and that is not sure: {why}" if why else actual
+
+    async def _looked(self, page: Page, exp: Expectation, before: _First, patience: Patience | None = None) -> tuple[bool, str]:
         patience = patience or Patience()
         try:
             if exp.kind == "count" and exp.within is not None:
@@ -2474,6 +2502,9 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
         if exp.kind != "count" or exp.max is None:
             return False
         items = _locate(page, await _as_read(page, scope))
+        if scope.role == ITEM:
+            one = (await _within(page, target.model_copy(update={"within": scope})))[0]
+            items = cast("PWLocator", one) if one is not None else page.locator(_NOWHERE)
         total = await items.count()
         only_names = False
         for i in range(total if total <= MAX_WITHIN else 0):
@@ -2540,10 +2571,10 @@ async def _count_within(page: Page, exp: Expectation, patience: Patience | None 
     """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
     assert exp.target is not None and exp.within is not None
     if exp.within.under:  # one item, and nothing is counted when it is not there (#350)
-        one, problem, _gone = await _under(page, exp.target.model_copy(update={"within": exp.within}), patience)
+        one, problem, _gone = await _within(page, exp.target.model_copy(update={"within": exp.within}), patience)
         if one is None:
             return False, f"{_MISSING}: {problem}"
-        items = one
+        items = cast("PWLocator", one)
     else:
         items = _locate(page, await _as_read(page, exp.within))
     total = await items.count()
@@ -2639,6 +2670,9 @@ async def _within(page: Page, loc: Locator, patience: Patience | None = None) ->
     """
     if loc.within is None:
         return page, "", False
+    if loc.within.role == ITEM:
+        scope, _listed, problem, missing = await _item(page, loc, patience)
+        return scope, problem, missing
     if loc.within.under:
         return await _under(page, loc, patience)
     said, matched = loc.within.alone(), await _scopes(page, loc.within)
@@ -2702,6 +2736,13 @@ async def _under(page: Page, loc: Locator, patience: Patience | None = None) -> 
         if called is not None and await _visible(called):
             found = called
             break
+    if loc.within.role == ITEM:
+        # Whatever its role, so the name has to be all of it or a text of its own in it: a longer one is another item's as well.
+        if found is holds:
+            found = page.locator(_NOWHERE)
+        around = found.filter(has=found).filter(has_not=headings)
+        if await _any_visible(around, await around.count()):
+            return None, f"{said} is there as an item in an item", True  # the button may be in the outer one: the rows tell
     items = found.filter(has_not=found)
     told, seen = await _told_under(items, heading)
     if len(seen) > 1:
@@ -2732,7 +2773,94 @@ async def _under(page: Page, loc: Locator, patience: Patience | None = None) -> 
     return seen[0], "", False
 
 
-async def _not_told(page: Page, loc: Locator) -> bool:
+async def _item(page: Page, loc: Locator, patience: Patience | None = None) -> tuple[PWLocator | None, bool, str, bool]:
+    """``_within`` for an ``item``, whatever its role (#437): its element, whether that was found by its role, and why there is none.
+
+    One list item, table row or article that is called so under that heading, or the block that surely is the row's
+    (``rows.js``, decision 0007). Where both are found they have to be one: the name may be a line of a list in the row. All else
+    is no answer. That there is no list item yet says nothing: the list may not have loaded.
+    """
+    item = loc.within
+    assert item is not None
+    listed, problem, missing = await _under(page, loc, patience)
+    if listed is None and not missing:
+        return None, False, problem, False
+    row = await anyitem.told(page, item)
+    if row.state == "several":
+        return None, False, f"{row.why}; \"within\" has to name one", False
+    if listed is not None:
+        where = await anyitem.around(page, item, listed) if row.state == "one" else await _said_beside(page, item, listed)
+        if where == "listed":
+            return listed, True, "", False
+        if where == "apart":
+            return None, False, f'{item.bare().alone()} is twice under "{item.under}", once as a list item; "within" has to name one', False
+    if row.state != "one":
+        return None, False, f'no {item.bare().alone()} is told under the heading "{item.under}" ({row.why})', True
+    block = anyitem.block(page, item)
+    if not await anyitem.all_its_own(page, item, _locate(block, await _as_read(block, loc))):
+        return None, False, f"{loc.alone()} is in an item inside {item.bare().alone()}, and not surely that item's own", False
+    return block, False, "", False
+
+
+async def _said_beside(page: Page, item: Locator, listed: PWLocator) -> Literal["listed", "apart"]:
+    """"apart" when a text in sight under the heading says the name of ``item`` outside of ``listed``: a row of plain blocks may be there."""
+    its_name = page.get_by_text(item.name or "", exact=True).locator(f"xpath={said_under(item.under or '')}")
+    inside = listed.get_by_text(item.name or "", exact=True)
+    return "apart" if len(await _visible(its_name)) > len(await _visible(inside)) else "listed"
+
+
+async def _may_hold_more(page: Page, loc: Locator, *, unseen: bool) -> str:
+    """Why the page does not tell that what was found of ``loc`` in its ``item`` is all there is in it; '' when it does (#437).
+
+    ``unseen``: what is there and not in sight counts too, as it does for a ``count``. Asked after the item was read, so the item is
+    looked for once more: one that left the page meanwhile had nothing in it.
+    """
+    assert loc.within is not None
+    everywhere = _locate(page, await _as_read(page, loc))
+    elements = [everywhere.nth(i) for i in range(min(await everywhere.count(), anyitem.MOST_ASKED + 1))] if unseen else await _visible(everywhere)
+    scope, listed, problem, _missing_scope = await _item(page, loc)
+    if scope is None:
+        return problem
+    why = await anyitem.beyond(page, loc.within, elements, scope if listed else None)
+    return why or (await _item(page, loc))[2]
+
+
+def _in_an_item(exp: Expectation) -> Locator | None:
+    """The target of ``exp`` as it is looked for inside an ``item``; None when it is not."""
+    target = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
+    return target if target is not None and target.within is not None and target.within.role == ITEM else None
+
+
+def _needs_all_of_it(exp: Expectation, actual: str) -> bool:
+    """Whether ``exp``, which holds by ``actual``, holds because of what is not in the item."""
+    is_list = exp.kind == "order" and exp.before is None
+    return exp.kind == "hidden" or is_list or exp.max is not None or exp.changed is not None or actual.startswith((_MISSING, NOT_VISIBLE))
+
+
+async def _item_not_told(page: Page, loc: Locator, exp: Expectation | None) -> bool:
+    """``_not_told`` for an ``item``. Not told is also whether it has what ``exp`` or a step looks for in it, when something like
+    that is on the page and may be in the item. What surely is in it and should not be is the app's fault."""
+    assert loc.within is not None and loc.within.under
+    refused = False
+    try:
+        if not await page.get_by_role("heading", name=whole_words(loc.within.under)).count():
+            return False
+        scope = (await _item(page, loc))[0]
+        refused = scope is None
+        if scope is None:
+            return (await anyitem.told(page, loc.within)).state != "missing" and not await _told_elsewhere(page, loc.within)
+        inside = _locate(scope, await _as_read(scope, loc))
+        if exp is not None and exp.kind == "count":
+            is_plain = exp.max is not None and await _counted(scope, loc) > exp.max
+        else:
+            is_plain = bool(await _visible(inside))
+        return not is_plain and bool(await _may_hold_more(page, loc, unseen=exp is not None and exp.kind == "count"))
+    except Exception as exc:  # noqa: BLE001 - the page is being replaced
+        logger.debug("An item not read: %s", exc)
+        return refused
+
+
+async def _not_told(page: Page, loc: Locator, exp: Expectation | None = None) -> bool:
     """Whether the page has the heading ``loc``'s item is ``under`` and still does not tell which item that is (#350).
 
     The app may be right and laid out in another way, so the check is doubted and no repair is asked for
@@ -2741,6 +2869,8 @@ async def _not_told(page: Page, loc: Locator) -> bool:
     """
     if loc.within is None or not loc.within.under:
         return False
+    if loc.within.role == ITEM:
+        return await _item_not_told(page, loc, exp)
     refused = False
     try:
         if not await page.locator(f"xpath={heading_xpath(loc.within.under)}").count():
@@ -2773,11 +2903,16 @@ async def _told_elsewhere(page: Page, item: Locator) -> bool:
     scope = await _as_read(page, item, hidden=True)
     named = _locate(page, scope, hidden=True)
     spelled = scope._spelled or whole_words(item.name)  # noqa: SLF001 - an item whose name is split another way is not in `named`
-    for pieces in await says.pieces(page.get_by_role(cast(Any, item.role), include_hidden=True), item.role or "", reads="all"):
-        if _spelling(item.name, pieces) is not None and not spelled.search("".join(pieces)):
-            return False
+    for role in ITEM_ROLES if item.role == ITEM else (item.role or "",):
+        for pieces in await says.pieces(page.get_by_role(cast(Any, role), include_hidden=True), role, reads="all"):
+            if _spelling(item.name, pieces) is not None and not spelled.search("".join(pieces)):
+                return False
     items = named.filter(has_not=named)
     total = await items.count()
+    if item.role == ITEM:  # said outside of every list item it may be a row of plain blocks, which nobody told
+        said_so = page.get_by_text(item.name, exact=True)
+        if not total or await said_so.count() != await named.get_by_text(item.name, exact=True).count():
+            return False
     if not total:
         return True
     _said, our_level = await ours.evaluate(_HEADING_JS, timeout=500)
@@ -2897,6 +3032,14 @@ async def _as_read(page: Page | PWLocator, loc: Locator, *, hidden: bool = False
     never can be (#462). That the name is not there would be a proof for `hidden`.
     """
     if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
+        return loc
+    if loc.role == ITEM:
+        if await _locate(page, loc, hidden=hidden).count() > 0:
+            return loc
+        for one in _by_their_roles(loc):
+            read = await _as_read(page, one, hidden=hidden, among=among)
+            if read._spelled is not None:  # noqa: SLF001
+                return read.model_copy(update={"role": ITEM})
         return loc
     named, of_role = _locate(page, loc, hidden=hidden), page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None)
     if among is not None:
@@ -3160,6 +3303,9 @@ async def _click(on: PWLocator | ElementHandle, timeout: float, *, box: bool) ->
                 raise
 
 
+_SEVERAL_ROWS = "\x00several rows"  # in the memory of `_within_again`: no element says that
+
+
 async def _within_again(page: Page, loc: Locator, others: dict[str, int], patience: Patience) -> tuple[Page | PWLocator | None, str, bool]:
     """``_within`` for a step that looks more than once, with ``others`` for its memory, empty at the first look (#372).
 
@@ -3171,6 +3317,11 @@ async def _within_again(page: Page, loc: Locator, others: dict[str, int], patien
     if loc.within is not None:
         others |= await _others(page, loc.within)
     scope, problem, missing = await _within(page, loc, patience)
+    if loc.within is not None and loc.within.role == ITEM:
+        if scope is None and not missing and anyitem.was_several(page, loc.within):
+            others |= {_SEVERAL_ROWS: 2}
+        elif scope is not None and _SEVERAL_ROWS in others:
+            return None, f"several rows were called {loc.within.name}, and one is left: nothing tells which one is meant", False
     if loc.within is None or scope is None or not others:
         return scope, problem, missing
     rows = others.get(await cast("PWLocator", scope).evaluate(_SAYS_JS, timeout=patience.ms))
@@ -3421,6 +3572,11 @@ async def _missing(page: Page, loc: Locator) -> tuple[str, str]:
     return loc.describe(), await describe_missing(page, loc, None if scope is page else cast("PWLocator", scope))
 
 
+def _by_their_roles(item: Locator) -> list[Locator]:
+    """An ``item`` as each of the roles that the items of a list have."""
+    return [item.model_copy(update={"role": role}) for role in ITEM_ROLES]
+
+
 def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads: says.Reads = "seen") -> PWLocator:
     """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here.
 
@@ -3428,6 +3584,9 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads
     what a person sees of it (``says.py``). ``hidden`` takes that in too, and ``reads`` says how much of an element's text
     counts, to say why nothing was found; nothing is acted on or read that way.
     """
+    if loc.role == ITEM:
+        first, *more = [_locate(page, one, hidden=hidden, reads=reads) for one in _by_their_roles(loc)]
+        return reduce(lambda found, other: found.or_(other), more, first)
     if loc.role:
         role = cast(Any, loc.role)
         of_role = page.get_by_role(role, include_hidden=hidden or None)
@@ -3456,6 +3615,9 @@ def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False, reads
 
 def _locate_exact(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     """The elements whose name or text is exactly what ``loc`` says, or None when ``loc`` names no text."""
+    if loc.role == ITEM:
+        each = [found for one in _by_their_roles(loc) if (found := _locate_exact(page, one)) is not None]
+        return reduce(lambda found, other: found.or_(other), each[1:], each[0]) if each else None
     if loc.role and loc.name and loc._spelled is not None:  # noqa: SLF001 - nothing is called exactly that
         return None
     if loc.role and loc.name:
@@ -3514,6 +3676,13 @@ class _Named:
     used: bool = False
     # Called so when a step acted on it, in it or around it.
     acted: set[str] = field(default_factory=set)
+
+
+def _items_of(check: Check) -> list[Locator]:
+    """Each ``item`` that ``check`` looks inside, whatever its role."""
+    targets = [step.target for step in check.steps] + [t for e in check.expect for t in (e.target, e.before)]
+    inside = [t.within for t in targets if t is not None] + [e.within for e in check.expect]
+    return list({one.describe(): one for one in inside if one is not None and one.role == ITEM}.values())
 
 
 def _expects_gone(exp: Expectation) -> bool:

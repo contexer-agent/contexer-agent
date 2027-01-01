@@ -30,6 +30,7 @@ from typing import Any
 from contexer.bench.agent import Case, Score
 from contexer.crew.intent import IntentResult, run_intent
 from contexer.verification.checks import Check, Locator
+from contexer.verification.under import ITEM
 
 _NOTE = (
     "The outline below was built by code from the app's index.html; no browser ran. "
@@ -71,6 +72,8 @@ class Page:
     def has(self, locator: Locator | dict[str, Any]) -> bool | None:
         """Whether the page has what ``locator`` names. None: code cannot tell from the source."""
         found = locator if isinstance(locator, Locator) else Locator.model_validate(locator)
+        if found.role == ITEM:
+            return None  # whatever its role, so the source does not say
         if found.role:
             names = [name for role, name in self.roles if role == found.role]
             if not found.name or any(_within(found.name, name) for name in names):

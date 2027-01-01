@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 from playwright.async_api import TimeoutError as OutOfTime
 
 from contexer.verification.rows import ASK_TIMEOUT_MS, RowName, owns, resolve
+from contexer.verification.under import ITEM, ITEM_ROLES
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
@@ -68,7 +69,7 @@ async def control_in_its_row(page: Page, loc: Locator, item: PWLocator | None = 
 
 
 # What a list is made of. The "Cancel" of a dialog "Order" shuts the dialog.
-_ITEMS = ("listitem", "row", "article", "option", "treeitem")
+_ITEMS = (*ITEM_ROLES, ITEM, "option", "treeitem")
 
 # Beside its buttons and links, alone or in a box of their own, the item says one text, and that is the name or begins with it, a
 # colon and a number: "Milk (oat)", "Milk, oat" and "Milk: oat" are other items. Or the item is labelled with the name. A field makes

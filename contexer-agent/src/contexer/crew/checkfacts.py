@@ -60,6 +60,7 @@ from contexer.verification.checks import (
     Locator,
     Step,
 )
+from contexer.verification.under import same_kind
 
 # Siblings shown for one failing check, the lines of each, and the length of a line.
 MAX_SIBLINGS = 3
@@ -238,7 +239,7 @@ def _expects_gone(expectation: Expectation, item: Locator, own: str, other: str)
     same = _said(target.alone(), other) == _said(item.bare().alone(), own)
     if expectation.kind == "hidden":
         return same
-    of_its_kind = target.role is not None and target.name is None and target.role == item.role
+    of_its_kind = target.role is not None and target.name is None and same_kind(target.role, item.role)
     return expectation.kind == "count" and expectation.max == 0 and (same or of_its_kind)
 
 

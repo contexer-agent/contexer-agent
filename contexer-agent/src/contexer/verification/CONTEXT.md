@@ -12,6 +12,7 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `before.py` | Which of two comes first |
 | `under.py` | The item under a heading |
+| `anyitem.py` | That item whatever its role |
 | `grown.py` | That item when it says more after a step |
 | `ownnames.py` | New names for what a check adds |
 | `drawn.py` | Clicks on hidden boxes; waits |
@@ -20,10 +21,10 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
 | `instead.py` | "Edit Car loan" as the "Edit" in that row |
 | `says.py` | What an element says to a person |
-| `readfacts.py` | Reads the rows and form fields of a page |
-| `verifier.py` | Runs one goal's criteria, judges those with no check |
-| `sight.py` | How far off the last press's answer is |
-| `near.py` | The closest elements to a target not found |
+| `readfacts.py` | Reads a page's rows and form fields |
+| `verifier.py` | Runs a goal's criteria |
+| `sight.py` | How far off a press's answer is |
+| `near.py` | What is closest to a target not found |
 | `left_data.py` | What earlier checks may have saved |
 | `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, in other words |

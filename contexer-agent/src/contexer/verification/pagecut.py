@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from contexer.observer.playwright import EXTRA_TEXT_CHARS
 from contexer.verification.checks import CheckResult, Locator, whole_words
 from contexer.verification.near import names_unseen, shorter
+from contexer.verification.under import ITEM
 
 # How much of a page is looked through, up to the end of a line.
 _MAX_READ_CHARS = 200_000
@@ -82,7 +83,7 @@ def names_in(target: Locator | None) -> dict[str, str]:
             continue
         if loc.under:
             names[loc.under] = "heading"
-        said, kind = loc.name or loc.text or loc.label or "", loc.role or ""
+        said, kind = loc.name or loc.text or loc.label or "", (loc.role or "") if loc.role != ITEM else ""
         if not said:
             said, kind = (loc.placeholder, _PLACEHOLDER) if loc.placeholder else (loc.test_id or "", _TEST_ID)
         if said.strip():

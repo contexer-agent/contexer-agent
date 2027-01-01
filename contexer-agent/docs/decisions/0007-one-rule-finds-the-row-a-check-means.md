@@ -2,8 +2,9 @@
 
 ## Status
 
-Accepted on 2026-12-24. The rule and what it is told of before are built; the
-check language does not use them yet (#350, #351).
+Accepted on 2026-12-24 (#350, #351). Since 2027-01-01 the check language asks
+it, as the `item` of a `within` (#437). A list item, table row or article that is
+named by its role is still found by its role and heading.
 
 ## Context
 
@@ -51,6 +52,7 @@ gives them back with the next question (`RowName.after`):
 | Told after a step | Only when |
 | --- | --- |
 | The row is gone | All the other rows are there, in their order, nothing else came, and the controls beside the list are set as they were |
+| This is another row, though in another state | This row was found with only sure rows beside it, and the same names are there, in any order, with nothing else. No block there has a control that says this row's name |
 | This form is the row | It stands between the same rows as the row did, and a field shows the row's whole name, or a number of two digits or more that it said while no field is empty |
 
 A name that was not there before may have pushed the row to the next page of

@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError,
 
 from contexer.observer.network import answered_late, stalled
 from contexer.oneline import one_line
-from contexer.verification.under import ITEM_ROLES
+from contexer.verification.under import ITEM, ITEM_ROLES
 from contexer.verification.uploads import upload_value
 
 # Roles accepted by Playwright's ``get_by_role``.
@@ -153,7 +153,8 @@ class Locator(BaseModel):
     meant: a draft that scoped every click to its card was approved, and replayed, without the scope.
 
     ``under`` belongs to a ``within`` that names one item of a list: the heading the item is under, for a page that
-    has an item of that name in two lists (#350; ``under.py``).
+    has an item of that name in two lists (#350; ``under.py``). The role ``item`` is for a ``within`` alone, always with its
+    ``under``: the item of that name whether the page has it as a list item or as plain blocks (#437; ``anyitem.py``).
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
@@ -197,21 +198,27 @@ class Locator(BaseModel):
             raise ValueError(f"locator needs exactly one of {LOCATOR_STRATEGIES}, got {chosen or 'none'}")
         if self.name and not self.role:
             raise ValueError("'name' is only valid together with 'role'")
-        if self.role and self.role not in ARIA_ROLES:
+        if self.role == ITEM and not (self.name and self.under):
+            raise ValueError("an 'item' is the 'within' of a target, and takes its 'name' and 'under', the heading of its list")
+        if self.role and self.role != ITEM and self.role not in ARIA_ROLES:
             raise ValueError(f"unknown ARIA role '{self.role}'")
         if self.within is not None and self.within.within is not None:
             raise ValueError("'within' is one level deep: the element a target is inside has no 'within' of its own")
         if self.under is not None:
             self.under = " ".join(self.under.split())
-            if not (self.under and self.name and self.role in ITEM_ROLES):
-                raise ValueError(f"'under' takes the text of a heading, beside the 'name' of one item: a {', '.join(ITEM_ROLES)}")
+            if not (self.under and self.name and self.role in (*ITEM_ROLES, ITEM)):
+                raise ValueError(f"'under' takes the text of a heading, beside the 'name' of one item: a {', '.join((*ITEM_ROLES, ITEM))}")
         return self
 
     def describe(self) -> str:
         """``button "Mark applied" in article "Card 2"``: what is looked for and, with ``within``, where."""
         if self.within is None:
             return self.alone()
-        return f"{self.alone()} in {self.within.alone().removeprefix('any ')}"
+        return f"{self.alone()} in {self.within.as_a_place()}"
+
+    def as_a_place(self) -> str:
+        """This element as another one is said to be in it: ``listitem "Milk"``, ``the item "Car loan" under "Saved loans"``."""
+        return f"the {self.alone()}" if self.role == ITEM else self.alone().removeprefix("any ")
 
     def alone(self) -> str:
         """What is looked for, without where."""
@@ -611,7 +618,7 @@ class Expectation(BaseModel):
             else:
                 bound = f"at most {self.max}"
             if self.within is not None:
-                return f"{bound} × {target} in each {self.within.alone().removeprefix('any ')}"
+                return f"{bound} × {target} in {'' if self.within.role == ITEM else 'each '}{self.within.as_a_place()}"
             return f"{bound} × {target}"
         if self.before is not None:
             return f"{target} stands before {self.before.describe()}"
