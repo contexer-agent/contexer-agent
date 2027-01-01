@@ -14,6 +14,12 @@
   or with the first or last one acted on, is still flagged at approval, and the flag says how to settle it. So is one that
   expects an order of two items after "Unpin" or a second press of "Pin" (#601), or of two that nothing was done to: where the app puts new items decides
   that, and the goal does not say it. Contracts you approved keep their approval.
+- **A check can name an item of a list whatever its role (#437):** `"within": {"role": "item", "name": "Car loan", "under":
+  "Saved loans"}`. On a page whose rows are plain blocks, all 11 checks of a live draft looked inside a list item that was not
+  there, and none could run on a right app. Now the same check finds a list item, a table row, an article or a plain block, and a
+  draft that names a list item which your page shows as plain blocks is written this way. Where the page does not tell which
+  row it is, or whether something belongs to it, the check is left to you: a list that is still loading never passes "the button
+  is gone". Contracts you approved keep their approval.
 - **`contexer deslop [PAGES]` replaces what looks generated.** It measures the pages, lists by number what looks
   generated, what strays from the app's own style and what is broken, and lets you take things off that list. Then you
   choose what comes instead: the app's own style, or one of three new looks drawn on a page of samples with your app's

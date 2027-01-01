@@ -53,8 +53,8 @@ heading once and nothing but the list follows it:
 If the goal adds a control to rows that are no list items or table rows, put the row's own name in its name, which
 the implementer will use: {"role": "button", "name": "Edit Car loan"}. Then expect a text only that row has.
 A control already on the page keeps its name, as does one the goal names.
-A row is a list item only where the page shows a listitem, row or article with its name: look for nothing "within" one
-that is not there. A field of a form that a step opens is named by itself.
+A row shown as no listitem, row or article is an item under its heading: "within":
+{"role": "item", "name": "Car loan", "under": "Saved loans"}. Name a field of an opened form by itself.
 
 Steps:
   {"action": "click" | "hover" | "check" | "uncheck", "target": <locator>}

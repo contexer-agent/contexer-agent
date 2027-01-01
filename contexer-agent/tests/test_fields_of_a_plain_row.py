@@ -104,10 +104,14 @@ def _settled(answer: Check | None, check: Check = DRAFTED, seen: str | None = SE
     return kept
 
 
-def test_code_says_it_and_changes_nothing_by_itself() -> None:
-    """The first version of this rule wrote the check anew, whatever the goal or the person said. Right apps failed then."""
+def test_code_says_it_and_names_no_field_otherwise_by_itself() -> None:
+    """The first version of this rule wrote the check anew, whatever the goal or the person said. Right apps failed then.
+
+    What code writes is the item whatever its role (#437): the same place, in blocks and in a list."""
     [[(_id, _said, made)]] = mended(GOAL, [("saves", "Saving an amount", DRAFTED)], SEEN)
-    assert made == DRAFTED
+    fill = 'fill spinbutton "Loan amount" in the item "Car loan" under "Saved loans" with "5000"'
+    assert _lines(made) == [*_lines(DRAFTED)[:2], fill, _lines(DRAFTED)[3]] and made.expect == DRAFTED.expect
+    assert as_on_the_page(made, SEEN) == RIGHT and item_flags(made, SEEN) == []
     [flag] = [flag for flag in check_flags(DRAFTED, "Saving an amount", seen=SEEN, goal=GOAL) if NOT_AN_ITEM in flag]
     assert flag.startswith('listitem "Car loan" is not on the page')
     assert _settled(None) == DRAFTED  # a model that has a reason not to answer: the flag stays, and a person reads it

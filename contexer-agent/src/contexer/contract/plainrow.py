@@ -5,7 +5,7 @@ Seen live: a page lists two loans, each a block of paragraphs and a button. A pr
 into ``spinbutton "Loan amount" in listitem "Car loan"``. No app that keeps its page passes that, and the coding agent is paid first.
 
 So the check has a flag (``item_flags``), which goes back to the drafting model once and to the person if it is still there
-(``contract/sendback.py``). Code changes no check by itself. It did in a first version, and a review found right apps that
+(``contract/sendback.py``). Code names no field and no button otherwise by itself. It did in a first version, and a review found right apps that
 failed then and wrong ones that passed: whether the rows stay as they are is for the goal to say, and code reads only the page.
 
 What code does is to say what a correction may be (``as_on_the_page``), and only such a one is taken: a field or a button of the
@@ -25,6 +25,10 @@ such a field is one that only the form of the row can have: nothing on the page 
 It is all or nothing: a check that would still look inside such an item stays as it was drafted, with its flag. The button that
 opens the row is one of these. Its name was put right too in a first version, and a right app with a real table failed: the live
 model makes every correction it is asked for, whatever the goal says of it.
+
+One thing code does write (``as_items``, #437): a check that looks inside such an item looks inside the ``item`` of that name under the
+heading of its list. That is the same place whether the work keeps the blocks or makes a list of them, so a right app of either kind
+passes, and the flag has nothing left to say. Not where the goal asks for a list or a table, which the role then proves.
 """
 
 from __future__ import annotations
@@ -37,12 +41,18 @@ from contexer.contract.gone import page_after, was_read_whole
 from contexer.contract.openform import FIELD_ROLES, held_before, opens_to_edit, shuts_a_form
 from contexer.pagefacts import PageRow, rows_in, rows_left_out
 from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
-from contexer.verification.under import ITEM_ROLES
+from contexer.verification.under import ITEM, ITEM_ROLES, ITEMS
 
 NOT_AN_ITEM = "is not on the page, which shows the row of that name as plain blocks: what this check looks for inside one is there only when the work makes the row one"
 SAY_WHERE_IT_IS = (
     "The rows of this page are no list items, so write the steps and expectations named here as they stand after the arrow. For a step on "
     'the one called exactly that, add "exactly": true to the step, beside "action"'
+)
+# A goal that says what the rows are to be: "as a table", "a semantic list", "use list items", "for screen readers".
+_TO_BE_ITEMS = re.compile(
+    r"\b(?:as|into|a|an|use|uses|using)\s+(?:\w+\s+){0,2}(?:table|grid|list)s?\b|\blist\s?items?\b|<\s*(?:ul|ol|li|table|tr|article)\b"
+    r"|\bsemantic|\baccessib|\ba11y\b|\baria\b|\bscreen[- ]?readers?\b|\brole\s*=",
+    re.IGNORECASE,
 )
 # The role an element has on its line of the outline, which YAML quotes when a name has a colon in it.
 _ROLE = re.compile(r"\s*- '?(\w+)")
@@ -60,10 +70,51 @@ class _Read:
     steps: list[Step] = field(default_factory=list)  # as the page has it
     items: list[Locator] = field(default_factory=list)  # the items that are named and are plain blocks there
     page: str = ""  # where the steps are; '' when that is not known
+    pages: list[str] = field(default_factory=list)  # for each step, the page that was opened last as it was read
     opened: str = ""  # the name of the row whose form is open
     pressed: set[str] = field(default_factory=set)  # and what was pressed in it since
     alone: bool = False  # a field of that form was named by itself since the page was opened
     unsure: bool = False  # and a press after it may send another form
+
+
+def as_items(check: Check, seen: str | None, goal: str) -> Check:
+    """``check`` with every list item, table row or article it looks inside that the page has as plain blocks written as an ``item``.
+
+    Whole or not at all: one that names such a row as a list item elsewhere too, or whose rows have no heading of their own, stays
+    as it was drafted, with its flag. What was told of a row holds on that page for the whole check, also after a press that
+    may have drawn the list anew: an ``item`` is found in both.
+    """
+    read = _read(check, seen)
+    if _TO_BE_ITEMS.search(goal):
+        return check
+    targets = [(step.target, page) for step, page in zip(check.steps, read.pages, strict=True)]
+    last = _told(page_after(check.steps, seen)) if check.login is not False and check.data is None else ""
+    ends = [(target, last) for e in check.expect for target in (e.target, e.before)]
+    named = [(_within(target), page) for target, page in [*targets, *ends]] + [(e.within, last) for e in check.expect]
+    headings: dict[tuple[str, str], str] = {}
+    for item, page in named:
+        row = _plain_row(item, page, rows_in(page)) if item is not None and item.role in ITEM_ROLES else None
+        if row is not None:
+            headings[page, _folded(row.name)] = row.heading
+    if not headings or any(not heading or _folded(page).count(f'heading "{_folded(heading)}"') != 1 for (page, _name), heading in headings.items()):
+        return check
+    if any(target is not None and target.role in ITEM_ROLES and (page, _folded(target.name or "")) in headings for target, page in [*targets, *ends]):
+        return check
+
+    def found(was: Locator | None, page: str) -> Locator | None:
+        heading = headings.get((page, _folded(was.name or ""))) if was is not None and was.role in ITEM_ROLES else None
+        if was is None or heading is None or (was.under and _folded(was.under) != _folded(heading)):
+            return was
+        return was.model_copy(update={"role": ITEM, "under": heading})
+
+    def inside(target: Locator | None, page: str) -> Locator | None:
+        return target.model_copy(update={"within": found(target.within, page)}) if target is not None and target.within is not None else target
+
+    steps = [step.model_copy(update={"target": inside(step.target, page)}) for step, page in zip(check.steps, read.pages, strict=True)]
+    expect = [
+        e.model_copy(update={"target": inside(e.target, last), "before": inside(e.before, last), "within": found(e.within, last)}) for e in check.expect
+    ]
+    return check.model_copy(update={"steps": steps, "expect": expect})
 
 
 def item_flags(check: Check, seen: str | None) -> list[str]:
@@ -75,7 +126,8 @@ def _misplaced(check: Check, seen: str | None) -> list[Locator]:
     read = _read(check, seen)
     rows = rows_in(read.page)
     ends = [item for e in check.expect for item in (_within(e.target), _within(e.before), e.within)]
-    return [*read.items, *(item for item in ends if item is not None and _plain_row(item, read.page, rows) is not None)]
+    found = [*read.items, *(item for item in ends if item is not None and _plain_row(item, read.page, rows) is not None)]
+    return [item for item in found if item.role != ITEM]
 
 
 def as_on_the_page(check: Check, seen: str | None) -> Check:
@@ -111,9 +163,9 @@ def _read(check: Check, seen: str | None) -> _Read:
     """``check`` step by step. Nothing is known of the page for somebody signed out, or with other data than the draft was given."""
     read = _Read()
     if check.login is False or check.data is not None:
-        read.steps = [*check.steps]
+        read.steps, read.pages = [*check.steps], [""] * len(check.steps)
         return read
-    read.page = _told(page_after([], seen))
+    opened = read.page = _told(page_after([], seen))
     for step in check.steps:
         rows = rows_in(read.page)
         item = _within(step.target)
@@ -126,7 +178,9 @@ def _read(check: Check, seen: str | None) -> _Read:
         elif read.alone and step.action in ("click", "press") and item is None:
             step = _only_in_the_form(read, step)
         read.steps.append(step)
+        read.pages.append(opened)
         _go_on(read, check, step, rows, seen)
+        opened = read.page if step.action == "goto" else opened
     return read
 
 
@@ -176,10 +230,12 @@ def _within(target: Locator | None) -> Locator | None:
 
 def _plain_row(item: Locator | None, page: str, rows: Sequence[PageRow]) -> PageRow | None:
     """The one row of ``rows`` that ``item`` names, when ``page`` shows it as plain blocks and as no such item."""
-    if item is None or item.role not in ITEM_ROLES or not item.name:
+    if item is None or item.role not in ITEMS or not item.name:
         return None
     found = [row for row in rows if _folded(row.name) == _folded(item.name)]
-    if len(found) != 1 or (item.under and _folded(item.under) != _folded(found[0].heading)) or _has_item(page, item.role, item.name):
+    if len(found) != 1 or (item.under and _folded(item.under) != _folded(found[0].heading)):
+        return None
+    if any(_has_item(page, role, item.name) for role in (ITEM_ROLES if item.role == ITEM else (item.role,))):
         return None
     return found[0]
 

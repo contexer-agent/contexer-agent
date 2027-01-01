@@ -7,18 +7,20 @@ from collections.abc import Sequence
 from contexer.contract.gone import closed_before_a_reload
 from contexer.contract.models import Contract
 from contexer.contract.openform import apart_from_the_form
+from contexer.contract.plainrow import as_items
 from contexer.contract.sendback import Drafted
 from contexer.contract.unused import find_unused
 from contexer.verification.models import AcceptanceCriterion
 
 
-def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[Drafted]]:
+def mended(goal: str, drafts: Sequence[Drafted], seen: str | None, *, correction: str = "") -> list[list[Drafted]]:
     """What each of ``drafts`` becomes, so that a right app can pass it: a row is not asked for beside its open form
     (``openform.py``, #405). And that a form is closed is looked at before the page is opened again too (``gone.py``, #346).
+    And what is looked for inside a list item that the page has as plain blocks is looked for in the ``item`` (``plainrow.py``, #437).
 
-    ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
+    ``correction`` is what a person said of the draft: who asks for a list item there gets one. ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
-    apart = apart_from_the_form(goal, drafts, seen)
+    apart = apart_from_the_form(goal, [(check_id, said, as_items(check, seen, f"{goal}\n{correction}")) for check_id, said, check in drafts], seen)
     beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts], goal, seen))
     return [[made for _draft in parts for made in next(beside)] for parts in apart]
 
