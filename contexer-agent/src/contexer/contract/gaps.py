@@ -56,6 +56,7 @@ from contexer.contract.filters import (
 )
 from contexer.pagefacts import rows_in
 from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
+from contexer.verification.under import ITEMS, same_kind
 
 NOT_AFTER_RELOAD = "nothing checks the undone state after a reload"
 NEVER_OFF = "nothing checks turning"
@@ -575,7 +576,7 @@ _EACH = re.compile(
     re.IGNORECASE,
 )
 # What a list is made of. A form or a dialog a field is in is not an item.
-_ITEM_ROLES = ("listitem", "article", "row", "treeitem")
+_ITEM_ROLES = (*ITEMS, "treeitem")
 
 
 def _is_gone(expectation: Expectation) -> bool:
@@ -1030,8 +1031,8 @@ def _own_values(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None
     if not into:
         return []
     role = into[0].role
-    known = {_folded(t.name) for _id, check in checks for t in _targets(check) if t.role == role and t.name}
-    known |= {_folded(name.replace('\\"', '"')) for found, name in _TREE_LINE.findall(seen or "") if found == role}
+    known = {_folded(t.name) for _id, check in checks for t in _targets(check) if same_kind(t.role, role) and t.name}
+    known |= {_folded(name.replace('\\"', '"')) for found, name in _TREE_LINE.findall(seen or "") if same_kind(found, role)}
     if len(known) < 2 or any(_two_own(check) for _id, check in checks):
         return []
     item = into[0].describe()

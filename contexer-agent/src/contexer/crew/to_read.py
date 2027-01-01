@@ -25,6 +25,7 @@ from contexer.gate.models import LookSummary
 from contexer.oneline import one_line
 from contexer.verification.checks import ARIA_ROLES, masked_first
 from contexer.verification.near import MAX_NAME_CHARS
+from contexer.verification.under import ITEM
 
 MAX_TAKEN_OUT = 3  # texts named for one run; more is a rewritten page, and the diff shows that
 MAX_ITEM_CHARS = 90  # what is said of one note in the first line, after where it is
@@ -33,7 +34,7 @@ A_PAGE_IS_BROKEN = "a page is broken"
 _MIN_CHARS = 2
 # An element as a failure names it: ``button "Save"``, ``a p with text "Total"``, ``field labelled "Rate"``. A quoted
 # key, method or value has no such word before it.
-_ELEMENT = re.compile(rf'\b(?:text|labelled|placeholder|{"|".join(sorted(ARIA_ROLES))}) "([^"\n]+)"')
+_ELEMENT = re.compile(rf'\b(?:text|labelled|placeholder|{"|".join(sorted({*ARIA_ROLES, ITEM}))}) "([^"\n]+)"')
 # An attribute's value, an id, a class, a number: "true", "task-list", "0.5". A text for a person has a capital
 # letter, a space or a letter outside ASCII, or it cannot be told from code.
 _CODE = re.compile(r"[a-z0-9_.:/#=()-]*")

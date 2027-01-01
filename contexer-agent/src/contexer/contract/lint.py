@@ -96,7 +96,7 @@ from contexer.contract.samename import several_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
 from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
-from contexer.verification.under import ITEM_ROLES
+from contexer.verification.under import ITEMS
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
 UNDONE = "its steps put the control back as it began and it reads only that control, so nothing the steps did in between is looked at"
@@ -304,7 +304,7 @@ def _names_in_another(check: Check, others: Sequence[Locator]) -> dict[tuple[str
 
 def _in_an_item(target: Locator) -> bool:
     """Whether ``target`` is looked for within one item of a list. A dialog or a region is none."""
-    return target.within is not None and (not target.within.role or target.within.role in ITEM_ROLES)
+    return target.within is not None and (not target.within.role or target.within.role in ITEMS)
 
 
 # How many of the longer names one flag lists.

@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from contexer.contract.filters import acted_on, marked, pressed_again, pressed_twice, taken_back, touched
 from contexer.contract.marks import puts_first, says_no_other_place
 from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
+from contexer.verification.under import same_kind
 
 HELD_BY_NAME = "the item's own name holds"
 NO_APP_PASSES = "is counted too and no correct app passes this"
@@ -167,7 +168,7 @@ def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
             continue
         if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
             continue
-        first = [scope for scope, _control in acted if scope.role == target.role]
+        first = [scope for scope, _control in acted if same_kind(scope.role, target.role)]
         for scope in first:
             left = next((name for name in _left_alone(check, scope, done) if _wanted_before(name, scope.name or "", expectation)), None)
             if left is not None:
@@ -191,7 +192,7 @@ def _called(item: Locator) -> str:
 def _acted_as(item: Locator, acted: Sequence[tuple[Locator, str]]) -> tuple[Locator, str] | None:
     """The one of ``acted`` (an element a control was pressed in, and that control) that ``item`` names; None when it names none."""
     said = _called(item)
-    alike = [(scope, control) for scope, control in acted if said and item.role in (None, scope.role)]
+    alike = [(scope, control) for scope, control in acted if said and (item.role is None or same_kind(item.role, scope.role))]
     same = [one for one in alike if _folded(one[0].name or "") == _folded(said)]
     return next(iter(same or [one for one in alike if _starts(one[0].name or "", said) or _starts(said, one[0].name or "")]), None)
 
@@ -211,7 +212,7 @@ def _typed_at(check: Check, item: Locator) -> int | None:
 
 def _an_item(check: Check, item: Locator, scope: Locator) -> bool:
     """Whether ``item`` is one of the list ``scope`` is in, as far as the check says. "Above the heading" is another place."""
-    return item.role == scope.role or _typed_at(check, item) is not None
+    return same_kind(item.role, scope.role) or _typed_at(check, item) is not None
 
 
 def _newer(check: Check, goal: str) -> dict[str, list[tuple[Expectation, bool | None]]]:
@@ -254,7 +255,7 @@ def _holds_unmoved(check: Check, goal: str) -> dict[str, tuple[Expectation, list
         if not (target.role or target.test_id or target.css):
             continue  # a text or a label is that of one element, and has a flag of its own (lint.py)
         acted = [(scope, control) for scope, control in acted_on(check) if scope.name and puts_first(goal, control)]
-        acted = [(scope, control) for scope, control in acted if target.role is None or scope.role == target.role]
+        acted = [(scope, control) for scope, control in acted if target.role is None or same_kind(scope.role, target.role)]
         for scope, control in acted[:1]:
             added = _added(check, scope)
             if len(added) < 2 or any(_wanted_before(name, scope.name or "", expectation) for name in _left_alone(check, scope, [s for s, _c in acted])):
@@ -451,7 +452,7 @@ def _left_alone(check: Check, scope: Locator, acted: Sequence[Locator]) -> list[
     places = [t for e in check.expect for t in (e.target, e.before, e.within)]
     places += [t.within for t in places if t is not None]
     places += [step.target.within for step in check.steps if step.target is not None]
-    found = [t.name for t in places if t is not None and t.role == scope.role and t.name]
+    found = [t.name for t in places if t is not None and same_kind(t.role, scope.role) and t.name]
     found = [name for name in found if not any(_folded(name) in _folded(held) for held in names)]
     found += [typed for typed in _added(check, scope) if not any(_starts(name, typed) for name in names)]
     return list(dict.fromkeys(found))

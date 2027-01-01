@@ -97,7 +97,9 @@ class Item(Scope):
     """The one element a target is inside."""
 
     under: str | None = Field(
-        None, description="The heading a listitem, row or article is under, when two lists on the page have one of that name."
+        None,
+        description="The heading a listitem, row or article is under, when two lists on the page have one of that name. An `item`, which "
+        "is the role of a row that the page has as plain blocks, always needs it.",
     )
 
 
