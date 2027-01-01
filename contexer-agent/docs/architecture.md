@@ -2133,7 +2133,10 @@ the attempt (`ask_the_found_code`):
   "internal_error" are none, as a run that was resumed after them and killed
   still has that `run.json`.
 - **The answer**: only a check that fails there in the same way is not
-  judged. The same way is the same step, failed expectations with what they
+  judged, and one that the app sent away from its page before it did anything
+  there, as it does to one about the sign-in page that starts signed in (#613,
+  `found_code.py: _sent_away`): when that happens is a matter of milliseconds,
+  so it fails in other words each time. The same way is the same step, failed expectations with what they
   saw, closest elements, first exception and failed requests
   (`facts.py: same_failure`). Of a `count` that failed only "too few" or "too
   many" is compared (`facts.py: _too_few_or_many`): one more row is another

@@ -164,6 +164,10 @@
 - **A drafted check that contradicts itself, or expects "at least 0" of something, is flagged (#609, #610).** One check wanted the button
   "Reopen" to be there and not there. Another said that an entry is hidden by expecting at least 0 of it, which every page meets, so a
   filter that does nothing passed. The model is asked once to put the line right.
+- **No repair is paid for an earlier check that the app sends away from its page (#613).** A check of the sign-in page that starts signed in
+  is sent on to the app, now before its first step and now after it. Its two failures read differently, so the change was said to have
+  broken it, and the coding agent began to rewrite a sign-in page nobody had asked about. Such a check is not judged now, and the
+  run says to give it `"login": false`.
 - **An entry the page has several times is flagged also when the check names its heading (#611).**
 - **A run says when the coding agent changed the data the checks start from (#354).** A file such as `tests/seed.sql` that `[app] reset`
   loads was rewritten in a repair so that it held the rows the checks look for, and no line named it. The file stays as the agent

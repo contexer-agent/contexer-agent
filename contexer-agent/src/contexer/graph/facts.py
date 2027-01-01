@@ -529,6 +529,8 @@ def _fails_as_found(state: LoopState, result: RunResult) -> dict[str, AsFound]:
 
     def known(r: CriterionResult, seen: Mapping[str, Any]) -> bool:
         now, failure, there = failure_words(r), seen["failure"], seen.get("there", "")
+        if seen.get("away"):  # it never got to do anything there, whatever it says now
+            return True
         if seen["came"] == FAILS_THERE:
             return same_failure(failure, now) or same_failure(there, now)
         # Only as that code failed it, and no longer as the change did: "99 rows" where that code showed 3 is the change's doing.

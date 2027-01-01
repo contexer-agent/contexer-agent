@@ -9,7 +9,8 @@ So such a check is replayed once on the code as it was found, on the data as it 
 
 * Once for a check in a run. It costs one start of the app and one replay of those checks alone, and a later attempt is
   compared with what was seen then (``facts.py: _fails_as_found``).
-* Only a check that fails there in the same way (``facts.py: same_failure``) is taken off the change's account. It is
+* Only a check that fails there in the same way (``facts.py: same_failure``), or that the app sent away from its page before it did
+  anything there (``_sent_away``), is taken off the change's account. It is
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
   another reason, whose server failed there, or that could not be asked stays a regression. No answer is taken from an app
   that may not be that code: its install failed, a service outlived its command, or a program kept a database open.
@@ -319,7 +320,17 @@ def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
         return _PASSES
     if there.check_result.server_failed():
         return _SERVER_FAILED
-    return FAILS_THERE if same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
+    return FAILS_THERE if _sent_away(there) or same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
+
+
+def _sent_away(there: CriterionResult) -> str:
+    """Where the app sent the check before it did anything on the code as it was found, and what to do; '' when it did not (#613).
+
+    Only where the check does not say whether it is signed in (``runner.py: _redirect`` has advice then). The app does that to
+    both codes, some milliseconds sooner or later, so the check fails in other words each time and tells nothing of the change.
+    """
+    seen = there.check_result
+    return f"the app sent the browser {seen.redirect}; {seen.redirect_advice}" if seen and seen.redirect and seen.redirect_advice else ""
 
 
 def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None) -> dict[str, Any]:
@@ -327,6 +338,8 @@ def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None)
     kept: dict[str, Any] = {"n": n, "came": how, "failure": failure_words(was)}
     if how in (FAILS_THERE, FAILS_OTHERWISE) and there is not None and there.check_result is not None:
         kept.update(there=failure_words(there), saw=what_it_saw(there))
+        if away := _sent_away(there):
+            kept.update(away=away, saw=away)
     return kept
 
 
@@ -348,6 +361,15 @@ def _say(
         named, it, them = ", ".join(labels), _verb(labels, "it", "they"), _verb(labels, "it", "them")
         counts = f"so {it} {_verb(labels, 'counts', 'count')} as broken by the change"
         fails = _verb(labels, "fails", "fail")
+        if how == FAILS_THERE and (away := {label: kept[label]["away"] for label in labels if kept[label].get("away")}):
+            ctx.event(
+                "strategy",
+                f"{', '.join(away)} passed before this change and {_verb(away, 'fails', 'fail')} now, and on the code as it was found too: "
+                f"{'; '.join(dict.fromkeys(away.values()))}. Not judged, and nobody is asked to repair {_verb(away, 'it', 'them')}: if the goal is proven, a person decides.",
+            )
+            if not (labels := [label for label in labels if label not in away]):
+                continue
+            named, it, them, fails = ", ".join(labels), _verb(labels, "it", "they"), _verb(labels, "it", "them"), _verb(labels, "fails", "fail")
         if how == FAILS_THERE:
             said = (
                 f"{named} passed before this change and {fails} now, and {it} also {fails} on the code as it was found, {data}. {WHOSE_DATA} "
