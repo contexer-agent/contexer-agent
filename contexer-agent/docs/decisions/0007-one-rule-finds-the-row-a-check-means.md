@@ -52,7 +52,7 @@ gives them back with the next question (`RowName.after`):
 | Told after a step | Only when |
 | --- | --- |
 | The row is gone | All the other rows are there, in their order, nothing else came, and the controls beside the list are set as they were |
-| This is another row, though in another state | This row was found with only sure rows beside it, and the same names are there, in any order, with nothing else. No block there has a control that says this row's name |
+| This is another row, though in another state, and no other list between the heading and this row | This row was found with only sure rows beside it, and the same names are there, in any order, with nothing else. No block there has a control that says this row's name |
 | This form is the row | It stands between the same rows as the row did, and a field shows the row's whole name, or a number of two digits or more that it said while no field is empty |
 
 A name that was not there before may have pushed the row to the next page of
@@ -98,6 +98,9 @@ of the page. It writes nothing to the page and the page cannot reach it.
   and one for an error look the same. A check on a delete needs a second row.
 - "There is no such row" is never enough for a check alone, and is asked again
   after a reload.
+- A count in a heading is no part of its name: "Saved loans (3)" is "Saved loans". A
+  bare number is left out only when it is how many rows there are, for "Week 7" is a
+  name. A heading that goes from "2 loans" to "1 loan" is not found again.
 - A button that names its row does not make every line beside the name the
   row's: "Goal for Lions" stands in a block with the Tigers too. Only lines with
   an amount are taken for it, so a row whose texts all look alike and one of which

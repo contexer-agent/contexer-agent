@@ -522,9 +522,10 @@
   }
 
   // -- the heading ----------------------------------------------------------------------------------------------------
-  // What stands in the way of "the row is under `head`": '' when it is under it, ELSEWHERE when it is under another.
+  // What stands in the way of "the row is under `head`": '' when it is under it, ELSEWHERE when it is under another. `seen` is what
+  // its list said before a step: the same rows still are its rows when this one is in another state, and no longer like them.
   const ELSEWHERE = "it is under another heading";
-  function notUnder(head, { el, outer, levels, place }) {
+  function notUnder(head, { el, outer, levels, place }, seen = null) {
     const rivals = levels.flatMap((l) => l.rivals), apart = closest(outer, APART);
     const isInOther = (item) => !!item && item !== closest(head, ITEM) && !contains(item, el);
     const isOfOther = (h) => isIn(rivals, h) || isInOther(closest(h, ITEM));
@@ -534,7 +535,7 @@
     if (hasHeadingBeside(head, outer)) return "two headings stand side by side";
     if (apart && !contains(apart, head)) return "it is in a part of the page that is apart from the heading";
     if (hasOwnList(head, outer)) return "the heading stands in one block with another list";
-    const other = beginsAnother(head, outer, place);
+    const other = beginsAnother(head, outer, place, (seen && othersSeen({ outer, place }, seen, head)) || []);
     return other ? `"${other.said}" stands between them, and another list may begin there` : "";
   }
   // Two headings over two columns: nothing says which list is whose.
@@ -574,8 +575,8 @@
   }
   // A list that is empty may not be drawn, and then the next list on the page is not this one. What stands between the
   // heading and `el` and may begin another list, or null: a title, a list with nothing in it, a block with a label of its
-  // own, and behind a list everything but rows of the same template.
-  function beginsAnother(head, el, place) {
+  // own, and behind a list everything but rows of the same template. `known` surely are the other rows of the list `el` is in.
+  function beginsAnother(head, el, place, known) {
     const both = around(head, el), own = childAround(both, head), heading = norm(textOf(head));
     let found = null, list = null, isBehindLike = false, hasSentence = false, titles = "";
     // A title is short or ends in a colon. A sentence is a description, but behind one ("You have no open loans.") another
@@ -595,7 +596,7 @@
       if (is(block, "thead,label") || (isHeader(block) && !list) || isAnnounced(block, head)) return;
       if (!said.length && isShown(block) && isList(block)) found = found || { said: "an empty list" };
       if (!said.length) return;
-      const isRowHere = isBesideRow && ((isRowLike(block, el, place) && saysOne(block) === saysOne(el)) || isLineLike(block, el));
+      const isRowHere = isBesideRow && (isIn(known, block) || (isRowLike(block, el, place) && saysOne(block) === saysOne(el)) || isLineLike(block, el));
       const isForm = isBesideRow && tagOf(block) === tagOf(el) && sharesClass(block, el) && find(block, FIELD).length > 0;
       const like = isRowHere ? [block] : find(block, CSS.escape(tagOf(el))).filter((n) => isRowLike(n, el, place));
       const rows = like.filter((n, i) => !like[i + 1] || !contains(n, like[i + 1])); // the smallest: a box around a row is none
@@ -708,14 +709,23 @@
   // -- the answers ----------------------------------------------------------------------------------------------------
   const untold = (why) => ({ state: "untold", why });
 
-  // The one heading that says `wanted`. A count behind it is the page's ("Current medicines (2)"), any other word is not.
+  // A count that a heading ends with, in brackets, or begins with. A bare number behind the words may be a name: "Week 7".
+  const IN_BRACKETS = /\s*[([]\s?\d{1,3}(?:,\d{3})*\s?[)\]]$/, IN_FRONT = /^\d{1,3}(?:,\d{3})*\s+/, BEHIND = /\s+\d{1,3}(?:,\d{3})*$/;
+  // The one heading that says `wanted`. A count behind it is the page's ("Current medicines (2)"), any other word is not. One before it
+  // is ("2 loans") when no heading says it otherwise, and so is another count in brackets than the one in `wanted`.
   function headingSaying(wanted) {
+    const found = headingWith(wanted, "");
+    if (found.head || found.state === "several") return found;
+    const bare = norm(wanted).replace(IN_BRACKETS, ""), other = bare && bare !== norm(wanted) ? headingWith(bare, "") : headingWith(wanted, IN_FRONT);
+    return other.head || other.state === "several" ? other : found;
+  }
+  function headingWith(wanted, count) {
     const text = norm(wanted), shown = headings(page()).filter(isShown);
     const read = (h) => [norm(attr(h, "aria-label") || textOf(h)), leaves(h).map((l) => l.text).join(" ")];
     // Behind a number or a letter alone it would go on with the name: "Order 100" and "Order 100 1", "Vitamin B" and "B 12".
     const isOpen = /\d$|(^| )\p{L}$/u.test(text);
     const isCount = (rest) => /^ ?[([] ?\d{1,3}(,\d{3})* ?[)\]]$/.test(rest) || (!isOpen && /^ \d{1,3}(,\d{3})*$/.test(rest));
-    const isWanted = (words) => words === text || (words.startsWith(text) && isCount(words.slice(text.length)));
+    const isWanted = (words) => (count ? words.replace(count, "") : words) === text || (words.startsWith(text) && isCount(words.slice(text.length)));
     const said = shown.filter((h) => read(h).some(isWanted));
     if (said.length === 1) return { head: said[0] };
     if (said.length) return { state: "several", why: `${said.length} headings say "${wanted}"` };
@@ -729,7 +739,7 @@
     if (titled.state) return titled;
     const { head } = titled, home = head && closest(head, BLOCK); // a section of its own keeps its rows to itself
     const top = home && home !== head ? home : page();
-    const { rows, refused, isSaid } = rowsCalled(name, head, top);
+    const { rows, refused, isSaid } = rowsCalled(name, head, top, want.seen ? JSON.parse(want.seen) : null);
     if (rows.length > 1) return { state: "several", why: `${rows.length} rows are called "${want.row}": ${whereAre(rows)}` };
     // A place that says the name and is not told counts against the row: "New" before it may be a badge, and that a second row
     // of this name. Only the row may say it twice, and in a table another column is another matter: "Ann Lee", the manager.
@@ -749,7 +759,7 @@
     const doubt = since.why || doubtOfGone(name, head, top, since.rows);
     return doubt ? untold(doubt) : { state: "missing", why: `no row is called "${want.row}"` };
   }
-  function rowsCalled(name, head, top) {
+  function rowsCalled(name, head, top, seen) {
     const found = [], refused = [];
     let isSaid = false;
     for (const place of placesSaying(top, name)) {
@@ -758,7 +768,7 @@
         isSaid = true;
         continue;
       }
-      const row = rowAround(place, head, top), apart = head && !contains(place.el, head) ? notUnder(head, row) : "";
+      const row = rowAround(place, head, top), apart = head && !contains(place.el, head) ? notUnder(head, row, seen) : "";
       if (apart === ELSEWHERE) continue;
       if (row.why || apart) refused.push({ ...row, why: row.why || apart });
       else if (isOnlyLink(row) && isOverText(parentOf(row.outer), head, top)) refused.push({ ...row, levels: [], why: ONLY_LINK });
@@ -1121,17 +1131,24 @@
       return [el];
     };
   }
-  // The heading that names the list of a row which was found without one, or "": under it that very row is found again.
+  // The heading that names the list of a row which was found without one, or "": under it that very row is found again. Without its
+  // count, which the next step may change: one in brackets, or the number of rows that are there. "Week 7" keeps its number.
   function headingOf(want) {
     const row = resolve(want);
     if (row.state !== "one") return "";
     const above = headings(page()).filter((h) => before(h, row.el) && isShown(h)).reverse().slice(0, 10);
-    const said = above.map((h) => clean(attr(h, "aria-label") || textOf(h)));
-    const isItsOwn = (under) => {
-      const found = resolve({ row: want.row, under });
-      return found.state === "one" && found.el === row.el;
+    const under = (text) => {
+      const found = text && /\p{L}/u.test(text) ? resolve({ row: want.row, under: text }) : null;
+      return found && found.state === "one" && found.el === row.el ? found : null;
     };
-    return said.find((text) => text && isItsOwn(text)) || "";
+    for (const h of above) {
+      const whole = [attr(h, "aria-label") || textOf(h), leaves(h).map((l) => l.said).join(" ")].map(clean).find(under);
+      if (!whole) continue;
+      const total = under(whole).others.length + 1, isTotal = (count) => Number((count.exec(whole) || [""])[0].replace(/\D/g, "")) === total;
+      const counts = [IN_BRACKETS, ...[IN_FRONT, BEHIND].filter(isTotal)];
+      return counts.map((count) => whole.replace(count, "")).find((text) => text !== whole && under(text)) || whole;
+    }
+    return "";
   }
   function ask(want, root) {
     if (want.ask === "heading") return answer(headingOf(want));

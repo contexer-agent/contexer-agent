@@ -152,6 +152,7 @@ def said(result: CheckResult) -> str:
 
 BALANCE = {"kind": "visible", "target": {"text": "Balance $0 | Rate 4.5%", "within": item()}}
 LATE = 'if (!window.ready) { window.ready = 1; list.innerHTML = "<p>Loading...</p>"; setTimeout(draw, 300); return; }'
+COUNTED = "document.querySelector('h5').textContent = `Saved loans (${loans.filter((loan) => loan.b > 0).length})`;"
 CHECKS = {
     "right after the payment": check(pays(), PAID, NO_BUTTON, BALANCE),
     "after a reload": check([*pays(), GO], PAID, NO_BUTTON, BALANCE),
@@ -169,6 +170,8 @@ RIGHT = {
     "a table": app("table"),
     "three loans": app(loans=LOANS.replace("]", ',{n:"Boat loan",b:300,r:"5",t:"Monthly payment $20"}]')),
     "the list comes late": app(draw=LATE),
+    "the loan is the last of three": app(loans='[{n:"Boat loan",b:300,r:"5",t:"Monthly payment $20"},{n:"Student loan",b:20000,r:"6",t:"Deferred"},{n:"Car loan",b:8000,r:"4.5",t:"Monthly payment $150"}]').replace('<button aria-label="Delete ${loan.n}">x</button>', ""),
+    "the heading counts the loans": app(draw=COUNTED),
     "a paid loan goes to the end": app(draw="loans.sort((a, b) => (a.b <= 0) - (b.b <= 0));"),
 }
 
@@ -384,6 +387,17 @@ async def test_the_goals_of_the_other_side_are_not_those_of_the_item(tmp_path: P
     one = {"kind": "visible", "target": {"text": "1 goals", "within": item("Lions", "Fixtures")}}
     result = await replay(tmp_path, sides(0, 1), check([GO], one))
     assert not result.passed, said(result)
+
+
+@pytest.mark.anyio
+async def test_the_count_in_the_heading_that_a_check_names_may_be_another_one_now(tmp_path: Path) -> None:
+    scope = item(under="Saved loans (2)")
+    steps = [GO, {**OPEN, "target": {**RECORD, "within": scope}}, *pays()[2:]]
+    gone = {**NO_BUTTON, "within": scope}
+    right = await replay(tmp_path, app(draw=COUNTED), check(steps, gone))
+    assert right.passed, said(right)
+    wrong = await replay(tmp_path, app(draw=COUNTED, button=STAYS), check(steps, gone))
+    assert not wrong.passed, said(wrong)
 
 
 MANY = "[" + ",".join(f'{{n:"{n}",b:{b},r:"4.5",t:"Monthly payment $150"}}' for n, b in [("Car loan", 8000), *((f"Loan {i} x", 900 + i) for i in range(79))]) + "]"

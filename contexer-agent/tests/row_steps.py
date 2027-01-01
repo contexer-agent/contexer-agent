@@ -140,10 +140,24 @@ PAY_CAR, PAY_STU = payable("Car loan", "8,000", "Monthly payment $150"), payable
 PAYABLE = f"<h5>Saved loans</h5><div class=list>{PAY_CAR}{PAY_STU}</div><button>Save profile</button>"
 ALIKE = PAYABLE.replace(" class=name", "")
 PAID = payable("Car loan", "0", "Monthly payment $150", paid=True)
+
+
+def plain(name: str, balance: str, paid: bool = False) -> str:
+    """The same loan with no button that a paid one has too."""
+    return payable(name, balance, "Later", paid).replace(f"<button aria-label='Delete {name}'>x</button>", "")
+
+
+PAID_STU = plain("Student loan", "0", paid=True)
+UNLIKE = f"<h5>Saved loans</h5><div class=list>{plain('Car loan', '8,000')}{plain('Student loan', '20,000')}{plain('Boat loan', '90')}</div>"
 OTHER_STATE: list[Shape] = [
     Shape("one row is paid off", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"{FIRST}.outerHTML=`{PAID}`"),
     Shape("one row is paid off, and the rows change places", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "right", act=f"document.querySelector('.list').innerHTML=`{PAY_STU}{PAID}`"),
     Shape("one row is paid off, and one more loan comes", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "open", act=f"document.querySelector('.list').innerHTML=`{PAID}{PAY_STU}{payable('Boat loan', '90', 'Later')}`"),
+    # Seen in a review: a row above this one was known as one of the list only while the two were alike, so only a first row was told.
+    Shape("the second row is paid off, and no other button is like it", UNLIKE, "Saved loans", ["Car loan", "Student loan", "Boat loan"], "right", act=f"{SECOND}.outerHTML=`{PAID_STU}`"),
+    Shape("the last row is", UNLIKE, "Saved loans", ["Car loan", "Student loan", "Boat loan"], "right", act=f"document.querySelector('.list').lastElementChild.outerHTML=`{plain('Boat loan', '0', paid=True)}`"),
+    Shape("the second is, and a title comes before the rows", UNLIKE, "Saved loans", doubted=["Car loan", "Student loan", "Boat loan"], act=f"{SECOND}.outerHTML=`{PAID_STU}`; document.querySelector('.list').insertAdjacentHTML('beforebegin', '<p>None yet</p><div><b>Paid loans</b></div>')"),
+    Shape("the second is, and a title comes among the rows", UNLIKE, "Saved loans", doubted=["Student loan", "Boat loan"], act=f"{SECOND}.outerHTML=`{PAID_STU}`; {FIRST}.insertAdjacentHTML('afterend', '<b>Paid loans</b>')"),
     # What opens below a row may be drawn like a row, and nobody can say whose it is.
     Shape("a panel of the row opens below it", PAYABLE, "Saved loans", ["Car loan", "Student loan"], "open", act=f"{FIRST}.insertAdjacentHTML('afterend', `<div class=row data-t='?'><div><div><p>Payments</p><p>None yet</p></div><button>Close</button></div><button>Record payment</button></div>`)"),
     Shape("the other row turns into a panel of this one", PAYABLE, "Saved loans", ["Car loan"], act=f"{SECOND}.dataset.t='Car loan'; {SECOND}.innerHTML='<div><div><p>Payments</p></div><button>Close Car loan</button></div><button>Record payment</button>'"),
