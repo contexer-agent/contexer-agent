@@ -509,7 +509,7 @@ def _pressed(panel: Panel, console: Console, question: str, keys: str, terminal:
     """Follow the keys until one ends the panel: "enter" or "suspend"."""
     still = is_still()
     decoder, drawn, began = Decoder(), None, time.monotonic()
-    text, ready = "", began
+    text, ready = "", time.perf_counter()  # finer than monotonic, which has steps of 16 ms on Windows before Python 3.13
     while True:
         if not _fits(console):
             raise RuntimeError("the terminal became too small for the panel")
@@ -519,10 +519,10 @@ def _pressed(panel: Panel, console: Console, question: str, keys: str, terminal:
         if drawn is None:
             terminal.flush()  # what was typed before the question could be seen is no answer to it
         if text or drawn is None:  # after drawing: an Enter that came meanwhile is one right behind the text
-            ready = time.monotonic()
+            ready = time.perf_counter()
         drawn = rows
         text = _arrived(terminal)
-        for key, typed in decoder.feed(text, alone=time.monotonic() - ready > PASTE_GAP):
+        for key, typed in decoder.feed(text, alone=time.perf_counter() - ready > PASTE_GAP):
             if typed and typed in terminal.literal:
                 key = "text"
             if key == "end" and not panel.line or key == "enter" and panel.line.startswith("\x1a"):

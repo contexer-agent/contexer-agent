@@ -171,6 +171,12 @@ def test_a_key_pressed_before_the_question_was_shown_is_thrown_away(monkeypatch:
     assert _decision(monkeypatch, "n", "\r", waiting=["y", "\r"]) == ("reject", "")
 
 
+def test_an_enter_is_told_from_a_paste_by_a_clock_that_is_fine_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before Python 3.13 ``time.monotonic`` moves in steps of 16 ms on Windows: 60 ms could be measured as 47."""
+    monkeypatch.setattr(ask_panel.time, "monotonic", lambda: 0.0)
+    assert _decision(monkeypatch, "y", "\r") == ("approve", "")
+
+
 @pytest.mark.parametrize("pasted", ["y\r", "yes\r\n", "y\n", "\ry\r", PASTED.format("y\r"), PASTED.format("y") + "\r"], ids=repr)
 def test_a_paste_never_sends_itself(monkeypatch: pytest.MonkeyPatch, pasted: str) -> None:
     """With the marks of a bracketed paste and without them: what arrives together was not typed."""
@@ -822,5 +828,8 @@ def test_the_keys_of_a_pty_and_its_mode_are_put_back(monkeypatch: pytest.MonkeyP
         os.write(master, "日".encode()[2:])
         assert ask_panel._arrived(keys) == "日"
         keys.stop()
-        assert termios.tcgetattr(slave) == before
+        after = termios.tcgetattr(slave)
+        # macOS and BSD: the system itself notes, going back to whole lines, that waiting input is to be shown again.
+        after[3] &= ~getattr(termios, "PENDIN", 0x20000000) if sys.platform == "darwin" else ~0
+        assert after == before
     os.close(master)
