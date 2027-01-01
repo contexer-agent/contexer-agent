@@ -522,7 +522,7 @@ async def test_a_text_that_grows_with_the_screen_is_not_said_to_be_there_at_anot
 
 @pytest.fixture
 def repaired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    monkeypatch.setattr(restyling, "looks_alone", lambda _state: True)
+    monkeypatch.setattr(restyling, "spent_on_advice", lambda _state: True)
     monkeypatch.setattr(restyling, "looks_worse", lambda *_: "")
     return {"review_passed": 1, "n": 2}
 
@@ -782,7 +782,7 @@ async def test_the_repair_is_told_which_file_and_all_of_it_is_data() -> None:
 
 
 async def test_the_terminal_names_the_value_and_not_only_that_there_was_one() -> None:
-    [(_, row)] = _review_rows(SimpleNamespace(review=_notes(_ctx(BEFORE, _looks(_look(parts=_parts())), change=EDGE_GONE))))  # type: ignore[arg-type]
+    [(_, row)] = _review_rows(SimpleNamespace(review=_notes(_ctx(BEFORE, _looks(_look(parts=_parts())), change=EDGE_GONE)), note_repair=None))  # type: ignore[arg-type]
     assert "src/Notes.jsx" in row and "note.urgent chose" in row
 
 

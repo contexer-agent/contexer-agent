@@ -154,7 +154,7 @@ async def test_the_review_can_be_turned_off(project: Path) -> None:
     assert outcome.terminal == "succeeded" and outcome.review == [] and len(agent.prompts) == 1
 
 
-async def test_the_models_notes_are_recorded_and_never_start_a_repair(project: Path) -> None:
+async def test_the_models_notes_are_recorded_and_start_no_repair_where_that_is_off(project: Path) -> None:
     opinion = {
         "file": "app.js", "line": 1, "quote": "const tasks = [];", "severity": "high", "category": "security",
         "explanation": "innerHTML is fed user text.",
@@ -162,7 +162,8 @@ async def test_the_models_notes_are_recorded_and_never_start_a_repair(project: P
     model = AgentScript(reviewer=[submit(notes=[opinion])])
     # A real change: on a checkout without line-ending conversion GOOD_JS alone is no diff, and nothing is reviewed.
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}])
-    outcome = await _graph(project, agent, model=model).run(contract(project))
+    # On, such a note is put to the coding agent once: tests/test_review_model_notes.py (#262).
+    outcome = await _graph(project, agent, model=model, settings={"repair_notes": False}).run(contract(project))
 
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 1
     [note] = outcome.review

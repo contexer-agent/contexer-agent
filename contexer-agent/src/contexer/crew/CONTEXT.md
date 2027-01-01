@@ -7,13 +7,14 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `run_agent`, `AgentSpec`: the loop every agent runs in, hard limits |
+| `base.py` | `run_agent`, `AgentSpec`: the loop every agent runs in, limits |
 | `budget.py`, `estimate.py` | `Budget` (asked before each call); `estimate_run` (ceilings before a run) |
-| `untrusted.py` | `untrusted`, `quoted_goal`: wrap text from the app as data |
-| `transcript.py` | `Masker`, `Transcript`, `Trace`: secret masking and `agents/<name>.jsonl` |
+| `untrusted.py` | wrap text from the app as data |
+| `transcript.py` | `Masker`, `Transcript`, `Trace`: masking, `agents/<name>.jsonl` |
 | `intent.py`, `planner.py` | Intent agent (drafts checks and questions); Planner (reads the project, writes a brief) |
-| `tester.py`, `challenger.py` | Tester (explores the app, records findings); Challenger (app's fault or the tester's) |
-| `reviewer.py`, `proofs.py`, `review_check.py` | Reviewer (prescan, scripts, diff agent); a model's test or browser check, run by code |
+| `tester.py`, `challenger.py` | Tester (explores the app); Challenger (app's fault or the tester's) |
+| `reviewer.py`, `proofs.py`, `review_check.py` | Reviewer (prescan, scripts, diff agent); a model's test or check, run by code |
+| `model_notes.py` | A note no program confirmed, in the one repair; what undoes the turn |
 | `quotes.py`, `to_read.py` | `found_at`: the line a note quotes; `to_read`, `taken_out`: what a person reads before merging |
 | `designer.py` | Designer: three looks, each checked by code; its words never reach the coding agent |
 | `diagnoser.py`, `triage.py` | Diagnoser (fix prompt naming the cause); Triage (next move from `legal_moves`) |
@@ -39,9 +40,9 @@ Prompts: `prompts/`, one per agent.
 - Crew agents are read-only and code keeps the verdict. No agent writes application code or can make a run
   pass (`docs/decisions/0002-contexer-does-not-write-application-code.md`).
 - Assume the model is compromised: limits, confined tools and replay are code. A prompt is not a guardrail.
-- A finding counts only when code replays its steps; a model's note is advice unless code ran its test or check.
-- Text from the app, an issue or a diff goes into a prompt through `untrusted.py`; secrets through the masker.
-- A new tool goes into the tool audit in `docs/architecture.md`.
+- A finding counts only when code replays its steps; a model's note is no fact unless code ran its test or check.
+- Text from the app, an issue or a diff goes in through `untrusted.py`; secrets through the masker.
+- A new tool goes into the audit in `docs/architecture.md`.
 - A cap on an answer is said in its field's description; a filter the model can act on is `AgentSpec.check` too.
 - `__init__.py` loads its names when first asked for, so the MCP server and the stop hook never load LangChain
   (`tests/test_import_weight.py`).

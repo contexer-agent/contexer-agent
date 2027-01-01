@@ -18,7 +18,9 @@ kept apart:
   read-only tools and writes what it thinks is wrong.
 
 What code saw is ``backed``. What the model wrote is advice: it is shown to
-the person, and it never changes a verdict. It starts a repair in one case:
+the person, and it never changes a verdict. It may be put to the coding agent
+once as what it is, a model's reading (``crew/model_notes.py``). A repair is
+asked to fix it as a fact in one case:
 a second call (the Prover, ``ask_for_tests``) wrote a unit test for the
 note, code ran that test with the project's own test script and saw it
 fail on an assertion (``crew/proofs.py``, ``prove_notes``), and a third
@@ -2168,8 +2170,11 @@ def look_section(notes: Sequence[ReviewNote]) -> str:
     return "\n".join(lines)
 
 
-def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
-    """The prompt for the one repair a review may ask for. The checks passed, and must still pass after it."""
+def review_repair_prompt(notes: Sequence[ReviewNote], also: str = "") -> str:
+    """The prompt for the one repair a review may ask for. The checks passed, and must still pass after it.
+
+    ``also``: what the same turn is asked about on a model's word alone, with its own rules (``crew/model_notes.py``).
+    """
     return "\n\n".join(
         [
             "Every check passed in the browser. Before the work is handed over, one more thing needs fixing.",
@@ -2177,7 +2182,7 @@ def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
             "Fix these points with the smallest change that does it. Every check passed with the code as it is: "
             "they are run again after this turn, and if any of them fails, this turn is undone. Do not weaken, skip "
             f"or delete a test to make a command pass, and do not edit anything under .contexer/. {KEEP_THE_GOAL}",
-            "When you are done, reply with one line saying what you changed.",
+            also or "When you are done, reply with one line saying what you changed.",
         ]
     )
 

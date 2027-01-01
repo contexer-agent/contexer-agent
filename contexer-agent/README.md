@@ -315,11 +315,12 @@ keep_mcp = []                            # MCP servers a lean turn keeps, by nam
 [hook]                                   # the stop hook of an agent you work in (`contexer init --agent`)
 max_blocks = 3                           # times in a row it keeps the agent working while a check fails (--max-blocks)
 
-[review]                                 # what the review of a passing run may do; both are on by default
+[review]                                 # what the review of a passing run may do; all are on by default
 dependency_lookup = true                 # ask npm or PyPI about each package the change adds (only its name is sent)
 prove_notes = true                       # a model writes a unit test for a review note, run with the project's
                                          # test script; only a test that fails lets the note ask for a repair.
                                          # Also: one browser check drafted from one note, replayed once
+repair_notes = true                      # the coding agent is asked once about a note no program confirmed
 
 [look]                                   # how the pages look: measured in the browser, never a pass or a fail
 mode = "repair"                          # one coding turn may fix what is broken or looks generated; "report" only
@@ -329,10 +330,11 @@ linked_pages = 4                         # also open pages no check opens, found
 allow = []                               # rules this project does not want to hear about, such as "gradient"
 ```
 
-Set either to `false` to turn it off: with `dependency_lookup = false` no
-registry is asked, and with `prove_notes = false` the review's notes are
-advice only, no test a model wrote is run in the project, and no browser
-check is drafted from a note.
+Set one to `false` to turn it off: with `dependency_lookup = false` no
+registry is asked, with `prove_notes = false` the review's notes are
+not backed by a test, no test a model wrote is run in the project, and no
+browser check is drafted from a note. With `repair_notes = false` a note that
+only a model stands behind is reported and no coding turn is spent on it.
 
 ### Apps behind a login
 

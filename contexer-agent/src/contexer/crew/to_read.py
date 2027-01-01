@@ -21,7 +21,7 @@ from typing import NamedTuple
 
 from contexer.crew.reviewer import ReviewNote, changed_blocks, contradicted, disputing_note
 from contexer.crew.transcript import Masker
-from contexer.gate.models import LookSummary
+from contexer.gate.models import LookSummary, NoteRepair
 from contexer.oneline import one_line
 from contexer.verification.checks import ARIA_ROLES, masked_first
 from contexer.verification.near import MAX_NAME_CHARS
@@ -209,7 +209,7 @@ def _put_in(gone: _Gone) -> bool:
     return False
 
 
-def to_read(notes: Sequence[ReviewNote], look: LookSummary | None = None) -> list[str]:
+def to_read(notes: Sequence[ReviewNote], look: LookSummary | None = None, repaired: NoteRepair | None = None) -> list[str]:
     """One short line for each note the first line of a run names, facts first; [] when there is none.
 
     What code saw, a serious opinion, and a part of the goal that a model says is not done and quotes. Not a note
@@ -218,14 +218,16 @@ def to_read(notes: Sequence[ReviewNote], look: LookSummary | None = None) -> lis
     success with. Not where a message stands (#508), and of how the pages look only what this change broke and the run
     leaves broken (``look``, #602): one item for all of it, right after the high facts. A look that is only generated, or
     new to the app, never stands in the place of "Succeeded" (decision 0006). The others stand in the Review rows, the
-    looks in rows of their own, and all of them in the report.
+    looks in rows of their own, and all of them in the report. Last, a high note of a model's whose code was changed
+    since (``repaired``, #262): nobody knows whether what it says is gone.
     """
     disputes = disputing_note(notes)
     standing = [n for n in notes if _for_the_first_line(n) and not _answered(n) and n is not disputes]
     standing.sort(key=lambda n: (_a_models(n), n.severity != "high"))
     first = sum(1 for n in standing if not _a_models(n) and n.severity == "high")
     said = [_said(note) for note in standing]
-    return [*said[:first], *_broken(look), *said[first:]]
+    changed = [f"{'/'.join(note.where.split('/')[-2:])}, changed after {A_MODELS}, and no program confirmed it" for note in (repaired.unsettled if repaired is not None else [])]
+    return [*said[:first], *_broken(look), *said[first:], *changed]
 
 
 def _broken(look: LookSummary | None) -> list[str]:

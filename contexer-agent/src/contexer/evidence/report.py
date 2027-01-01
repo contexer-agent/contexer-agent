@@ -572,6 +572,11 @@ def _loop_details(run: AgentRunSummary, run_dir: str) -> str:
             "change the verdict: the checks decide that.</p>"
             f"<table class='diff attempts'><tr><th>Severity</th><th>About</th><th>Where</th><th>Found by</th><th>Note</th></tr>{rows}</table>"
         )
+    if run.note_repair is not None:
+        done = run.note_repair
+        notes = "".join(f"<li>{_e(note.severity)}, <code>{_e(note.where)}</code>: {_e(note.explanation)}</li>" for note in done.notes)
+        said = f"<p class='muted'>The coding agent's own words, which nobody checked: {_e(done.agent_says)}</p>" if done.agent_says else ""
+        parts.append(f"<h3>Repair after a model's note</h3><p>{_e(done.line)}</p><p class='muted'>What it was asked about, as the code was before that turn:</p><ul>{notes}</ul>{said}")
     if run.commands:
         rows = "".join(f"<tr><td><code>{_e(c.command)}</code></td><td>{_command_ending(c)}</td></tr>" for c in run.commands)
         parts.append(

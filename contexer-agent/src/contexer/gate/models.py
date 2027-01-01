@@ -10,6 +10,7 @@ from contexer.addresses import ShownAddress
 from contexer.contract.models import Contract, ContractStatus
 from contexer.contract.reading import Narrowed
 from contexer.observer.models import BrowserObservation
+from contexer.oneline import one_line
 from contexer.verification.models import CriterionResult, VerificationResult
 
 GateOutcome = Literal["pass", "fail", "needs_action", "error"]
@@ -287,6 +288,48 @@ class ReviewRow(BaseModel):
     seen: str = ""
 
 
+class AskedNote(BaseModel):
+    """A note the coding agent was asked about on a model's word alone, as it was before that turn."""
+
+    file: str
+    line: int = 0
+    severity: str = "medium"
+    explanation: str = ""
+
+    @property
+    def where(self) -> str:
+        return f"{self.file}:{self.line}" if self.line else self.file
+
+
+class NoteRepair(BaseModel):
+    """The one repair turn, where notes that only a model stands behind were in it (crew/model_notes.py, #262).
+
+    It says what was done and never that a note is fixed: no program confirmed the fault, before the turn or after it.
+    """
+
+    attempt: int
+    notes: list[AskedNote] = Field(default_factory=list)
+    became: Literal["changed", "unchanged", "undone"]
+    files: list[str] = Field(default_factory=list)  # what the turn changed, where it was kept
+    why: str = ""  # for one that was undone or changed nothing: the note of its attempt
+    read_again: bool = False  # the Reviewer finished reading the code as it is after the turn
+    agent_says: str = ""  # the coding agent's own words, masked and on one line: nobody checked them
+
+    @property
+    def unsettled(self) -> list[AskedNote]:
+        """The high notes whose code was changed since: whether the fault is gone is for a person to read before merging."""
+        return [note for note in self.notes if note.severity == "high"] if self.became == "changed" else []
+
+    @property
+    def line(self) -> str:
+        count = f"{len(self.notes)} note{'' if len(self.notes) == 1 else 's'} of a model"
+        if self.became != "changed":
+            return f"The coding agent was asked about {count}. {self.why}".strip()
+        files = ", ".join(one_line(path) for path in self.files[:3]) + (f" and {len(self.files) - 3} more" if len(self.files) > 3 else "")
+        again = "The review read the code again after it" if self.read_again else "The review did not read the code again after it"
+        return f"Attempt {self.attempt} changed {files} after {count}. {again}. No program confirmed that the fault was there or that it is gone."
+
+
 class CommandRow(BaseModel):
     """One of the project's own commands as the review ran it: how it ended, its seconds and its time limit."""
 
@@ -418,6 +461,8 @@ class AgentRunSummary(BaseModel):
     intent_id: str = ""
     corrections: list[str] = Field(default_factory=list)
     review: list[ReviewRow] = Field(default_factory=list)
+    # The repair turn that a model's notes had a part in. None: there was none, or an older record.
+    note_repair: NoteRepair | None = None
     commands: list[CommandRow] = Field(default_factory=list)
     # What a run that succeeded does not know; the same sentences end `reason`.
     caveats: list[str] = Field(default_factory=list)
