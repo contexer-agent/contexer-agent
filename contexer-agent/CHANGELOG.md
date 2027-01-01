@@ -9,10 +9,11 @@
   taken twice after a lost connection and one of two payments lost, and nothing was done about them. The coding agent is
   told that the note may be wrong. The turn is undone when a check fails, when one of the project's own commands no longer
   passes, or when it touched a test, a dependency, the configuration, a database table or more than two source files outside
-  the change. With a program's finding in the same turn, a broken command does not undo it, and an edit of a protected file
-  ends the run as tampered. The end of a run, the report and the pull request say what was changed after which note, name
+  the change. With a program's finding in the same turn, a broken command or a fault seen in the browser does not undo it, and an
+  edit of a protected file ends the run as tampered. The end of a run, the report and the pull request say what was changed after which note, name
   the files the work had not touched, and say that no program confirmed the fault. The note alone never changes the exit
-  code; a fault that a browser then sees, and that the turn did not cause, ends the run for a person (exit 2). A high note
+  code; a fault that a browser then sees ends the run for a person (exit 2), unless the same check passes on the code from before
+  the turn: then the turn is undone. A high note
   whose code was changed keeps the pull request a draft. Off with `[review] repair_notes = false`.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went

@@ -1437,14 +1437,21 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             before = [ReviewNote.model_validate(note) for note in state.get("review", [])]
             ran_before = [CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]
             attempts = _attempts(state)
-            why = ""
+            why, was_there = "", None
             if spent_on_advice(state):
                 why = broke_a_command(ran_before, found.commands) or new_facts(before, found.notes)
-                why = why or await _made_by_the_turn(ctx, state, contract, updates.get("review_check"))
+                drafted = updates.get("review_check")
+                earlier = await _before_the_turn(ctx, state, contract, drafted)
+                if earlier == "passed":
+                    why = why or "a check drafted from the review after it fails on its code and passes on the code before it"
+                elif earlier == "refuted":
+                    was_there = drafted  # a browser saw it on the code the turn is undone to as well: a person is told, as without the undo
+                elif earlier == "not_run":
+                    why = ""  # nobody knows whether the code before has the fault: what is handed over is what the browser saw
             if why:
                 # Worse than before the turn, by what a program saw: the turn goes, and the first review's record stands.
                 undone = undo_advised_repair(ctx, state, attempts[-1], why, _go_back, _restart_if_dependencies_changed)
-                return {**undone, "attempts": _dump(attempts), **({"agents": updates["agents"]} if "agents" in updates else {})}
+                return {**undone, "attempts": _dump(attempts), **({"agents": updates["agents"]} if "agents" in updates else {}), **({"review": [*state.get("review", []), was_there]} if was_there else {})}
             found.notes = left_standing(before, attempts[-1].changed_files, found.notes)
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
         # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
@@ -2631,24 +2638,24 @@ async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, f
     return {"review_check": note.model_dump(mode="json")}
 
 
-async def _made_by_the_turn(ctx: RunContext, state: LoopState, contract: Contract, drafted: dict[str, Any] | None) -> str:
-    """Why the turn is undone by the check the review after it drafted, or ''. ``drafted``: that note, as the state keeps it.
+async def _before_the_turn(ctx: RunContext, state: LoopState, contract: Contract, drafted: dict[str, Any] | None) -> str:
+    """What the refuted check of the review after the turn says of the code before it: ``passed`` | ``refuted`` | ``not_run``.
 
-    A browser saw a sentence of the goal not hold, and that ends the run for a person. Where the same check passes on the code
-    from before the turn, the turn broke it: the code it followed is the better one, and it passed. The files are left as they
-    were found, except where the turn is to be undone.
+    '' when that review has no refuted check. ``drafted``: its note, as the state keeps it. A browser saw a sentence of the goal
+    not hold, and that ends the run for a person. Where the same check passes on the code from before the turn, the turn broke
+    it: the code it followed is the better one, and it passed. The files are left as they were found.
     """
     note = ReviewNote.model_validate(drafted) if drafted else None
-    if note is None or note.check is None or note.check.status != "refuted" or state.get("review_check") or ctx.elapsed() >= ctx.settings.wall_clock:
+    if note is None or note.check is None or note.check.status != "refuted" or state.get("review_check"):
         return ""
+    if ctx.elapsed() >= ctx.settings.wall_clock:
+        return "not_run"
     _go_back(ctx, state["snapshots"][str(state.get("review_passed"))])
     check = Check.model_validate(note.check.check)
     say = "Replaying the same check on the code from before the repair"
     result = await _replay_alone(ctx, contract, check, f"{REVIEW_CHECK_FOLDER}-before", "Drafted from the review's note, on the code before the repair", say)
-    if verdict(result)[0] == "passed":
-        return "a check drafted from the review after it fails on its code and passes on the code before it"
     _go_back(ctx, state["snapshots"][str(state["n"])])
-    return ""
+    return verdict(result)[0]
 
 
 def _crew(ctx: RunContext, agent: str) -> dict[str, Any]:

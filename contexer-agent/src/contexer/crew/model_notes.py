@@ -48,6 +48,17 @@ _SETTINGS = re.compile(
     r"(?:^|/)(?:gulpfile|gruntfile|setup|conftest|noxfile)\.\w+$",
     re.IGNORECASE,
 )
+# What is no helper of the app either: what its tables are said to be, what sets up or fakes things for its tests, a script.
+_TABLES_OR_TESTS = re.compile(
+    r"(?:^|/)(?:migrat\w*|versions|models?|schemas?|entit(?:y|ies)|(?:__)?mocks?(?:__)?|(?:__)?fixtures?(?:__)?|seeds?|support|scripts?)(?:/|\.\w+$)|"
+    r"(?:^|/)[\w.-]*(?:setup|workspace|test[_-]?(?:utils?|helpers?|setup))\w*\.\w+$|(?:^|/)(?:spec|test|rails)_helper\.\w+$|(?:^|/)[\w-]*Tests?\.\w+$|\.schema\.\w+$",
+    re.IGNORECASE,
+)
+# A table written as code, in the ORMs that are common. Where a file says what the tables are, a model's word does not reach it.
+_ORM = re.compile(
+    r"\b(?:pg|mysql|sqlite)Table\s*\(|\bnew\s+(?:mongoose\s*\.\s*)?Schema\s*\(|(?<![\w.])(?:(?:db|sa)\.)?(?:Column|mapped_column)\s*\(|"
+    r"\(\s*models\.Model\s*\)|@Entity\b|\bsequelize\.define\s*\(|\bcreate_table\b|\badd_column\b"
+)
 # The start of a statement that changes what the database holds. A turn that rests on a model's word alone does not get to do
 # that. By pattern, so not each way to write one: what is missed is said in docs/architecture.md.
 _SQL = re.compile(
@@ -97,7 +108,11 @@ def left_standing(before: Sequence[ReviewNote], changed: Collection[str], after:
     """
     held, now = [], list(after)
     for note in before:
-        if note.source != "reviewer" or note.severity == "low" or note.backed or _answered(note) or not note.file or note.file in changed:
+        if note.source != "reviewer" or note.severity == "low" or note.backed or _answered(note) or (note.file and note.file in changed):
+            continue
+        if not note.file:  # a part of the goal that is not done: nobody was asked about it. Said again, it is about the code as it is now
+            if note.for_person and note.goal_says and not any(not n.file and n.goal_says == note.goal_says for n in now):
+                held.append(note)
             continue
         again = [n for n in now if n.source == "reviewer" and (n.file, n.quote) == (note.file, note.quote) and (n.category == note.category or n.explanation == note.explanation)]
         if any(n.backed or _answered(n) or (n.severity == "high" and note.severity != "high") for n in again):
@@ -128,8 +143,8 @@ _RULES = (
     "with the smallest change. Where a request must not be sent twice, not sending it again is enough: add no table, no "
     "column and no key for it.\n\n"
     "For these notes, change the files of your change that the block lists. Where the fault is in code that your change calls, "
-    f"you may also change up to {MAX_OUTSIDE} source files that are there already. Add no file and no dependency, and change no test "
-    "and no configuration. A program looks at that, and a turn that does it is undone."
+    f"you may also change up to {MAX_OUTSIDE} source files that are there already. Add no file and no dependency, and change no test, "
+    "no configuration and nothing that says what the database's tables are. A program looks at that, and a turn that does it is undone."
 )
 _REPLY = "When you are done, reply with one line for each note: changed and how, or not there and why."
 
@@ -190,10 +205,12 @@ def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], bac
             return f"it changed a test ({_listed(tests)})"
         outside = [path for path in rest if path not in files]
         there = {file.path for file in parsed if file.was == file.path and not file.deleted}
-        if barred := [path for path in outside if path not in there or not _CODE_PATH.search(path) or _SETTINGS.search(path)]:
+        if barred := [path for path in outside if path not in there or not _CODE_PATH.search(path) or _SETTINGS.search(path) or _TABLES_OR_TESTS.search(path)]:
             return f"it changed a file that is not part of the change, and no source file that was there ({_listed(barred)})"
         if len(outside) > MAX_OUTSIDE:
             return f"it changed more than {MAX_OUTSIDE} files that are not part of the change ({_listed(outside)})"
+        if tables := [file.path for file in parsed if file.path in outside and _ORM.search("\n".join(row[1:] for row in file.rows))]:
+            return f"it changed a file that is not part of the change and says what the tables of the database are ({_listed(tables)})"
         if gone := [file.path for file in parsed if file.deleted and file.path not in named]:
             return f"it deleted a file ({_listed(gone)})"
     if altered := [file.path for file in parsed if _touches_tables(file)]:
@@ -225,8 +242,9 @@ def _end_of(text: str, match: re.Match[str]) -> int:
     """Where the statement that starts at ``match`` ends, near enough to see that it changed."""
     words, at = match.group().upper(), match.end()
     opens = at - 1 if words.endswith("(") else -1
+    ends = _string_ends(text, match.start(), at)  # a title such as "Create table" says nothing of what stands after it
     if words.startswith("CREATE") and words.endswith("TABLE"):
-        opens = text.find("(", at, at + _MAX_STATEMENT)
+        opens = text.find("(", at, ends)
         if ";" in text[at : max(opens, at)]:
             opens = -1
     if opens >= 0:
@@ -238,9 +256,20 @@ def _end_of(text: str, match: re.Match[str]) -> int:
         return len(text)
     if words.endswith("TRIGGER") and (last := re.compile(r"\bEND\b", re.IGNORECASE).search(text, at)):
         return last.end()
-    quote = text[: match.start()].rstrip()[-1:]
-    stops = [found for mark in (quote if quote and quote in "'\"`" else ";`") if (found := text.find(mark, at)) >= 0]
-    return min([*stops, at + _MAX_STATEMENT])
+    semicolon = text.find(";", at, ends)
+    return semicolon if semicolon >= 0 else ends
+
+
+def _string_ends(text: str, start: int, at: int) -> int:
+    """Where the string ends that the words from ``start`` to ``at`` stand in, and no further than ``_MAX_STATEMENT`` after them."""
+    last, opened = at + _MAX_STATEMENT, ""
+    for sign in text[max(text.rfind("\n", 0, start) + 1, start - _MAX_STATEMENT) : start]:
+        if opened:
+            opened = "" if sign == opened else opened
+        elif sign in "'\"`":
+            opened = sign
+    marks = (opened,) if opened else ("`", '"""', "'''")  # opened on an earlier line
+    return min([last, *(found for mark in marks if (found := text.find(mark, at, last)) >= 0)])
 
 
 def broke_a_command(before: Sequence[CommandRun], after: Sequence[CommandRun]) -> str:

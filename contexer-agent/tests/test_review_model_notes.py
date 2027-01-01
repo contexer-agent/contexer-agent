@@ -189,6 +189,9 @@ def test_what_the_turn_does_to_a_table_is_seen_however_it_is_written(before: str
         (TABLE, "if (fresh) {\n" + "\n".join("  " + line for line in TABLE.split("\n")) + "\n}"),  # indented again
         (TABLE, TABLE.replace("const a = 0;", "const a = 1;")),
         ("const a = 0;", 'const css = "truncate text-sm"; const s = truncate(name);'),
+        ('const label = "Create table"\nconst a = 0\nsend(a)', 'const label = "Create table"\nconst a = 1\nsend(a)'),
+        ('toast.error("Could not drop table reservation")\nconst a = 0', 'toast.error("Could not drop table reservation")\nconst a = 1'),
+        ('S = """\nCREATE INDEX i ON loans (id)\n"""\n\ndef pay(a):\n    retry(a)', 'S = """\nCREATE INDEX i ON loans (id)\n"""\n\ndef pay(a):\n    send(a)'),
     ],
 )
 def test_a_comment_and_a_statement_that_only_moved_are_no_change_to_a_table(before: str, after: str) -> None:
@@ -208,10 +211,26 @@ def test_up_to_two_source_files_that_were_there_may_be_changed_too() -> None:
     [
         ".github/workflows/ci.yml", ".husky/run.js", "vite.config.ts", "webpack.config.prod.js", "tsconfig.json", ".eslintrc.js", "Dockerfile",
         "contexer.toml", ".gitignore", "db/migrations/002_keys.ts", "schema.sql", "prisma/schema.prisma", "config/settings.py", "gulpfile.js", "README.md",
+        "src/db/schema.ts", "app/models.py", "models/payment.js", "db/migrate/20200101_x.rb", "alembic/versions/ab_x.py", "src/entities/loan.ts",
+        "jest.setup.js", "vitest.setup.ts", "src/setupTests.ts", "src/test-utils.tsx", "src/__mocks__/pay.js", "cypress/support/commands.js",
+        "spec_helper.rb", "LoanTest.java", "vitest.workspace.ts", "scripts/postinstall.js", "fixtures/loans.js",
     ],
 )  # fmt: skip
 def test_what_is_no_plain_source_file_stays_out_of_reach(path: str) -> None:
     assert "not part of the change" in out_of_bounds(_diff(path), [path], {"src/app.js"})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'export const loans = pgTable("loans", {', "const loan = new mongoose.Schema({", "class Loan(Base):\n    id = Column(Integer)",
+        "id = mapped_column(Integer)", "class Loan(models.Model):", "@Entity()", "const Loan = sequelize.define('loan', {",
+    ],
+)  # fmt: skip
+def test_a_file_outside_the_change_that_says_what_the_tables_are_stays_out_of_reach(line: str) -> None:
+    before = f"{line}\n  a: 0\n"
+    said = out_of_bounds(_edited(before, before.replace("a: 0", "a: 1"), "lib/store.ts"), ["lib/store.ts"], {"src/app.js"})
+    assert "tables of the database" in said and "lib/store.ts" in said
 
 
 def test_a_new_file_and_one_git_shows_no_lines_of_stay_out_of_reach() -> None:
@@ -250,6 +269,10 @@ def test_a_note_on_a_file_the_turn_left_alone_stands_as_it_was_and_once() -> Non
     assert left_standing([other], [], [seen]) == [seen]  # a program saw it since: that is the one to keep
     for_person = _note(file="tests/b.test.js", for_person=True)
     assert left_standing([for_person], ["app.js"], []) == [for_person]  # not asked about, and not lost either
+    missing = _note(file="", quote="", for_person=True, goal_says="export them", explanation="Export is not done.")
+    assert left_standing([missing], ["app.js"], []) == [missing]  # a part of the goal has no file: nobody was asked about it
+    said_again = missing.model_copy(update={"explanation": "There is no export."})
+    assert left_standing([missing], ["app.js"], [said_again]) == [said_again]
     answered = _note(file="b.js", check=ReviewCheck(sentence="s", check={}, status="passed"))
     assert left_standing([answered, _note(file="b.js", severity="low"), _note(file="b.js", source="scan", backed=True)], [], []) == []
 
@@ -531,6 +554,29 @@ async def test_a_fault_a_browser_saw_after_the_turn_ends_the_run_unless_the_turn
     else:
         assert outcome.terminal == "needs_human" and outcome.exit_code == 2 and outcome.best_attempt == 2
         assert (cards / "app.js").read_text(encoding="utf-8") == made.BROKEN_JS + "// tried\n"
+
+
+@pytest.mark.anyio
+async def test_a_fault_that_was_there_before_is_not_lost_with_a_turn_that_broke_a_command(cards: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """The turn goes for what it broke. What a browser saw holds for the code it goes back to, so a person is told."""
+    from contexer.crew import reviewer
+    from tests import test_review_check as made
+
+    monkeypatch.setattr(reviewer, "run_commands", lambda folder, *_a, **_k: [_ran("lint", "failed" if "tried" in (folder / "app.js").read_text(encoding="utf-8") else "passed")])
+    first = made._review_note(severity="medium", goal_says="", explanation="Notes are lost on reload.")
+    model = AgentScript(reviewer=[submit(notes=[first]), submit(notes=[made._review_note()])], checker=[submit(check=made.RIGHT)])
+    outcome, _ = await made._run(cards, [made.BROKEN_JS, made.BROKEN_JS + "// tried\n"], model)
+    assert outcome.terminal == "needs_human" and outcome.exit_code == 2 and made.SENTENCE in outcome.reason
+    assert outcome.best_attempt == 1 and (cards / "app.js").read_text(encoding="utf-8") == made.BROKEN_JS
+    assert outcome.note_repair is not None and outcome.note_repair.became == "undone" and "npm run lint" in outcome.note_repair.line
+    assert "Notes are lost on reload." in [note.explanation for note in outcome.review]
+
+
+@pytest.mark.anyio
+async def test_a_high_note_said_again_of_a_changed_file_is_one_thing_to_read(project: Path) -> None:
+    high = _handed_in(severity="high", category="security")
+    outcome, _, _ = await _run(project, [{"app.js": FIRST}, {"app.js": MENDED}], high, again=(submit(notes=[high]),))
+    assert len(outcome.read_first) == 1 and "app.js" in outcome.read_first[0]
 
 
 @pytest.mark.anyio

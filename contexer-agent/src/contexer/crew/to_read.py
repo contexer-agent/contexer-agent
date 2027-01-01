@@ -227,7 +227,8 @@ def to_read(notes: Sequence[ReviewNote], look: LookSummary | None = None, repair
     standing.sort(key=lambda n: (_a_models(n), n.severity != "high"))
     first = sum(1 for n in standing if not _a_models(n) and n.severity == "high")
     said = [_said(note) for note in standing]
-    changed = [f"{'/'.join(note.where.split('/')[-2:])}, changed after {A_MODELS}, and no program confirmed it" for note in (repaired.unsettled if repaired is not None else [])]
+    again = {n.file for n in standing if _a_models(n) and n.severity == "high"}  # named already, by what the second reading says
+    changed = [f"{'/'.join(note.where.split('/')[-2:])}, changed after {A_MODELS}, and no program confirmed it" for note in (repaired.unsettled if repaired is not None else []) if note.file not in again]
     return [*said[:first], *_broken(look), *said[first:], *changed]
 
 

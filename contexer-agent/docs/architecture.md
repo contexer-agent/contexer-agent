@@ -4070,7 +4070,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     what the scan notes at medium or above (a secret, a validation taken
     out). Beside the files of the change it may edit two source files
     that were there (`MAX_OUTSIDE`), as a fault may sit in a helper, and
-    no new one, no configuration, CI or migration; a third undoes the
+    no new one, no configuration, CI or migration, nothing that sets up
+    or fakes things for tests, and none that by its name or its words says
+    what the tables are (`_TABLES_OR_TESTS`, `_ORM`); a third undoes the
     turn. The summary, the report and the pull request name these files.
     The statements are compared over the whole file before and after, so
     a line break, a column added to a table or a statement taken out is
@@ -4090,12 +4092,19 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   - the check that review drafts for a note of its own may be refuted in
     the browser. That ends the run for a person (exit 2), also when the
     run would have passed without the turn: a program saw a fault. Where
-    the same check passes on the code from before the turn
-    (`graph/nodes.py: _made_by_the_turn`), the turn is undone and the
-    pass stands.
+    no backed note was in the turn, the same check is replayed on the
+    code from before it (`graph/nodes.py: _before_the_turn`). Passing
+    there, the turn is undone and the pass stands. Refuted there too, a
+    turn that broke a command is undone and the run still ends for a
+    person. Where that replay decides nothing (the app does not start,
+    it is flaky, the time is used up), the code after the turn is kept
+    and the run ends for a person, whoever caused the fault.
   The notes are compared file by file (`left_standing`). One on a file the
-  turn did not touch stands as before, once, whether the second reading
-  says it again or not, also when the turn mended the helper it is about.
+  turn did not touch stands as before, whether the second reading says it
+  again or not, and so does one that a part of the goal is not done. The
+  same file, line and category count as the same note: a second fault of
+  one kind on one line is not told apart, and a note that quotes another
+  line is listed beside the first. That holds also when the turn mended the helper it is about.
   When no file changed and only a local database or an ignored file moved,
   the checks are replayed and the change is not read a second time.
   Files git ignores are in no snapshot, so an undo does not bring them

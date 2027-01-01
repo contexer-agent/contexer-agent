@@ -669,18 +669,21 @@ The review also names faults no browser check sees, such as a payment that is
 sent twice after a lost connection. A medium or high note of this kind is put
 to the coding agent once, as a model's reading that may be wrong. It may change
 the files the change already touched and up to two other source files that were
-there, which the end of the run names. It may change no test, dependency,
-configuration or database table. Every check is replayed, and the turn is
+there, which the end of the run names. It may change no test, dependency or
+configuration, no SQL about a table, and no other file that says what the
+tables are. A table written in code of an ORM, in a file the change already
+touched, is not recognised. Every check is replayed, and the turn is
 undone when one fails or when a command of the project that passed before does
 not pass after it. When a program's own finding is in the same turn, a broken
-command is reported and undoes nothing, and an edit of a protected file ends
-the run as tampered. The end of the run says what was changed after which note,
+command or a fault seen in the browser is reported and undoes nothing, and an
+edit of a protected file ends the run as tampered. The end of the run says what was changed after which note,
 that the coding agent changed nothing, or that the turn was undone. It never
 says "fixed", because no program confirmed the note. The note alone does not
 change the exit code. The review after the turn can: if its own check shows in
 the browser that something in the goal does not work, the run ends with exit
-code 2 for a person to read, unless the turn caused it, and then the turn is
-undone. `[review] repair_notes = false` turns it off.
+code 2 for a person to read. Where the same check passes on the code from
+before the turn, the turn is undone instead and the pass stands. Where that
+replay cannot be done, the run ends with exit code 2. `[review] repair_notes = false` turns it off.
 
 An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. So
