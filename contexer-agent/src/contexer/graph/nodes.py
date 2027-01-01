@@ -1832,7 +1832,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.approved_readings = settled_readings(ctx.contract) if ctx.contract is not None else []
         outcome.assumed = ctx.assumed(state)
         outcome.unused_fields = [*_unused_lines(ctx, state, best), *state.get("tried_fields", [])]
-        outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
+        outcome.read_first = to_read(outcome.review, outcome.look) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
         outcome.approved_cannot_pass = cannot_pass(ctx.contract) if ctx.contract is not None else []

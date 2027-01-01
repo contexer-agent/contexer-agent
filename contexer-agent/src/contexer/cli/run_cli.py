@@ -1474,8 +1474,12 @@ def _look_rows(outcome: RunOutcome, looks: list[ReviewNote]) -> list[tuple[str, 
     """What the change did to how the pages look (graph/look.py), in at most four lines.
 
     That nothing is new is said only when every page was measured before and after. Anything less is in the report.
+    With the review off there are no notes, and what the first line counts is shown as it was found.
     """
     look = outcome.look
+    if not looks and look is not None:
+        first = [found for found in look.found if found.to_read]
+        looks = [ReviewNote(source="browser", category="look", severity="medium", explanation=one.said, seen=one.seen) for one in first]
     open_ = look is None or look.unclear or look.allowed or look.why or look.partly or (look.why_before and not look.new_app)
     if look is not None and look.pages and not (looks or look.found or open_):
         clear = "nothing broken or generated-looking" if look.new_app else "nothing new"
@@ -1573,7 +1577,7 @@ def _render(
         rows.append(("On the page" if index == 0 else " ", escape(line)))
     if outcome.flagged_line:
         rows.append(("Flagged", f"[yellow]{escape(outcome.flagged_line)}[/]"))
-    review = _review_rows(outcome)
+    review = _review_rows(outcome) + _look_rows(outcome, [note for note in outcome.review if note.source == "browser"])
     if outcome.passed_line and outcome.read_first:
         rows += review  # right under the line that counts them
     if outcome.attempts or outcome.terminal == "succeeded":  # before the first turn nothing was built on them
@@ -1613,7 +1617,6 @@ def _render(
         rows.append(("Pull request", f"[dim]none: {why}[/]"))
     if not (outcome.passed_line and outcome.read_first):
         rows += review
-    rows += _look_rows(outcome, [note for note in outcome.review if note.source == "browser"])
     # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
     for note in outcome.review:
         if note.check is not None:

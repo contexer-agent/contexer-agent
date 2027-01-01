@@ -1398,5 +1398,5 @@ async def test_a_band_that_became_solid_is_new_with_both_colours(page: Any) -> N
         await meter.measure(page)
         looks.append(meter.result())
     [found] = [f for f in findings(*looks) if f.rule == "low-contrast"]
-    assert (found.origin, found.said) == ("new", "a text has a contrast of 1.6:1")
+    assert (found.origin, found.said) == ("new", "a text has a contrast of only 1.6:1")
     assert "(#2c4a4f on #0f6f74)" in found.elements[0]

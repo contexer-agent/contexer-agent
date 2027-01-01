@@ -68,6 +68,10 @@
 - **A button right against the text beside it is named (#564).** A filled or edged button with less than 3 px between it and the
   letters of a text in the same line. What is joined on purpose is left alone: a chip with its button, a field with its button, a
   unit in a box of its own, a button in a sentence.
+- **A run that leaves a page broken says so in its first line (#602).** When a page is still broken at the end, after the one
+  repair turn or without one, the run no longer begins with "Succeeded" but with `Checks passed · read 1 thing before merging: a
+  page is broken: ...`, on the last screen, in the report, the pull request, `contexer runs` and the MCP status. It still
+  succeeded: the exit code is 0 and the pull request is no draft for it. A page that only looks generated does not stand there.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
