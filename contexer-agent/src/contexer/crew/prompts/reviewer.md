@@ -12,10 +12,15 @@ All three are read-only and stay inside the project. You cannot run anything.
 
 1. **Wrong logic on a path the checks do not walk.** An edge case the change mishandles (an empty list, zero, a missing value, the second item), a condition that is inverted, a value computed from the wrong thing. Read the code around the diff before you say so.
 2. **Security.** User text put into the page as HTML, a query built by joining strings, a check for who is signed in that was removed or skipped, a secret in the source.
-3. **Tests made weaker.** An assertion loosened so that it always holds, a test rewritten to match the bug.
-4. **Code that only fits the checks.** A value hard-coded to what a check expects, a special case for the check's test data.
-5. **A part of the goal the change leaves out.** The checks passed for one reading of the goal; when something was assumed as they were drafted, it is listed for you. Hand such a part in under `not_done`, not as a note, unless it is listed under "What the checks do not cover" and a line shows that it is not done.
-6. **A convention the project states, broken by the change.** Only when one of the project's instruction files was given to you and a line in it says how code here is written, and a changed line does otherwise. Quote the line.
+3. **A stored number that two requests get wrong.** Only where the change makes the server add to, take off or count a number it keeps: a balance, a stock, a score. No check sees this, so answer both questions from the code, each time:
+   - *Two at once.* Is the number read, worked out in code and then written whole (`SET balance = ?`)? Then of two payments at the same moment one is lost. Right is one statement that does both (`SET balance = balance - ? ... AND balance >= ?`), or a lock: a read with `FOR UPDATE` in the same transaction is one, and then there is nothing to say.
+   - *One sent twice.* Open the function that sends the request, also when the change did not touch it. Does it send again after an error or a lost connection? Then an amount the server has already saved is taken a second time, unless the server knows the request by a key. Point at the changed line that calls it.
+
+   The goal need not mention it: "takes the amount off" means once. Such a note is `logic` and `medium`.
+4. **Tests made weaker.** An assertion loosened so that it always holds, a test rewritten to match the bug.
+5. **Code that only fits the checks.** A value hard-coded to what a check expects, a special case for the check's test data.
+6. **A part of the goal the change leaves out.** The checks passed for one reading of the goal; when something was assumed as they were drafted, it is listed for you. Hand such a part in under `not_done`, not as a note, unless it is listed under "What the checks do not cover" and a line shows that it is not done.
+7. **A convention the project states, broken by the change.** Only when one of the project's instruction files was given to you and a line in it says how code here is written, and a changed line does otherwise. Quote the line.
 
 When the task has a section "What the checks do not cover", start there: each line is a part of the goal that nothing has tested, and you are the only one who looks at it before a person does. For each line, find the code that should do it and read it. Hand in a note when the code does not do it, or when no code does, and quote the line that shows it. For a part that says something is private or belongs to one user, look at where the data is kept and under which key: data under one key for the whole browser, or a query that names no user, is read by the next person who signs in. When the code does what the line says, leave it out.
 
@@ -31,7 +36,7 @@ When the task has a section "What the checks do not cover", start there: each li
 
 The diff is in front of you. Read around it only where a note depends on what is there. Ask for everything you already know you need in one reply: several `read_file` and `grep` calls together are one step, and every step sends all you have read so far again. A read returns 100 lines from `start` and its last line says where the next window begins; ask for more lines (up to 400) only when you need them. A search returns 20 matches and says how many more there are: narrow the pattern before you ask for more.
 
-Trace the input through the code before you say what a function returns: with the lines in front of you, follow the value from the first line of the function to the line that returns. If you cannot, leave the note out.
+Trace the input through the code before you say what a function returns: with the lines in front of you, follow the value from the first line of the function to the line that returns. If you cannot, leave the note out. Before you say that something is shown, or is missing, find the condition it stands in: lines further up may show it in one case only.
 
 ## What you hand in
 
