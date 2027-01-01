@@ -105,6 +105,33 @@ HEADED = """- main:
       - paragraph: flu"""
 
 
+# Each list has the item once, and no heading says where the second begins.
+BETWEEN = """- main:
+  - heading "Today" [level=2]
+  - list:
+    - listitem:
+      - paragraph: cold
+  - LINE
+  - list:
+    - listitem:
+      - paragraph: cold"""
+# Two titles side by side, and then their two lists.
+GRID = """- main:
+  - heading "Today" [level=2]
+  - heading "Later" [level=2]
+  - list:
+    - listitem:
+      - paragraph: cold
+  - list:
+    - listitem:
+      - paragraph: cold"""
+FILTERED = HEADED.replace("  - paragraph: 3 logged.\n", '  - paragraph: 3 logged in the last 7 days.\n  - checkbox "Show only open"\n  - text: Show only open\n')
+
+
+def test_a_filter_above_the_list_does_not_hide_that_the_item_is_there_twice() -> None:
+    assert items_there_several_times(_under("cold", "Today"), FILTERED) == {'listitem "cold" under "Today"': 2}
+
+
 def test_an_item_that_is_twice_under_the_heading_it_is_named_with_is_flagged() -> None:
     assert items_there_several_times(_under("cold", "Today"), HEADED) == {'listitem "cold" under "Today"': 2}
     for name, heading, page in (
@@ -112,6 +139,10 @@ def test_an_item_that_is_twice_under_the_heading_it_is_named_with_is_flagged() -
         ("flu", "Today", HEADED),
         ("cold", "Tomorrow", HEADED),
         ("cold", "Today", HEADED.replace("Earlier", "Today")),  # two headings say it: that is another fault
+        *(("cold", "Today", BETWEEN.replace("LINE", line)) for line in ("text: Stopped", 'button "Stopped"', "paragraph: Stopped", 'region "Stopped":', "separator")),
+        ("cold", "Later", GRID),
+        ("cold", "Today", GRID),
+        ("cold", "Today", HEADED.replace("3 logged.", "No entries yet.")),
         ("cold", "Earlier", HEADED.replace("  - list:\n    - listitem:\n      - paragraph: cold\n    - listitem:\n      - paragraph: flu", "")),
     ):
         assert items_there_several_times(_under(name, heading), page) == {}, (name, heading)

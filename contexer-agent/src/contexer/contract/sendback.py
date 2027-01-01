@@ -75,14 +75,7 @@ from contexer.contract.gone import (
     page_at_the_end,
     still_there,
 )
-from contexer.contract.itself import (
-    SAY_HOW_MANY,
-    SAY_WHICH,
-    itself_flags,
-    lines_at_fault,
-    opposed_lines,
-    put_right,
-)
+from contexer.contract.itself import EVERY_PAGE, SAY_NONE, itself_flags, says_gone_instead
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
@@ -180,7 +173,7 @@ class Note:
     undecided: bool = False
     # It looks inside a list item that the page does not have. The flag says how the page has each of them.
     placed: bool = False
-    # Two lines of it are against each other, or a line of it says nothing (itself.py).
+    # A line of it says nothing (itself.py).
     itself: bool = False
 
 
@@ -210,8 +203,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
         found += [Note(check_id, flag, SAY_EXACTLY, against_the_page=True) for _expectation, flag in _which_one(check, seen, goal)]
         found += [Note(check_id, flag, READ_THE_FIELDS, in_a_field=True) for flag in field_flags(goal, check, seen)]
-        opposed = len(opposed_lines(check))
-        found += [Note(check_id, flag, SAY_WHICH if n < opposed else SAY_HOW_MANY, itself=True) for n, flag in enumerate(itself_flags(check))]
+        found += [Note(check_id, flag, SAY_NONE, itself=True) for flag in itself_flags(check) if flag.endswith(EVERY_PAGE)]
         found += [Note(check_id, flag, ask, undecided=True) for _e, flag, ask in undecided_orders(check, goal)]
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
@@ -386,13 +378,12 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         in_fields = values_of_the_open_form(goal, old, seen)
         in_empty_lists = [e for e, flag in empty_lists(old, goal, seen) if (check_id, flag) in {(note.check_id, note.flag) for note in asked}]
-        at_fault = lines_at_fault(old)
         undecided = may_leave_out(old, check, goal) if _read(check) else []
         exchanged = [e for e, turned in turned_round(old, goal) if turned in check.expect]
-        nothing_lost = read_from_fields(in_fields, check, seen) and (not at_fault or put_right(old, check)) and all(
-            e in check.expect or right in check.expect
+        nothing_lost = read_from_fields(in_fields, check, seen) and all(
+            e in check.expect or right in check.expect or says_gone_instead(e, old, check)
             for e, right in zip(old.expect, as_the_page_says, strict=True)
-            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists and e not in undecided and e not in exchanged and e not in at_fault
+            if e not in could_not_fail and e not in in_fields and e not in in_empty_lists and e not in undecided and e not in exchanged
         )
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if in_fields:
@@ -473,7 +464,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
         parts.append("")
     itself = [note for note in asked if note.itself]
     if itself:
-        parts += ["Checks that are wrong by their own lines. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
+        parts += ["Checks with a line that says nothing. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in itself:
             parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")

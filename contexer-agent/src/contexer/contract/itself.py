@@ -4,8 +4,9 @@ Both seen live in one draft. A check expected the button "Reopen" in an entry to
 second line should have named the other button. And "the resolved entry is hidden" was written as at least 0 of its text, which
 every page meets, so an app whose filter does nothing for it passed.
 
-Flagged, and sent back once (``sendback.py``). Not said to be impossible, so ``--yes`` goes on: the lines of a check are looked at one
-after the other, and both can hold of something that is there for a moment (``kinds.py``).
+Both are flagged. Not said to be impossible, so ``--yes`` goes on: the lines of a check are looked at one after the other, and both can
+hold of something that is there for a moment (``kinds.py``). Only the count goes back to the model (``sendback.py``). Which of two lines
+was meant, code cannot tell of an answer: one that keeps the wrong line fails a right app, and no flag would be left.
 """
 
 from __future__ import annotations
@@ -15,12 +16,8 @@ from itertools import combinations
 from contexer.verification.checks import Check, Expectation, Locator
 
 BOTH = "are expected by this one check, and cannot both be so unless it is there only for a moment"
-EVERY_PAGE = "is so on every page, so this one expectation proves nothing"
-SAY_WHICH = (
-    "One of the two names the wrong thing or says the opposite of what was meant. Keep the one the goal asks for, and put in place of "
-    "the other what was meant: the element that has to be gone, or there, instead. Change no other line"
-)
-SAY_HOW_MANY = 'When it has to be gone, give "max": 0 in place of "min": 0. Otherwise say how many there may be at most, with "max"'
+EVERY_PAGE = "is met by any number of them, none or many, so it does not say whether there is one"
+SAY_NONE = 'When it has to be gone, give "max": 0 in place of "min": 0. Otherwise leave the line as it is: a person reads it'
 
 
 def opposed_lines(check: Check) -> list[tuple[Expectation, Expectation]]:
@@ -40,24 +37,14 @@ def itself_flags(check: Check) -> list[str]:
     ]
 
 
-def lines_at_fault(check: Check) -> list[Expectation]:
-    """The expectations an answer may change."""
-    return [e for pair in opposed_lines(check) for e in pair] + on_every_page(check)
+def says_gone_instead(line: Expectation, old: Check, new: Check) -> bool:
+    """Whether ``line`` is a count of ``old`` that any number meets, and ``new`` says of the same element that it is gone.
 
-
-def put_right(old: Check, new: Check) -> bool:
-    """Whether ``new`` says something in place of each line of ``old`` that is at fault, and not less: of two opposed lines one is
-    there and another line is new, and a count that says nothing is about the same element, with how many at most."""
-    if itself_flags(new):
+    Nothing else is taken in its place: "at most 99", or "at most 1" of what has to be hidden, would only take the flag away.
+    """
+    if not (line.kind == "count" and line.min == 0 and line.max is None) or _what(line) is None:
         return False
-    added = [e for e in new.expect if e not in old.expect and e.target is not None]
-    for one, other in opposed_lines(old):
-        kept = [e for e in (one, other) if e in new.expect]
-        place = _place(one)
-        instead = [e for e in added if _place(e) == place and _what(e) != _what(one)]
-        if len(kept) != 1 or not instead:
-            return False
-    return all(any(_what(e) == _what(line) and (e.kind == "hidden" or e.max is not None) for e in added) for line in on_every_page(old))
+    return any(_what(e) == _what(line) and (e.kind == "hidden" or (e.kind == "count" and e.max == 0)) for e in new.expect if e not in old.expect)
 
 
 def _place(expectation: Expectation) -> Locator | None:
@@ -75,8 +62,9 @@ def _what(expectation: Expectation) -> tuple[Locator, Locator | None] | None:
 def _never_both(one: Expectation, other: Expectation) -> bool:
     if {one.kind, other.kind} == {"checked", "unchecked"}:
         return True
-    if "count" in (one.kind, other.kind) and one.kind != other.kind and one.target is not None and one.target.text:
-        return False  # a text is counted otherwise than it is seen (verification/runner.py: _counted)
+    kinds = {one.kind, other.kind}
+    if "count" in kinds and len(kinds) > 1 and one.target is not None and (one.target.text or ("hidden" in kinds and not one.target.role)):
+        return False  # a text is counted otherwise than it is seen (verification/runner.py: _counted), and what is hidden is counted too
     ranges = [_how_many(e) for e in (one, other)]
     if ranges[0] is None or ranges[1] is None:
         return False

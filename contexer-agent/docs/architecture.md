@@ -452,10 +452,13 @@ found by its name and its heading, never by its position):
   with "Current medicines" empty and not drawn, "Stopped" and its list come
   next. A line of description in that place cannot be told from a title, so
   such a page is refused too.
-  A `<p>` that is a sentence is no such text (#612): it has several words, ends
-  with ".", "!" or "?", and does not say that there is nothing ("No current
-  medicines." stands for a list that is not drawn). Nor is the label of a field
-  that is there, such as the box that filters the list.
+  Let pass, up to the first item after the heading, are a `<p>` that counts
+  ("37 symptoms logged in the last 7 days.") and the label of a field that is
+  there, such as the box that filters the list (#612). The first version let
+  every sentence pass: "0 logged this week.", "You are all caught up!" and the
+  same in German then stood for an empty list that is not drawn, and the entry of
+  the next list was read as one of the heading's. What is left: a count or a
+  field, a list that is not drawn, and the next list with no title.
 - The block the heading is in has no other heading: two headings in a row over
   two columns say nothing of either column.
 - No table row before the item titles a group: one cell across several columns.
@@ -1054,8 +1057,9 @@ into.
   letters of a search is what such a check finds. What is no longer found is an app
   that is only wrong when two items are added, or two filters set, faster than it
   answers; that needs a check of two presses.
-- Where nothing puts the data back (`data_stays`), each replay names what it adds
-  anew (`ownnames.py`, #585). A check that added "q8 alpha" and pressed the button
+- Where the app has a server (`app_stores`), each replay names what it adds anew
+  (`ownnames.py`, #585), with an `[app] reset` too: one often covers only a part
+  of the data, and a right app then failed from its second replay on (#614). A check that added "q8 alpha" and pressed the button
   in its row found two of them from its second replay on, and one that expects the
   item in the list passed on the old one once adding was broken. Code changes the
   last three signs of the tag the guide asks for ("q7k3v") in a copy of the check,
@@ -2134,10 +2138,11 @@ the attempt (`ask_the_found_code`):
   "internal_error" are none, as a run that was resumed after them and killed
   still has that `run.json`.
 - **The answer**: only a check that fails there in the same way is not
-  judged, and one that the app sent away from its page before it did anything
-  there, as it does to one about the sign-in page that starts signed in (#613,
-  `found_code.py: _sent_away`): when that happens is a matter of milliseconds,
-  so it fails in other words each time. The same way is the same step, failed expectations with what they
+  judged, and one that opens the `[auth]` sign-in page while it is signed in and
+  that the app sent away from it there (#613, `found_code.py: _sent_away`): when
+  that happens is a matter of milliseconds, so it fails in other words each time.
+  Not one that is sent on from another page: any visitor of "/" may be, and a
+  check can pass that way. The same way is the same step, failed expectations with what they
   saw, closest elements, first exception and failed requests
   (`facts.py: same_failure`). Of a `count` that failed only "too few" or "too
   many" is compared (`facts.py: _too_few_or_many`): one more row is another
@@ -3136,10 +3141,12 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
   the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
   `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
-  Of an item named `under` a heading, those under it in the page's outline count (#611).
+  Of an item named `under` a heading, those under it in the page's outline count (#611), up to the first line that is in none of
+  its items (`gone.py: under_heading`): that may be the title of the next list, and a check that is right would be sent back.
 - **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
-  place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which every page meets (#610). It goes back once. An
-  answer is taken when it has another line in place of the wrong one: a line that is only left out is not. `--yes` goes on with such a
+  place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which any number meets (#610). Only the second goes back,
+  once, and only `"max": 0` or `hidden` is taken in its place: "at most 99" would take the flag away and say as little. Two lines against
+  each other are left to the person: a model can keep the wrong one, and then a right app fails and nothing is flagged. `--yes` goes on with such a
   check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a

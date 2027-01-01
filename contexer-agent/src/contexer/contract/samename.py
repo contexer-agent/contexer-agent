@@ -21,6 +21,7 @@ from collections.abc import Iterator, Sequence
 from itertools import product, takewhile
 
 from contexer.contract.gone import outline, page_after, under_heading
+from contexer.contract.itself import says_gone_instead
 from contexer.verification.checks import Check, Locator, Step, whole_words
 from contexer.verification.under import ITEM_ROLES
 
@@ -81,7 +82,8 @@ def acts_in_its_own(old: Check, new: Check, seen: str | None) -> bool:
         renamed = dict(zip(names, called, strict=True))
         steps = [step.model_copy(update={"target": _renamed(step.target, renamed)}) for step in then]
         expect = [e.model_copy(update={k: _renamed(getattr(e, k), renamed) for k in ("target", "before", "within")}) for e in old.expect]
-        if new.steps[len(added) :] == steps and all(e in new.expect for e in expect):
+        its = old.model_copy(update={"expect": expect})
+        if new.steps[len(added) :] == steps and all(e in new.expect or says_gone_instead(e, its, new) for e in expect):
             return True
     return False
 
