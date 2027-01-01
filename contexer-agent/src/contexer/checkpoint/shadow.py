@@ -592,6 +592,10 @@ class ShadowRepo:
         text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", *(["--unified=1000000"] if whole else []), a, b, "--", ".", *_NO_LOGS)
         return text if max_chars is None else cut_diff(text, max_chars)
 
+    def ignored(self) -> list[str]:
+        """What no snapshot holds because git ignores it, or ``DEFAULT_EXCLUDES`` names it; a folder has a slash at its end."""
+        return ignored_now(self.work_tree, self._git) or []
+
     def run_refs(self, run: str) -> list[str]:
         """The snapshots one run owns, as ``<run>/<name>``. A run is named exactly: never a pattern, never a path."""
         if not _RUN_NAME.fullmatch(run):

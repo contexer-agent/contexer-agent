@@ -454,6 +454,7 @@ class ReviewSettings(BaseModel):
     dependency_lookup = false   # do not ask npm or PyPI about the packages a change adds
     command_timeout = 1200      # seconds each of the project's own commands may take; default 600
     prove_notes = false         # do not ask a model for unit tests for the review's notes, and run none
+    repair_notes = false        # do not spend the repair turn of a passing run on a note only a model stands behind
     ```
 
     The lookup sends each added package's name to a public registry. A name that is misspelt here is
@@ -472,6 +473,9 @@ class ReviewSettings(BaseModel):
     # A model's note may ask for a repair when a unit test written for it fails (crew/proofs.py). Off: the
     # notes are advice, as they were, and no test a model wrote is run in the project.
     prove_notes: bool = True
+    # A medium or high note of the model's that no program confirmed may start the one repair turn too
+    # (crew/model_notes.py). Off: such a note is only reported.
+    repair_notes: bool = True
 
     @field_validator("command_timeout", mode="before")
     @classmethod
@@ -1438,6 +1442,14 @@ def prove_notes(project_dir: str | Path) -> bool:
     """Whether the review may run a unit test a model wrote for a note. Off when the file cannot be read: nothing is run on a guess."""
     try:
         return load_project_config(project_dir).review.prove_notes
+    except ProjectConfigError:
+        return False
+
+
+def repair_notes(project_dir: str | Path) -> bool:
+    """Whether a note only a model stands behind may start a repair. Off when the file cannot be read: no turn is spent on a guess."""
+    try:
+        return load_project_config(project_dir).review.repair_notes
     except ProjectConfigError:
         return False
 

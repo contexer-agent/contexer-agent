@@ -776,13 +776,16 @@ def _surely_new(ctx: RunContext, state: LoopState, f: Finding) -> bool:
 # -- the one repair turn --------------------------------------------------------------------------------------
 
 
-def looks_alone(state: LoopState) -> bool:
-    """Whether the turn that just ended was the repair of a review, asked for by what was measured and by no other note."""
+def spent_on_advice(state: LoopState) -> bool:
+    """Whether the turn that just ended was the repair of a review, and nothing a program saw in the code asked for it: only how
+    the pages look, or notes of a model (crew/model_notes.py). Neither is a verdict, so what such a turn makes worse is undone."""
     if state.get("review_passed") is None:
         return False
     asked = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review") or []])
     # A mark that told items apart is read from the change by code (graph/restyle.py). A model may call its note "look" too.
-    return bool(asked) and all(note.source == "browser" or (note.source == "scan" and note.category == "look") for note in asked)
+    if not asked:
+        return bool(state.get("note_repair"))
+    return all(note.source == "browser" or (note.source == "scan" and note.category == "look") for note in asked)
 
 
 def looks_worse(ctx: RunContext, state: LoopState) -> str:
@@ -793,7 +796,7 @@ def looks_worse(ctx: RunContext, state: LoopState) -> str:
     the gate will not count (``[gate] flaky = "fail"``) is not taken in place of the one the turn followed.
     """
     accepted = state.get("review_passed")
-    if accepted is None or not looks_alone(state):
+    if accepted is None or not spent_on_advice(state):
         return ""
     if ctx.settings.flaky_policy == "fail" and (result := ctx.result(state["n"])) is not None and result.decision.flaky:
         return f'{", ".join(result.decision.flaky)} passed only on a second replay (flaky), which [gate] flaky = "fail" does not count as passed'
@@ -816,10 +819,10 @@ def _measured_whole(looks: Looks | None) -> dict[str, set[str]]:
     return {path: {look.after for look in found if look.path == path} for path in {look.path for look in found} - partly}
 
 
-def undo_look_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why: str, go_back: GoBack, restart: Restart) -> dict[str, Any]:
-    """Go back to the attempt that passed before the pages were to be mended, as for any repair a review asked for.
+def undo_advised_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why: str, go_back: GoBack, restart: Restart) -> dict[str, Any]:
+    """Go back to the attempt that passed before the turn, as for any repair a review asked for.
 
-    How a page looks is never a verdict, so a turn spent on it alone cannot cost the pass it followed.
+    How a page looks is never a verdict, and neither is a model's note, so what a turn spent on those alone makes worse does not cost the pass.
     """
     accepted = state.get("review_passed")
     assert accepted is not None and attempt.snapshot is not None
@@ -827,7 +830,7 @@ def undo_look_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why: s
     go_back(ctx, passed)
     attempt.reverted_to = accepted
     attempt.note = (
-        f"The repair of how the pages look was undone: {why}. Went back to attempt {accepted}, which passed; its review's notes stay open."
+        f"{'The repair the review asked for' if state.get('note_repair') else 'The repair of how the pages look'} was undone: {why}. Went back to attempt {accepted}, which passed; its review's notes stay open."
     )
     ctx.event("revert", attempt.note)
     restart(ctx, attempt.snapshot, passed)

@@ -12,8 +12,8 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | `ignored.py` | `ignored_now`, `among`: what git ignored before any agent ran, for the hand-over and the snapshots |
 | `there.py` | `in_the_way`, `junction`: what stands where a restore writes |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time; `this_process`, `still_running`: who holds a file |
-| `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds; `written_since` |
-| `sqlitefile.py` | `look`, `same`: whether a local database holds the same rows |
+| `outside.py` | `fingerprint`, `ignored_files`, `changed`, `is_database`, `outside_line`: what no snapshot holds; `written_since` |
+| `sqlitefile.py` | `look`, `same`: does a database hold the same rows |
 | `kept.py` | `KeptSecrets`: the secret files' bytes from before a run, in the per-user folder |
 
 ## Inputs
