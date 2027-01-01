@@ -11,15 +11,15 @@ An item is under the last heading above it, and nothing is guessed when the page
 * both are in the same section (``_BLOCK``), and the item is not inside another item of it;
 * no other text stands between the heading and the item, outside other items and outside the heading's own block. It may
   be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
-  next list on the page is not that one. A line of description there cannot be told from such a title, but for a paragraph
-  that is a sentence (``_SENTENCE``, #612): "37 symptoms logged in the last 7 days.". Nor is the label of a field one: "Show only
-  open" above the list it filters;
+  next list on the page is not that one. A line of description there cannot be told from such a title. Let pass are, before the
+  first item after the heading (#612), a sentence that counts (``_COUNTS``: "37 symptoms logged in the last 7 days.") and the label
+  of a field ("Show only open" above the list it filters);
 * the heading's own block has no other heading: a row of two headings over two columns tells nothing of either;
 * no table row before the item titles a group: a row of one cell across several columns;
 * on the screen, no other heading stands above the item where this one does not (``OTHER_ABOVE``): in a grid of two
   headings and then their two lists, the last heading before the first list is the second one, and not its title.
 
-What it cannot see: a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
+What it cannot see: a list that is not drawn where such a count or a field stands, and the next list follows with no title; a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
 nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block. Nor, in a grid
 of two titles and then their two lists, a first title that is no heading: the first list is read under the second.
 
@@ -49,15 +49,20 @@ _HEADING = "((self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::
 _NO_TITLE = _any("select textarea script style noscript template title", "status alert") + " or @aria-live"
 _SAID = "normalize-space(translate(., '\u00a0', ' '))"
 _IN_SMALL = f"concat(' ', translate({_SAID}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u2019', \"abcdefghijklmnopqrstuvwxyz'\"))"
-# A paragraph of more than one word that ends as a sentence does: no title of a list. One that says there is nothing stands for a
-# list that is not drawn, so the next list is not the heading's.
-_SENTENCE = (
-    f"self::p[contains({_SAID}, ' ') and contains('.!?', substring({_SAID}, string-length({_SAID})))"
+# A paragraph that begins with how many there are, and ends as a sentence does: "37 symptoms logged in the last 7 days." Any other may
+# be the title of another list, or say in any language that there is nothing: then the next list is not the heading's.
+_COUNTS = (
+    f"self::p[contains('123456789', substring({_SAID}, 1, 1)) and contains({_SAID}, ' ')"
+    f" and translate(substring-before({_SAID}, ' '), '0123456789,.', '')=''"
+    f" and contains('.!?', substring({_SAID}, string-length({_SAID})))"
     + "".join(f' and not(contains({_IN_SMALL}, "{word}"))' for word in (" no ", " none", " nothing", " not ", "n't ", " empty", " yet"))
     + "]"
 )
-# The label of a field that is there: a filter above its list.
-_FIELD = "self::input or self::select or self::textarea or @role='checkbox' or @role='switch' or @role='combobox'"
+# The label of a field that is there, a filter above its list. Not of a radio button, which may be a tab.
+_FIELD = (
+    "(self::input[not(@type='hidden' or @type='radio')] or self::select or self::textarea"
+    " or @role='checkbox' or @role='switch' or @role='combobox') and not(@hidden)"
+)
 _OF_A_FIELD = f"self::label[.//*[{_FIELD}] or id(@for)[{_FIELD}]]"
 # Every item inside the one the search starts from.
 INNER_ITEMS = f".//*[{_ITEM}]"
@@ -130,11 +135,15 @@ def item_xpath(heading: str, *, titled: bool = True) -> str:
     ways: list[str] = []
     for depth in range(_MAX_DEPTH + 1):
         beside = f"[count(ancestor::*[{_ITEM}])={depth}]"  # in no item that the heading is not in too
-        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])][not(ancestor::*[{_SENTENCE} or {_OF_A_FIELD}])]"
+        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])]"
         rules = [f"count(ancestor::*[{_ITEM}])={depth}", f"preceding::*[{_HEADING}]{beside}[1]{named}"]
         if titled:
             # What follows the heading's own block, up to the item: as much as follows the item.
-            rules += [f"count({own_block}/{text})=count({text})", f"count({own_block}/descendant-or-self::*[{_HEADING}])=1"]
+            # Of it, what is no title of a list is let pass up to the first item after the heading: after one, it may be the next title.
+            first = f"count(preceding::*[{_ITEM}])=count({one}/preceding::*[{_ITEM}])"
+            passed = f"{own_block}/following::*[{_COUNTS} or {_OF_A_FIELD}][{first}]/descendant::{text.removeprefix('following::')}"
+            rules.append(f"(count({own_block}/{text})=count({text}) or count({own_block}/{text})=count({text})+count({passed}))")
+            rules.append(f"count({own_block}/descendant-or-self::*[{_HEADING}])=1")
             rules.append(f"not({_TITLE_ROW})")
         ways.append(f"({' and '.join(rules)})")
     same_block = f"count(ancestor::*[{_BLOCK}])=count({one}/ancestor::*[{_BLOCK}])"
