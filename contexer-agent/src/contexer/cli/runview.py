@@ -73,7 +73,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from contexer.cli import runblock, term
+from contexer.cli import gestures, runblock, term
 from contexer.cli.lastwords import say_why
 from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK
 from contexer.cli.term import escape
@@ -129,6 +129,8 @@ class RunView:
         self.actor = ""
         # Which of Contexer's own agents works in a step of ``contexer``, and on which model.
         self.crew: dict[str, Any] = {}
+        # Whether that step is a command of the project that Contexer runs.
+        self.in_command = False
         self.contract_id = ""
         self.goal = ""
         # The browser that replays the checks, as it said of itself: ``Chromium 131.0 (headless)``.
@@ -162,6 +164,8 @@ class RunView:
         self.activity_since = 0.0
         # What was happening before a project command began, and who did it, to go back to when it ends.
         self._before_command: tuple[str, float, str, dict[str, Any]] = ("", 0.0, "", {})
+        # What the mascot's gestures need of the events beside the rest of this view (``gestures.py``).
+        self.cues = gestures.Cues()
         self.spent_usd = 0.0
         self._turn(None)
         self._started = time.monotonic()
@@ -190,6 +194,7 @@ class RunView:
         self._ahead = max(self._ahead, event.at - (time.monotonic() - self._started))
         data = event.data
         kind = event.kind
+        shown = gestures.gesture(self, event.at)
         if kind == "checks":
             self.checks = list(data.get("checks") or [])
             self.earlier_checks = int(data.get("earlier_checks") or 0)
@@ -265,6 +270,7 @@ class RunView:
             # Contexer runs it, not the coding agent: it is drawn in Contexer's lane.
             self._before_command = (self.activity, self.activity_since, self.actor, self.crew)
             self._now(event.message or f"Running {data.get('command')}", event.at, "contexer")
+            self.in_command = True
         elif kind == "command":
             self._line(f"  {_command_line(data)}")
             self._now(*self._before_command)
@@ -283,6 +289,7 @@ class RunView:
             # named, the line below started it again, and it stood there until the command stopped it once more.
             self._now("", event.at)
             self.stop()
+        gestures.follow(self, event, shown)
         self._refresh()
 
     def _turn(self, at: float | None, waited_on: str = "") -> None:
@@ -297,6 +304,8 @@ class RunView:
         self.busy = ""
         self.busy_since = 0.0
         self.in_call = False
+        # The tool of that call, by the agent's own name for it.
+        self.tool = ""
         self.said = ""
         self.heard_at = at or 0.0
         # Counts the agent reported for the turn so far. None: it has not said, which is not zero.
@@ -338,6 +347,7 @@ class RunView:
             if data.get("running"):
                 self.calls.append(call)
                 self.busy, self.busy_since, self.in_call = call, event.at, True
+                self.tool = str(data.get("tool") or "")
             elif self.in_call:
                 self.calls.insert(len(self.calls) - 1, call)  # over already: it goes before the one that still runs
             else:
@@ -512,6 +522,7 @@ class RunView:
         """What is happening from ``at`` on, and in whose lane; ``crew`` names the agent of Contexer's that does it."""
         self.activity, self.activity_since = activity, at
         self.actor, self.crew = (actor if activity else ""), dict(crew or {})
+        self.in_command = False
         if self.actor != "chromium":
             self.replay, self.running_check = None, ""  # a replay that sent no verdict (the earlier checks) is over
 
