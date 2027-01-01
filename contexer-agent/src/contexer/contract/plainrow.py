@@ -48,9 +48,12 @@ SAY_WHERE_IT_IS = (
     "The rows of this page are no list items, so write the steps and expectations named here as they stand after the arrow. For a step on "
     'the one called exactly that, add "exactly": true to the step, beside "action"'
 )
-# A goal that says what the rows are to be: "as a table", "a semantic list", "use list items", "for screen readers".
+# A goal that says what the rows are to be: "as a table", "a semantic list", "use list items", "for screen readers". "A mailing list"
+# is another thing, and "a loan list" the one that is there.
 _TO_BE_ITEMS = re.compile(
-    r"\b(?:as|into|a|an|use|uses|using)\s+(?:\w+\s+){0,2}(?:table|grid|list)s?\b|\blist\s?items?\b|<\s*(?:ul|ol|li|table|tr|article)\b"
+    r"\b(?:as|into|a|an|use|uses|using)\s+(?:\w+\s+){0,2}(?:table|grid)s?\b|\b(?:as|into|use|uses|using)\s+(?:\w+\s+){0,2}lists?\b"
+    r"|\ban?\s+(?:(?:\w*ordered|bulleted|numbered|html|plain|proper|real|simple)\s+)?list\b|\blist\s?(?:items?|entry|entries)\b"
+    r"|\btable\s+rows?\b|\btabular\b|\b(?:an|as|into)\s+articles?\b|\b(?:li|tr|article)\s+(?:element|tag)s?\b|<\s*(?:ul|ol|li|table|tr|article)\b"
     r"|\bsemantic|\baccessib|\ba11y\b|\baria\b|\bscreen[- ]?readers?\b|\brole\s*=",
     re.IGNORECASE,
 )
@@ -80,8 +83,8 @@ class _Read:
 def as_items(check: Check, seen: str | None, goal: str) -> Check:
     """``check`` with every list item, table row or article it looks inside that the page has as plain blocks written as an ``item``.
 
-    Whole or not at all: one that names such a row as a list item elsewhere too, or whose rows have no heading of their own, stays
-    as it was drafted, with its flag. What was told of a row holds on that page for the whole check, also after a press that
+    Whole or not at all: one that names such a row as a list item elsewhere too, or counts list items without a name, or whose rows
+    have no heading of their own, stays as it was drafted, with its flag. What was told of a row holds on that page for the whole check, also after a press that
     may have drawn the list anew: an ``item`` is found in both.
     """
     read = _read(check, seen)
@@ -91,6 +94,8 @@ def as_items(check: Check, seen: str | None, goal: str) -> Check:
     last = _told(page_after(check.steps, seen)) if check.login is not False and check.data is None else ""
     ends = [(target, last) for e in check.expect for target in (e.target, e.before)]
     named = [(_within(target), page) for target, page in [*targets, *ends]] + [(e.within, last) for e in check.expect]
+    if any(one is not None and one.role in ITEM_ROLES and not one.name for one, _page in [*targets, *ends, *named]):
+        return check
     headings: dict[tuple[str, str], str] = {}
     for item, page in named:
         row = _plain_row(item, page, rows_in(page)) if item is not None and item.role in ITEM_ROLES else None

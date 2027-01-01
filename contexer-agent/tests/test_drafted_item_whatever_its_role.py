@@ -150,3 +150,26 @@ def test_an_item_that_a_model_wrote_itself_is_counted_as_any_other() -> None:
     check = drafted([GO, press(scope(role="item", under="Saved loans"))])
     assert list(items_there_several_times(check, twice).values()) == [2]
     assert as_items(check, SEEN, GOAL) == check
+
+
+def test_a_check_that_counts_list_items_without_a_name_keeps_its_flag() -> None:
+    """The page has no list item, and only the work can make one: the flag on the row says just that."""
+    for role in ("listitem", "row", "article"):
+        for more in ({"kind": "count", "target": {"role": role}, "min": 2}, {"kind": "count", "target": RECORD, "within": {"role": role}, "min": 1}):
+            check = drafted([GO, press(scope())], *GONE, more)
+            assert mend(check) == check, more
+            assert any(NOT_AN_ITEM in flag for flag in item_flags(check, SEEN))
+
+
+@pytest.mark.parametrize("goal", [
+    "Show the loans in table rows with a Record payment button", "Show loans in tabular form", "Change the div rows to li elements", "Turn saved loans into cards, each an article",
+    "Make each loan a table row", "Render saved loans as <ul> items", "Put the saved loans in an HTML table", "Convert the saved loans to a table",
+])
+def test_a_goal_that_says_what_the_rows_are_to_be_keeps_the_role(goal: str) -> None:
+    assert mend(LIVE["a paid loan says so"], goal=goal) == LIVE["a paid loan says so"]
+
+
+@pytest.mark.parametrize("goal", [
+    "Add a mailing list signup and a Record payment button", "On the page with a loan list, add Record payment", "Add a Record payment button to a loan in the list"])
+def test_a_goal_that_only_speaks_of_a_list_does_not(goal: str) -> None:
+    assert all(w.role == "item" for w in scopes(mend(LIVE["a paid loan says so"], goal=goal)))
