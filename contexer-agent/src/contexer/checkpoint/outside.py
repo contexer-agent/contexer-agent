@@ -32,6 +32,9 @@ _DATABASES = (".db", ".sqlite", ".sqlite3")
 _MAX_FILES = 300_000
 # How much of the databases one fingerprint may read; those beyond it are compared by size and time.
 _MAX_READ = 256 * 1024 * 1024
+# What a tool writes by itself in an ignored place, and nobody loads: these files, and what is in a hidden or a temporary folder.
+_BY_A_TOOL = (".log", ".tsbuildinfo", ".pyc", "-wal", "-shm", "-journal")
+_MAX_IGNORED = 20_000
 # Paths a sentence names, and how much of each one a restore names; the rest are counted.
 _MAX_NAMED = 6
 _MAX_NAME = 100
@@ -97,6 +100,31 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
                         seen += f">{entry.stat().st_size}:{entry.stat().st_mtime_ns}"
                 found[f"{rel}{entry.name}"] = seen
     return found
+
+
+def ignored_files(project: str | Path, ignored: Sequence[str]) -> dict[str, str]:
+    """Path -> ``size:mtime`` of each file git ignores (``shadow.py: ignored``) that :func:`fingerprint` does not name.
+
+    Not packages, build output and caches, nor what a tool keeps for itself (``_by_a_tool``). Up to ``_MAX_IGNORED`` files; none of them is read.
+    """
+    found: dict[str, str] = {}
+    skipped = _NOT_WALKED.union({"node_modules", _ONLY_SECRETS})
+    pending = [path for path in ignored if not any(part in skipped or _by_a_tool(part) for part in path.split("/")[:-1])]
+    while pending and len(found) < _MAX_IGNORED:
+        path = pending.pop()
+        with contextlib.suppress(OSError):
+            if path.endswith("/"):
+                with os.scandir(Path(project) / path) as entries:
+                    pending += [f"{path}{e.name}{'/' if _is_dir(e) else ''}" for e in entries if not (_is_dir(e) and (e.name in skipped or _by_a_tool(e.name)))]
+            elif not loadable(path.rpartition("/")[2]) and not path.lower().endswith(_BY_A_TOOL):
+                stat = (Path(project) / path).lstat()
+                found[path] = f"{stat.st_size}:{stat.st_mtime_ns}"
+    return found
+
+
+def _by_a_tool(folder: str) -> bool:
+    """Whether a folder git ignores is a tool's own: a dev server writes its bundle there on every start (``.wrangler/tmp``)."""
+    return folder.startswith(".") or folder.lower() in ("tmp", "temp")
 
 
 def changed(before: dict[str, str], after: dict[str, str]) -> list[str]:

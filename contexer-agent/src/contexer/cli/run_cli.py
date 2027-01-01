@@ -495,6 +495,7 @@ def prepare(
         call_timeout=config.agent.call_timeout,
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
+        repair_notes=config.review.repair_notes,
         look=config.look.mode,
         judged_policy=config.gate.judged,
         flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
@@ -1546,6 +1547,10 @@ def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
         rows.append(("Review" if index == 0 else " ", text))
     if len(of_diff) > 4:
         rows.append((" ", f"[dim]and {len(of_diff) - 4} more in the report[/]"))
+    if outcome.note_repair is not None:  # what became of the turn a model's notes had a part in (#262)
+        rows.append(("Review" if not rows else " ", escape(outcome.note_repair.line)))
+        if outcome.note_repair.became == "unchanged" and outcome.note_repair.agent_says:
+            rows.append((" ", f"[dim]The coding agent says: {escape(one_line(outcome.note_repair.agent_says))}[/]"))
     return rows
 
 

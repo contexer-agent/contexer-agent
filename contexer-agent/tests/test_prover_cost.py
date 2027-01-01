@@ -193,11 +193,12 @@ async def test_a_run_says_what_the_prover_spent_and_that_it_handed_in_no_test(tm
     events: list[tuple[str, str]] = []
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}])
     graph = GraphController(
-        project, agent, RunSettings(max_repair_rounds=2), runner=fast_runner(), model=model, on_event=lambda kind, message: events.append((kind, message))
-    )
+        project, agent, RunSettings(max_repair_rounds=2, repair_notes=False), runner=fast_runner(), model=model,
+        on_event=lambda kind, message: events.append((kind, message)),
+    )  # fmt: skip
     outcome = await graph.run(contract(project))
 
-    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1  # no turn spent on an opinion
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1  # the Prover asks for no turn without a test
     [said] = [message for _kind, message in events if "Prover" in message]
     assert "no test" in said and "4 step(s)" in said and f"{4 * sum(_READ_TOKENS):,} tokens" in said
     [kept] = outcome.review

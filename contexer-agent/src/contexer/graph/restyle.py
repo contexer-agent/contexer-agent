@@ -63,8 +63,8 @@ from contexer.graph.look import (
     _session,
     _settings,
     _with_pictures_of,
-    looks_alone,
     looks_worse,
+    spent_on_advice,
 )
 from contexer.graph.replays import _app_answers
 from contexer.graph.state import LoopState
@@ -731,7 +731,7 @@ async def worse_after_repair(ctx: RunContext, state: LoopState) -> str:
     machine is no reason to throw a good repair away. The end of the run says what nobody saw.
     """
     restyle, accepted = restyle_of(ctx.contract), state.get("review_passed")
-    if restyle is None or accepted is None or not looks_alone(state):
+    if restyle is None or accepted is None or not spent_on_advice(state):
         return looks_worse(ctx, state)
     n = state["n"]
     was, now = _compared(ctx, restyle, accepted, between=False), _compared(ctx, restyle, n, between=False)

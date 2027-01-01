@@ -53,6 +53,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         intent_id=outcome.intent_id,
         corrections=list(outcome.corrections),
         review=[ReviewRow(**note.model_dump(exclude={"evidence", "proof", "check"}), found_by=found_by(note)) for note in outcome.review],
+        note_repair=outcome.note_repair,
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
         disputed=outcome.disputed,

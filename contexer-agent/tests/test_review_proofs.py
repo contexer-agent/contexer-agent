@@ -350,7 +350,7 @@ def test_the_project_can_turn_proving_off(tmp_path: Path) -> None:
 
 async def test_a_run_in_a_project_that_turned_proving_off_asks_nobody(app: tuple[Path, AppRunner]) -> None:
     project, runner = app
-    (project / "contexer.toml").write_text("[review]\nprove_notes = false\n", encoding="utf-8")
+    (project / "contexer.toml").write_text("[review]\nprove_notes = false\nrepair_notes = false\n", encoding="utf-8")
     model = _script(_opinion(project))
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}])
     outcome = await _graph(project, agent, model).run(contract(project))

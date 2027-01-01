@@ -116,7 +116,7 @@ async def _asked_for_a_repair(tmp_path: Path, **more: Any) -> SimpleNamespace:
     run = _run(tmp_path, look="repair", **more)
     _passed_with_a_gradient(run)
     await _go(run, "review")
-    assert after_review(run.state) == "coder_turn" and graph_look.looks_alone(run.state)
+    assert after_review(run.state) == "coder_turn" and graph_look.spent_on_advice(run.state)
     return run
 
 
@@ -375,7 +375,7 @@ async def test_the_turn_for_a_correction_is_no_repair_of_the_looks_though_no_che
     run = await _asked_for_a_repair(tmp_path, agent=ScriptedAgent([TAMPERS]))
     run.state.update(restate="Make the button green.")
     await _go(run, "approve")
-    assert "Make the button green." in run.state["prompt"] and not graph_look.looks_alone(run.state)
+    assert "Make the button green." in run.state["prompt"] and not graph_look.spent_on_advice(run.state)
     await _go(run, "coder_turn", "guard_snapshot")
     assert run.state["terminal"] == "tampered"
 

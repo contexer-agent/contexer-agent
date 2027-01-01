@@ -14,7 +14,7 @@ from contexer.contract.reading import Narrowed, disputed_line, first_line, passe
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
-from contexer.gate.models import FlakyPolicy, JudgedPolicy, LookSummary, RunResult
+from contexer.gate.models import FlakyPolicy, JudgedPolicy, LookSummary, NoteRepair, RunResult
 
 TerminalState = Literal[
     "succeeded",
@@ -55,6 +55,9 @@ class RunSettings(BaseModel):
     review: bool = True
     # Ask a model for a unit test for the review's notes, and run it ([review] prove_notes; crew/proofs.py).
     prove_notes: bool = True
+    # Ask the coding agent about a medium or high note only a model stands behind, in the one repair a review may start
+    # ([review] repair_notes; crew/model_notes.py).
+    repair_notes: bool = True
     # Seconds each of the project's own commands (test, lint, typecheck) may take in that review
     # ([review] command_timeout). One that takes longer is stopped and said: it proves nothing.
     command_timeout: float = DEFAULT_COMMAND_TIMEOUT
@@ -140,6 +143,8 @@ class RunOutcome(BaseModel):
     corrections: list[str] = Field(default_factory=list)
     # What the review of the final state found. Advice and facts about the diff; never part of the verdict.
     review: list[ReviewNote] = Field(default_factory=list)
+    # The repair turn that notes only a model stands behind had a part in, and what became of it (#262). None: there was none.
+    note_repair: NoteRepair | None = None
     # The project's own commands as that review ran them: each with how it ended, its seconds and its time limit.
     commands: list[CommandRun] = Field(default_factory=list)
     # The same commands as they ended on the project as it was found, before the first turn (#281). One that

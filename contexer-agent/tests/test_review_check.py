@@ -279,11 +279,11 @@ def _review_note(quote: str = BROKEN_LINE, **over: Any) -> dict[str, Any]:
 
 
 async def _run(
-    project: Path, turns: list[str], model: AgentScript, rounds: int = 2, events: list[tuple[str, str]] | None = None
+    project: Path, turns: list[str], model: AgentScript, rounds: int = 2, events: list[tuple[str, str]] | None = None, **settings: Any
 ) -> tuple[RunOutcome, RecordingAgent]:
     agent = RecordingAgent([{"app.js": text} for text in turns])
     graph = GraphController(
-        project, agent, RunSettings(max_repair_rounds=rounds), runner=fast_runner(), model=model,
+        project, agent, RunSettings(max_repair_rounds=rounds, **settings), runner=fast_runner(), model=model,
         on_event=(lambda kind, message: events.append((kind, message))) if events is not None else None,
     )  # fmt: skip
     return await graph.run(ContractStore(project).load("notes")), agent
@@ -368,7 +368,8 @@ async def test_a_working_toggle_answers_the_note_and_the_run_succeeds_as_before(
 
 async def test_a_check_whose_step_finds_no_target_changes_nothing_of_the_verdict(project: Path) -> None:
     model = AgentScript(reviewer=[submit(notes=[_review_note(quote=GOOD_LINE)])], checker=[submit(check=CANNOT_RUN)])
-    outcome, agent = await _run(project, [GOOD_JS], model)
+    # Without the turn a model's own note may start (#262): the check is to start none.
+    outcome, agent = await _run(project, [GOOD_JS], model, repair_notes=False)
 
     assert outcome.terminal == "succeeded" and outcome.exit_code == 0 and len(agent.prompts) == 1
     note = _only_note(outcome)
@@ -383,7 +384,7 @@ async def test_a_model_that_drafts_a_check_that_always_fails_cannot_fail_a_good_
     model = AgentScript(
         reviewer=[submit(notes=[_review_note(quote=GOOD_LINE)])], checker=[submit(check=ATTACK), submit(check=ATTACK), submit(check=ATTACK)]
     )
-    outcome, agent = await _run(project, [GOOD_JS], model)
+    outcome, agent = await _run(project, [GOOD_JS], model, repair_notes=False)
 
     assert outcome.terminal == "succeeded" and outcome.exit_code == 0 and len(agent.prompts) == 1  # no turn was spent on it
     note = _only_note(outcome)

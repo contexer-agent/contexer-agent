@@ -594,7 +594,7 @@ def hand_off(
     deleted = [_in_project(path, prefix) for mode, path in now_staged if mode == _DELETED and is_secret_file(path)]
     readings = _readings_left_open(outcome, contract)
     held = (
-        holds_pull_request(outcome.review)
+        _review_holds(outcome)
         or automatic
         or bool(flaky or left_open or readings or outcome.outside_changes or deleted or private)
     )
@@ -608,7 +608,7 @@ def hand_off(
     if private:
         why_draft.append(_WITHHELD)
     if held and outcome.terminal == "succeeded":
-        if holds_pull_request(outcome.review):
+        if _review_holds(outcome):
             why_draft.append("the review has a high-severity note. ")
         elif automatic:
             why_draft.append("the checks were approved with --yes and nobody read them. ")
@@ -1129,7 +1129,7 @@ def publish_patch(
     automatic = shown.approval is not None and approved_automatically(shown.approval.by)
     readings = _readings_left_open(outcome, shown)
     drafted = (
-        holds_pull_request(outcome.review)
+        _review_holds(outcome)
         or automatic
         or bool(flaky_checks(outcome))
         or bool(left_open_checks(outcome))
@@ -1434,7 +1434,7 @@ def pull_request_body(
         # coding turn that was stopped at its time limit (RunOutcome.caveats).
         for unknown in outcome.caveats:
             lines += ["", f"⚠️ {_md(unknown)}"]
-        if holds_pull_request(outcome.review):
+        if _review_holds(outcome):
             lines += [
                 "",
                 "⚠️ **Opened as a draft:** reading the diff found a high-severity note (see Review below). "
@@ -1857,9 +1857,28 @@ def _looks_line(outcome: RunOutcome) -> list[str]:
     return ["", f"A note about \"look\" was measured on the page in the browser{against}{rest}"]
 
 
-def _review_lines(outcome: RunOutcome) -> list[str]:
-    if not outcome.review:
+def _review_holds(outcome: RunOutcome) -> bool:
+    """A high note holds the pull request, and so does one whose code was changed since: no program confirmed that it is gone."""
+    return holds_pull_request(outcome.review) or bool(outcome.note_repair is not None and outcome.note_repair.unsettled)
+
+
+def _note_repair_lines(outcome: RunOutcome) -> list[str]:
+    """The repair turn that a model's notes had a part in (#262). The notes themselves only where their code was changed since."""
+    done = outcome.note_repair
+    if done is None:
         return []
+    lines = [_md(done.line, 1000)]
+    if done.changed_since:
+        lines += ["", *(f"- {note.severity}, `{_code(note.where)}`, as the code was before: {_md(note.explanation, 400)}" for note in done.changed_since)]
+    if done.agent_says:
+        lines += ["", f"The coding agent's own words, which nobody checked: {_md(done.agent_says, 500)}"]
+    return [*lines, ""]
+
+
+def _review_lines(outcome: RunOutcome) -> list[str]:
+    repair = _note_repair_lines(outcome)
+    if not outcome.review:
+        return ["### Review", "", *repair] if repair else []
     lines = [
         "### Review",
         "",
@@ -1886,7 +1905,7 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
         if note.seen:
             said += f" **Where:** {_md(note.seen, 300)}"
         lines.append(f"| {note.severity} | {note.category} | {where} | {by} | {said} |")
-    return [*lines, ""]
+    return [*lines, "", *repair]
 
 
 def _title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
