@@ -573,6 +573,30 @@ async def test_what_the_agent_writes_after_a_file_stayed_open_is_the_agents(tmp_
     assert SAID not in told and not (copied / "agent.txt").exists() and _text(copied) == "old"
 
 
+def test_a_resume_names_the_file_that_is_still_open_and_does_not_say_it_was_put_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The others were put back before the run was ended, so this resume is not one that puts the attempt's files back."""
+    project, contracts = _app(tmp_path)
+    run = asyncio.run(_killed(project, contracts, monkeypatch))
+    asking = project / ".contexer" / "runs" / run / ASKING
+    asking.write_text(json.dumps({**json.loads(asking.read_text(encoding="utf-8")), "left": ["words.txt"]}), encoding="utf-8")
+    was, calls = ShadowRepo.restore, []
+
+    def restore(self: ShadowRepo, commit: str) -> list[str]:
+        calls.append(commit)
+        if len(calls) > 1:  # the program is closed by then
+            return was(self, commit)
+        held = (project / "words.txt").read_bytes() if (project / "words.txt").exists() else None
+        was(self, commit)
+        (project / "words.txt").unlink(missing_ok=True) if held is None else (project / "words.txt").write_bytes(held)
+        return ["words.txt"]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ShadowRepo, "restore", restore)
+        lines = asyncio.run(_resumed(project, run))
+    assert any("words.txt" in line and "a program has" in line and "open" in line for line in lines), lines
+    assert not [line for line in lines if line.startswith("Resuming put") and "words.txt" in line]
+
+
 def test_a_restore_that_leaves_an_open_file_does_not_make_later_files_a_persons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project, contracts = _app(tmp_path)
     run = asyncio.run(_killed(project, contracts, monkeypatch))

@@ -335,6 +335,7 @@ class GraphController:
         if asking is not None and keep_saved(ctx.shadow, ctx.run.run_id, found):
             put_back = [path for path in put_back if path not in ctx.shadow.made_meanwhile]
         left = ctx.shadow.restore(current)
+        put_back = [path for path in put_back if path not in left]
         (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
         if asking is not None:
             but = f", except {', '.join(left)}, which a program has open: it is as that replay left it" if left else ""
@@ -345,6 +346,8 @@ class GraphController:
             # What the run had kept and could not say any more is said too.
             if became := what_became(ctx.shadow, ctx.run.run_id, ctx.shadow.times_kept(ctx.run.run_id), current, f"in attempt {asking}"):
                 ctx.event("revert", became)
+        elif left:
+            ctx.event("revert", f"Not put back to where the run left off, because a program has it open: {', '.join(left)}. This run goes on with it as it is.")
         said = ""
         if put_back:
             # It may be what a cut-off turn left, or what the person changed since. Code cannot tell which, so it
