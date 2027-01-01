@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from contexer.verification.checks import Check, CheckResult
+from contexer.verification.models import verdict_of
 from contexer.verification.runner import CheckRunner, ReplayProgress, same_missing_target
 from contexer.workflow.app_server import StaticAppServer
 
@@ -75,6 +76,10 @@ async def test_checks_that_all_fail_on_one_missing_element_are_replayed_once_eac
     done = [p for p in heard if p.kind == "check-done"]
     assert sorted(p.criterion_id for p in done) == sorted(cid for cid, _ in checks)
     assert {p.criterion_id: p.passed for p in done} == {"edit-opens": False, "edit-saves": False, "edit-shown": False, "add-works": True}
+    # How each ended, by the one rule a report uses: a step that found nothing to click refutes nothing.
+    told = {p.criterion_id: p.verdict for p in done}
+    assert told == {r.criterion_id: verdict_of(r.passed, r) for r in results}
+    assert told["edit-opens"] == "unverified" and told["add-works"] == "verified"
 
 
 async def test_one_check_that_misses_its_target_is_still_replayed(app_url: str) -> None:

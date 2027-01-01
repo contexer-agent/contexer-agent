@@ -61,8 +61,10 @@ the next refresh, an eighth of a second later, draws the new one.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +81,8 @@ from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, 
 from contexer.cli.term import escape
 from contexer.cli.usage import count, usage_of, usage_words
 from contexer.graph.context import RunEvent
+
+logger = logging.getLogger(__name__)
 
 # Failed checks listed under a verdict in the lines that stay.
 MAX_FAILED_LINES = 6
@@ -140,6 +144,8 @@ class RunView:
         self.replay: dict[str, Any] | None = None
         # This run's own checks as the replay under way has left them, by id: passed or not.
         self.replayed: dict[str, bool] = {}
+        # How each of those ended: a check that could not be tried did not pass and is no failure.
+        self.replay_verdicts: dict[str, str] = {}
         self.running_check = ""
         self.last_replay = ""
         # The outcome of the last verdict, for the mascot's face between two steps.
@@ -194,7 +200,7 @@ class RunView:
         self._ahead = max(self._ahead, event.at - (time.monotonic() - self._started))
         data = event.data
         kind = event.kind
-        shown = gestures.gesture(self, event.at)
+        shown = self._mascot(gestures.gesture, event.at) or gestures.Gesture("idle", event.at)
         if kind == "checks":
             self.checks = list(data.get("checks") or [])
             self.earlier_checks = int(data.get("earlier_checks") or 0)
@@ -208,7 +214,7 @@ class RunView:
             self.step = "build"
             agent = str(data.get("agent") or self.agent or "the agent")
             self.agent, self.coder_model = agent, str(data.get("model") or "")
-            self.outcome, self.replayed = "", {}
+            self.outcome, self.replayed, self.replay_verdicts = "", {}, {}
             # Who is waited on while nothing arrives: the model when one is named, else the agent.
             self._turn(event.at, waited_on=str(data.get("model") or agent.split(" (")[0]))
             fresh = " in a fresh session" if data.get("fresh") else ""
@@ -259,7 +265,7 @@ class RunView:
         elif kind == "verdict":
             self._verdict(data)
             self.outcome = str(data.get("outcome") or "")
-            self.replayed, self.running_check = {}, ""  # the verdicts say it from here on
+            self.replayed, self.replay_verdicts, self.running_check = {}, {}, ""  # the verdicts say it from here on
             if data.get("outcome") == "pass":
                 self.step = "review"  # what follows a pass; a repair the review asks for begins a new attempt
             self._now("", event.at)
@@ -289,8 +295,16 @@ class RunView:
             # named, the line below started it again, and it stood there until the command stopped it once more.
             self._now("", event.at)
             self.stop()
-        gestures.follow(self, event, shown)
+        self._mascot(gestures.follow, event, shown)
         self._refresh()
+
+    def _mascot(self, ask: Callable[..., Any], *about: Any) -> Any:
+        """What ``gestures.py`` answers. A fault in it is no reason to lose an event or stop a run: then it is None."""
+        try:
+            return ask(self, *about)
+        except Exception:  # noqa: BLE001 - a picture, never the run
+            logger.debug("The mascot's gesture could not be told", exc_info=True)
+            return None
 
     def _turn(self, at: float | None, waited_on: str = "") -> None:
         """A coding turn begins ``at`` seconds into the run, or (None) no turn is running: nothing of the last one is kept."""
@@ -394,7 +408,7 @@ class RunView:
 
     def _begin_replay(self, total: int) -> None:
         self.replay = {"total": total, "done": 0, "failed": 0, "running": False, "said": False}
-        self.replayed, self.running_check = {}, ""
+        self.replayed, self.replay_verdicts, self.running_check = {}, {}, ""
 
     def _replaying(self, event: RunEvent) -> None:
         """The browser that was launched, or one check as it starts or ends (``verification/runner.py: ReplayProgress``)."""
@@ -420,12 +434,13 @@ class RunView:
             self.running_check = check if own else ""
             return
         passed = bool(data.get("passed"))
+        verdict = str(data.get("verdict") or ("verified" if passed else "refuted"))  # an older event says only whether it passed
         replay["running"] = False
         replay["done"] += 1
-        replay["failed"] += 0 if passed else 1
+        replay["failed"] += 1 if verdict == "refuted" else 0
         self.running_check = ""
         if own:
-            self.replayed[check] = passed
+            self.replayed[check], self.replay_verdicts[check] = passed, verdict
         if self.verbose:
             described = {str(c.get("id")): str(c.get("description") or c.get("id")) for c in self.checks}
             name = described.get(check, check) if own else f"{data.get('contract')}/{check}"

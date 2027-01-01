@@ -139,9 +139,16 @@ def test_an_owl_is_never_below_the_ground():
     assert owl.frame("fly", 1.0, lift=-4) == owl.frame("fly", 1.0)
 
 
+class Tty(io.StringIO):
+    """A file that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
 def terminal(monkeypatch, system: str | None = "truecolor", env: dict[str, str] | None = None, tty: bool = True) -> Console:
     monkeypatch.setattr(term, "_encodable", lambda char: True)
-    return Console(file=io.StringIO(), force_terminal=tty, color_system=system, _environ=env or {})  # type: ignore[arg-type]
+    return Console(file=Tty() if tty else io.StringIO(), force_terminal=tty, color_system=system, _environ=env or {})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -154,6 +161,14 @@ def test_it_needs_256_colours(monkeypatch, system, drawn):
 def test_it_needs_a_terminal(monkeypatch):
     assert not owl.can_draw(terminal(monkeypatch, tty=False))
     assert not owl.can_draw(term.plain_console(io.StringIO()))
+
+
+def test_a_pipe_that_is_called_a_terminal_gets_no_owl(monkeypatch):
+    """``FORCE_COLOR`` in a CI job: Rich calls the pipe a terminal, and nobody sees a redraw there."""
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    console = Console(file=io.StringIO(), color_system="truecolor", _environ={"FORCE_COLOR": "1"})
+    assert console.is_terminal
+    assert not owl.can_draw(console)
 
 
 def test_no_color_is_obeyed_though_rich_still_names_a_colour_system(monkeypatch):

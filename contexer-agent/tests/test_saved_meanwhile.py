@@ -23,6 +23,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -38,6 +39,7 @@ from contexer.contract import Contract
 from contexer.contract.store import ContractStore
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
+from contexer.graph.context import RunContext
 from contexer.graph.saved_meanwhile import keep_saved, what_became
 from tests.test_false_regression import (
     _app,
@@ -590,10 +592,20 @@ def test_a_resume_names_the_file_that_is_still_open_and_does_not_say_it_was_put_
         (project / "words.txt").unlink(missing_ok=True) if held is None else (project / "words.txt").write_bytes(held)
         return ["words.txt"]
 
+    say, reverts = RunContext.event, {}
+
+    def event(self: RunContext, kind: str, message: str, **data: Any) -> None:
+        if kind == "revert":
+            reverts[message] = data
+        say(self, kind, message, **data)
+
     with monkeypatch.context() as patched:
         patched.setattr(ShadowRepo, "restore", restore)
+        patched.setattr(RunContext, "event", event)
         lines = asyncio.run(_resumed(project, run))
     assert any("words.txt" in line and "a program has" in line and "open" in line for line in lines), lines
+    # In data too, for who shows a revert and does not read its words.
+    assert [data for said, data in reverts.items() if said.startswith("Not put back")] == [{"put_back": False}]
     assert not [line for line in lines if line.startswith("Resuming put") and "words.txt" in line]
 
 

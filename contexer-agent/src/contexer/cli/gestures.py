@@ -12,7 +12,7 @@ tool or an agent that no table here knows is ``idle``: never a guess.
 **Which comes first**, when two things want to be shown within ``HOLD`` seconds:
 
 1. A failure. It is shown at once, and only another failure takes its place before ``HOLD`` is over.
-2. How a check went, or a pass of the run: at once, unless a failure is held. It is then held itself.
+2. How a check or the run ended otherwise: at once, unless a result is held. It is then held itself.
 3. A check that begins: at once, unless 1 or 2 is held.
 4. Everything else waits until the gesture before it was shown for ``HOLD``, and then the newest is shown.
    What is over and waited is still shown, before what goes on by then.
@@ -20,6 +20,9 @@ tool or an agent that no table here knows is ``idle``: never a guess.
 ``idle``, ``quiet`` and ``asleep`` are held for nothing. The flight to a check ends ``FLIGHT`` seconds after the
 check began, also when the mascot left later because a result was held; a check that ends or begins while it
 is in the air has it there at once. So it is never more than one flight behind the run.
+
+Agents say that a call began and when all of them are over, not which one ended: of calls that run side by side
+the one that began last is shown until then.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ _TOOLS = {
     "ls": "search",
     "list": "search",
     "websearch": "search",
+    "codesearch": "search",
     "edit": "write",
     "multiedit": "write",
     "notebookedit": "write",
@@ -67,8 +71,12 @@ _TOOLS = {
 _CREW = {"intent": "draft", "planner": "read", "triage": "puzzle", "diagnoser": "puzzle", "reviewer": "review"}
 # A verdict that needs a person is neither green nor red.
 _VERDICTS = {"pass": "pass", "fail": "fail", "error": "fail"}
-_RESULTS = ("pass", "fail")
+# How a check ended. One that could not be tried, or that passed only on its second replay, is neither: it is puzzled.
+_ENDED = {"verified": "pass", "refuted": "fail"}
+_RESULTS = ("pass", "fail", "puzzle")
 _RESTING = ("idle", "quiet", "asleep")
+# The events whose gesture does not wait behind an ordinary one.
+_FIRST = ("check-start", "check-done", "verdict")
 
 
 @dataclass(frozen=True)
@@ -97,10 +105,19 @@ class Cues:
     place_to: int = 0
     leaves: float = 0.0
     arrives: float = 0.0
+    # The checks are approved: nobody drafts. Files were put back: the last verdict is of other files.
+    approved: bool = False
+    undone: bool = False
 
 
 def gesture(view: RunView, now: float) -> Gesture:
     """What the mascot does ``now`` seconds into the run. The order of precedence is at the top of this module."""
+    shown = _shown(view, now)
+    # The clock of a refresh can be a little behind the event it is drawn after.
+    return replace(shown, since=min(shown.since, now))
+
+
+def _shown(view: RunView, now: float) -> Gesture:
     cues, free_from = view.cues, 0.0
     if cues.held is not None:
         free_from = cues.held.since + HOLD
@@ -116,7 +133,8 @@ def gesture(view: RunView, now: float) -> Gesture:
 
 def replay_place(view: RunView, now: float) -> tuple[int, int, float]:
     """Where the mascot is on the wire: the index in ``view.checks`` it comes from, the one it goes to, and
-    how much of the way is behind it, 0 to 1. Standing still is 1.0."""
+    how much of the way is behind it, 0 to 1. Standing still is 1.0. With no checks both are 0, which is then no
+    index of ``view.checks``."""
     cues = view.cues
     if now >= cues.arrives:
         return cues.place_from, cues.place_to, 1.0
@@ -128,42 +146,50 @@ def replay_place(view: RunView, now: float) -> tuple[int, int, float]:
 def follow(view: RunView, event: RunEvent, shown: Gesture) -> None:
     """Keep what ``event`` means for the mascot, once the view has taken it in. ``shown``: its gesture just before."""
     cues, at = view.cues, event.at
+    if event.kind in ("approved", "phase-quiet"):
+        cues.approved = event.kind == "approved"
+    if event.kind in ("verdict", "attempt-start"):
+        cues.undone = False
     doing, moment = _doing(view), _moment(view, event)
-    begins = doing != cues.doing or event.kind == "verdict" or (event.kind == "check-start" and doing == "test")
+    if moment == "back":
+        cues.undone = True
+        doing = _doing(view)
+    begins = doing != cues.doing or (event.kind == "check-start" and doing == "test")
     if begins:
         cues.doing, cues.since = doing, at
     if moment or begins:
-        _show(cues, moment, doing, at, shown)
+        _show(cues, moment, doing, at, shown, event.kind in _FIRST)
     _move(view, event, at)
 
 
-def _show(cues: Cues, moment: str, doing: str, at: float, shown: Gesture) -> None:
-    """Something new at ``at``: whether the gesture of before is held, and what becomes of a moment."""
+def _show(cues: Cues, moment: str, doing: str, at: float, shown: Gesture, first: bool) -> None:
+    """Something new at ``at``: whether the gesture of before is held, and what becomes of a moment.
+    ``first``: it is one of the things that do not wait (points 1 to 3 at the top of this module)."""
     new = moment or doing
-    wait = shown.mood != new and at < shown.since + HOLD and not _at_once(shown.mood, new)
+    wait = shown.mood != new and at < shown.since + HOLD and not _at_once(shown.mood, new, first)
     cues.held = shown if wait else None
     if moment:
         cues.moment = Gesture(moment, shown.since + HOLD if wait else at)
         cues.moment_ends = cues.moment.since + MOMENT
     elif cues.moment is None or doing == "idle":
         return  # nothing else began: a moment has its whole time
-    elif doing == "test" or doing in _RESULTS:
+    elif first:
         cues.moment = None
     else:
         cues.moment_ends = min(cues.moment_ends, cues.moment.since + HOLD)
 
 
-def _at_once(shown: str, new: str) -> bool:
-    """Whether ``new`` takes the place of ``shown`` before that was held: points 1 to 3 at the top of this module."""
+def _at_once(shown: str, new: str, first: bool) -> bool:
+    """Whether ``new`` takes the place of ``shown`` before that was held."""
     if shown in _RESTING or new == "fail":
         return True
-    return shown not in _RESULTS and (new == "pass" or new == "test")
+    return first and shown not in _RESULTS
 
 
 def _move(view: RunView, event: RunEvent, at: float) -> None:
     """The mascot's way on the wire after ``event``: to a check that begins, and at once to one that ended."""
     cues = view.cues
-    if event.kind == "checks":
+    if event.kind in ("checks", "attempt-start"):  # a new replay begins at the first one
         cues.place_from = cues.place_to = 0
         cues.leaves = cues.arrives = at
         return
@@ -192,9 +218,12 @@ def _index(view: RunView, event: RunEvent) -> int | None:
 def _moment(view: RunView, event: RunEvent) -> str:
     """The gesture of something that was over when it was reported; "" when the event is not that."""
     if event.kind == "revert":
-        return "back"
+        return "" if event.data.get("put_back") is False else "back"
     if event.kind == "check-done" and view.replay is not None:
-        return "pass" if event.data.get("passed") else "fail"
+        verdict = event.data.get("verdict")
+        if not verdict:  # an older event says only whether it passed
+            return "pass" if event.data.get("passed") else "fail"
+        return "puzzle" if event.data.get("flaky") else _ENDED.get(verdict, "puzzle")
     if event.kind == "agent" and not event.data.get("running"):
         return _TOOLS.get(str(event.data.get("tool") or "").lower(), "")
     return ""
@@ -207,14 +236,15 @@ def _doing(view: RunView) -> str:
     if view.actor == "chromium":
         return "test" if view.replay is not None and view.replay["running"] else "idle"
     if view.actor == "contexer":
-        return "run" if view.in_command else _CREW.get(str(view.crew.get("agent") or ""), "idle")
-    return _VERDICTS.get(view.outcome, "idle")
+        agent = "" if view.cues.approved else str(view.crew.get("agent") or "")
+        return "run" if view.in_command else _CREW.get(agent, "idle")
+    return "idle" if view.cues.undone else _VERDICTS.get(view.outcome, "idle")
 
 
 def _going_on(view: RunView, now: float) -> Gesture:
     """What is going on ``now``, with what only the clock says: a flight that is not over, a model that is silent."""
     cues = view.cues
-    if cues.doing == "test" and view.running_check and cues.place_from != cues.place_to:
+    if cues.doing == "test" and cues.place_from != cues.place_to:
         if now < cues.arrives:
             return Gesture("fly", cues.leaves, left=cues.place_to < cues.place_from)
         return Gesture("test", max(cues.since, cues.arrives))

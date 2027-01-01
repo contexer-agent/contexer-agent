@@ -2565,7 +2565,7 @@ def _replay_watcher(ctx: RunContext) -> Callable[[str, ReplayProgress], None]:
             return
         said: dict[str, Any] = {"actor": "chromium", "contract": contract_id, "id": progress.criterion_id, "index": progress.index, "of": progress.total}
         if progress.kind == "check-done":
-            said.update(passed=bool(progress.passed), seconds=round(progress.seconds, 2), flaky=progress.flaky)
+            said.update(passed=bool(progress.passed), verdict=progress.verdict, seconds=round(progress.seconds, 2), flaky=progress.flaky)
         ctx.detail(progress.kind, **said)
 
     return tell

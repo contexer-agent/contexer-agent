@@ -67,6 +67,7 @@ async def test_a_check_that_fails_is_told_as_failed_when_it_ends(project: Path) 
     verdict = next(e for e in seen if e.kind == "verdict").data
     refuted = {c["id"] for c in verdict["checks"] if c["verdict"] == "refuted"}
     assert refuted and {check for check, data in done.items() if not data["passed"]} == refuted
+    assert {check: data["verdict"] for check, data in done.items()} == {c["id"]: c["verdict"] for c in verdict["checks"]}
 
 
 async def test_every_step_of_a_run_says_who_acts(project: Path) -> None:

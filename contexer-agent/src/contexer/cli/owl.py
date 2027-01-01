@@ -273,11 +273,13 @@ def frame(mood: str, now: float, left: bool = False, lift: int = 0) -> list[list
 def can_draw(console: Console) -> bool:
     """Whether the owl can be drawn here: a real terminal with 256 colours or more, and half blocks.
 
+    Rich calls a pipe a terminal when ``FORCE_COLOR`` is set, as some CI jobs do: the file itself is asked too.
     Rich still names a colour system when ``NO_COLOR`` is set, and for a ``TERM=dumb`` that is given one, so
     both are asked for by themselves.
     """
     return (
         console.is_terminal
+        and console.file.isatty()
         and not console.is_dumb_terminal
         and not console.no_color
         and not term.is_plain(console)

@@ -60,6 +60,21 @@ def format_contract(criteria: list[AcceptanceCriterion]) -> str:
     return "\n".join(lines)
 
 
+def verdict_of(passed: bool, check: CheckResult | None) -> Verdict:
+    """What a replay says about a criterion: the one rule, for a result and for who watches a replay."""
+    if passed:
+        return "verified"
+    # A check that never reached its expectations (step could not act,
+    # navigation or the browser failed) observed nothing to refute.
+    if check is not None and (check.blocked or check.failed_step):
+        return "unverified"
+    # The app answered 429 while the check ran, or had ended the session: what the check saw is the rate
+    # limit or the sign-in page, not the behaviour (#283, #290).
+    if check is not None and check.limited:
+        return "unverified"
+    return "refuted"
+
+
 class CriterionResult(BaseModel):
     """Evaluation result for an individual acceptance criterion."""
 
@@ -72,17 +87,7 @@ class CriterionResult(BaseModel):
 
     @property
     def verdict(self) -> Verdict:
-        if self.passed:
-            return "verified"
-        # A check that never reached its expectations (step could not act,
-        # navigation or the browser failed) observed nothing to refute.
-        if self.check_result is not None and (self.check_result.blocked or self.check_result.failed_step):
-            return "unverified"
-        # The app answered 429 while the check ran, or had ended the session: what the check saw is the rate
-        # limit or the sign-in page, not the behaviour (#283, #290).
-        if self.check_result is not None and self.check_result.limited:
-            return "unverified"
-        return "refuted"
+        return verdict_of(self.passed, self.check_result)
 
     @property
     def limited(self) -> bool:

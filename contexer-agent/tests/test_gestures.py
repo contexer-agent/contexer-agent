@@ -56,8 +56,8 @@ def _start(view: RunView, check: str, at: float, contract: str = "todo") -> None
     _send(view, "check-start", at=at, actor="chromium", contract=contract, id=check, index=1, of=4)
 
 
-def _done(view: RunView, check: str, at: float, passed: bool = True, contract: str = "todo") -> None:
-    _send(view, "check-done", at=at, actor="chromium", contract=contract, id=check, index=1, of=4, passed=passed, seconds=0.1, flaky=False)
+def _done(view: RunView, check: str, at: float, passed: bool = True, contract: str = "todo", **data: Any) -> None:
+    _send(view, "check-done", at=at, actor="chromium", contract=contract, id=check, index=1, of=4, passed=passed, seconds=0.1, **{"flaky": False, **data})
 
 
 def _verdict(view: RunView, outcome: str, at: float) -> None:
@@ -86,7 +86,7 @@ def test_each_of_contexers_own_agents_has_its_gesture(view: RunView, agent: str,
     [
         # Claude Code
         ("Read", "read"), ("Edit", "write"), ("MultiEdit", "write"), ("Write", "write"), ("NotebookEdit", "write"),
-        ("Grep", "search"), ("Glob", "search"), ("LS", "search"), ("WebSearch", "search"), ("WebFetch", "read"), ("Bash", "run"),
+        ("Grep", "search"), ("Glob", "search"), ("codesearch", "search"), ("LS", "search"), ("WebSearch", "search"), ("WebFetch", "read"), ("Bash", "run"),
         # Codex
         ("shell", "run"), ("edit", "write"), ("delete", "write"), ("websearch", "search"),
         # OpenCode
@@ -167,7 +167,75 @@ def test_a_verdict_stays_until_something_else_begins(view: RunView, outcome: str
     assert _mood(view, 62.0) == "idle"
 
 
+@pytest.mark.parametrize(
+    ("passed", "verdict", "flaky", "mood"),
+    [
+        (True, "verified", False, "pass"), (False, "refuted", False, "fail"),
+        (False, "unverified", False, "puzzle"),  # it could not be tried: nothing was seen to fail
+        (True, "verified", True, "puzzle"),  # it failed, then passed on the same files: that is not green
+        (True, None, True, "pass"), (False, None, False, "fail"),  # an event of an older run says only whether it passed
+    ],
+)  # fmt: skip
+def test_a_check_ends_with_the_gesture_of_what_is_known_of_it(view: RunView, passed: bool, verdict: str | None, flaky: bool, mood: str) -> None:
+    _replay(view, at=1)
+    _start(view, "add", at=5)
+    _done(view, "add", at=5.2, passed=passed, flaky=flaky, **({"verdict": verdict} if verdict else {}))
+    assert gesture(view, 5.2) == Gesture(mood, 5.2)  # at once, as every result
+    _start(view, "count", at=5.21)
+    assert _mood(view, 5.5) == mood and replay_place(view, 5.5) == (0, 1, 0.0)  # and seen at its own check
+    assert _mood(view, 5.9) == "fly"
+
+
+def test_the_view_keeps_how_each_check_of_the_replay_ended(view: RunView) -> None:
+    _replay(view, at=1)
+    _done(view, "add", at=5, verdict="verified")
+    _done(view, "count", at=6, passed=False, verdict="unverified")
+    _done(view, "delete", at=7, passed=False)
+    _done(view, "keep", at=8, contract="older", verdict="verified")
+    assert view.replay_verdicts == {"add": "verified", "count": "unverified", "delete": "refuted"}
+    assert view.replayed == {"add": True, "count": False, "delete": False}
+    for clears in (lambda: _replay(view, at=9), lambda: _verdict(view, "fail", at=9), lambda: _turn(view, at=9)):
+        view.replay_verdicts = {"add": "verified"}
+        clears()
+        assert view.replay_verdicts == {}
+
+
+def test_after_files_were_put_back_the_verdict_before_it_is_not_shown_again(view: RunView) -> None:
+    _replay(view, at=1)
+    _verdict(view, "fail", at=5)
+    _send(view, "revert", "Went back to attempt 1, which passed.", at=10)
+    assert _mood(view, 10.0) == "back" and _mood(view, 60.0) == "idle"
+    _send(view, "command-start", "Running npm test", at=61, name="test", command="npm test")
+    _send(view, "command", at=70, command="npm test", status="passed", seconds=9.0)
+    assert _mood(view, 80.0) == "idle"
+    _verdict(view, "pass", at=90)
+    assert _mood(view, 95.0) == "pass"
+
+
+def test_a_revert_that_put_nothing_back_is_no_gesture_and_changes_nothing(view: RunView) -> None:
+    _replay(view, at=1)
+    _verdict(view, "fail", at=5)
+    _send(view, "revert", "Not put back", at=10, put_back=False)
+    assert _mood(view, 10.0) == _mood(view, 60.0) == "fail"
+
+
+def test_it_does_not_draft_once_the_checks_are_approved(view: RunView) -> None:
+    _crew(view, "intent", at=1)
+    _send(view, "approved", "Approved todo", at=30)
+    assert _mood(view, 30.0) == _mood(view, 50.0) == "idle"
+    _crew(view, "intent", at=60)
+    assert _mood(view, 60.0) == "draft"
+
+
 # -- a gesture is held, and nothing important waits behind it ------------------------------------------------
+
+
+def test_what_begins_after_a_rest_is_shown_at_once(view: RunView) -> None:
+    _turn(view)
+    _call(view, "read", at=5)
+    _send(view, "agent-idle", at=10)
+    _call(view, "bash", at=10.2)
+    assert gesture(view, 10.2) == Gesture("run", 10.2)
 
 
 def test_a_call_of_fifty_milliseconds_is_not_a_flicker(view: RunView) -> None:
@@ -293,6 +361,14 @@ def test_checks_of_an_earlier_contract_have_no_place_and_it_stays(view: RunView)
     assert _mood(view, 12.0) == "fail" and replay_place(view, 12.0)[1:] == (1, 1.0)
 
 
+def test_a_new_attempt_has_it_at_the_first_again(view: RunView) -> None:
+    _replay(view, at=1)
+    _start(view, "keep", at=5)
+    _done(view, "keep", at=8)
+    _turn(view, at=20)
+    assert replay_place(view, 20.0) == (0, 0, 1.0)
+
+
 def test_new_checks_have_it_at_the_first_again(view: RunView) -> None:
     _replay(view, at=1)
     _start(view, "keep", at=5)
@@ -301,7 +377,39 @@ def test_new_checks_have_it_at_the_first_again(view: RunView) -> None:
     assert replay_place(view, 9.0) == (0, 0, 1.0)
 
 
-# -- it only reads -----------------------------------------------------------------------------------------
+def test_without_checks_it_is_at_the_first_place(view: RunView) -> None:
+    _send(view, "checks", at=1, contract_id="todo", goal="g", checks=[], earlier_checks=0)
+    _replay(view, at=2)
+    _start(view, "add", at=3)
+    assert replay_place(view, 3.1) == (0, 0, 1.0) and _mood(view, 3.1) == "test"
+
+
+# -- it only reads, and never harms the run ------------------------------------------------------------------
+
+
+def test_a_gesture_never_began_after_now(view: RunView) -> None:
+    """A refresh reads its clock a little before the event it is drawn after."""
+    _turn(view)
+    _call(view, "read", at=5, running=False)
+    _replay(view, at=6)
+    _start(view, "count", at=7)
+    _done(view, "count", at=9)
+    assert all(gesture(view, now / 10).since <= now / 10 for now in range(0, 120))
+
+
+@pytest.mark.parametrize("broken", ["gesture", "follow"])
+def test_a_fault_in_the_gestures_loses_no_event_and_stops_no_run(view: RunView, broken: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    def raises(*_: Any) -> None:
+        raise RuntimeError("a fault")
+
+    monkeypatch.setattr(gestures, broken, raises)
+    with caplog.at_level("DEBUG", logger="contexer.cli.runview"):
+        _turn(view)
+        _call(view, "read", at=5)
+    assert view.attempt == 1 and view.calls == ["Read x"]
+    assert "a fault" in caplog.text and {record.levelname for record in caplog.records} == {"DEBUG"}
+    monkeypatch.undo()
+    assert _mood(view, 5.1) == ("read" if broken == "gesture" else "idle")
 
 
 def test_asking_changes_nothing_and_takes_no_lock(view: RunView) -> None:
@@ -322,5 +430,5 @@ def test_asking_changes_nothing_and_takes_no_lock(view: RunView) -> None:
 
 
 def test_every_mood_it_gives_is_one_the_interface_names() -> None:
-    given = {*gestures._TOOLS.values(), *gestures._CREW.values(), *gestures._VERDICTS.values(), "idle", "think", "run", "quiet", "asleep", "fly", "test", "back"}
+    given = {*gestures._TOOLS.values(), *gestures._CREW.values(), *gestures._VERDICTS.values(), *gestures._ENDED.values(), "idle", "think", "run", "quiet", "asleep", "fly", "test", "back"}
     assert given <= set(gestures.MOODS)
