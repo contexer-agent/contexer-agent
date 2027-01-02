@@ -184,6 +184,13 @@
 
 ### Fixed
 
+- **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
+  for one that needs `[auth]` first, and nothing was drafted. Now a goal about registering or a forgotten password is drafted from
+  that page, as one about signing in already was. "Users can register a new loan" still stops, because it is about a page behind it.
+- **A sign-in that ends on an unfinished step is said (#380).** When the steps of `[auth]` end on `/onboarding` and the goal is
+  about another page, the checks were made from the onboarding form without a word. Now `contexer run --yes` and
+  `contexer verify "GOAL"` end with exit code 2, as they do when the app redirects there.
+- **A redirect in an app under a base path is warned about, and `/orders/items/[id]` in a goal is no longer read as `/orders` (#380).**
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

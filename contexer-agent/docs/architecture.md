@@ -2926,7 +2926,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   that was asked for is gone from the path. With `[auth]`, being sent to the
   sign-in holds unless the goal names that address. Without it the sign-in is
   where a page that is still to be built leads too, so it holds nothing unless
-  the app's first page is that sign-in, or it is another site's.
+  the app's first page is that sign-in, or it is another site's. A goal asks
+  for the sign-in also when it is about registering or a forgotten password, in
+  words that leave no doubt ("register a loan" is about another page, #380).
+  When the steps of `[auth]` end on a step that is not the sign-in, no redirect
+  is seen, and the app's address is what that page is compared with.
   `Grounding.warning`:
   a page the goal names was not seen. No query, fragment or segment that may
   be a token is said (`observer/network.py: without_tokens`).

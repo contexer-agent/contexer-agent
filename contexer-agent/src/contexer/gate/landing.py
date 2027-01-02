@@ -31,6 +31,15 @@ _NO_STEP = re.compile(
 SIGN_IN = "sign-in"
 # A label of a host that is a sign-in where its path says nothing: https://login.example.com/
 _SIGN_IN_HOSTS = {"login", "signin", "auth", "accounts", "sso", "id"}
+# What else a sign-in page is for (#380): registering as a person, and a forgotten password. Only words that leave no doubt:
+# "register a loan", "the cash register" and "reset a user's password" are about pages behind it, and stay held.
+_BESIDE_SIGN_IN = (
+    r"|(^\W*|\b(users?|visitors?|guests?|customers?|people|person|someone|anyone|can|could|may|must|not|cannot|to)\s+)registers?"
+    r"(?=\s*($|[.,;:!?])|\s+(with|using|via)\b)"
+    r"|\bregistering(?=\s*($|[.,;:!?])|\s+(with|using|via)\b)"
+    r"|\bcreat(e|es|ing)\s+(an|their)\s+(new\s+)?account\b[^.]*\bpassword\b"
+    r"|\bforg[eo]t(s|ten|ting)?\W+(\w+\W+){0,2}password"
+)
 # Each step: what a path segment is called that can be nothing else, what one is called that may also be a section
 # (/settings/billing), and how a goal asks for it. A noun does not: "a workspace member" is not about choosing one.
 _STEPS = {
@@ -38,7 +47,7 @@ _STEPS = {
     for name, row in {
         SIGN_IN: (
             r"(log|sign)[-_]?[io]n|sso|connexion|anmelden", r"auth|authenticate|authorize",
-            r"(?<!dollar )(?<!plus )(?<!minus )\b(log|sign)(s|ged|ging|ed|ing)?[\s-]?(in|out|off|up)\b",
+            r"(?<!dollar )(?<!plus )(?<!minus )\b(log|sign)(s|ged|ging|ed|ing)?[\s-]?(in|out|off|up)\b" + _BESIDE_SIGN_IN,
         ),
         "onboarding": (r"onboarding|get(ting)?[-_]started|(complete|finish|create)[-_]profile", r"setup|wizard", r"\bonboard"),
         "terms": (r"accept[-_]terms|terms[-_]of[-_]\w+", r"terms|consent|legal|accept", r"\baccept\w*\W+(\w+\W+){0,3}terms\b"),

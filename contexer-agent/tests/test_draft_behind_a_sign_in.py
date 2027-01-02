@@ -63,6 +63,10 @@ def signed_out(project: Path, browser: _Browser) -> _Browser:  # noqa: F811
     # The goal is about signing in, the page it names was seen, or the step is another one: as before.
     ("Signing in with a valid password opens /dashboard", {"*": "/login"}, ""),
     ("On /login the password can be shown", {"*": "/login"}, ""),
+    ("Users can register", {"/": "/login"}, ""),
+    ("Add a forgot password link under the password field", {"/": "/login"}, ""),
+    ("Add a /forgot-password page that asks for an email", {"/": "/login", "*": "/login"}, ""),
+    ("Users can register a new loan", {"/": "/login"}, "/"),
     ("Signed-out visitors opening /admin end up at /login", {"*": "/login"}, ""),
     ("On /pricing there are 3 plans", {"/": "/login"}, ""),
     (GOAL, {"*": "/onboarding"}, ""),

@@ -254,6 +254,24 @@ SIGNED_OUT = [
     ("Signed-out visitors opening /admin end up at /login", {"*": "/login", "/login": "/login"}, "said"),
     ("Add a /register page", {"*": "/login"}, "warned"),
     ("Add a sign-up wizard with three steps at /register", {"/": "/login", "*": "/login"}, "warned"),
+    # The goal is about what the sign-in page itself is for (#380).
+    ("Users can register", {"/": "/login"}, "said"),
+    ("Visitors can register with an email and a password", {"/": "/login"}, "said"),
+    ("Register with a used email: an error is shown", {"/": "/login"}, "said"),
+    ("A visitor can create an account with an email and a password", {"/": "/login"}, "said"),
+    ("Add a forgot password link under the password field", {"/": "/login"}, "said"),
+    ("Whoever forgot their password can ask for a new one", {"/": "/login"}, "said"),
+    # The same words about something in the app: still held.
+    ("Users can register a new loan", {"/": "/login"}, "held"),
+    ("Users can register and approve loans", {"/": "/login"}, "held"),
+    ("The cash register shows the total", {"/": "/login"}, "held"),
+    ("The teacher opens the attendance register.", {"/": "/login"}, "held"),
+    ("Registered users are listed by name", {"/": "/login"}, "held"),
+    ("The vehicle registration is shown", {"/": "/login"}, "held"),
+    ("An admin can create an account for a customer", {"/": "/login"}, "held"),
+    ("An admin can reset the password of a user", {"/": "/login"}, "held"),
+    ("The password is changed in the settings", {"/": "/login"}, "held"),
+    ("Users can register", {"/": "/onboarding"}, "held"),  # another step than the sign-in
 ]
 
 
@@ -266,10 +284,49 @@ async def test_what_a_redirect_does_to_a_draft(
     assert _verdict(await _read(project, browser, goal, auth=auth)) == verdict
 
 
+@pytest.mark.parametrize(("lands", "goal", "verdict"), [
+    ("/onboarding", "The profile page shows my name", "held"),
+    ("/onboarding", "The onboarding asks for a name", "nothing"),
+    ("/login", "The profile page shows my name", "nothing"),  # a sign-in that stays on its own address
+    ("/setup", "The profile page shows my name", "nothing"),  # it may be a section
+    ("/dashboard", "The profile page shows my name", "nothing"),
+])
+@pytest.mark.anyio
+async def test_the_sign_in_itself_ends_on_a_step(
+    project: Path, browser: _Browser, monkeypatch: pytest.MonkeyPatch, lands: str, goal: str, verdict: str
+) -> None:
+    """No redirect is seen then: the page that is opened after the sign-in is the step (#380)."""
+
+    async def signs_in(self: CheckRunner, base_url: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        self.signed_in_url = f"{base_url.rstrip('/')}{lands}"
+        return {"cookies": [], "origins": []}
+
+    monkeypatch.setattr(CheckRunner, "sign_in", signs_in)
+    browser.sends = {}
+    seen = await _read(project, browser, goal)
+    assert _verdict(seen) == verdict
+    assert seen.line == f"Drafted from: {lands} (after sign-in)"
+
+
+@pytest.mark.anyio
+async def test_a_redirect_of_an_app_under_a_base_path(project: Path, browser: _Browser) -> None:
+    (project / "contexer.toml").unlink()
+    session = VerificationSession(project, RunDir.create(project))
+    app = RunningApp(url="http://127.0.0.1:3000/shop", kind="static")
+    browser.sends = {"/shop/reports": "/shop/account"}
+    await session.observe_to_draft(app)
+    seen = await read_goal_pages(session, app, "On /reports a total is shown")
+    assert browser.opened == ["/shop", "/shop/reports"]
+    assert _verdict(seen) == "warned" and "If /account is the page you mean" in seen.warning  # as a goal names it: below the base
+    again = await read_goal_pages(session, app, "On /reports, which leads to /account, a total is shown")
+    assert "not made from" not in again.warning
+
+
 def test_what_is_a_page_in_a_goal() -> None:
     assert pages_in_goal("On /reports, /a.b/c and (/index.php) there is a total") == ["/reports", "/a.b/c", "/index.php"]
     for other in (
         "The </form> tag", "Use @/components/Button", "~/config/app", "/users/[id]/edit", "/users/:id shows",
+        "/orders/items/[id]", "/shop/orders/{id}/edit", "/a/b/c/:id",  # not read as /orders (#380)
         "/src/app/reports/page.tsx", "Error at /home/runner/server.js", "GET /api/orders", "/api",
     ):  # fmt: skip
         assert pages_in_goal(other) == [], other
