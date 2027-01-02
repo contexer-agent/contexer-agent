@@ -51,6 +51,11 @@ def _sees(text: str) -> dict[str, Any]:
     return {"kind": "visible", "target": {"text": text}}
 
 
+def _reads(text: str, part: str) -> dict[str, Any]:
+    """The same said of a part of the row's text, as a live draft wrote it (#648)."""
+    return {"kind": "text", "target": {"text": text}, "contains": part}
+
+
 def _holds(value: str) -> dict[str, Any]:
     return {"kind": "value", "target": FIELD, "equals": value}
 
@@ -81,7 +86,11 @@ def _said(marker: str, goal: str = GOAL, seen: str | None = SEEN, **checks: dict
 # -- Cancel, and a field for a number (#616) ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("check", [AGAIN, CANCELS, {**CANCELS, "expect": [_sees("Balance $8,000")]}], ids=["with the form open again", "closed", "a part of the text"])
+@pytest.mark.parametrize(
+    "check",
+    [AGAIN, CANCELS, {**CANCELS, "expect": [_sees("Balance $8,000")]}, {**CANCELS, "expect": [_reads(CAR, "Balance $8,000")]}],
+    ids=["with the form open again", "closed", "a part of the text", "the text contains it"],
+)
 def test_a_number_that_changed_nothing_in_the_row_is_a_cancel_that_was_checked(check: dict[str, Any]) -> None:
     assert _said(NOT_CANCELLED, pays=PAYS, check=check) == []
 
@@ -97,6 +106,8 @@ def test_a_number_that_changed_nothing_in_the_row_is_a_cancel_that_was_checked(c
         {**AGAIN, "steps": [*AGAIN["steps"], _fill("")]},  # emptied by the check itself
         {**CANCELS, "expect": [_sees("Monthly payment $150")]},  # a payment does not change it
         {**CANCELS, "expect": [_sees("Rate 4.5%")]},
+        {**CANCELS, "expect": [_reads(CAR, "Rate 4.5%")]},
+        {**CANCELS, "expect": [_reads(STUDENT, "Balance $20,000")]},
         *({**CANCELS, "steps": [GO, OPEN, _fill(value), CANCEL]} for value in ("0", "-5", "9000")),  # refused when it is saved too
     ],
 )
@@ -246,6 +257,14 @@ def test_two_amounts_with_cents_are_asked_for_that_a_sum_without_rounding_gets_w
     [gap] = _said(NO_CENTS, pays=PAYS, all=_pays("8000", shows="Paid off"))
     assert gap.check_id == "" and "[pays]" in gap.ask and '"5999.90"' in gap.ask and '"2000.10"' in gap.ask and "$8,000" in gap.ask
     assert _left(8000, 5999.90, 2000.10) != 0  # the app of the live run leaves this, and says "Balance $0" without "Paid off"
+
+
+def test_a_balance_that_a_text_contains_is_read_as_well() -> None:
+    """A live draft wrote every balance so, got no flag, and an app that does not round passed all of its checks (#648)."""
+    pays = {**PAYS, "expect": [_reads("Balance $7,500 | Rate 4.5%", "Balance $7,500"), _reads(STUDENT, "Balance $20,000"), CLEAN]}
+    [gap] = _said(NO_CENTS, pays=pays)
+    assert "[pays]" in gap.ask and '"5999.90"' in gap.ask
+    assert _said(NO_CENTS, pays=pays, cents=CENTS) == []
 
 
 @pytest.mark.parametrize("whole", ["$100", "$20,000", "€ 7", "$1,234", "$999,999", "£3", "$100.30"])

@@ -6,17 +6,21 @@ import asyncio
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import app as cli
+from contexer.cli.run_cli import _review_rows
 from contexer.contract import ContractStore
 from contexer.contract.reading import Narrowed
 from contexer.contract.store import AUTOMATIC_APPROVAL, approved_automatically
 from contexer.controller import RunSettings
+from contexer.crew.reviewer import ReviewNote
 from contexer.graph import GraphController
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import (
@@ -310,6 +314,28 @@ def test_a_yes_at_a_resume_with_pr_settles_the_reading_that_only_yes_had_approve
     assert outcome.narrowed == [] and outcome.approved_readings == [reading]
     assert handed.approval is not None and not approved_automatically(handed.approval.by)
     assert "Checks passed for a model's reading" not in out
+
+
+CASE = "Save payment of $500, response lost; requestWithRetry resends PATCH loans/id; server applies 500 twice, balance drops $1,000."
+
+
+def _rows_of(**note: Any) -> list[str]:
+    told = {"severity": "medium", "source": "reviewer", "file": "lib/client.ts", "line": 297, "explanation": "updateLoan goes through requestWithRetry. " * 9, **note}
+    return [Text.from_markup(row).plain for _name, row in _review_rows(SimpleNamespace(review=[ReviewNote(**told)], note_repair=None))]  # type: ignore[arg-type]
+
+
+def test_the_end_of_a_run_shows_the_whole_case_of_a_note() -> None:
+    """The note was cut before it said what goes wrong, and its case was in the report only: 50 was entered and 150 was taken (#649)."""
+    note, case = _rows_of(case=CASE)
+    assert note.startswith("medium lib/client.ts:297") and note.endswith("…")
+    assert "For example: " + CASE in case
+    assert len(_rows_of(case=CASE, severity="low")) == len(_rows_of()) == len(_rows_of(case=" ")) == 1
+
+
+def test_a_case_is_masked_and_cannot_draw_on_the_terminal() -> None:
+    key = "ghp_" + "a1B2" * 9
+    _note, case = _rows_of(case=f"[red]Pay[/]\nwith \x1b[2J {key}")
+    assert key not in case and "\x1b" not in case and "\n" not in case and "[red]Pay[/] with" in case
 
 
 def test_a_finished_run_with_an_edited_run_json_is_not_handed_off(project: Path, tmp_path: Path, handoffs: list[Any]) -> None:

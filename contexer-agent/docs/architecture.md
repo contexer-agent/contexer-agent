@@ -3403,7 +3403,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   `contract/amounts.py`): letters cannot be typed into a field for numbers, so
   a live run had a right app changed for such a check. Which number that is, a
   check of the draft says: it types 500, saves, and expects "$8,000" of its row
-  to be "$7,500". Words in the field it types into are flagged, and go back.
+  to be "$7,500", as a visible text or as what a text equals or contains
+  (#648). Words in the field it types into are flagged, and go back.
   *Cents* (#617): such a check takes money off a balance, and the goal says what
   is shown when "the balance is 0". Asked for are two amounts that come to all
   of it, and that a program which subtracts without rounding gets wrong. Code
@@ -4353,8 +4354,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   change broke on a page and the run leaves broken, as one item (#602;
   not a page that is gone, which a goal can ask for): `to_read`
   makes one short line of each, facts first, a model's marked "a model's
-  reading". A model's other medium notes are in the Review rows and in
-  the report, and change nothing of the first line: the three good runs
+  reading". A model's other medium notes are in the Review rows, each
+  with its case under it (#649), and in the report, and change nothing of the first line: the three good runs
   on record each had one. The first line of a run that succeeded is
   then "Checks passed · read 2 things before merging: ..." and names at
   most two, where an open reading of the goal is one of them; all of

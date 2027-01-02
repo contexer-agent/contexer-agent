@@ -316,7 +316,11 @@
   for a check that types a text. In a field for numbers no browser does that, so a run had a right app changed until the
   check passed. Now a number is asked for, and the balance it would change has to read as before. Letters in a field that
   another check uses for an amount are flagged. And where a check takes money off a balance and the goal says what is shown when
-  it is 0, two amounts with cents are asked for that come to all of it: an app that does not round was proven so far.
+  it is 0, two amounts with cents are asked for that come to all of it: an app that does not round was proven so far. A draft
+  that reads the balance with `contains` is read as well: a live one did, and got neither (#648).
+- **The end of a run shows the example of a review note (#649).** The note was cut after 160 characters, before it said what goes
+  wrong, and "Save payment of $500, response lost; ... balance drops $1,000" was in the report and the pull request only. It stands under each high
+  and medium note now.
 - **The review says when two requests get a stored number wrong (#620).** A live run added payments on a loan, and every check
   passed. The change read the balance, subtracted in code and wrote it back, so one of two payments at once is lost; and it sent
   the payment with a helper that sends again after a lost connection, so it can be taken twice. No check sees either. The

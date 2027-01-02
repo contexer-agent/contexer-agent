@@ -100,9 +100,10 @@ def _part_of(said: str, text: str) -> int | None:
 
 
 def _said(expectation: Expectation) -> str:
+    """The text that is to be on the page. A text that ``contains`` one says it of a part, as a text that is visible does (#648)."""
     if expectation.kind == "visible" and expectation.target is not None:
         return expectation.target.text or ""
-    return (expectation.equals or "") if expectation.kind == "text" else ""
+    return (expectation.equals or expectation.contains or "") if expectation.kind == "text" else ""
 
 
 def _row_of(steps: Sequence[Step], seen: str | None) -> PageRow | None:
