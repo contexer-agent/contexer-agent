@@ -42,7 +42,7 @@ _NO_FIELD = re.compile(
     r"warnings?|alerts?|checkbox\w*|tick|toggle|switch|invoices?|bills?|debts?|balance|payments?|orders?)\b",
     re.IGNORECASE,
 )
-_CLEARS = re.compile(r"^\W*(?:clear|empty|reset|erase)\b(?:\s+(?:the|its)\b)?(?P<what>[^\"'`”’]*)", re.IGNORECASE)
+_CLEARS = re.compile(r"^\W*(?:clear|empty|reset|erase|remove(?=\s+\w))\b(?:\s+(?:the|its)\b)?(?P<what>[^\"'`”’]*)", re.IGNORECASE)
 _A_CONTROL = re.compile(r"""["'`“‘](?=(?:clear|empty|reset|erase)\b)([^"'`”’\n]{1,40})""", re.IGNORECASE)
 # Words that say, near its name, that something is typed into: "a form with its current name, dose and instructions filled in".
 _TYPED = re.compile(r"\b(?:forms?|fields?|box(?:es)?|inputs?|textareas?|typ(?:e|es|ed|ing)|enter(?:s|ed|ing)?|fill(?:s|ed)?|optional|edit(?:s|ed|ing)?|writ(?:e|es|ing)|add(?:s|ing)?|sav(?:e|es|ed|ing)|sets?)\b", re.IGNORECASE)
@@ -50,6 +50,7 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)")
 _SAVES = re.compile(r"\bsav(?:e|es|ed|ing)\b", re.IGNORECASE)
 _CANCELS = re.compile(r"\W*(?:cancel|close|dismiss|discard)\b", re.IGNORECASE)
 _SMALL = {"the", "a", "an", "your", "my", "its", "optional", "field", "box", "input", "text", "value"}
+_NO_CHOICE = re.compile(r"\W*(?:(?:no|none|without)\b.*)?", re.IGNORECASE)
 _MOST = 8  # fields that are looked at: a goal of thousands is none a person wrote
 _SAYS_NOTHING = ("no_errors", "url", "title")
 
@@ -61,7 +62,7 @@ def never_emptied(goal: str, checks: Saved) -> list[Gap]:
     controls = [_folded(found[1]) for found in _A_CONTROL.finditer(goal)]
     controls += [_called(step) for _id, check in checks for step in check.steps if step.action == "click"]
     # Runs of blanks are one: each of the patterns would try them from every place.
-    rest = re.sub(r"\s*\n\s*", "\n", re.sub(r"[^\S\n]+", " ", goal))
+    rest = re.sub(r"\n\s*\n", "\n\n", re.sub(r"[^\S\n]+", " ", goal))
     named = list(dict.fromkeys(_folded(found["field"]) for said in _SAID for found in said.finditer(rest)))
     for said in _SAID:
         rest = said.sub(" ", rest)
@@ -100,10 +101,10 @@ def _empties(check: Check, field: str, goal: str) -> bool:
     if all(e.kind in _SAYS_NOTHING for e in check.expect):
         return False
     for at, step in enumerate(check.steps):
-        if step.action not in ("fill", "select") or (step.value or "").strip() or not _is_field(step, field, goal):
+        if step.action not in ("fill", "select") or not _is_empty(step) or not _is_field(step, field, goal):
             continue
         after = check.steps[at + 1 :]
-        if any(later.action == step.action and _called(later) == _called(step) and (later.value or "").strip() for later in after):
+        if any(later.action == step.action and _called(later) == _called(step) and not _is_empty(later) for later in after):
             continue
         pressed = next((one for one in after if one.action in ("click", "press")), None)
         if pressed is None and not _SAVES.search(goal):
@@ -113,13 +114,17 @@ def _empties(check: Check, field: str, goal: str) -> bool:
     return False
 
 
+def _is_empty(step: Step) -> bool:
+    return not (step.value or "").strip() or (step.action == "select" and _NO_CHOICE.fullmatch(step.value or "") is not None)
+
+
 def _is_field(step: Step, field: str, goal: str) -> bool:
     """Whether ``step`` fills the field the goal calls ``field``: not when the goal has another one of that name.
 
     A form has its own words ("Directions" for the instructions, "Phone" for the phone number): nobody knows better then.
     """
     name = _called(step)
-    if _NO_FIELD.search(name):
+    if _NO_FIELD.search(name) and not _words(name) & _words(field):
         return False  # a search box is emptied by the way
     if not _words(name) or _words(name) == _words(field):
         return True

@@ -105,6 +105,7 @@ def _clears(field: str, *more: dict[str, Any], gone: str = "With food") -> dict[
         _clears("Instructions", gone="Instructions:"),
         _clears("Instructions (optional)"),
         _clears("Special instructions"),
+        _clears("Instructions for this item"),
         _clears("Directions"),  # the form has another word for it
         {"steps": [GO, EDIT, _type("Instructions", ""), SAVE], "expect": [_none("After meals", ROW)]},  # a text that was there
         {"steps": [GO, _press("Edit"), _type("Name", "Cardolol"), _type("Instructions", "With food"), SAVE, _press("Edit Cardolol"), _type("Instructions", ""), SAVE], "expect": [_none("With food")]},
@@ -161,6 +162,19 @@ def test_the_field_is_named_and_what_to_expect_is_left_to_the_goal(sentence: str
 )
 def test_nothing_is_said_where_no_field_is_emptied(sentence: str) -> None:
     assert _said(NOT_EMPTIED, FORM + sentence, renames=RENAMES) == []
+
+
+def test_a_choice_set_back_to_none_is_empty_and_a_remove_button_clears() -> None:
+    goal = "A task has a form with a priority. Clearing the priority removes the badge."
+    pick = lambda value: {"action": "select", "target": {"label": "Priority"}, "value": value}  # noqa: E731
+    back = {"steps": [GO, EDIT, pick("High"), SAVE, EDIT, pick("No priority"), SAVE], "expect": [_none("High")]}
+    assert len(_said(NOT_EMPTIED, goal, renames=RENAMES)) == 1
+    assert _said(NOT_EMPTIED, goal, back=back) == []
+    assert _said(NOT_EMPTIED, goal, off={"steps": [GO, _press("Remove priority")], "expect": [_none("High")]}) == []
+
+
+def test_a_heading_is_not_the_paragraph_below_it() -> None:
+    assert _said(NOT_EMPTIED, "# Edit\n\nThe calculator has ten keys\n\nClearing the calculator removes the digits.", renames=RENAMES) == []
 
 
 def test_a_control_that_clears_the_field_is_pressed_and_another_one_is_no_matter() -> None:
