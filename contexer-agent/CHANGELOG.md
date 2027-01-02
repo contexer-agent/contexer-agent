@@ -414,6 +414,9 @@
   the tip alone` fixed rules check that "Bill" is on the page, which it is before anything is built. `contexer contract
   approve`, a run, an issue and the gate now say what such a check is worth. `contexer run --contract` says "No model is
   configured" where that is the reason, and the refusal of a contract that an earlier version approved says what its approval means.
+- **On Windows a stopped command is gone with everything it started (#583).** Contexer went on when the first process had
+  ended. The others ran on for a moment, up to 0.2 s where it was measured: a server still had its port, and a command could
+  still write into your project after its files had been put back. Contexer waits until none of them runs now, 5 s at most.
 - **Two runs that start in the same second never share a folder (#524).** Once in 65,536 times they drew the same name, and
   the second one ended with `FileExistsError` before it did anything. It now draws another name.
 - **A word the check language does not have is not dropped from a draft any more (#498).** Seen live: a model wrote
