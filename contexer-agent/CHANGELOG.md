@@ -191,6 +191,21 @@
 
 ### Fixed
 
+- **A rate limit no longer hides a crash in a run (#573).** A page crashed while nothing was stored, your app answered the
+  check with 429 all through the next attempt, and in the one after it the check passed on what other checks had saved: the
+  run could end as succeeded. Now the last attempt in which the check really ran is what counts, unless a turn since
+  changed a file. If you corrected the check, what the old one expected is forgotten and a crash of the page is not. And the line of a check whose pass was not counted says what settles it:
+  `[app] reset`.
+- **A repair that could not be checked is not said to have broken a check (#473).** When your app's rate limit, or the end of
+  its session, stopped the checks of a repair the review had asked for, or Contexer could not sign in, the run said that
+  the repair broke a check. It is still undone, and the run now says that it could not be checked, and why, and when the
+  sign-in had worked on the attempt before, that the repair may be the reason.
+- **A name added to `.env` by an attempt that was undone can be what fixed the app.** Only its files are put back, and a
+  check that passed after it stayed failed on a right app.
+- **A server error is repaired when the other replay of the check is in doubt (#392).** One replay failed on a 500, and the
+  other got further and failed on something only a person can judge. The run ended with a question about the check, and
+  the 500 stood only beside it. Now the coding agent is sent the 500, and is still not told what is in doubt. That
+  holds for any server error that is not a stall, so a run can spend a repair turn, or end as failed, where it asked you.
 - **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
   sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
   time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much

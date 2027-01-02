@@ -39,6 +39,7 @@ from contexer.gate import session as session_module
 from contexer.gate.session import SIGN_IN_TRIES
 from contexer.graph import GraphController, facts
 from contexer.graph.context import RunEvent
+from tests.test_graph_review import LEAK
 from tests.test_sign_in_retry import AUTH, LOGIN, PASSWORD, loads, project_behind_sign_in, runner
 
 NO_BUTTON = LOGIN.replace('<button id="go">Sign in</button>', '<a id="go" href="#">Continue</a>')
@@ -149,6 +150,22 @@ async def test_a_change_that_removes_the_sign_in_button_is_a_failure_the_coding_
 
 
 # -- which files name the sign-in ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("touched", [False, True], ids=["the repair left the sign-in alone", "the repair changed it"])
+async def test_a_repair_after_which_the_sign_in_fails_answers_for_its_own_files_only(tmp_path: Path, touched: bool) -> None:
+    """Attempt 1 changed the sign-in page, and signed in. What the repair a review asked for changed is compared with that attempt (#473)."""
+    project, contract = project_behind_sign_in(tmp_path, "lambda seen: seen >= 3")  # before the first turn, and in attempt 1, it works
+    repair: dict[str, str | None] = {"key.js": "// none\n", **({"login.html": LOGIN.replace("Welcome back", "Hello again")} if touched else {})}
+    run = _Run(project, [{"login.html": LOGIN.replace("Welcome back", "Hello"), "key.js": LEAK}, repair], review=True)
+    outcome = await run.controller.run(contract)
+
+    assert outcome.terminal == "succeeded" and outcome.attempts[1].reverted_to == 1, outcome.reason
+    for said in (outcome.attempts[1].note, outcome.reason):
+        assert "could not be checked: Contexer could not sign in" in said and "broke a check" not in said
+        assert "it worked on attempt 1, so the repair may be why" in said
+        assert ("the repair touched what names the sign-in: login.html" in said) is touched, said
 
 
 def _diff(path: str, removed: str = "", added: str = "") -> str:

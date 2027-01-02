@@ -177,9 +177,9 @@ def test_a_check_that_passes_on_the_same_files_is_flaky_also_after_a_turn_that_h
     attempts = [_attempt(1), hung, _attempt(3, changed=False)]
     monkeypatch.setattr(replays, "_decide_again", lambda *_a: None)
     monkeypatch.setattr(replays, "_regressions", lambda *_a: {})
-    ctx: Any = SimpleNamespace(result=lambda n: n, event=lambda *_a: None)
+    ctx: Any = SimpleNamespace(result=lambda n: SimpleNamespace(n=n, contracts=[]), event=lambda *_a: None)
     now: Any = SimpleNamespace(decision=SimpleNamespace())
-    monkeypatch.setattr(replays, "_verdicts", lambda result: seen[3 if result is now else result])
+    monkeypatch.setattr(replays, "_verdicts", lambda result: seen[3 if result is now else result.n])
     replays._flaky_on_the_same_files(ctx, {"n": 3, "attempts": [a.model_dump(mode="json") for a in attempts]}, now)
     assert marked == (["failed in attempt 1 on the same files: 0 rows"] if flaky else [])
 

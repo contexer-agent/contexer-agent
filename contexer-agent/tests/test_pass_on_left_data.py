@@ -26,15 +26,19 @@ from typing import Any
 import pytest
 
 from contexer.agents import ScriptedAgent
+from contexer.agents.base import AgentTurn
 from contexer.appserver import RunningApp
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunSettings
+from contexer.controller.models import Attempt
 from contexer.evidence.rundir import RunDir
+from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
-from contexer.graph import GraphController
+from contexer.graph import GraphController, replays
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
+from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.routes import load_routes
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
@@ -618,6 +622,20 @@ async def test_what_was_stored_in_an_attempt_that_was_undone_is_there_as_well(tm
     assert ran.outcome.terminal != "succeeded" and not third.passed and third.passed_on_left_data
 
 
+@pytest.mark.parametrize("changed", [".env", "dev.db"])
+async def test_a_name_an_undone_attempt_added_may_have_mended_it_and_rows_it_stored_may_not(tmp_path: Path, changed: str) -> None:
+    """Its files were put back, and a name in ``.env`` was not: a right app stayed failed. Rows are what hides a crash on empty data."""
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {"greets.txt": "wrong", "keeps.txt": "old", changed: "NAME=1"}, {}]
+    ran = await _go(tmp_path, turns, stores={"adds:2"}, failing=FAILS_FIRST, rounds=2, ignored=f"{changed}\n")
+
+    assert ran.outcome.attempts[1].reverted_to == 1 and ran.outcome.attempts[1].outside_changes == [changed]
+    third = _check(_result(ran.outcome, 3), GREETS)
+    if changed == ".env":
+        assert ran.outcome.terminal == "succeeded" and third.passed and not third.flaky, ran.outcome.reason
+    else:
+        assert ran.outcome.terminal != "succeeded" and not third.passed and third.passed_on_left_data
+
+
 async def test_a_check_the_app_had_stopped_is_not_put_back_as_failed(tmp_path: Path) -> None:
     """A 429 in attempt 1 says nothing of the check, so its pass in attempt 2 is the first there is."""
     ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:1"}, failing={"adds:1", "adds:2"})
@@ -750,6 +768,126 @@ async def test_a_check_carried_from_before_the_first_turn_did_not_pass_on_what_w
     assert ran.outcome.terminal == "succeeded" and "already failing" in ran.outcome.reason
     assert not [c for c in ran.outcome.caveats if "[app] reset" in c]
     assert not [m for m in ran.said if KEEPS in m and "on a later replay" in m]
+
+
+# -- an attempt in between in which the check did not run (#573) -----------------------------------------------------------------
+
+# In attempt 2 the app answers "greets" with 429. "adds" fails in attempts 1 and 2, twice in each, so the run goes on.
+ALL_OF_2 = {"greets:3"}
+ADDS_FAILS = {"adds:1", "adds:2", "adds:3", "adds:4"}
+
+
+async def _stopped_in_between(root: Path, turns: list[dict[str, str | None]], stores: set[str], **more: Any) -> SimpleNamespace:
+    failing = {*FAILS_FIRST, *ADDS_FAILS, *more.pop("failing", set())}
+    return await _go(root, turns, stores=stores, failing=failing, limited=more.pop("limited", ALL_OF_2), rounds=3, **more)
+
+
+@pytest.mark.parametrize("stores", ["adds:2", "adds:4", "adds"], ids=["in attempt 1", "in attempt 2", "in each"])
+async def test_an_attempt_the_app_stopped_throughout_does_not_hide_the_crash_before_it(tmp_path: Path, stores: str) -> None:
+    ran = await _stopped_in_between(tmp_path, [{"greets.txt": "new"}, {}, {}], {stores})
+
+    assert _check(_result(ran.outcome, 2), GREETS).limited and ran.outcome.attempts[1].reverted_to is None
+    third = _result(ran.outcome, 3)
+    held = _check(third, GREETS)
+    assert not held.passed and held.passed_on_left_data and held.outcomes[0].actual == "HTTP 500"
+    assert GREETS not in third.decision.flaky
+    assert ran.outcome.terminal == "needs_human" and "set [app] reset in contexer.toml" in ran.outcome.reason, ran.outcome.reason
+    assert "[app] reset" not in json.dumps(ran.prompts)
+
+
+async def test_two_attempts_the_app_stopped_hide_it_no_more_than_one(tmp_path: Path) -> None:
+    limited = {*ALL_OF_2, "greets:4"}
+    ran = await _stopped_in_between(tmp_path, [{"greets.txt": "new"}, {}, {}, {}], {"adds:2"}, limited=limited, failing={"adds:5", "adds:6"})
+
+    assert _check(_result(ran.outcome, 3), GREETS).limited
+    assert ran.outcome.terminal == "needs_human" and _check(_result(ran.outcome, 4), GREETS).passed_on_left_data, ran.outcome.reason
+
+
+@pytest.mark.parametrize("mended_in", [2, 3])
+async def test_a_turn_in_between_that_changed_a_file_may_have_mended_it(tmp_path: Path, mended_in: int) -> None:
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {}, {}]
+    turns[mended_in - 1] = {"greets.txt": "new\n"}
+    ran = await _stopped_in_between(tmp_path, turns, {"adds"})
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert _check(_result(ran.outcome, 3), GREETS).passed
+
+
+async def test_a_local_database_that_changed_while_the_app_stopped_the_check_may_be_what_mended_it(tmp_path: Path) -> None:
+    ran = await _stopped_in_between(tmp_path, [{"greets.txt": "new"}, {"dev.db": "a row"}, {}], {"adds"}, ignored="*.db\n")
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert GREETS in _result(ran.outcome, 3).decision.flaky
+    assert "failed in attempt 1" in _check(_result(ran.outcome, 3), GREETS).flaky_line()
+    assert [m for m in ran.said if GREETS in m and "dev.db" in m]
+
+
+@pytest.mark.parametrize(("stores", "extra"), [(set(), ""), ({"greets:1", "greets:3"}, ""), ({"adds"}, "reset = 'exit 0'\n")], ids=["nobody saved", "only itself", "a reset"])
+async def test_a_slow_page_the_app_then_stopped_is_flaky_when_no_data_can_have_made_it_pass(tmp_path: Path, stores: set[str], extra: str) -> None:
+    ran = await _stopped_in_between(tmp_path, [{"greets.txt": "new"}, {}, {}], stores, extra=extra)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert "failed in attempt 1" in _check(_result(ran.outcome, 3), GREETS).flaky_line()
+
+
+async def test_the_last_time_the_check_ran_is_what_counts(tmp_path: Path) -> None:
+    """It failed in attempt 1 and passed in attempt 2, when nobody had saved. What was saved in attempt 3, where the app stopped it,
+    takes nothing of that away."""
+    failing = {*FAILS_FIRST, *ADDS_FAILS, "adds:5", "adds:6"}
+    ran = await _go(tmp_path, [{"greets.txt": "new"}, {}, {}, {}], stores={"adds:6"}, failing=failing, limited={"greets:4"}, rounds=4)
+
+    assert _check(_result(ran.outcome, 2), GREETS).passed and _check(_result(ran.outcome, 3), GREETS).limited
+    assert _check(_result(ran.outcome, 4), GREETS).passed and GREETS not in _result(ran.outcome, 4).decision.flaky
+
+
+def _ran(contract: Contract, passed: bool) -> RunResult:
+    seen = CheckResult(criterion_id="greets", passed=passed, outcomes=[ExpectationOutcome(description="it greets", passed=passed, actual="old")])
+    row = CriterionResult(criterion_id="greets", description="d", passed=passed, method="assertion", check_result=seen)
+    ran = ContractOutcome(contract=contract, verification=VerificationResult(passed=passed, criteria_results=[row]))
+    return RunResult(run_id="r", project_dir=".", started_at="", decision=GateDecision(outcome="pass" if passed else "fail"), contracts=[ran])
+
+
+@pytest.mark.parametrize(
+    ("corrected", "trouble", "second", "last"),
+    [
+        (False, [], "stopped", (1, [])),
+        (True, [], "stopped", None),
+        (True, ["GET /greets 500"], "stopped", (1, [])),
+        (True, ["GET /greets 500"], "failed", (1, [])),
+        (True, ["GET /greets 503 after 20.9 s"], "failed", None),
+    ],
+    ids=["the same check", "corrected", "corrected after a crash", "a crash, and then only the old expectation", "a stall"],
+)
+def test_a_check_that_was_corrected_answers_only_for_a_crash_the_old_one_met(
+    tmp_path: Path, corrected: bool, trouble: list[str], second: str, last: Any
+) -> None:
+    """The app stopped the old check in attempt 2, or it failed there, and attempt 3 changed no file."""
+    old = _contract(ContractStore(tmp_path), NEW, "greets")
+    now = old.model_copy(deep=True)
+    if corrected:
+        assert now.criteria[0].check is not None
+        now.criteria[0].check.expect[0].equals = "newer"
+    crashed, stopped = _ran(old, False), _ran(old, False)
+    seen = [ran.contracts[0].verification.criteria_results[0].check_result for ran in (crashed, stopped)]  # type: ignore[union-attr]
+    assert seen[0] is not None and seen[1] is not None
+    seen[0].server_trouble = trouble
+    seen[1].rate_limited = ["GET /greets"] if second == "stopped" else []
+    # As a run that goes on in another process reads them.
+    results = {n: RunResult.model_validate_json(ran.model_dump_json()) for n, ran in {1: crashed, 2: stopped}.items()}
+    ctx: Any = SimpleNamespace(contract=now, others=[], unbuilt=[], result=results.get)
+    turn = AgentTurn(status="completed")
+    attempts = [Attempt(n=n, kind="repair", fresh_session=False, agent=turn, snapshot="", outcome="fail", score=0) for n in (1, 2, 3)]
+    state: Any = {"n": 3, "attempts": [a.model_dump(mode="json") for a in attempts]}
+
+    assert replays._last_ran(ctx, state, GREETS) == last
+
+
+def test_the_line_of_a_check_whose_pass_was_not_counted_names_the_setting() -> None:
+    """For a person. What a coding agent is given of it never names contexer.toml."""
+    held = CheckResult(criterion_id="lists", passed=False, outcomes=[ExpectationOutcome(description="a list", passed=False, actual="HTTP 500")])
+    held.not_counted()
+    assert "set [app] reset in contexer.toml" in held.left_data
+    assert "[app] reset" not in held.summary() + held.failure_report()
 
 
 # -- no turn is paid for that has nothing to repair --------------------------------------------------------------------------
