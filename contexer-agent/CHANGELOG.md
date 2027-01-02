@@ -203,6 +203,9 @@
 
 ### Fixed
 
+- **Ctrl+C no longer ends a restore in the middle on macOS and Linux with Python 3.11 and 3.12 (#658).** Contexer waits for
+  files to be put back before it stops. On those versions a press made Python say that the work had ended while it still
+  wrote. Now the work says itself when it has ended.
 - **A check that could not be tried is not drawn as a failure while the browser is at work (#625).** When a button a
   check clicks is not on the page, the run view marked it `✗` and counted it in red until the verdict came and called it
   "could not be checked". It is marked `?` from the start now.

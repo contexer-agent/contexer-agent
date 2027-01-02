@@ -8,6 +8,7 @@ a restore of 3,000 files: 729 put back, 2,271 left as the attempt wrote them.
 import _thread
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -127,6 +128,51 @@ def test_what_the_command_returned_or_raised_comes_back_as_it_was(monkeypatch: p
     assert (done.returncode, done.stdout, done.stderr) == (3, "out", "err")
     with pytest.raises(subprocess.TimeoutExpired):
         procutil.run_to_the_end(["git", "slow"], timeout=5)
+
+
+class _AsPython312Waits(threading.Thread):
+    """On macOS and Linux, a press that comes while Python 3.11 or 3.12 waits for a thread marks it as ended: it still works (#658)."""
+
+    marked = False
+
+    def join(self, timeout: float | None = None) -> None:
+        if not self.marked:
+            self.marked = True
+            raise KeyboardInterrupt
+        super().join(timeout)
+
+    def is_alive(self) -> bool:
+        return not self.marked and super().is_alive()
+
+
+def test_the_work_says_itself_when_it_has_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(procutil, "threading", SimpleNamespace(**{**vars(threading), "Thread": _AsPython312Waits}))
+    ended: list[bool] = []
+    press = threading.Timer(0.1, _thread.interrupt_main)
+    press.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            procutil.to_the_end(lambda: (time.sleep(0.5), ended.append(True)))
+            time.sleep(2)
+    finally:
+        press.cancel()
+        press.join()
+    assert ended == [True]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a press there is no signal that a process can send itself")
+def test_real_presses_during_the_work_are_raised_once_it_has_ended() -> None:
+    ended: list[bool] = []
+
+    def work() -> None:
+        for _ in range(3):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.2)
+        ended.append(True)
+
+    with pytest.raises(KeyboardInterrupt):
+        procutil.to_the_end(work)
+    assert ended == [True]
 
 
 # -- a real press, on a console of its own (Windows) ------------------------------------------------------

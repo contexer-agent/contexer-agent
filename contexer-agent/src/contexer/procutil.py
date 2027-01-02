@@ -311,8 +311,10 @@ def to_the_end(work: Callable[[], _Result]) -> _Result:
     """``work()``, which Ctrl+C must not cut short: files on their way to another name, a git that writes.
 
     Python raises KeyboardInterrupt in the main thread only, so the work is done in another one, and the press is
-    raised once it has ended.
+    raised once it has ended. The work says that itself: on macOS and Linux, a press that comes while Python 3.11 or 3.12
+    waits for a thread marks it as ended, and it still writes (#658).
     """
+    ended = threading.Event()
     result: list[_Result] = []
     failure: list[BaseException] = []
 
@@ -321,13 +323,15 @@ def to_the_end(work: Callable[[], _Result]) -> _Result:
             result.append(work())
         except BaseException as exc:  # handed to the caller as it is, a timeout included
             failure.append(exc)
+        finally:
+            ended.set()
 
     worker = threading.Thread(target=run, name="contexer-command", daemon=True)
     worker.start()
     pressed: KeyboardInterrupt | None = None
-    while worker.is_alive():
+    while not ended.is_set():
         try:
-            worker.join()
+            ended.wait()
         except KeyboardInterrupt as exc:
             pressed = exc
     if pressed is not None:
