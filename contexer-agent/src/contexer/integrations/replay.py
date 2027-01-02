@@ -23,6 +23,7 @@ from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import BrowserUsed
 from contexer.gate.session import VerificationSession
 from contexer.verification.access import AccessReport, pages_of, probe_signed_out
+from contexer.verification.checks import SEVERAL_BEFORE, THERE_BEFORE, WHICH_ITEM, CheckResult
 from contexer.verification.near import leave_them
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
@@ -192,14 +193,26 @@ def access_advice(report: AccessReport) -> str:
     return "\n".join(lines)
 
 
+def _a_persons(seen: CheckResult) -> str:
+    """Why a person has to judge this failure, or '' when it is the agent's.
+
+    Fewer than a run leaves to a person (``CheckResult.in_doubt``): a run has replayed the code as it was found, and here
+    nothing is known of it. So a page that stayed as it was is the agent's, for a button it broke looks the same, and so is a
+    page that threw or whose server failed. What the app's rate limit stopped has to be replayed, not judged.
+    """
+    why = seen.in_doubt()
+    broke = bool(seen.page_errors) or seen.server_failed()
+    return why if why in (SEVERAL_BEFORE, WHICH_ITEM, THERE_BEFORE) and not broke and not seen.limited else ""
+
+
 def _in_doubt(result: RunResult) -> dict[str, tuple[str, str]]:
-    """The failed checks whose page may be right (``CheckResult.in_doubt``), by ``contract/check``: the contract's id, and a line
+    """The failed checks that are a person's to judge (``_a_persons``), by ``contract/check``: the contract's id, and a line
     with the check's name and why. Nothing in it is of the page or of what the check expected."""
     return {
         f"{held.contract.id}/{item.criterion_id}": (held.contract.id, f"- [{item.criterion_id}] {item.description}: {why}.")
         for held in result.contracts
         for item in (held.verification.criteria_results if held.verification is not None else [])
-        if not item.passed and item.check_result is not None and (why := item.check_result.in_doubt())
+        if not item.passed and item.check_result is not None and (why := _a_persons(item.check_result))
     }
 
 
@@ -256,6 +269,8 @@ def verdict(result: RunResult, *, then: str) -> str:
                 seen = item.check_result
                 if seen is not None and seen.several:
                     unclear.append(item.criterion_id)
+                if seen is not None and seen.in_doubt():  # the page may be right: it is not shown as what to change
+                    seen = seen.model_copy(update={"ui_at_failure": ""})
                 failures.append(seen.failure_report() if seen is not None else f"[{item.criterion_id}] {item.evidence}")
         if held.error:
             failures.append(f"[{held.contract.id}] {held.error}")

@@ -31,8 +31,8 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
 - Nothing here prints. The server and the hook own stdout; text is returned.
 - The agent asks and does not decide: a check counts only when code replayed it. No tool approves, edits or
   skips a check or changes a setting. A contract is named by its id, never by a path.
-- A failed check in doubt (`CheckResult.in_doubt`) is a person's: the agent gets its name and why, not what it
-  expected or saw. With only such checks the stop goes through, as not proven.
+- A failure in doubt about which item is meant is a person's (`_a_persons`): the agent gets its name and why, not
+  what it expected or saw. With only such the stop goes through, as not proven.
 - A failure of Contexer itself lets the stop through and says so. After the cap of blocks in a row
   (`--max-blocks`, else `[hook] max_blocks`) the stop goes through and the work is reported as not proven.
 - What a replay says while it runs (MCP progress, the plugin's note) decides nothing: a listener that fails is ignored. Claude Code and Codex parse the hook's stdout whole, so only its decision is printed.

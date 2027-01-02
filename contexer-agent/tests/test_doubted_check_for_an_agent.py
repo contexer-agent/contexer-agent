@@ -17,7 +17,7 @@ from contexer.gate import ContractOutcome, RunResult, decide
 from contexer.integrations.mcp_server import build_server
 from contexer.integrations.replay import verdict
 from contexer.integrations.stop_hook import answer_stop, claude_code_output, opencode_output
-from contexer.verification.checks import CheckResult, ExpectationOutcome
+from contexer.verification.checks import NOTHING_BEFORE, SAME_AT_FIRST, SAME_SINCE, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
 from tests.loop_helpers import fast_runner
 
@@ -116,10 +116,40 @@ def test_the_stop_hook_still_holds_an_agent_for_a_check_that_plainly_failed(tmp_
     assert "holds that name" not in answer.message
 
 
+COUNTER = """<!doctype html><html><head><meta charset="utf-8"><title>Counter</title><link rel="icon" href="data:,"></head>
+<body><button>Open</button><div id="box"></div><script>
+  const add = () => { __ADD__ };
+  document.querySelector("button").addEventListener("click", () => {
+    document.getElementById("box").innerHTML = '<p data-testid="count">0 items</p><button onclick="add()">Increase</button>';
+  });
+</script></body></html>"""
+COUNTS = {
+    "id": "counts",
+    "description": "Increase counts one more",
+    "verification_method": "interactive_test",
+    "check": {
+        "steps": [{"action": "click", "target": {"role": "button", "name": name}} for name in ("Open", "Increase")],
+        "expect": [{"kind": "text", "target": {"test_id": "count"}, "changed": True}],
+    },
+}
+
+
+@pytest.mark.parametrize("add", ["boom();", ""], ids=["it throws", "it does nothing"])
+def test_a_button_that_does_nothing_holds_the_agent(tmp_path: Path, add: str) -> None:
+    """A run asks a person about it, as it has a baseline. Here nobody else would tell the agent of a button it broke."""
+    project = _project(tmp_path, COUNTS)
+    (project / "index.html").write_text(COUNTER.replace("__ADD__", add), encoding="utf-8")
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+
+    assert SAME_SINCE in answer.message, answer.message  # the doubt this is about
+    assert answer.block and "fix what is below" in answer.message and "A person has to decide" not in answer.message
+    assert ("boom is not defined" in answer.message) is bool(add)
+
+
 # -- what else can be wrong beside it, with no browser -------------------------------------------------------------------
 
 
-def _result(*others: ContractOutcome, approved: bool = True, advisory: bool = False) -> RunResult:
+def _result(*others: ContractOutcome, approved: bool = True, advisory: bool = False, seen_too: dict[str, Any] | None = None) -> RunResult:
     contract = Contract.model_validate({"id": "shop", "goal": "A dialog that closes", "criteria": [DOUBTED]})
     contract = contract.approved_by("tester") if approved else contract
     seen = CheckResult(
@@ -127,7 +157,7 @@ def _result(*others: ContractOutcome, approved: bool = True, advisory: bool = Fa
         passed=False,
         outcomes=[ExpectationOutcome(description="d", passed=False, actual="what the page had", held_before=True)],
         ui_at_failure='- button "Delete Milk"',
-    )
+    ).model_copy(update=seen_too or {})
     rows = [CriterionResult(criterion_id="no-delete", description="The dialog closes", passed=False, evidence="what the page had", method="assertion", check_result=seen)]
     if advisory:
         rows.append(CriterionResult(criterion_id="nice", description="It looks nice", passed=False, evidence="nobody looked"))
@@ -140,6 +170,33 @@ def test_an_advisory_criterion_beside_it_gives_the_agent_nothing_to_do() -> None
     text = verdict(result, then="Ask again.")
     assert "fix what is below" not in text
     assert "what the page had" not in text and "GET /items" not in text
+
+
+def _unchanged(why: str) -> dict[str, Any]:
+    return {"outcomes": [ExpectationOutcome(description="d", passed=False, actual=f"0 items: {why}", not_told=True)]}
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        pytest.param({"page_errors": ["boom is not defined"]}, id="the page threw"),
+        pytest.param({"server_trouble": ["GET /api/items 500"]}, id="the server failed"),
+        pytest.param({"rate_limited": ["GET /auth/me"]}, id="the app limited the replay"),
+        pytest.param({"page_said_as_found": True, "outcomes": [ExpectationOutcome(description="d", passed=False, actual="0 items")]}, id="as before the change"),
+        *[pytest.param(_unchanged(why), id=why[:20]) for why in (SAME_SINCE, SAME_AT_FIRST, NOTHING_BEFORE)],
+    ],
+)
+def test_a_doubt_that_can_be_a_broken_app_stays_the_agents(seen: dict[str, Any]) -> None:
+    result = _result(seen_too=seen)
+    row = result.contracts[0].verification.criteria_results[0].check_result  # type: ignore[union-attr]
+    assert row is not None and row.in_doubt()
+    text = verdict(result, then="Ask again.")
+    assert "Not done: fix what is below. Ask again." in text and "A person has to decide" not in text
+    assert "What the browser saw:" in text and "Delete Milk" not in text  # the page is still not shown as what to change
+
+
+def test_a_page_that_does_not_tell_which_item_is_meant_is_a_persons() -> None:
+    assert "Nothing is left for you to change" in verdict(_result(seen_too={"outcomes": [], "failed_step": "step 1 'click'", "not_told": True}), then="Ask again.")
 
 
 @pytest.mark.parametrize("kind", ["another contract broke", "not approved"])
