@@ -1316,7 +1316,7 @@ install can write a lockfile inside the project, as bun does when it does not ma
 `package.json`. `npm ci` and pnpm fail then, and so, probably, do Yarn 2 and
 later. A lockfile at the top of a workspace is put back as it was after each install.
 A status line says so and names a copy of what it held, in `~/.contexer/installs`
-(the last five are kept). When the change adds a package, update that lockfile
+(the last five that differ are kept). When the change adds a package, update that lockfile
 yourself before you merge. Another file at the top that changed during the install,
 such as `package.json`, is named and left as it is. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is

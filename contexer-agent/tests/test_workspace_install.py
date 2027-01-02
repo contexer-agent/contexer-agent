@@ -11,9 +11,11 @@ from __future__ import annotations
 import _thread
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx
@@ -249,6 +251,26 @@ def test_what_was_in_the_lockfile_is_kept_before_it_is_put_back_and_the_last_few
     assert [json.loads(kept) for kept in _kept(web)] == [{**ASKED, f"new{n}": "1"} for n in range(2, 7)]
 
 
+def test_a_lockfile_that_is_kept_already_is_not_kept_again(web: Path) -> None:
+    """Five later installs of the same change pushed out what a person had written."""
+    for packages in ({**ASKED, "persons": "1"}, *({**ASKED, "new": "1"} for _ in range(6))):
+        _asks_for(web, packages)
+        with open_app(web, needs_install=True) as app:
+            assert app.install_problem == ""
+    assert [json.loads(kept) for kept in _kept(web)] == [{**ASKED, "persons": "1"}, {**ASKED, "new": "1"}]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such modes")
+def test_a_kept_lockfile_is_for_its_owner_only(web: Path) -> None:
+    """A registry's address in it can hold a password. The lockfile itself keeps the mode it had."""
+    _lockfile(web).chmod(0o640)
+    _asks_for(web, {**ASKED, "new": "1"})
+    _opened(web)
+    [kept] = (contexer_home() / "installs").glob("*.kept/*")
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(_lockfile(web).stat().st_mode) == 0o640
+
+
 @pytest.mark.parametrize("fails", ["replace", "keep"])
 def test_a_lockfile_that_cannot_be_put_back_is_named_and_whole(web: Path, monkeypatch: pytest.MonkeyPatch, fails: str) -> None:
     def held(*_args: object) -> None:
@@ -295,30 +317,92 @@ def test_a_lockfile_that_is_a_link_stays_one(web: Path, tmp_path: Path) -> None:
 
 # Another Contexer, which installs for another app of the workspace: the lockfile is not the person's until it is done.
 NEIGHBOUR = """
-import pathlib, sys, time
+import pathlib, sys
 from contexer.appserver import installs
 lockfile = pathlib.Path(sys.argv[1])
-with installs.at_the_top(lockfile.parent):
+with installs.at_the_top(lockfile.parent, lambda: sys.exit("nobody else installs")):
     before = lockfile.read_bytes()
     lockfile.write_text("of the other app")
     print("installs", flush=True)
-    time.sleep(3)
+    sys.stdin.readline()
     lockfile.write_bytes(before)
 """
 
 
-def test_an_install_waits_for_the_one_of_another_app_of_the_workspace(web: Path) -> None:
-    before = _lockfile(web).read_bytes()
-    other = subprocess.Popen([sys.executable, "-c", NEIGHBOUR, str(_lockfile(web))], stdout=subprocess.PIPE)
+@pytest.fixture
+def neighbour(web: Path) -> Iterator[Callable[[], None]]:
+    """It installs now; the call lets it go on."""
+    env = {**os.environ, "PYTHONPATH": str(Path(installs.__file__).parents[2])}  # this package, and not one installed beside it
+    command = [sys.executable, "-c", NEIGHBOUR, str(_lockfile(web))]
+    other = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert other.stdin is not None and other.stdout is not None
+    told = other.stdin
+
+    def go_on() -> None:
+        told.write(b"\n")
+        told.flush()
+
     try:
-        assert other.stdout is not None and other.stdout.readline().strip() == b"installs"
-        said = _opened(web)
-        assert any("Another Contexer" in m for m in said) and other.wait(30) == 0
+        assert other.stdout.readline().strip() == b"installs"
+        yield go_on
+        assert other.wait(30) == 0
     finally:
         other.kill()
-        other.wait()
-    assert _lockfile(web).read_bytes() == before and not any("does not match" in m for m in said)
-    assert not list((contexer_home() / "installs").glob("*.top"))
+        other.communicate()
+
+
+def _notes() -> list[Path]:
+    return list((contexer_home() / "installs").glob("*.top"))
+
+
+def test_an_install_waits_for_the_one_of_another_app_of_the_workspace(web: Path, neighbour: Callable[[], None]) -> None:
+    said: list[str] = []
+
+    def hears(message: str) -> None:
+        said.append(message)
+        if "Another Contexer" in message:
+            assert _installs(web) == []
+            neighbour()
+
+    with open_app(web, on_status=hears) as app:
+        assert app.install_problem == ""
+    assert any("Another Contexer" in m for m in said) and not any("does not match" in m for m in said)
+    assert json.loads(_lockfile(web).read_bytes()) == ASKED and _notes() == []
+
+
+def test_an_install_that_began_in_the_same_moment_is_seen_when_the_note_is_made(web: Path, neighbour: Callable[[], None]) -> None:
+    """Both had looked before either wrote: the second note took the place of the first."""
+    asked: list[bytes] = []
+
+    def wait() -> None:
+        asked.append(_notes()[0].read_bytes())
+        if len(asked) == 1:
+            neighbour()
+        time.sleep(0.05)
+
+    with installs.at_the_top(web.parents[1], wait):
+        assert asked and _notes()[0].read_bytes() not in asked
+        assert json.loads(_lockfile(web).read_bytes()) == ASKED
+    assert _notes() == []
+
+
+def test_an_install_deletes_no_note_but_its_own(web: Path) -> None:
+    with installs.at_the_top(web.parents[1], lambda: pytest.fail("nobody else installs")):
+        [note] = _notes()
+        note.write_text('{"at": 1, "of": "another"}', encoding="utf-8")
+    assert note.read_text(encoding="utf-8") == '{"at": 1, "of": "another"}'
+
+
+def test_the_note_of_a_contexer_that_is_gone_gives_way_at_once(web: Path) -> None:
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    with installs.at_the_top(web.parents[1], lambda: None):
+        [note] = _notes()
+        theirs = {**json.loads(note.read_bytes()), "pid": gone.pid}
+        note.write_text(json.dumps(theirs), encoding="utf-8")
+    with installs.at_the_top(web.parents[1], lambda: pytest.fail("nobody else installs")):
+        assert json.loads(note.read_bytes())["pid"] == os.getpid()
+    assert _notes() == []
 
 
 @pytest.mark.parametrize("web", ["yarn"], indirect=True)

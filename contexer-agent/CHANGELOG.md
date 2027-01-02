@@ -235,7 +235,7 @@
   where no snapshot of a run reaches. Yarn and bun are now asked to keep it first, as pnpm was. When they refuse, because a turn
   gave `package.json` a new package, the packages are installed all the same, and then the lockfile at the top is put back byte
   for byte, also after an install that fails or is stopped. What it held is kept in `~/.contexer/installs`, the last five of a
-  workspace, and a status line names the copy. A `package.json` or `pnpm-workspace.yaml` at the top that changed meanwhile is
+  workspace that differ, and a status line names the copy. A `package.json` or `pnpm-workspace.yaml` at the top that changed meanwhile is
   named and not touched, since a person may have saved it. Two runs in two apps of one workspace install one after the other. An npm workspace with its only lockfile at the top gets the same. A project with a lockfile of its own installs as before.
   Packages that are all at the top are found there, and so is a Yarn project without `node_modules`: these were installed again
   at every start. They are installed once more when the lockfile or the app's `package.json` is newer. Tried with bun 1.3.1,

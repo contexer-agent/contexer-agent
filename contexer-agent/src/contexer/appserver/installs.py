@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import time
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from contexer.appserver.detect import LOCKFILES
+from contexer.checkpoint.kept import create
 from contexer.checkpoint.lock import still_running, this_process
 from contexer.config.user import contexer_home, home_dir
 from contexer.contract.runrecord import project_key
@@ -42,6 +44,10 @@ _YARN_STATE = ".yarn/install-state.gz"
 _PNP = ("yarn.lock", ".pnp.cjs", _YARN_STATE)
 # Seconds after which a noted install does not run any more, whatever the note says: more than its limit (devserver.py).
 _LONGEST = 1000
+# Seconds in which a note with nothing in it is one that is being written.
+_BEING_WRITTEN = 5
+# How often a note is tried again that another program holds at this moment, a tenth of a second apart.
+_TRIES = 5
 # How many lockfiles are kept of a workspace, each as it was before Contexer put the one from before the install back.
 _KEPT = 5
 
@@ -164,17 +170,55 @@ def being_made(project: Path, top: Path | None = None) -> bool:
 
 
 @contextmanager
-def at_the_top(top: Path | None) -> Iterator[None]:
+def at_the_top(top: Path | None, wait: Callable[[], None]) -> Iterator[None]:
     """Note that an install for an app of the workspace at ``top`` runs, until its lockfile is put back: what another Contexer
-    found there meanwhile would be no person's. It can take two installs."""
+    found there meanwhile would be no person's. It can take two installs. ``wait`` is called while another one has the note."""
     if top is None:
         yield
         return
-    _write_at(_note_of_the_top(top), {**this_process(), "at": time.time_ns()})
+    path = _note_of_the_top(top)
+    while (mine := _take(path)) is None:
+        wait()
+        time.sleep(0.05)
     try:
         yield
     finally:
-        _write_at(_note_of_the_top(top), None)
+        _give_back(path, mine)
+
+
+def _take(path: Path) -> dict[str, Any] | None:
+    """Make the note, and that is the test: two that look first do not see each other. None while another Contexer has it.
+    Where no note can be made, the install goes on without one."""
+    mine = {**this_process(), "at": time.time_ns(), "of": secrets.token_hex(8)}
+    for _ in range(_TRIES):
+        try:
+            home_dir()
+            path.parent.mkdir(exist_ok=True)
+            create(path, json.dumps(mine).encode())
+            break
+        except FileExistsError:
+            note = _read_at(path)
+            if note is None:
+                continue
+            fresh = "pid" not in note and 0 <= time.time_ns() - note["at"] < _BEING_WRITTEN * 10**9
+            if fresh or _runs_elsewhere(note, 2 * _LONGEST):
+                return None
+            if _read_at(path) == note:  # left by a process that is gone, and still the one that was judged
+                with suppress(OSError):
+                    path.unlink()
+        except OSError:  # Windows: one that is just being deleted
+            time.sleep(0.1)
+    return mine
+
+
+def _give_back(path: Path, mine: dict[str, Any]) -> None:
+    for _ in range(_TRIES):
+        if _read_at(path) != mine:
+            return
+        try:
+            path.unlink()
+        except OSError:  # Windows: another Contexer reads it at this moment
+            time.sleep(0.1)
 
 
 def put_back(lockfile: Path, data: bytes, written: int) -> Path | None:
@@ -186,7 +230,7 @@ def put_back(lockfile: Path, data: bytes, written: int) -> Path | None:
     kept = _keep(lockfile.parent, path) if path.exists() else None
     temporary = path.with_name(f".{path.name}.{os.getpid()}.contexer")
     try:
-        temporary.write_bytes(data)
+        create(temporary, data)
         if kept is not None:
             shutil.copymode(path, temporary)
         os.utime(temporary, ns=(written, written))  # else it would look newer than the packages
@@ -199,9 +243,15 @@ def put_back(lockfile: Path, data: bytes, written: int) -> Path | None:
 def _keep(top: Path, path: Path) -> Path:
     home_dir()
     folder = _note(top).with_suffix(".kept")
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    data = path.read_bytes()
+    for there in folder.glob(f"*-{path.name}"):  # the same change at each attempt must not push out what a person wrote
+        with suppress(OSError):
+            if there.read_bytes() == data:
+                return there
     kept = folder / f"{time.time_ns()}-{path.name}"
-    kept.write_bytes(path.read_bytes())
+    create(kept, data)  # for its owner only: a registry's address in it can hold a password
     for old in sorted(folder.iterdir())[:-_KEPT]:
         with suppress(OSError):  # a person has it open
             old.unlink()

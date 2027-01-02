@@ -1748,13 +1748,16 @@ always stopped on exit.
   its time, however the install ends (`DevServer._put_back`); only a kill of
   Contexer itself leaves it changed. It is replaced in one step
   (`installs.py: put_back`), after what it held was copied to
-  `~/.contexer/installs/<hash of the top>.kept/` (the last five stay): a person
+  `~/.contexer/installs/<hash of the top>.kept/` (for its owner only; the last
+  five that differ stay): a person
   may have written it. When that copy cannot be made, the file is left and
   named. A `package.json` or `pnpm-workspace.yaml` there that changed meanwhile
   is named and never touched, and so is a file that was not there before. While
   this lasts a note for the top (`installs.py: at_the_top`) makes a Contexer in
   another app of the workspace wait: it would take the changed lockfile for the
-  person's. When a package manager
+  person's. Making that note is the test (`installs.py: _take`), so two that
+  begin in the same moment see each other, and each deletes only its own. When a
+  package manager
   refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
   is made once more without being held to it (`detect.py: free_of_the_lockfile`).
 - `appserver/installs.py: made` writes a note before an install:

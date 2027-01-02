@@ -326,7 +326,7 @@ class DevServer:
         """Install, and leave a lockfile above the project folder as it was: no snapshot of a run reaches there (#336)."""
         assert self.plan.install_argv is not None
         self.wait_for_another_install()  # one can have begun while the services started
-        with at_the_top(self.plan.top):
+        with at_the_top(self.plan.top, self.wait_for_another_install):
             before = self._files_at_the_top()
             try:
                 try:
