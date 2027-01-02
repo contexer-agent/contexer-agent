@@ -1,12 +1,18 @@
 """`contexer runs` lists verifications and agent runs from their evidence files."""
 
 import json
+import os
 import re
 from pathlib import Path
 
+import pytest
+from langgraph.checkpoint.sqlite import SqliteSaver
 from typer.testing import CliRunner
 
+from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
+from contexer.graph.build import shape_only
+from contexer.graph.resume_point import left_by_a_kill
 
 
 def _write(path: Path, data: dict) -> None:
@@ -64,6 +70,75 @@ def test_a_run_whose_checks_passed_for_one_reading_is_not_listed_as_succeeded_al
     ]
     assert [bool(row["first_line"]) for row in reversed(rows)] == [True, True, False, False, False, True, False, False]
     assert rows[2]["first_line"] == "Checks passed; the review disputes: «delete them»"  # first, as on the last screen (#314)
+
+
+KILLED = "20261016-120000-cccc"
+
+
+def killed_run(project: Path, run: str = KILLED, after: str = "test", **values: object) -> Path:
+    """What a run leaves that was ended with its process: a checkpoint after the node ``after``, and no outcome."""
+    folder = project / ".contexer" / "runs" / run
+    folder.mkdir(parents=True)
+    with SqliteSaver.from_conn_string(str(folder / "checkpoint.sqlite")) as saver:
+        shape_only(saver).update_state({"configurable": {"thread_id": run}}, {"run_id": run, "n": 1, "terminal": "", **values}, as_node=after)
+    return folder
+
+
+def _listed(project: Path) -> list[dict]:
+    result = CliRunner().invoke(app, ["runs", "--json", "--dir", str(project)])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_a_run_that_was_killed_is_listed_with_its_last_step_and_how_to_go_on(tmp_path: Path) -> None:
+    killed_run(tmp_path)
+    _write(tmp_path / ".contexer" / "runs" / "20261015-110000-bbbb" / "run.json", {"terminal": "succeeded", "agent": "codex", "attempts": [{}]})
+    (tmp_path / ".contexer" / "runs" / "20261017-100000-dddd").mkdir()  # a folder with nothing of a run in it
+
+    killed, ended = _listed(tmp_path)
+    assert killed["run_id"] == KILLED and killed["kind"] == "run" and killed["outcome"] == "stopped" and killed.keys() == ended.keys()
+    assert killed["detail"].startswith("no outcome written. If it is not running: ") and f"`contexer run --resume {KILLED}` continues after the last step that finished" in killed["detail"]
+    assert "attempt 1" in killed["detail"]
+
+    shown = CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "400"})
+    [line] = [line for line in shown.output.splitlines() if line.startswith(KILLED)]
+    assert "stopped" in line and f"contexer run --resume {KILLED}" in line
+
+
+def test_a_killed_run_whose_checkpoint_cannot_be_read_is_listed_without_a_way_on(tmp_path: Path) -> None:
+    (folder := tmp_path / ".contexer" / "runs" / KILLED).mkdir(parents=True)
+    (folder / "checkpoint.sqlite").write_bytes(b"cut off")
+
+    [killed] = _listed(tmp_path)
+    assert killed["outcome"] == "stopped" and killed["detail"] == "no outcome written" and "--resume" not in killed["detail"]
+
+
+@pytest.mark.parametrize("odd", [{"n": "x"}, {"n": [1]}, {"snapshots": [1]}], ids=str)
+@pytest.mark.parametrize("after", ["test", "plan", "diagnose"])
+def test_a_checkpoint_with_odd_values_breaks_no_list_and_no_start(tmp_path: Path, odd: dict, after: str) -> None:
+    """It is in the project, where the coding agent's shell can write it."""
+    killed_run(tmp_path, after=after, **odd)
+    [killed] = _listed(tmp_path)
+    assert killed["outcome"] == "stopped"
+    assert f"Run {KILLED} was ended before it finished." in left_by_a_kill(tmp_path)
+
+
+def test_a_run_that_is_working_is_not_listed_as_stopped(tmp_path: Path) -> None:
+    """A new run holds the lock without its id, one that was resumed with it."""
+    killed_run(tmp_path, "20261015-090000-aaaa")
+    killed_run(tmp_path)
+    for name, working in (("", KILLED), ("20261015-090000-aaaa", "20261015-090000-aaaa"), ("contexer hook (stop)", "")):
+        with run_lock(tmp_path, name):
+            os.utime(tmp_path / ".contexer" / "run.lock", (1, 1))  # the newest run made its checkpoint since
+            rows = {row["run_id"]: row for row in _listed(tmp_path)}
+        assert {run for run, row in rows.items() if row["outcome"] == "running"} == ({working} if working else set()), name
+        assert all("--resume" not in row["detail"] for row in rows.values() if row["outcome"] == "running")
+    with run_lock(tmp_path):  # a new run that has no checkpoint yet: the newest one that has was killed before
+        os.utime(tmp_path / ".contexer" / "runs" / KILLED / "checkpoint.sqlite", (1, 1))
+        assert {row["outcome"] for row in _listed(tmp_path)} == {"stopped"}
+    gone = {"run": "", "pid": 2**31 - 7}  # the lock that a killed run left
+    _write(tmp_path / ".contexer" / "run.lock", gone)
+    assert {row["outcome"] for row in _listed(tmp_path)} == {"stopped"}
 
 
 def test_no_runs_says_how_to_start(tmp_path: Path) -> None:

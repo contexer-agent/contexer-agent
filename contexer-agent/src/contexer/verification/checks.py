@@ -1083,6 +1083,10 @@ SAME_AT_FIRST = "the page the check came from said the same before the steps"
 # And that of an `order` with `before`, on a board that can be read in two ways (before.py, #579).
 NO_FIRST = "the screen does not tell which of them comes first"
 UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST, NO_FIRST)
+# The doubts about which item a check means (``CheckResult.in_doubt``).
+SEVERAL_BEFORE = "the page had several items of the name it acts in before this change"
+WHICH_ITEM = "the page does not tell which item the check means"
+THERE_BEFORE = "what still holds a name it expects to be gone was there before its steps"
 
 
 # How much of a text the page said is shown in a line about where it stands.
@@ -1324,15 +1328,15 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         if self.several_as_found:
-            return "the page had several items of the name it acts in before this change"
+            return SEVERAL_BEFORE
         failed = [o for o in self.outcomes if not o.passed]
         whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
         if self.not_told or "" in whys:
-            return "the page does not tell which item the check means"
+            return WHICH_ITEM
         if whys and len(whys) == len(failed):  # one that plainly fails is the code's to repair
             return whys[0]
         if failed and not self.failed_step and all(o.held_before for o in failed):
-            return "what still holds a name it expects to be gone was there before its steps"
+            return THERE_BEFORE
         if failed and not self.failed_step and self.page_said_as_found:
             return "the page said the same before the change, in a row none of its steps touches"
         return ""
