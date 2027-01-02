@@ -1077,6 +1077,19 @@ Some apps drop an item with an empty quantity, so without a reset that puts the
 data back nothing is cleared, and you are not told how the app takes it. When the
 reset fails after that, the result says so: run it by hand.
 
+Another one that needs the reset: one check that types into a form and saves it is
+replayed with a double click on its button. When the page sends the same form twice
+and your server answers both with success, the check is replayed again with one click,
+and what the page shows after each is compared. Where it differs, and a second replay
+with one click shows that it does not change by itself, a payment or an order counted
+twice: the coding agent is asked once to ignore the second press, and
+one more replay says whether that worked. If not, it is a note to read: the run has
+passed, with exit code 0. Where the page shows the same, as when a form only sets a
+value, or cannot be compared, you get the note and no coding turn is spent. A form that
+puts a new time or random number into each request, one that the browser sends by
+itself, and one that saves to another host are not recognised.
+`[review] double_click = false` turns it off.
+
 ## Flaky checks
 
 A check that fails is run once more, in a fresh browser, after `[app] reset`
@@ -1310,7 +1323,15 @@ next attempt that changes a file makes it again, once if it ends with the same
 error, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
-empty. The services start before that install. When one of them does not
+empty. In a workspace it also looks for the app's packages at the top, and installs
+when the lockfile there or the app's `package.json` is newer than they are. An
+install can write a lockfile inside the project, as bun does when it does not match
+`package.json`. `npm ci` and pnpm fail then, and so, probably, do Yarn 2 and
+later. A lockfile at the top of a workspace is put back as it was after each install.
+A status line says so and names a copy of what it held, in `~/.contexer/installs`
+(the last five that differ are kept). When the change adds a package, update that lockfile
+yourself before you merge. Another file at the top that changed during the install,
+such as `package.json`, is named and left as it is. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is
 made beside them, and that service is started again; if the install fails, it
 is made once more when all of them run. A database that itself runs from
@@ -1332,7 +1353,8 @@ from before the change. For a database that is what you want. For a worker
 that runs your code it is not: start it with a command that ends what it
 started. When the run is over it names what still runs and on which port.
 Stop it before the next run (`docker compose stop db`), which is refused a
-port that is taken when it starts.
+port that is taken when it starts. A service whose process cannot be ended is
+named in the same way.
 
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
@@ -1838,8 +1860,7 @@ git repository (`--repo-root PATH` puts it elsewhere), with
 - With a `package.json` it sets up Node and makes pnpm, yarn or bun available
   when the lockfile or `packageManager` names it. In a folder that a workspace
   above it lists (`workspaces` in `package.json`, `packages` in
-  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
-  change files above the project folder. Contexer installs the
+  `pnpm-workspace.yaml`), the workspace's own is used. Contexer installs the
   packages itself, unless `[app] install = false`: then the job has a step
   for it.
 - For each `${NAME}` that `[auth]` types it writes an `env:` line that reads

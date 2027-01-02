@@ -1712,17 +1712,54 @@ always stopped on exit.
 - Package manager, from the project's folder, else from the top of a workspace in its git
   repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
-  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
-  install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
-  only when `[app] install` is true.
+  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json` in the
+  project; pnpm with a lockfile gets `--frozen-lockfile`, and so do yarn and bun
+  when the lockfile is at the top of a workspace, with `--immutable` for Yarn 2
+  and later (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
+  `.yarnrc.yml`, else the format of the lockfile); else `<manager> install`. A
+  lockfile in the project is in the run's snapshots, and yarn and bun held to it
+  would refuse a turn that gives `package.json` a new package. `npm ci` and pnpm
+  refuse that in a project of its own. Yarn 2 and later probably do too, since
+  an install runs with `CI=1`, for which they keep the lockfile (not tried).
+  Only when `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing or empty, when the last install here
+- Installs when the packages are not there, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
   `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
   on a port of its own would stay in its buffer.
+- The packages are there (`installs.py: installed`) when the app's
+  `node_modules` holds anything; in a workspace also when the one at its top
+  has every name of the app's `dependencies` and `devDependencies`, since yarn,
+  bun and npm often put them only there (#336). The top alone is not enough:
+  it may hold the tools of the repository, or the package manager may keep each
+  app's packages in the app's folder. For Yarn's Plug'n'Play it is
+  `.pnp.cjs` with `.yarn/install-state.gz`, which Yarn writes at an install and
+  nobody commits. A name says nothing of its version. So packages outside the
+  app's folder are not "there" when the lockfile or the app's `package.json` is
+  newer than the last install: the file the package manager writes last, or
+  `~/.contexer/installs/<project hash>.done`, which Contexer writes after one of
+  its own that worked (a manager with nothing to do may leave its file as it is,
+  and bun has none); with neither, the folder itself.
+- No snapshot of a run reaches above the project folder. So a lockfile at the
+  top of a workspace that changed during an install is put back after it, with
+  its time, however the install ends (`DevServer._put_back`); only a kill of
+  Contexer itself leaves it changed. It is replaced in one step
+  (`installs.py: put_back`), after what it held was copied to
+  `~/.contexer/installs/<hash of the top>.kept/` (for its owner only; the last
+  five that differ stay): a person
+  may have written it. When that copy cannot be made, the file is left and
+  named. A `package.json` or `pnpm-workspace.yaml` there that changed meanwhile
+  is named and never touched, and so is a file that was not there before. While
+  this lasts a note for the top (`installs.py: at_the_top`) makes a Contexer in
+  another app of the workspace wait: it would take the changed lockfile for the
+  person's. Making that note is the test (`installs.py: _take`), so two that
+  begin in the same moment see each other, and each deletes only its own. When a
+  package manager
+  refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
+  is made once more without being held to it (`detect.py: free_of_the_lockfile`).
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1735,7 +1772,8 @@ always stopped on exit.
   it was (`npm ci` that refuses the lockfile; one that stops at a file an
   editor holds has emptied others by then), or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
-  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  `.modules.yaml`, Yarn's `.yarn-integrity`, `.yarn-state.yml` or
+  `install-state.gz`, at the top of the workspace too) is newer than
   the note: a person installed by hand, or only the project's own script
   failed. The time of `node_modules` itself says nothing, since a kill leaves
   it newer than the note. Bun writes no such file: after a cut-off and an
@@ -1775,6 +1813,20 @@ always stopped on exit.
   answers 503 until it has built, a proxy 502 or 504 until its app is up, and
   such an app is waited for up to `ready_timeout`. So is a first start, and an
   app that had moved to another port.
+- One command can start two servers, a front end and an API on a port of its
+  own. When the server is stopped, the ports its tree listens on are noted
+  (`listener.py: ports_of`; at the stop and not at the start, because the API
+  can be up later than the page), without those of the range the system hands
+  out, which are others at the next start. Once the page answers after a
+  restart, each noted port must be open again and not another program's
+  (`DevServer._wait_for_the_others`, #382). That ends after 30 s, or after the
+  time the first start took when that was longer, and never after more than
+  `ready_timeout`; the status line then names the port and the checks start. A
+  port stays noted after a restart on changed files: a server one attempt broke
+  is waited for after the repair. One that was taken away costs that time at
+  each of them, until it stays closed after a restart on the same files too
+  (`DevServer.same_files`). Then it is not waited for again, unless it is open at
+  a later stop. macOS cannot say whose a port is, so nothing is waited for there.
 - An error of a start is `quick` when a process ended or the port was held,
   and not when a wait ran out. Only a quick one is tried again in a run.
 - A held port is an error at a restart too, also when the app itself left
@@ -1881,6 +1933,12 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A service whose own process does not end when it is stopped is treated the
+  same way (#391, `StartedServices.not_ended`): the others are stopped and
+  started, this one is used as it is if it still gets ready, and the status
+  line and the result name it. It was skipped before as one that runs, and the
+  run said nothing. Each later restart tries to stop it again, and once that
+  works it is started as any other.
 - A port is held (`port_taken`, the app's own port too) when a connection is
   taken, and free when it is refused. Windows refuses only after two seconds,
   and a program that is busy is late as well (#432). So when 127.0.0.1 and
@@ -4002,6 +4060,70 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     runner's `before_step`). An app that shows a changing text after
     each save (a tip, "2 seconds ago") therefore gets no note.
 
+  - **a save button pressed twice** (`graph/double_press.py`,
+    `verification/twice.py`, #630). Seen live: ten of ten checks were
+    proven, and a double click on "Save payment" with 10 took 20 off the
+    balance, as a check presses once. So code takes one check of the run
+    (`to_press`): a value is typed, the last press is a click on a button,
+    and in its own replay that press made the page send exactly one `POST`
+    (`CheckResult.press_sent`), answered with a 2xx. One that sees its value
+    saved comes first. One that types a `${NAME}` secret, that a stub
+    answers, or whose address says sign-in, search, preview or analytics is
+    not taken. It is replayed once, up to that press, which is a double
+    click then, and the answers are waited for as before a page is opened
+    again. The requests of the page's script are held until the second press
+    is made, for 3 seconds at most: a server on the same machine answers
+    sooner than any on a network, and a form that closes once it has saved
+    would look guarded. Two requests are the same form (`sent_again`) when
+    address and body are equal, both got a 2xx, and a typed value is in the
+    body. Not when a key such as `Idempotency-Key` is the same on both or a
+    field of that kind is in the body, and not when both answers are one
+    record with the same id, at the top of the answer or in the one object
+    it consists of: the server knew the second one. An id that the address
+    or the body has too is of what the form belongs to and does not count.
+    **Did the second one count?** A `POST` that only sets a value does no
+    harm twice, and the requests do not tell. So after a pair the same check
+    is replayed once more with one press (`TwoPresses(once=True)`), and the
+    page with the form and the page the press ended on are opened again in
+    both replays and compared (`Reopened`, `compared`), without the time of
+    day, "2 minutes ago" and the order of the lines. Each is read twice, and
+    one that says something else the second time, or never stops asking its
+    server, tells nothing. Where the pages differ, one more replay with one
+    press is the control: when the two with one press differ as well, as
+    with a reference made anew each time, nothing is told. Else the note may
+    start the one repair turn. Where the pages are the same, or nothing is
+    told, it is a note for a person and starts none. So three replays at
+    most, and one after a repair. Only with an `[app] reset`, run before each
+    replay and once after the last, and not with less than three minutes or
+    no budget left (one minute after a repair, whatever is left of the
+    budget). A replay that could not be done
+    says nothing. The note is `backed` and `medium`, source `press`, and
+    names the button and both requests, without the values or any text of
+    the page. One replay after the turn says whether it is gone: only when
+    the form was sent exactly once. Sent twice still, or not to be told (two
+    that differ, a second that failed), it is a note for a person and the
+    run is `succeeded` all the same: unlike a lost field it never ends a run
+    `needs_human`. A form sent twice after a turn is that turn's fault only
+    when the look before it saw the form sent once. Like the looks it is no
+    verdict, so a turn made for it has the bounds of one for a model's note
+    (below: no file added or deleted, no test, dependency, configuration or
+    table), and is undone when it fails a check or breaks a command that
+    passed. Beside a note on the looks it may change any page or style file
+    that is there, and nothing else more. Beside a command that fails or a
+    lost field, which may need any file, none of these bounds hold. `[review] double_click = false` turns it off. Not seen: a body
+    that differs each time (a time, a random id), a form the browser sends
+    by itself and that is answered with a redirect, a save to another host
+    (a hosted database), one sent with Enter, a typed value the body has in
+    another form, and two rows for which the server gives one and the same
+    answer with an id that the request does not have. Only for a person: a
+    row that is added on a page that is neither of the two, and a page that
+    polls, or shows something made anew in each replay, such as a new
+    record's id where the reset does not start the ids again. What still
+    makes a right page differ, and so starts a repair it does not need: a
+    version or a count of saves beside a value that is only set, and what
+    differs by chance after the two presses and not between the two single
+    ones, as a random order within a line.
+
   - **the values the form has no field for** (`contract/leftout.py`,
     #509). Seen live: "Edit" was to open the values of a loan in a form,
     a loan has five, the form that was built had two, and the run ended
@@ -4103,7 +4225,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     not measured**, and a message can stand much farther off there.
 
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field, and one about a message out of sight, which is always
+  lost field, one about a form that a double click sends twice, and one
+  about a message out of sight, which is always
   for a person and asks for no turn. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
@@ -6621,6 +6744,7 @@ provider's bare error.
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
 | `[review] repair_notes` | `true` | Whether a medium or high note of the model's that no program confirmed may start the one repair turn of a run that passed, or join it (`crew/model_notes.py`). `false`: such a note is only reported |
+| `[review] double_click` | `true` | Whether one check of a passing run that saves a form is replayed with a double click on its button, which needs an `[app] reset` (`graph/double_press.py`). `false`: it is not |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `repair` | How the pages look, measured in a run: `repair` tells a person and lets what is broken or looks generated start the one repair turn a review may start, `report` only tells, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |

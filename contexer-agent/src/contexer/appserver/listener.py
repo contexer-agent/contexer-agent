@@ -5,7 +5,8 @@ runs). Before such an address stands in for the port the dev server was given, t
 asked whose it is. Windows answers through ``GetExtendedTcpTable`` and the tree's job object, Linux through
 ``/proc``. macOS has no cheap way without a tool that may not be there, so there the answer is "cannot say".
 
-The same tables say whether anybody listens on a port that did not answer in time (``listens_here``, #432).
+The same tables say whether anybody listens on a port that did not answer in time (``listens_here``, #432), and which
+ports a command has open beside the app's (``ports_of``, #382).
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ def listens_here(port: int) -> bool | None:
     """
     try:
         if sys.platform == "win32":
-            return any(address in _OURS for address, _pid in _listeners(port))
+            return any(address in _OURS for listens_on, address, _pid in _listeners() if listens_on == port)
         if sys.platform.startswith("linux"):
             tables = [Path(name).read_text(encoding="ascii", errors="replace") for name in ("/proc/net/tcp", "/proc/net/tcp6") if Path(name).exists()]
             return any(address in _OURS for table in tables for address, _inode in _listening(table, port)) if tables else None
@@ -53,7 +54,7 @@ def listener_in_tree(port: int, tree: ProcessTree) -> bool | None:
     """
     try:
         if sys.platform == "win32":
-            answers = [tree.contains(pid) for pid in _listening_pids(port)]
+            answers = [tree.contains(pid) for pid in {pid for listens_on, _address, pid in _listeners() if listens_on == port}]
             if True in answers:
                 return True
             return False if answers and None not in answers else None
@@ -70,6 +71,38 @@ def listener_in_tree(port: int, tree: ProcessTree) -> bool | None:
     return None
 
 
+def ports_of(tree: ProcessTree) -> set[int]:
+    """The ports of this machine that processes of ``tree`` listen on and will have again when they are started again.
+
+    Without those the system hands out to a program that asks for any (``given_out``): the next start gets another.
+    Empty where the system cannot say.
+    """
+    try:
+        if sys.platform == "win32":
+            theirs = {port for port, address, pid in _listeners() if address in _OURS and tree.contains(pid)}
+        elif sys.platform.startswith("linux"):
+            tables = [Path(name).read_text(encoding="ascii", errors="replace") for name in ("/proc/net/tcp", "/proc/net/tcp6") if Path(name).exists()]
+            held, _unread = _sockets_of(tree)
+            theirs = {port for table in tables for port, address, inode in _rows(table) if address in _OURS and inode in held}
+        else:
+            return set()
+        return theirs.difference(given_out()) if theirs else theirs
+    except (OSError, ValueError, struct.error):
+        return set()
+
+
+def given_out() -> range:
+    """The ports the system hands out to a program that asks for any."""
+    if sys.platform.startswith("linux"):
+        first, last = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text(encoding="ascii").split()
+        return range(int(first), int(last) + 1)
+    with socket.socket() as asks:
+        asks.bind(("127.0.0.1", 0))
+        # Windows begins at 49152 unless somebody set another range, which only an administrator's tool tells. Then no
+        # port is known to be a fixed one.
+        return range(49152 if asks.getsockname()[1] >= 49152 else 0, 65536)
+
+
 def listening_inodes(table: str, port: int) -> set[str]:
     """The sockets (by inode) that listen on ``port``, from the text of ``/proc/net/tcp`` or ``/proc/net/tcp6``."""
     return {inode for _address, inode in _listening(table, port)}
@@ -77,7 +110,12 @@ def listening_inodes(table: str, port: int) -> set[str]:
 
 def _listening(table: str, port: int) -> set[tuple[bytes, str]]:
     """The address and the inode of each socket of ``table`` that listens on ``port``."""
-    found: set[tuple[bytes, str]] = set()
+    return {(address, inode) for listens_on, address, inode in _rows(table) if listens_on == port}
+
+
+def _rows(table: str) -> set[tuple[int, bytes, str]]:
+    """The port, the address and the inode of each socket of ``table`` that listens."""
+    found: set[tuple[int, bytes, str]] = set()
     for line in table.splitlines():
         fields = line.split()
         if len(fields) < 10 or fields[3] != "0A":  # 0A is TCP_LISTEN
@@ -86,16 +124,22 @@ def _listening(table: str, port: int) -> set[tuple[bytes, str]]:
             address, _, listens_on = fields[1].rpartition(":")
             words = bytes.fromhex(address)  # each four bytes as one number of this machine
             words = b"".join(int.from_bytes(words[at : at + 4], "big").to_bytes(4, sys.byteorder) for at in range(0, len(words), 4))
-            if int(listens_on, 16) == port and fields[9] != "0":
-                found.add((words, fields[9]))
+            if fields[9] != "0":
+                found.add((int(listens_on, 16), words, fields[9]))
         except ValueError:
             continue
     return found
 
 
 def _held_in_tree(inodes: set[str], tree: ProcessTree) -> bool | None:
-    """Whether a process of ``tree`` holds one of the sockets ``inodes`` (Linux: ``/proc/<pid>/fd``)."""
-    wanted = {f"socket:[{inode}]" for inode in inodes}
+    """Whether a process of ``tree`` holds one of the sockets ``inodes`` (Linux)."""
+    held, unread = _sockets_of(tree)
+    return True if inodes & held else None if unread else False
+
+
+def _sockets_of(tree: ProcessTree) -> tuple[set[str], bool]:
+    """The sockets (by inode) the processes of ``tree`` hold, and whether one of them could not be read (``/proc/<pid>/fd``)."""
+    held: set[str] = set()
     unread = False
     for name in os.listdir("/proc"):
         if not name.isdigit() or tree.contains(int(name)) is not True:
@@ -107,20 +151,16 @@ def _held_in_tree(inodes: set[str], tree: ProcessTree) -> bool | None:
             continue
         for link in links:
             try:
-                if os.readlink(f"/proc/{name}/fd/{link}") in wanted:
-                    return True
+                target = os.readlink(f"/proc/{name}/fd/{link}")
             except OSError:
                 continue
-    return None if unread else False
+            if target.startswith("socket:["):
+                held.add(target[len("socket:[") : -1])
+    return held, unread
 
 
-def _listening_pids(port: int) -> set[int]:
-    """The processes that listen on TCP ``port``, over IPv4 and IPv6 (Windows)."""
-    return {pid for _address, pid in _listeners(port)}
-
-
-def _listeners(port: int) -> set[tuple[bytes, int]]:
-    """The address and the process of each that listens on TCP ``port`` (Windows)."""
+def _listeners() -> set[tuple[int, bytes, int]]:
+    """The port, the address and the process of each that listens on a TCP port, over IPv4 and IPv6 (Windows)."""
     if sys.platform != "win32":
         return set()
     import ctypes
@@ -129,7 +169,7 @@ def _listeners(port: int) -> set[tuple[bytes, int]]:
     table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     table.restype = wintypes.DWORD
     table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG), wintypes.BOOL, wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
-    found: set[tuple[bytes, int]] = set()
+    found: set[tuple[int, bytes, int]] = set()
     for family, row, begins, ends, port_at, pid_at in _ROWS:
         size = wintypes.ULONG(0)
         table(None, ctypes.byref(size), False, family, _TCP_TABLE_OWNER_PID_LISTENER, 0)
@@ -137,10 +177,10 @@ def _listeners(port: int) -> set[tuple[bytes, int]]:
         buffer = ctypes.create_string_buffer(size.value)
         if table(buffer, ctypes.byref(size), False, family, _TCP_TABLE_OWNER_PID_LISTENER, 0) != 0:
             raise OSError("the table of listening ports could not be read")
-        (count,) = struct.unpack_from("<I", buffer, 0)
+        rows = buffer.raw
+        (count,) = struct.unpack_from("<I", rows, 0)
         for index in range(count):
             at = 4 + index * row
-            (listens_on,) = struct.unpack_from(">H", buffer, at + port_at)  # the port is in network byte order
-            if listens_on == port:
-                found.add((buffer.raw[at + begins : at + ends], struct.unpack_from("<I", buffer, at + pid_at)[0]))
+            (listens_on,) = struct.unpack_from(">H", rows, at + port_at)  # the port is in network byte order
+            found.add((listens_on, rows[at + begins : at + ends], struct.unpack_from("<I", rows, at + pid_at)[0]))
     return found

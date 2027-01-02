@@ -15,6 +15,13 @@
   code; a fault that a browser then sees ends the run for a person (exit 2), unless the same check passes on the code from before
   the turn: then the turn is undone. A high note
   whose code was changed keeps the pull request a draft. Off with `[review] repair_notes = false`.
+- **A double click on a save button that sends the form twice is found (#630).** In a live run all ten checks were proven,
+  and a double click on "Save payment" with 10 took 20 off the balance. Once every check has passed, one check that saves a
+  form is replayed with a double click on its button. When the page sends the same form twice and the server answers both with
+  success, the check is replayed again with one click. Where the page then shows something else, and a second
+  replay with one click shows that it does not do so by itself, the coding agent is asked once to ignore the second press. Where it shows the same, as for a form that only sets a value, or the two cannot be compared, it is a
+  note to read. So is one still there after the repair. It never changes the exit code. Only with an `[app] reset`, which puts the data back. Off with
+  `[review] double_click = false`.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
@@ -227,6 +234,26 @@
 - **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
   ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
   request names the file.
+- **A service that cannot be stopped is no longer counted as restarted (#391).** Before each attempt on changed files a run
+  stops your `[[app.services]]` and starts them again. One whose process did not end was passed over without a word, so a check
+  could be judged on the code from before the change. Now it is used as it is only if it still answers, a status line says so,
+  and the result names it, as it does for a container that goes on. The next restart tries to stop it again.
+- **An install in a workspace leaves the lockfile at its top as it was (#336).** The lockfile there is above the project folder,
+  where no snapshot of a run reaches. Yarn and bun are now asked to keep it first, as pnpm was. When they refuse, because a turn
+  gave `package.json` a new package, the packages are installed all the same, and then the lockfile at the top is put back byte
+  for byte, also after an install that fails or is stopped. What it held is kept in `~/.contexer/installs`, the last five of a
+  workspace that differ, and a status line names the copy. A `package.json` or `pnpm-workspace.yaml` at the top that changed meanwhile is
+  named and not touched, since a person may have saved it. Two runs in two apps of one workspace install one after the other. An npm workspace with its only lockfile at the top gets the same. A project with a lockfile of its own installs as before.
+  Packages that are all at the top are found there, and so is a Yarn project without `node_modules`: these were installed again
+  at every start. They are installed once more when the lockfile or the app's `package.json` is newer. Tried with bun 1.3.1,
+  and with stand-ins for yarn and npm.
+- **Claude Code may run `yarn install`, `bun add` and `bun install` in a run**, as it may `npm install` and `pnpm add`.
+- **After a restart the checks wait for the app's second server too (#382).** Where one command starts a front end and an API on
+  a port of its own, the checks began as soon as the page answered. The API was still starting, so a right app failed a check,
+  which then counted as flaky. Now a restart also waits for the ports the command had open before. When one stays closed, that
+  takes 30 s, or as long as the first start took if that was longer, at each restart on changed files, and a status line says
+  so; after one on the same files it is not waited for again. An app with one server waits for nothing. On macOS Contexer
+  cannot see which ports are the app's, and a restart is as before. So is a port from the range the system hands out.
 - **A check that expects a change where nothing is done is sent back (#607).** "The address is in bold letters" was drafted as
   "open the page, its font weight changes". Nothing changes on a page that is only opened, so a right app failed three of four
   checks and the run used up its attempts. The drafting model is now asked once for the value itself, and only a value that says

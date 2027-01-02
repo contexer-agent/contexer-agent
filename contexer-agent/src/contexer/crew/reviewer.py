@@ -75,8 +75,9 @@ Severity = Literal["low", "medium", "high"]
 ModelCategory = Literal["security", "tests", "debug", "logic", "convention", "other"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other", "look"]
 # `browser`: how the pages look (graph/look.py). `form`: a field that loses its input (graph/other_fields.py). `sight`: a
-# message that answers a press outside the window (graph/out_of_sight.py).
-Source = Literal["scan", "command", "reviewer", "browser", "form", "sight"]
+# message that answers a press outside the window (graph/out_of_sight.py). `press`: a form that a double click sends twice
+# (graph/double_press.py).
+Source = Literal["scan", "command", "reviewer", "browser", "form", "sight", "press"]
 CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
@@ -242,7 +243,7 @@ def found_by(note: ReviewNote) -> str:
     For a model's ``high`` note it also says what that means for the pull request: held because no program
     checked it, or not held because its own test ran and did not support it (``holding_notes``).
     """
-    if note.source in ("browser", "form", "sight"):
+    if note.source in ("browser", "form", "sight", "press"):
         return "a program, in the browser"
     if note.source != "reviewer":
         return "a program"
@@ -2114,6 +2115,23 @@ _LOST = (
 )
 
 
+# How many source files that are not part of the change a turn may touch: a fault may sit in a helper the change calls.
+MAX_OUTSIDE = 2
+# What a turn is undone for, said before it (crew/model_notes.py: out_of_bounds).
+BOUNDS = (
+    f"change up to {MAX_OUTSIDE} source files that are there already. Add no file and no dependency, and change no test, "
+    "no configuration and nothing that says what the database's tables are. A program looks at that, and a turn that does it is undone."
+)
+_TWICE = (
+    "A double click on a button that saves a form sends the form twice. A program did that in the browser: the second press came "
+    "while the first was being saved, and the server answered both with success. Ignore a second press while the first is being "
+    "saved, with a guard that works at once, such as a flag or a ref that is set before the request is sent: state that only "
+    "changes on the next render can be too late. Keep the button disabled while it saves too, and let both go when the request "
+    "has ended, also after an error. Make it a small change, and add no table and no column. Beside the files of your "
+    f"change, you may for this {BOUNDS} The button and both requests, as the page has them:"
+)
+
+
 def review_section(notes: Sequence[ReviewNote]) -> str:
     """What code saw in the change, as a section of a prompt for the coding agent. '' when there is nothing."""
     todo = [note for note in blocking_notes(notes) if note.source != "browser"]  # those are in `look_section`
@@ -2124,6 +2142,9 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
         where = _where(note)
         if note.source == "form":  # its explanation names fields as the page does (graph/other_fields.py)
             lines += [f"{number}. {_LOST}", untrusted("page", note.evidence)]
+            continue
+        if note.source == "press":  # so does this one name the button (graph/double_press.py)
+            lines += [f"{number}. {_TWICE}", untrusted("page", note.evidence)]
             continue
         lines.append(f"{number}. {f'`{where}`: ' if where else ''}{note.explanation}")
         proof = note.proof

@@ -259,7 +259,7 @@ port = 5173                              # default: a free port
 host = "localhost"                       # the name the browser opens the app at; default 127.0.0.1
 ready_path = "/"
 ready_timeout = 120
-install = true                           # npm ci (lockfile) / npm install when node_modules is missing,
+install = true                           # from the lockfile when there is one, when packages are missing,
                                          # and again when an agent changes dependencies
 pass_env = false                         # true: give the app the values of .env, for an app that reads no such file
 allow_hosts = ["staging.acme.dev"]       # servers elsewhere the app may use while checks run; others are asked about
@@ -321,6 +321,8 @@ prove_notes = true                       # a model writes a unit test for a revi
                                          # test script; only a test that fails lets the note ask for a repair.
                                          # Also: one browser check drafted from one note, replayed once
 repair_notes = true                      # the coding agent is asked once about a note no program confirmed
+double_click = true                      # one check that saves a form is replayed with a double click on its button
+                                         # (only with an `[app] reset`); a save that counts twice asks for a repair
 
 [look]                                   # how the pages look: measured in the browser, never a pass or a fail
 mode = "repair"                          # one coding turn may fix what is broken or looks generated; "report" only
@@ -334,7 +336,8 @@ Set one to `false` to turn it off: with `dependency_lookup = false` no
 registry is asked, with `prove_notes = false` the review's notes are
 not backed by a test, no test a model wrote is run in the project, and no
 browser check is drafted from a note. With `repair_notes = false` a note that
-only a model stands behind is reported and no coding turn is spent on it.
+only a model stands behind is reported and no coding turn is spent on it. With
+`double_click = false` no save button is pressed twice.
 
 ### Apps behind a login
 
