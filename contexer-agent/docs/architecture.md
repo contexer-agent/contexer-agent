@@ -3409,13 +3409,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   is shown when "the balance is 0". Asked for are two amounts that come to all
   of it, and that a program which subtracts without rounding gets wrong. Code
   picks them (`two_parts`). Where no check says it, nothing is said.
-  *A field that is cleared* (#655, `contract/emptied.py`): the goal says what
-  goes then ("Clearing the instructions removes them from the list"), and no
-  check saves a value in it, saves it empty and expects the value gone. A form
-  that leaves an empty field out of what it sends keeps the old text. Only
-  where the field's own text goes ("removes them", not "hides the error"), and
-  something is typed into what the goal calls so. Nothing is said where a
-  button "Clear" does it.
+  *A field that is cleared* (#655, `contract/emptied.py`): the goal speaks of it
+  ("Clearing the instructions removes them from the list"), and no check
+  empties that field. A form that leaves an empty field out of what it sends
+  keeps the old text. What happens then is not read: "removes it" is the end of
+  a text or of the whole task, so the goal's sentence is given back as it is.
+  Only where something is typed into what the goal calls so, and nothing is
+  said where a button "Clear" does it.
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
   `Rename` (not one a check expects gone) and some check types a value,
