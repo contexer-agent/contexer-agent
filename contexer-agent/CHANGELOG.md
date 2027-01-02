@@ -184,6 +184,9 @@
 
 ### Fixed
 
+- **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
+  ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
+  request names the file.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

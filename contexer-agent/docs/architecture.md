@@ -6215,7 +6215,9 @@ sequenceDiagram
   `git diff-index --raw`, refused when a path is under `.github/`, is a
   contract other than the approved one, is a symbolic link or a submodule,
   when the contract in it does not hold the approved checks and approval,
-  when it is over 5 MB or adds a secret; then committed with `commit-tree`
+  when it is over 5 MB or adds a secret; a draft for the reasons `hand_off` has
+  (`_held_back`, one function for both: a change that deletes a file holding
+  secrets by name was a ready pull request here, #393); committed with `commit-tree`
   and pushed by id. No file of the change is written to that job's checkout
   and no hook runs. The changed files CI runs (`runs_in_ci.py`) are named in
   the pull request and in the issue's comment. It pushes with the token the

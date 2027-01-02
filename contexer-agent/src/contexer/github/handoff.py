@@ -591,20 +591,16 @@ def hand_off(
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky, left_open = flaky_checks(outcome), left_open_checks(outcome)
-    deleted = [_in_project(path, prefix) for mode, path in now_staged if mode == _DELETED and is_secret_file(path)]
+    deleted = _deleted_secrets(now_staged, prefix)
     readings = _readings_left_open(outcome, contract)
-    held = (
-        _review_holds(outcome)
-        or automatic
-        or bool(flaky or left_open or readings or outcome.outside_changes or deleted or private)
-    )
+    held = _held_back(outcome, contract, deleted, private)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
     if outside:  # #227: the checks may rest on files this commit leaves out
         why_draft.append(f"{', '.join(outside[:6])} changed during the run and this commit leaves them out. ")
     if deleted:
-        why_draft.append(f"the branch deletes {_listed(deleted)}, which holds secrets by its name. ")
+        why_draft.append(_deletes(deleted))
     if private:
         why_draft.append(_WITHHELD)
     if held and outcome.terminal == "succeeded":
@@ -698,7 +694,7 @@ def hand_off(
     def written(shown: Screenshots | None = None) -> tuple[str, str]:
         text = pull_request_body(
             outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown, ci_files=ci_files,
-            left_behind=[_in_project(p, prefix) for p in behind], checks_need=needed,
+            left_behind=[_in_project(p, prefix) for p in behind], checks_need=needed, deleted=deleted,
         )  # fmt: skip
         return _pull_title(outcome, contract), text
 
@@ -1026,6 +1022,29 @@ def _secret_paths(entries: list[tuple[str, str]]) -> list[str]:
     return list(dict.fromkeys(path for mode, path in entries if mode != _DELETED and is_secret_file(path)))
 
 
+def _deleted_secrets(entries: list[tuple[str, str]], prefix: Path) -> list[str]:
+    """The files among ``entries``, (new mode, path), that are deleted and hold secrets by their name, from the project's folder."""
+    return list(dict.fromkeys(_in_project(path, prefix) for mode, path in entries if mode == _DELETED and is_secret_file(path)))
+
+
+def _deletes(deleted: Sequence[str]) -> str:
+    """Why a branch that deletes them is a draft. It is read in an issue's comment too, and an agent can choose a file's name."""
+    return f"the branch deletes {_plain(_listed(deleted))}, which {'holds secrets by its name' if len(deleted) == 1 else 'hold secrets by their names'}. "
+
+
+def _held_back(outcome: RunOutcome, contract: Contract, deleted: Sequence[str], withheld: Sequence[str]) -> bool:
+    """Whether the pull request of a run whose checks passed is a draft all the same, for a person to look at first.
+
+    Asked by ``hand_off`` and by ``publish_patch``: a reason that only one of them knew made a ready pull request in the other (#393).
+    """
+    return (
+        _review_holds(outcome)
+        or (contract.approval is not None and approved_automatically(contract.approval.by))
+        or bool(flaky_checks(outcome) or left_open_checks(outcome) or _readings_left_open(outcome, contract))
+        or bool(outcome.outside_changes or deleted or withheld)
+    )
+
+
 def patch_problems(entries: list[tuple[str, str]], contract_file: str) -> list[str]:
     """Why a change may not be published, one sentence per entry at fault. ``entries`` are (new mode, path).
 
@@ -1126,18 +1145,9 @@ def publish_patch(
     who = ("-c", f"user.name={_BOT[0]}", "-c", f"user.email={_BOT[1]}")
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
-    automatic = shown.approval is not None and approved_automatically(shown.approval.by)
     readings = _readings_left_open(outcome, shown)
-    drafted = (
-        _review_holds(outcome)
-        or automatic
-        or bool(flaky_checks(outcome))
-        or bool(left_open_checks(outcome))
-        or bool(readings)
-        or bool(outcome.outside_changes)
-        or bool(withheld)
-    )
-    succeeded = outcome.terminal == "succeeded" and not drafted
+    deleted = _deleted_secrets(paths, prefix)
+    succeeded = outcome.terminal == "succeeded" and not _held_back(outcome, shown, deleted, withheld)
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
     ref = f"{commit}:refs/heads/{branch}"
@@ -1155,7 +1165,7 @@ def publish_patch(
             title=_pull_title(outcome, shown),
             head=branch,
             base=plan.base,
-            body=pull_request_body(outcome, shown, issue=issue, intent=intent, ci_files=ci_files),
+            body=pull_request_body(outcome, shown, issue=issue, intent=intent, ci_files=ci_files, deleted=deleted),
             draft=not succeeded,
         )
     except GitHubError as exc:
@@ -1165,6 +1175,7 @@ def publish_patch(
         client.close()
     url = str(pull.get("html_url") or compare)
     why_draft = f"Opened as a draft: {_NOBODY_SAID_WHICH}" if readings and outcome.terminal == "succeeded" else ""
+    why_draft += f"Opened as a draft: {_deletes(deleted)}" if deleted else ""
     why_draft += f"Opened as a draft: {_WITHHELD}" if withheld else ""
     return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note + why_draft)
 
@@ -1384,6 +1395,7 @@ def pull_request_body(
     ci_files: Sequence[CiFile] = (),
     left_behind: Sequence[str] = (),
     checks_need: Sequence[str] = (),
+    deleted: Sequence[str] = (),
 ) -> str:
     final = _final(outcome)
     decision = final.decision if final is not None else None
@@ -1486,6 +1498,10 @@ def pull_request_body(
             "against them. Read the definition of done below as carefully as the code: a check can pass for the wrong reason."
             + (" They were also drafted without seeing the app: no page of it could be read at the time." if unseen else ""),
         ]
+    if deleted:
+        names = ", ".join(f"`{_code(path)[:200]}`" for path in deleted[:8]) + (f" and {len(deleted) - 8} more" if len(deleted) > 8 else "")
+        by_name = "holds secrets by its name" if len(deleted) == 1 else "hold secrets by their names"
+        lines += ["", f"⚠️ **Opened as a draft:** this branch deletes {names}, which {by_name}. A person should look before this is merged."]
     lines += _ci_lines(ci_files)
     lines += _left_behind_lines(left_behind)
     lines += _checks_need_lines(checks_need)
