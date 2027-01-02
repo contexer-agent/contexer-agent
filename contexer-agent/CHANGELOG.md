@@ -184,6 +184,10 @@
 
 ### Fixed
 
+- **A run that was killed is in `contexer runs` (#269).** It was missing, and only who knew its id could go on with it. Now it is
+  listed as `stopped`, with the step a resume goes on with and the command, and a run that is working as `running`. The next run
+  says that the one before it was ended before it finished, names the files that are not as that run found them, and gives the
+  `--resume` and `restore` commands.
 - **An agent that asks through MCP or the stop hook is no longer told to fix a check only a person can judge (#398).** When the
   page may be right and the check unclear, `contexer_verify` and the stop hook now give the check's name and the reason, and say
   that a person has to decide. With only such checks the agent is asked for no change and may stop. The checks still count as not

@@ -4319,6 +4319,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   and a stop marker must name the run's own `stopped` snapshot.
   `contexer runs show RUN` says which of the two a resume would do
   (`graph/resume_point.py`); it reads the checkpoint and changes nothing.
+  `contexer runs` lists a run with a checkpoint and no outcome as `stopped`
+  with that sentence, or as `running` while the run lock is a living
+  process's (#269), and the next run names it (`left_by_a_kill`).
 - **Not built.** The Tester does not explore inside the loop: `test` replays
   approved checks only.
 

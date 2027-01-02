@@ -6,7 +6,8 @@ record is left where it is. So the sentence is what a resume would do if the fil
 left them; the resume decides when it runs (``engine.py: _prepare_resume``).
 
 And whether a run may start at all where another was killed while the project held the code as it was found
-(``settle_left_asking``, which takes the mark of that run away once it is no longer true).
+(``settle_left_asking``, which takes the mark of that run away once it is no longer true), and what a run that
+starts says of one that was killed before it (``left_by_a_kill``).
 """
 
 from __future__ import annotations
@@ -150,6 +151,34 @@ def settle_left_asking(project: Path, resumed: str = "", *, look_only: bool = Fa
         f"Run {run} was ended while the project held the code as it was found, and that is not what the project holds now. So this run takes the "
         f"files as they are; `contexer restore {run} --attempt {n}` still has the attempt that run was in."
     )
+
+
+def left_by_a_kill(project: Path, resumed: str = "") -> str:
+    """What a run that starts, or ``resumed`` that goes on, says of a run before it that was killed; '' when there is nothing to say.
+
+    Asked under the run lock and before the first snapshot, so a run with a checkpoint and no outcome is not one that works
+    (#269). Only the newest run is named: an older one's files were taken as they were by the run after it. Raises
+    what :func:`settle_left_asking` raises. Nothing is put back: what differs may be the person's own work since.
+    """
+    if said := settle_left_asking(project, resumed):
+        return said
+    root = project / CONTEXER_DIR / RUNS_DIR
+    run = next((run for run in earlier_runs(root) if (root / run / CHECKPOINT_FILE).is_file()), "")
+    if not run or run == resumed or (root / run / "run.json").is_file():
+        return ""
+    said = f"Run {run} was ended before it finished."
+    changed: list[str] = []
+    shadow = ShadowRepo(project, run)
+    if (found := shadow.resolve(f"{run}/0")) is not None:
+        changed = shadow.changed_paths(found, shadow.snapshot())
+    if changed:
+        files = "1 file is not as it found it" if len(changed) == 1 else f"{len(changed)} files are not as it found them"
+        said += f" {files}: {named(changed)}."
+    if resume_point(project, run):
+        said += f" To go on with it, stop this run and use `contexer run --resume {run}`."
+    if changed:
+        said += f" `contexer restore {run} --attempt 0` puts the project back as it found it."
+    return said
 
 
 def _as_the_kill_left_them(shadow: ShadowRepo, run: str, n: int | None) -> bool:
