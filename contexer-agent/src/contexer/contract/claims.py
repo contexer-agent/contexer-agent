@@ -20,8 +20,9 @@ the sentence stays on the list: a line too many costs less than a part of the go
 "Tasks are kept on the server" is the second kind (#318): a check that opens the page again does so in the browser that
 saved the task, so an app that writes to ``localStorage`` passes it. Only a ``request`` step reads past that browser. What
 such a sentence says is read from a short list of plain forms it has to be in, not from exceptions to a loose one: what
-is saved (or "the server" that saves it), the verb, and the place right after it; something seen on another device; or
-what other people see of what somebody wrote. A condition ("when it is saved on the server, show...") and a "not" make no claim.
+is saved (or "the server" that saves it), the verb, and the place right after it; or something seen on another device.
+What other people see of what somebody wrote ("other users can see my comment") is the third: a request carries the
+cookies of the check's own session, so only one that a second user makes shows it. A condition ("when it is saved on the server, show...") and a "not" make no claim.
 
 Words are read strictly, because a warning on a goal that does not need it teaches people to skip it. "my
 list" is how people talk about any list. "my own" counts where it is seen, listed or kept, not where it is
@@ -34,7 +35,7 @@ Its limit is the price: a claim in other words ("confidential", "each salesperso
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import unquote_plus
@@ -217,6 +218,7 @@ _SIGNS_OUT = re.compile(r"\b(?:sign|log)\s*-?\s*(?:out|off)\b", re.IGNORECASE)
 _SIGNS_IN = re.compile(r"\b(?:(?:sign|log)\s*-?\s*(?:in|up)|register|create\s+(?:an?\s+)?account)\b", re.IGNORECASE)
 # Presses that keep a text, by name. Strict here: an unknown name leaves the line on the list, which costs nothing.
 _SAVES = re.compile(r"\b(?:save|add|create|submit|post|send|done|ok|update|publish|store|keep|confirm|record|insert|finish)\b|^\W*\+", re.IGNORECASE)
+_SEARCHES = re.compile(r"\b(?:search|filter|find)\b", re.IGNORECASE)
 _UPLOADS = re.compile(r"\bupload\b", re.IGNORECASE)
 _TAKES_AWAY = re.compile(r"\b(?:delete|remove|clear|discard|erase|undo|archive|trash|cancel)\b", re.IGNORECASE)
 _SECRET = re.compile(r"\b(?:password|passcode|pin|code)\b", re.IGNORECASE)
@@ -246,22 +248,32 @@ _DONE_WITH_IT = frozenset(
 
 
 def _saved_thing(field: str, button: str) -> str:
-    """What a check saved, by the name of the field it filled, and by the button when the field does not say it; or ''."""
+    """What a check saved, by the name of the field it filled, and by the button when the field does not say it; or ''.
+
+    A word for a part of a thing is the thing where the name says no other: a field "Message" is about messages. One like
+    "Title" is asked last, as the button may know better ("Add document").
+    """
+    alone = ""
     for name in (field, button):
         nouns = _nouns(name)
+        last = nouns[-1] if nouns else ""
         while nouns and nouns[-1] in _PART_OF_IT:
             nouns.pop()
         if nouns and nouns[-1] not in _DONE_WITH_IT:
             return _thing(nouns)
-    return ""
+        if last in _PART_OF_IT and not nouns:
+            if _KEPT_THING.fullmatch(last):
+                return last
+            alone = alone or last
+    return alone
 
 
 def _what_was_saved(steps: Sequence[Step]) -> list[tuple[str, str]]:
     """Each text ``steps`` type and then save, or name of a file they upload, folded, with what it is a text of."""
     found: list[tuple[str, str]] = []
     for at, step in enumerate(steps):
-        if step.action not in ("fill", "upload"):
-            continue
+        if step.action not in ("fill", "upload") or _SEARCHES.search(_named(step)) or (step.target is not None and step.target.role == "searchbox"):
+            continue  # what is typed into a search is looked for, not saved
         by = next((later for later in steps[at + 1 :] if _keeps(later) or (step.action == "upload" and later.action == "click" and _UPLOADS.search(_named(later)))), None)
         if by is not None:
             value = PurePosixPath(step.value or "").name if step.action == "upload" else step.value
@@ -274,8 +286,8 @@ def _says(text: str, value: str) -> bool:
     return value == text or (len(value) > 2 and whole_words(value).search(text) is not None)
 
 
-def _a_second_user_misses(check: Check) -> set[str]:
-    """What ``check`` saves, signs out, signs in as somebody else and expects to be gone: the things, by name.
+def _two_users(check: Check) -> tuple[Sequence[Step], int] | None:
+    """What the first user does in a ``check`` that signs in, signs out and signs in as somebody else, and the place of that last sign-in.
 
     Both names have to be typed by the check and differ. For the same user a correct app still shows it, and who
     the first user was is not known here when the check starts signed in, so neither shows anything about another user.
@@ -293,18 +305,23 @@ def _a_second_user_misses(check: Check) -> set[str]:
             entered.append((at, frozenset(typed)))
             typed = []
     if out is None or len(entered) < 2:
-        return set()
+        return None
     first = [one for one in entered if one[0] < out]
     if not first or entered[-1][0] < out or entered[-1][1] & first[-1][1]:
-        return set()
-    since = check.steps[first[-1][0] + 1 : out]
-    if any(step.action == "click" and _TAKES_AWAY.search(_named(step)) for step in since):
-        return set()  # it may be gone for the first user too
+        return None
+    return check.steps[first[-1][0] + 1 : out], entered[-1][0]
+
+
+def _a_second_user_misses(check: Check) -> set[str]:
+    """What ``check`` saves, signs out, signs in as somebody else and expects to be gone: the things, by name."""
+    two = _two_users(check)
+    if two is None or any(step.action == "click" and _TAKES_AWAY.search(_named(step)) for step in two[0]):
+        return set()  # one user, or it may be gone for the first user too
     gone = [_folded(e.target.text or e.target.name) for e in check.expect if e.target is not None and _gone(e)]
-    return {thing for value, thing in _what_was_saved(since) if value and thing and any(_says(text, value) for text in gone)}
+    return {thing for value, thing in _what_was_saved(two[0]) if value and thing and any(_says(text, value) for text in gone)}
 
 
-# -- kept on the server, for other devices or other people --------------------------------------------------------
+# -- kept on the server, or for other devices or other people -----------------------------------------------------
 
 _DATABASE = r"(?:databases?|db|sqlite3?|postgres(?:ql)?|mysql|mariadb|mongo(?:db)?|supabase|firebase|firestore|redis|dynamodb)"
 _SERVER = rf"(?:servers?|back-?end|cloud|{_DATABASE})"
@@ -316,7 +333,7 @@ _A_FEW = rf"(?:{_NOT_WORD}[\w'’/-]+,?\s+){{0,7}}?"
 _KEPT = r"(?:kept|saved|stored|persisted|held|written|recorded|remembered|synced|synchroni[sz]ed)"
 _KEEPS = r"(?:saves?|stores?|persists?|syncs?|synchroni[sz]es?)"
 _MAY_BE = r"(?:(?:also|all|always|now|then|both|instead|automatically|safely|permanently)\s+)?"
-_ON_IT = rf"(?:(?:on|in|into|to|by|with)\s+{_WHICH}{_SERVER}{_ENDS}|server-?side\b)"
+_ON_IT = rf"(?:(?:on|in|into|to|by|with)\s+{_WHICH}{_SERVER}{_ENDS}|server[- ]?side\b)"
 # Who does it, or what begins the order to do it: the start of the clause, a comma, or one of these words.
 _BEGINS_AN_ORDER = (
     r"(?:^(?:[-*+•#]\s+|\d{1,3}[.)]\s+)?(?:please\s+)?|,\s+|\b(?:and|but|then|must|should|will|can|lets?\s+(?:me|us|users?|people|them)|i|users?|people|please|app)\s+"
@@ -325,31 +342,40 @@ _BEGINS_AN_ORDER = (
 _KEPT_ON_A_SERVER = re.compile(
     rf"\b(?:is|are|be|been|gets?|stays?|with(?:\s+[\w'’-]+){{1,3}}?)\s+{_MAY_BE}{_KEPT}\s+{_A_FEW}{_ON_IT}"
     rf"|{_BEGINS_AN_ORDER}(?:(?:save|store|persist|sync|synchroni[sz]e)\s+(?P<order>{_A_FEW}){_ON_IT}|keep\s+(?P<keep>{_A_FEW})(?:on|in)\s+{_WHICH}{_SERVER}{_ENDS})"
-    rf"|\b(?:stores|saves|persists|syncs|writes)\s+(?P<does>{_A_FEW}){_ON_IT}"
+    rf"|\b(?:stores|saves|persists|syncs|writes)\s+(?P<does>{_A_FEW}){_ON_IT}|\bpersist\s+{_ON_IT}"
     rf"|\b(?:server|back-?end|database)\s+(?:(?:must|should|will|also|always)\s+){{0,2}}(?:keeps?|remembers?|holds?|{_KEEPS})\s+(?P<holds>(?:{_NOT_WORD}[\w'’-]+\s*){{1,3}})"
     rf"|\b(?:use|using|with|backed\s+by|in)\s+{_WHICH}{_DATABASE}\s+to\s+(?:keep|save|store|persist)\s+(?P<use>(?:{_NOT_WORD}[\w'’-]+\s*){{1,3}})"
     rf"|\b(?:with|backed\s+by)\s+{_WHICH}{_DATABASE}(?=\s*(?:$|[,.]))",
     re.IGNORECASE,
 )
 _DEVICE = r"(?:devices?|computers?|browsers?|phones?|laptops?|tablets?|machines?|pcs?)"
-_THERE = r"(?:see|sees|find|finds|read|continue|there|available|appears?|have|get|gets)"
+# What somebody put there: with "the same" or "new" before it, it is not the page that is the same for all.
+_PUT_THERE = rf"(?:[\w'’-]+\s+){{0,2}}?(?:{_KEPT_THINGS}|events?|votes?(?:\s+counts?)?)\b(?!\s+(?:pages?|forms?|{_MARK})\b)"
+_THERE = r"(?:see|sees|find|finds|read|continue|there|available|appears?)"
+_ANOTHER = r"(?:my\s+other|another|a\s+(?:second|different)|any\s+other)"
+_MANY = r"(?:all|other|both|every|any|multiple|different|several)"
 _ELSEWHERE = re.compile(
-    rf"\b{_THERE}\s+{_A_FEW}(?:on|from|in)\s+(?:my\s+other|another|a\s+(?:second|different)|any\s+other|other)\s+{_DEVICE}\b"
-    rf"|\b(?:on|from)\s+(?:my\s+other|another|a\s+(?:second|different)|any\s+other)\s+{_DEVICE}(?:\s+(?:and|too)|\s*,)\s+(?:[\w'’-]+,?\s+){{0,5}}?{_THERE}\b"
-    rf"|\b(?:sync\w*|synchroni[sz]\w*|saved|kept|stored|shared|the\s+same)\s+{_A_FEW}(?:across|between|on|to|with|from)\s+(?:(?:all|my|other|their|both|every|any|multiple|different|several|your)\s+){{0,2}}{_DEVICE}\b"
+    rf"\b{_THERE}\s+{_A_FEW}(?:on|from|in)\s+(?:{_ANOTHER}|other)\s+{_DEVICE}\b"
+    rf"|\b(?:on|from)\s+{_ANOTHER}\s+{_DEVICE}(?:\s+(?:and|too)|\s*,)\s+(?:[\w'’-]+,?\s+){{0,5}}?{_THERE}\b"
+    rf"|\b(?:sync\w*|synchroni[sz]\w*)\s+{_A_FEW}(?:across|between|on|to|with|from)\s+(?:(?:{_MANY}|my|their|your)\s+){{0,2}}{_DEVICE}\b"
+    rf"|\b(?:saved|kept|stored|shared|the\s+same\s+{_PUT_THERE})\s+{_A_FEW}(?:across|between|on|from)\s+{_MANY}\s+(?:(?:my|their|our|your|of)\s+){{0,2}}{_DEVICE}\b"
     rf"|\b{_THERE}\s+(?:my|their|his|her|our)\s+{_A_FEW}(?:on|from|across)\s+(?:any|all|every|both)\s+(?:(?:my|their|our|of|other)\s+){{0,2}}{_DEVICE}\b"
-    rf"|\b{_THERE}\s+{_A_FEW}on\s+(?:my|the|a)\s+{_DEVICE}\s+and\s+(?:on\s+)?(?:(?:my|the|a)\s+)?{_DEVICE}\b"
-    rf"|\b(?:my|their|our)\s+(?:[\w'’-]+\s+){{1,2}}(?:is|are)\s+(?:available|there|synced)\s+(?:on|from|across)\s+(?:any|all|every|both)\s+(?:(?:my|their|our|of)\s+){{0,2}}{_DEVICE}\b",
+    rf"|\b{_THERE}\s+(?:my|our|what\s+I)\s+{_A_FEW}on\s+(?:my|the|a)\s+{_DEVICE}\s+and\s+(?:on\s+)?(?:(?:my|the|a)\s+)?{_DEVICE}\b"
+    rf"|\b(?:my|their|our)\s+(?:[\w'’-]+\s+){{1,2}}(?:is|are)\s+(?:available|there|synced)\s+(?:on|from|across)\s+(?:any|all|every|both)\s+(?:(?:my|their|our|of)\s+){{0,2}}{_DEVICE}\b"
+    rf"|\bon\s+(?:her|his|their)\s+{_DEVICE},?\s+(?:and\s+)?I\s+(?:(?:can|should|will|also)\s+)?(?:see|get)\s+{_A_FEW}on\s+(?:mine|my\s+{_DEVICE})\b",
     re.IGNORECASE,
 )
 _PERSONS = r"(?:people|persons?|users?|visitors?|members?|customers?|players?|teammates?|colleagues?|accounts?)"
-_ANYBODY = rf"(?:(?:another|other|all\s+(?:the\s+)?other|every\s+other)\s+{_PERSONS}|every(?:one|body)(?:\s+else)?|(?:my|the)\s+(?:whole\s+|entire\s+)?(?:team|family|class|teammates|colleagues|friends))"
+_EVERYBODY = r"every(?:one|body)(?:\s+else)?"
+_SOMEBODY = rf"(?:(?:another|other|all\s+(?:the\s+)?other|every\s+other)\s+{_PERSONS}|(?:my|the)\s+(?:whole\s+|entire\s+)?(?:team|family|class|teammates|colleagues|friends))"
+_SEES = r"(?:(?:can|will|should|must|may|also|then|immediately)\s+){0,3}(?:see|sees|read|reads|find|finds|view|views|get|gets)"
 # What they see is what somebody wrote, not what the app shows everybody: "my comment", "the notes I add", "the same list".
-_WRITTEN = r"(?:my|what\s+I|it|them|each\s+other['’]s|the\s+(?:same|new)\s+\w+|(?:the|any|every)\s+\w+\s+(?:that\s+)?I)\b"
+_WRITTEN = rf"(?:what\s+I|each\s+other['’]s|the\s+(?:same|new)\s+{_PUT_THERE}|(?:the|any|every)\s+\w+\s+(?:that\s+)?I)\b"
 _FOR_OTHERS = re.compile(
-    rf"\b{_ANYBODY}\s+(?:(?:can|will|should|must|may|also|then|immediately)\s+){{0,3}}(?:see|sees|read|reads|find|finds|view|views|get|gets)\s+{_WRITTEN}"
+    rf"\b{_SOMEBODY}\s+{_SEES}\s+(?:{_WRITTEN}|(?:my|it|them)\b)|\b{_EVERYBODY}\s+{_SEES}\s+(?:{_WRITTEN}|my\s+{_PUT_THERE})"
     rf"|\b(?:visible|shown|available)\s+(?:to|for)\s+(?:another|other|all\s+(?:the\s+)?other)\s+{_PERSONS}\b"
-    rf"|\b(?:{_KEPT}\s+for|shared\s+(?:with|between|among|by))\s+(?:{_ANYBODY}|(?:all|the)\s+{_PERSONS})\b",
+    rf"|\b(?:{_KEPT}\s+for|shared\s+(?:with|between|among|by))\s+(?:{_SOMEBODY}|{_EVERYBODY}|(?:all|the)\s+{_PERSONS})\b"
+    rf"|\bI\s+(?:add|post|write|create|save|share|upload|send)\s+(?:[\w'’-]+\s+){{0,3}}?(?:shows?\s+up|appears?|(?:is|are)\s+visible)\s+(?:for|to)\s+(?:{_SOMEBODY}|{_EVERYBODY}|all\s+{_PERSONS})\b",
     re.IGNORECASE,
 )
 # Of what comes before the claim, in the same sentence part: a "not", or a word that makes it a condition of something else.
@@ -358,31 +384,37 @@ _NEGATES = re.compile(r"\b(?:no|not|never|nothing|none|nobody|without|cannot|avo
 _ON_CONDITION = re.compile(r"\b(?:when|if|once|until|after|before|while|unless|whether)\s+(?:(?:it|they|this|that)|(?!.*\b(?:it|they|this|that)\s*$)(?:[\w'’-]+\s+){0,3}[\w'’-]*)\s*$", re.IGNORECASE)
 
 
+def _claimed(form: re.Pattern[str], clause: str) -> Iterator[tuple[re.Match[str], str]]:
+    """Each place where ``clause`` has ``form`` and neither a "not" nor a condition takes it back, with the words before it."""
+    at = 0
+    while (found := form.search(clause, at)) is not None:
+        at = found.start() + 1  # one inside it may hold: "when I save a note, store it on the server"
+        before = clause[max(0, found.start() - 4 * _NEAR) : found.start()]
+        # A claim that begins at a comma or a "but" is not under what stands before it: "not in the browser but ...".
+        part = "" if found.group().lower().startswith((",", "but ")) else _STARTS_AGAIN.split(before)[-1]
+        if not (_NEGATES.search(part) or _NEGATES.search(found.group()) or (form is not _ELSEWHERE and _ON_CONDITION.search(part))):
+            yield found, before
+
+
 def _says_kept_on_a_server(clause: str) -> Said | None:
-    for form in (_KEPT_ON_A_SERVER, _ELSEWHERE, _FOR_OTHERS):
-        at = 0
-        while (found := form.search(clause, at)) is not None:
-            at = found.start() + 1  # one inside it may hold: "when I save a note, store it on the server"
-            before = clause[max(0, found.start() - 4 * _NEAR) : found.start()]
-            # A claim that begins at a comma or a "but" is not under what stands before it: "not in the browser but ...".
-            part = "" if found.group().lower().startswith((",", "but ")) else _STARTS_AGAIN.split(before)[-1]
-            if _NEGATES.search(part) or _NEGATES.search(found.group()) or (form is not _ELSEWHERE and _ON_CONDITION.search(part)):
-                continue
-            about = next(filter(None, found.groupdict().values()), "") if form is _KEPT_ON_A_SERVER else ""
-            if not about and form is _KEPT_ON_A_SERVER:
-                with_it = re.match(r"with\s+(.+?)\s+" + _KEPT, found.group(), re.IGNORECASE)
-                about = with_it.group(1) if with_it else next((one for one in reversed(_BEGINS.split(before)) if _nouns(one)), "")
-            if about:
-                return Said(found, tuple(filter(None, (_thing(_nouns(one)) for one in _JOINED.split(about)))))
-            return Said(found, _kept_things(clause))
-    return None
+    for found, before in _claimed(_KEPT_ON_A_SERVER, clause):
+        about = next(filter(None, found.groupdict().values()), "")
+        if not about:
+            with_it = re.match(r"with\s+(.+?)\s+" + _KEPT, found.group(), re.IGNORECASE)
+            about = with_it.group(1) if with_it else next((one for one in reversed(_BEGINS.split(before)) if _nouns(one)), "")
+        things = filter(None, (_thing(_nouns(one)) for one in _JOINED.split(about)))
+        return Said(found, tuple(things) if about else _kept_things(clause))
+    return next((Said(found, _kept_things(clause)) for found, _before in _claimed(_ELSEWHERE, clause)), None)
 
 
-def _read_past_the_browser(check: Check) -> set[str]:
-    """What ``check`` saves on a page and then finds in the answer to a GET: the things, by name. The answer came from the app's server.
+def _says_others_see_it(clause: str) -> Said | None:
+    return next((Said(found, _kept_things(clause)) for found, _before in _claimed(_FOR_OTHERS, clause)), None)
 
-    The text has to be one the check typed and saved before it asked, and not one it sent in the address, which an
-    answer may repeat. ``status`` says only that the app answered.
+
+def _answered(check: Check, saved: Callable[[int], Sequence[Step]]) -> set[str]:
+    """What the steps ``saved`` gives for the place of the last ``request`` type and save, and its answer then holds: the things, by name.
+
+    Only a GET, and not a text it sent in the address, which an answer may repeat. ``status`` says only that the app answered.
     """
     asked = next((at for at in range(len(check.steps) - 1, -1, -1) if check.steps[at].action == "request"), None)
     if asked is None:
@@ -392,13 +424,41 @@ def _read_past_the_browser(check: Check) -> set[str]:
         return set()
     sent = _folded(unquote_plus(path))
     texts = [_folded(text) for e in check.expect if e.kind == "body" for text in (e.equals, e.contains) if text]
-    saved = _what_was_saved(check.steps[:asked])
-    return {thing for value, thing in saved if value and thing and value not in sent and any(_says(text, value) for text in texts)}
+    return {thing for value, thing in _what_was_saved(saved(asked)) if value and thing and value not in sent and any(_says(text, value) for text in texts)}
+
+
+def _read_past_the_browser(check: Check) -> set[str]:
+    """What ``check`` saves on a page and then finds in an answer of the app's server."""
+    return _answered(check, lambda asked: check.steps[:asked])
+
+
+def _a_second_user_gets_it(check: Check) -> set[str]:
+    """What the first user of ``check`` saves and the app's server then answers to the second one.
+
+    The same on a page shows nothing: the two use one browser, which may hold it for both (#327).
+    """
+    two = _two_users(check)
+    return _answered(check, lambda asked: two[0] if asked > two[1] else ()) if two is not None else set()
 
 
 KINDS = (
-    Kind(_says_private, _a_second_user_misses, "every check runs as one user, so none shows what another user of the app can see"),
-    Kind(_says_kept_on_a_server, _read_past_the_browser, "no check reads it outside the browser that saved it, so an app that keeps it only in that browser passes too"),
+    Kind(
+        _says_private,
+        _a_second_user_misses,
+        "every check runs as one user, so none shows what another user of the app can see; to see for yourself, sign in as a second user and look",
+    ),
+    Kind(
+        _says_kept_on_a_server,
+        _read_past_the_browser,
+        "no check reads it outside the browser that saved it, so an app that keeps it only there passes too; "
+        "to see for yourself, save something, then open the app in another browser",
+    ),
+    Kind(
+        _says_others_see_it,
+        _a_second_user_gets_it,
+        "every check runs as one user in one browser, so none shows what somebody else sees; "
+        "to see for yourself, open the app in another browser as somebody else",
+    ),
 )
 
 # -- the parts of a goal -------------------------------------------------------------------------------------------

@@ -188,7 +188,8 @@
   are kept on the server" the drafted check opens the page again in the same browser, so an app that keeps the tasks only in that
   browser passed and the run said nothing. Such a part of the goal is now listed as checked by nothing, at approval and at the
   end of the run. So is one about a database, another device or what other people see. The checks and their verdicts are as
-  before. A check of your own that saves a text and finds it with a `request` step takes the line away.
+  before, and the line says how to see for yourself. A check of your own that saves a text and finds it with a `request` step
+  takes the line away; for what other people see, a second user has to sign in before the request.
 - **A check clears only the "private" sentence it is about (#379).** For "I can keep a private note on each deal. My uploaded
   documents are private to me." one check of the note, made as a second user, took both sentences off the list of what is not
   checked. Now the documents stay on it until a check saves a document. Where code cannot tell what a sentence is about, it

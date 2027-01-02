@@ -3385,17 +3385,23 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
   The second entry is what is kept on the server (#318): "tasks are saved in a
-  database", "see it on another device", "other users can see my comment". A
+  database", "see it on another device". A
   check that opens the page again does so in the browser that saved the task, so
   an app that writes to `localStorage` passes it. Only a check that types a text,
   saves it, asks the app with a `request` step (`GET`) and expects that text in
   the `body` takes the sentence off the list; an address that holds the text does
   not count, nor does `status`. The sentence has to be in one of a few plain forms:
-  what is saved, the verb and then the place, or something seen on another device
-  or by other people. "Show an error when it could not be saved to the server", a
+  what is saved, the verb and then the place, or something seen on another device.
+  "Show an error when it could not be saved to the server", a
   "not", and "the page looks good on all devices" are none. The drafting model is
   not told of `request`, as it would have to guess the address, so the sentence is
   not sent back to it. There is no step that opens the app in a fresh session yet.
+  The third entry is what other people see of what somebody wrote ("other users can
+  see my comment"). A `request` carries the cookies of the check's own session, so
+  it shows this only when a second user signed in before it. "Everyone sees the same
+  prices" is no claim: after "the same" there has to be a thing that users keep.
+  What is typed into a search or a filter counts as saved for none of them. Each
+  line ends with what a person can do to see for themselves.
 - **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
   page lists two loans as plain blocks, a program reads their rows and the draft is told
   of them, and 14 of 15 checks of a live draft typed into

@@ -36,6 +36,7 @@ DRAFTED = ROOT / "tests" / "fixtures" / "drafted_contracts"
 PART = "On the opportunities page let me keep a private note on each opportunity"
 ONE_USER = "every check runs as one user"
 ONE_BROWSER = "no check reads it outside the browser that saved it"
+NOBODY_ELSE = "none shows what somebody else sees"
 
 
 def _parts(goal: str, *checks: dict[str, Any]) -> list[str]:
@@ -388,11 +389,17 @@ def test_what_a_user_has_is_still_a_claim(goal: str) -> None:
         "The notes should be there when I open the app on a different computer",
         "When I save a note, store it on the server",
         "Do not save it in the browser but store it on the server",
+        "Show the same notes on all my devices",
+        "Everyone sees the same vote count",
+        "Expenses persist in the database",
+        "Persist the cart server side",
+        "The recipes I add show up for all visitors",
+        "When my wife adds milk on her phone I see it on mine",
     ],
 )
 def test_a_goal_that_says_it_is_kept_outside_the_browser_is_a_claim(goal: str) -> None:
     [claim] = unshown_claims(goal, [])
-    assert ONE_BROWSER in claim.why
+    assert ONE_BROWSER in claim.why or NOBODY_ELSE in claim.why
 
 
 @pytest.mark.parametrize(
@@ -435,10 +442,21 @@ def test_a_goal_that_says_it_is_kept_outside_the_browser_is_a_claim(goal: str) -
         "Show the same footer on every page for all visitors",
         "Keep the connection to the server open",
         "Other users cannot see the draft",
+        # The same page or look for everybody, or on every device, says nothing of where anything is kept.
+        "Show the same menu on all my devices",
+        "The settings page looks the same on phone and laptop",
+        "Get it working on my phone and laptop",
+        "Get my site working on my phone and laptop",
+        "I want to read articles on my phone and tablet",
+        "Everyone sees the same prices",
+        "Let everyone see the same header",
+        "Everyone sees the new design",
+        "Move the help button so everyone can see it",
+        "Notes are saved on my phone only",
     ],
 )
 def test_ordinary_words_about_servers_devices_and_people_are_no_claim(goal: str) -> None:
-    assert [claim.part for claim in unshown_claims(goal, []) if ONE_BROWSER in claim.why] == []
+    assert [claim.part for claim in unshown_claims(goal, []) if ONE_BROWSER in claim.why or NOBODY_ELSE in claim.why] == []
 
 
 ON_THE_SERVER = "Tasks are kept on the server, so a task is still there after the page is reloaded"
@@ -471,6 +489,50 @@ def test_a_check_that_finds_what_it_saved_in_an_answer_of_the_server_shows_it() 
 )
 def test_a_check_that_reads_less_does_not_show_it(check: dict[str, Any]) -> None:
     assert len(_parts(ON_THE_SERVER, check)) == 1
+
+
+def _asked_by_a_second_user(*, request_first: bool = False) -> dict[str, Any]:
+    writes = [*_as("a@example.test"), _fill("Comment", "q7k3v hello"), _click("Post")]
+    asks = {"action": "request", "value": "GET /api/comments"}
+    second = [_click("Sign out"), *_as("b@example.test")]
+    return {"steps": [*writes, asks, *second] if request_first else [*writes, *second, asks], "expect": [{"kind": "body", "contains": "q7k3v hello"}]}
+
+
+def test_what_other_people_see_is_shown_only_by_a_second_user() -> None:
+    """A ``request`` step carries the cookies of the check's own session: it shows what the one who wrote it gets."""
+    goal = "Other users can see my comment"
+    alone = _asks("GET /api/comments", {"kind": "body", "contains": "q7k3v hello"}, after=[_fill("Comment", "q7k3v hello"), _click("Post")])
+    assert _parts("Comments are kept on the server", alone) == []
+    assert _parts(goal, alone) == [goal] and _parts(goal, _asked_by_a_second_user(request_first=True)) == [goal]
+    assert _parts(goal, _asked_by_a_second_user()) == []
+
+
+@pytest.mark.parametrize("button", ["Send", "Send message", "Post"])
+def test_a_field_called_message_is_about_messages(button: str) -> None:
+    assert _parts("Messages are saved in SQLite", _asks("GET /api/messages", HAS_IT, after=[_fill("Message", "q7k3v milk"), _click(button)])) == []
+    assert _parts("My messages are private", _hides_from_a_second_user(_fill("Message", "only mine"), _click(button), text="only mine")) == []
+
+
+@pytest.mark.parametrize(
+    "field", [{"label": "Search tasks"}, {"placeholder": "Filter tasks"}, {"label": "Find a task"}, {"role": "searchbox", "name": "Tasks"}]
+)
+def test_what_is_typed_into_a_search_is_not_what_was_saved(field: dict[str, str]) -> None:
+    typed = {"action": "fill", "target": field, "value": "q7k3v milk"}
+    searches = _asks("GET /api/tasks", HAS_IT, after=[typed, {"action": "press", "value": "Enter"}])
+    assert len(_parts(ON_THE_SERVER, searches)) == 1
+
+
+@pytest.mark.parametrize(
+    ("goal", "step"),
+    [
+        ("Tasks are kept on the server", "to see for yourself, save something, then open the app in another browser"),
+        ("Notes are private", "to see for yourself, sign in as a second user and look"),
+        ("Other users can see my comment", "to see for yourself, open the app in another browser as somebody else"),
+    ],
+)
+def test_the_line_says_what_a_person_can_do(goal: str, step: str) -> None:
+    [claim] = unshown_claims(goal, [])
+    assert step in claim.line()
 
 
 def test_a_sentence_that_claims_both_is_one_line_with_both_reasons() -> None:
