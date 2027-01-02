@@ -397,11 +397,14 @@ class RequestLog:
         why = "while the server answered others (normal for a long poll)"
         return [f"{said} not answered after {took:.0f} s, {why}" for said, took in waited.items()][:MAX_TROUBLE]
 
-    def writes(self) -> list[str]:
-        """What the check sent the app to change something, and what was answered: the last ones, in order."""
+    def writes(self, since: float = -math.inf, until: float = math.inf) -> list[str]:
+        """What the check sent the app to change something, and what was answered: the last ones, in order.
+
+        With ``since`` or ``until`` only what the page itself sent between the two (#630)."""
         said: dict[str, int] = {}
+        between = math.isfinite(since) or math.isfinite(until)
         for entry in self._all():
-            if entry.write:
+            if entry.write and since <= entry.at <= until and (entry.timed or not between):
                 line = f"{self._said(entry)} {self._ended(entry)}"
                 said[line] = said.pop(line, 0) + 1  # said where it was sent last
         return [line if times == 1 else f"{line} ({times} times)" for line, times in list(said.items())[-MAX_WRITES:]]

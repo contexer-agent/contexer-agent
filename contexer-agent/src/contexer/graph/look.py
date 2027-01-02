@@ -778,14 +778,14 @@ def _surely_new(ctx: RunContext, state: LoopState, f: Finding) -> bool:
 
 def spent_on_advice(state: LoopState) -> bool:
     """Whether the turn that just ended was the repair of a review, and nothing a program saw in the code asked for it: only how
-    the pages look, or notes of a model (crew/model_notes.py). Neither is a verdict, so what such a turn makes worse is undone."""
+    the pages look, notes of a model (crew/model_notes.py), or a double click that sends twice (double_press.py). None is a verdict, so what such a turn makes worse is undone."""
     if state.get("review_passed") is None:
         return False
     asked = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review") or []])
     # A mark that told items apart is read from the change by code (graph/restyle.py). A model may call its note "look" too.
     if not asked:
         return bool(state.get("note_repair"))
-    return all(note.source == "browser" or (note.source == "scan" and note.category == "look") for note in asked)
+    return all(note.source in ("browser", "press") or (note.source == "scan" and note.category == "look") for note in asked)
 
 
 def looks_worse(ctx: RunContext, state: LoopState) -> str:
@@ -829,8 +829,9 @@ def undo_advised_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why
     passed = state["snapshots"][str(accepted)]
     go_back(ctx, passed)
     attempt.reverted_to = accepted
+    of_review = state.get("note_repair") or any(note.get("source") == "press" for note in state.get("review") or [])
     attempt.note = (
-        f"{'The repair the review asked for' if state.get('note_repair') else 'The repair of how the pages look'} was undone: {why}. Went back to attempt {accepted}, which passed; its review's notes stay open."
+        f"{'The repair the review asked for' if of_review else 'The repair of how the pages look'} was undone: {why}. Went back to attempt {accepted}, which passed; its review's notes stay open."
     )
     ctx.event("revert", attempt.note)
     restart(ctx, attempt.snapshot, passed)
