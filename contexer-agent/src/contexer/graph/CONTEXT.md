@@ -25,7 +25,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `cut_off.py` | A cut-off turn: `turn.json`, continuing it |
 | `kept_secrets.py` | Copies of secret files |
 | `baseline_reuse.py` | What earlier runs say of a check |
-| `resume_point.py` | Where a resume continues; a kill on found code |
+| `resume_point.py` | Where a resume continues; what a kill left |
 | `doubt.py` | A doubted check gets no repair; the agent's doubt is shown |
 | `other_fields.py` | Form fields no check changes |
 | `out_of_sight.py` | Messages outside the window |

@@ -23,6 +23,7 @@ from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import BrowserUsed
 from contexer.gate.session import VerificationSession
 from contexer.verification.access import AccessReport, pages_of, probe_signed_out
+from contexer.verification.checks import SEVERAL_BEFORE, THERE_BEFORE, WHICH_ITEM, CheckResult
 from contexer.verification.near import leave_them
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
@@ -192,13 +193,65 @@ def access_advice(report: AccessReport) -> str:
     return "\n".join(lines)
 
 
+def _a_persons(seen: CheckResult) -> str:
+    """Why a person has to judge this failure, or '' when it is the agent's.
+
+    Fewer than a run leaves to a person (``CheckResult.in_doubt``): a run has replayed the code as it was found, and here
+    nothing is known of it. So a page that stayed as it was is the agent's, for a button it broke looks the same, and so is a
+    page that threw or whose server failed. What the app's rate limit stopped has to be replayed, not judged.
+    """
+    why = seen.in_doubt()
+    broke = bool(seen.page_errors) or seen.server_failed()
+    return why if why in (SEVERAL_BEFORE, WHICH_ITEM, THERE_BEFORE) and not broke and not seen.limited else ""
+
+
+def _in_doubt(result: RunResult) -> dict[str, tuple[str, str]]:
+    """The failed checks that are a person's to judge (``_a_persons``), by ``contract/check``: the contract's id, and a line
+    with the check's name and why. Nothing in it is of the page or of what the check expected."""
+    return {
+        f"{held.contract.id}/{item.criterion_id}": (held.contract.id, f"- [{item.criterion_id}] {item.description}: {why}.")
+        for held in result.contracts
+        for item in (held.verification.criteria_results if held.verification is not None else [])
+        if not item.passed and item.check_result is not None and (why := _a_persons(item.check_result))
+    }
+
+
+def _for_the_agent(result: RunResult) -> list[str]:
+    """Why the checks did not pass, without what is a person's to decide: a reason quotes what the browser saw."""
+    persons = tuple(f"[{check}] " for check in _in_doubt(result))
+    return [for_an_agent(reason) for reason in result.decision.reasons if not reason.startswith(persons)]
+
+
+def only_for_a_person(result: RunResult) -> bool:
+    """Whether the checks did not pass and every reason is a check that only a person can judge: the agent has nothing to fix."""
+    return result.decision.outcome != "pass" and bool(_in_doubt(result)) and not _for_the_agent(result)
+
+
+def for_a_person(result: RunResult) -> list[str]:
+    """The checks a person has to decide about, and what they can do; [] when there is none."""
+    doubted = _in_doubt(result)
+    if not doubted:
+        return []
+    ids = ", ".join(f"`contexer contract approve {contract}`" for contract in dict.fromkeys(contract for contract, _line in doubted.values()))
+    return [
+        f"A person has to decide about {'this check' if len(doubted) == 1 else 'these checks'}. {'It' if len(doubted) == 1 else 'Each'} "
+        "did not pass, and the page may be right:",
+        *(line for _contract, line in doubted.values()),
+        "For the person: the report shows what the browser saw. If the page is right, correct the check in .contexer/contracts and approve it "
+        f"again ({ids}); if it is wrong, say what is to change.",
+    ]
+
+
 def verdict(result: RunResult, *, then: str) -> str:
     """What the agent reads: the browser the checks ran in, each check, and for a failing one what was expected
     and what the browser saw.
 
-    ``then`` is what happens after a fix, in the caller's words ("call contexer_verify again").
+    A check only a person can judge is named apart with the reason alone: an agent that was shown what such a check expected
+    changed a page that was right (#312, #398). ``then`` is what happens after a fix, in the caller's words ("call
+    contexer_verify again").
     """
     decision = result.decision
+    doubted, persons = _in_doubt(result), only_for_a_person(result)
     lines = [decision.headline()]
     if result.browser is not None:  # none: no check was replayed, and nothing here says one was
         lines.append(f"Replayed in a real browser: {result.browser.describe()}.")
@@ -212,7 +265,7 @@ def verdict(result: RunResult, *, then: str) -> str:
             if item.passed and item.check_result is not None and item.check_result.stubbed:
                 line += f" (stubbed, not the live service: {', '.join(item.check_result.stubbed)})"
             lines.append(line)
-            if not item.passed:
+            if not item.passed and f"{held.contract.id}/{item.criterion_id}" not in doubted:
                 seen = item.check_result
                 if seen is not None and seen.several:
                     unclear.append(item.criterion_id)
@@ -226,13 +279,18 @@ def verdict(result: RunResult, *, then: str) -> str:
         unread = unread_readings(held.contract for held in result.contracts)
         if unread:
             lines.append(f"{unread} You cannot approve it.")
+    elif persons:
+        lines.append("Nothing is left for you to change: do not change the app or a check for this. The work is not proven; tell the person.")
     else:
-        lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
+        leave = " Change nothing for what a person has to decide." if doubted else ""
+        lines.append(f"Not done: fix what is below. {then} Do not edit the checks.{leave}")
+    if decision.outcome != "pass":
+        lines.extend(for_a_person(result))
     lines.extend(caveat for caveat in decision.caveats if caveat.startswith(ON_A_LIVE_SERVER))  # on a pass too (#406)
     if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's
         lines.append(result.install_problem)
-    if decision.outcome != "pass":
-        lines.extend(reason for reason in map(for_an_agent, decision.reasons) if reason not in lines)
+    if decision.outcome != "pass" and not persons:
+        lines.extend(reason for reason in _for_the_agent(result) if reason not in lines)
         if unclear:
             lines.append(leave_them(unclear))
         if failures:

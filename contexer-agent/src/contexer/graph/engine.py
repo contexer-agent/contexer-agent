@@ -64,7 +64,7 @@ from contexer.graph.endings import crashed_outcome, stopped_outcome
 from contexer.graph.facts import take_up
 from contexer.graph.kept_secrets import put_back_missing
 from contexer.graph.replays import saved_so_far
-from contexer.graph.resume_point import asking_attempt, settle_left_asking
+from contexer.graph.resume_point import asking_attempt, left_by_a_kill
 from contexer.graph.saved_meanwhile import asking_mark, keep_saved, what_became
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
@@ -129,7 +129,7 @@ class GraphController:
         """Drive the agent to an approved contract."""
         if contract.status != "approved":
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
-        said = settle_left_asking(self.project)  # `initial_state` snapshots what is there as the project's own
+        said = left_by_a_kill(self.project)  # `initial_state` snapshots what is there as the project's own
         ctx = self._context(RunDir.create(self.project))
         if said:
             ctx.event("strategy", said)
@@ -154,7 +154,7 @@ class GraphController:
         """Start from a goal: draft the checks (or take ``draft``), wait for approval, then build."""
         if draft is None and self.model is None:
             raise ValueError("a goal needs a model to draft its checks, or a draft contract")
-        said = settle_left_asking(self.project)
+        said = left_by_a_kill(self.project)
         store = ContractStore(self.project)
         if draft is not None:
             store.save(draft)
@@ -234,7 +234,7 @@ class GraphController:
             raise ResumeError(f"There is no run '{run_id}' in this project (looked in {path.parent}).")
         if not (path / CHECKPOINT_FILE).is_file():
             raise ResumeError(f"Run '{run_id}' has no checkpoint. Only runs on the graph engine can be resumed.")
-        said = settle_left_asking(self.project, run_id)  # another run's, killed since this one
+        said = left_by_a_kill(self.project, run_id)  # another run's, killed since this one
         ctx = self._context(RunDir(run_id=run_id, path=path))
         if said:
             ctx.event("strategy", said)

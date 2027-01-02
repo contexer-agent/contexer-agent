@@ -31,6 +31,32 @@ _NO_STEP = re.compile(
 SIGN_IN = "sign-in"
 # A label of a host that is a sign-in where its path says nothing: https://login.example.com/
 _SIGN_IN_HOSTS = {"login", "signin", "auth", "accounts", "sso", "id"}
+# What else a sign-in page is for (#380): registering as a person, and a forgotten password. The forms that count, and no others
+# ("register a loan" and "the cash register" are about pages behind it, and a draft stops). A form can still be about a record, so
+# a draft that goes on for one of these alone always says which page it was made from.
+_OWN = r"(a|an|the|their|your|my|his|her)"
+_CREDENTIAL = (
+    rf"({_OWN}\s+)?(name\s*(,|and|,\s*and)\s*)?(\w+\s+)?(e-?mail|password|google|github|gitlab|microsoft|apple|facebook|linkedin|discord|slack)\b"
+    r"(?!\s+(account\s+for|records?|entry|entries)\b)"
+)
+_PERSON = r"(visitors?|guests?|users?|customers?|people|person|someone|anyone|i)"
+_BESIDE_SIGN_IN = re.compile(
+    "|".join(
+        (
+            # "Users can register.", "I want to register so that ...", "register with an email and a password"
+            rf"(^\W*|\b({_PERSON}|can|could|may|must|cannot|wants?\s+to|how\s+to|able\s+to)\s+)registers?(\s*($|[.!?\n])|\s+so\s+that\b|\s+(with|using|via)\s+{_CREDENTIAL})",
+            rf"\bregistering\s+(with|using|via)\s+{_CREDENTIAL}",
+            r"\b(registration|register)\s+(form|page)\b[^.]{0,200}\bpassword\b",
+            # "Visitors can create an account", "create an account with an email"
+            rf"\b{_PERSON}\s+((can|could|may|must|wants?\s+to)\s+)?creates?\s+(an|their|my)\s+(new\s+)?account\b(?!\s+for\b)",
+            rf"\bcreate\s+(an|their|my)\s+(new\s+)?account\s+(with|using|via)\s+{_CREDENTIAL}",
+            # "a forgot password link", "whoever forgot their password", "reset their password"
+            r"\bforgot(ten)?\W+(\w+\W+){0,2}password\b",
+            r"\breset(s|ting)?\s+(their|your|my|his|her)\s+(own\s+|forgotten\s+)?password\b",
+        )
+    ),
+    re.IGNORECASE,
+)
 # Each step: what a path segment is called that can be nothing else, what one is called that may also be a section
 # (/settings/billing), and how a goal asks for it. A noun does not: "a workspace member" is not about choosing one.
 _STEPS = {
@@ -98,6 +124,21 @@ def step(asked: str, landed: str) -> str:
 
 
 def about(goal: str, found: str, landed: str) -> bool:
+    """Whether ``goal`` is about the step ``found``: it asks for it, or may be about what a sign-in page is for besides signing in."""
+    return _asks_for(goal, found, landed) or (found == SIGN_IN and _BESIDE_SIGN_IN.search(goal) is not None)
+
+
+def may_be_behind(goal: str, landed: str) -> bool:
+    """Whether ``goal`` counts as about the sign-in ``landed`` only for words that can be about a page behind it too."""
+    return about(goal, SIGN_IN, landed) and not _asks_for(goal, SIGN_IN, landed)
+
+
+def made_from_the_sign_in(at: str) -> str:
+    """What is said of every draft that went on for such words."""
+    return f"These checks were made from the app's sign-in page ({at}). If the goal is about a page behind it, set up [auth] in contexer.toml."
+
+
+def _asks_for(goal: str, found: str, landed: str) -> bool:
     """Whether ``goal`` asks for the step ``found``, or says the name in ``landed`` that is one. Signing in first is not onboarding."""
     sure, perhaps, asks = _STEPS[found]
     if asks.search(goal):

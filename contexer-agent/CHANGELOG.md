@@ -184,6 +184,49 @@
 
 ### Fixed
 
+- **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
+  sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
+  time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
+  memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
+  that is not opened again.
+- **A goal that says data is kept on the server no longer ends as wholly checked when no check looked there (#318).** For "Tasks
+  are kept on the server" the drafted check opens the page again in the same browser, so an app that keeps the tasks only in that
+  browser passed and the run said nothing. Such a part of the goal is now listed as checked by nothing, at approval and at the
+  end of the run. So is one about a database, another device or what other people see. The checks and their verdicts are as
+  before, and the line says how to see for yourself. A check of your own that saves a text and finds it with a `request` step
+  takes the line away; for what other people see, a second user has to sign in before the request.
+- **A check clears only the "private" sentence it is about (#379).** For "I can keep a private note on each deal. My uploaded
+  documents are private to me." one check of the note, made as a second user, took both sentences off the list of what is not
+  checked. Now the documents stay on it until a check saves a document. Where code cannot tell what a sentence is about, it
+  stays. "The API key must stay private" is no longer listed: that is a secret of the app, and no second user would show it.
+- **`contexer doctor` no longer ticks what it only assumes (#272).** "Vision no (assumed)" or a price that is not known has the
+  mark of a remark and not the green check of something that was looked up or measured.
+- **Committed files that are named like a saved session are warned about (#272).** `contexer doctor`, and `contexer run` before it
+  starts, name files that git tracks and that are called `auth.json`, `cookies.txt`, `credentials.json`, `storageState.json` and the
+  like: the first three, and how many more. Nothing of what is in them is shown. Files of translations (`locales/en/auth.json`) are left out.
+- **The header of a run says what bounds its spending, and when nothing does (#263).** With no budget, which is the default, it said
+  nothing of money. Now it says "no spending limit (set one with --max-usd)", with OpenCode and Codex that they do not report what
+  they cost, and with `--budget` whether Contexer's own agents have a limit too.
+- **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
+  for one that needs `[auth]` first, and nothing was drafted. Now some wordings of a goal about registering or a forgotten password are
+  drafted from that page, with a warning that says so. "Users can register a new loan" still stops, because it is about a page
+  behind it. For any other wording, `--signed-out` or `/login` in the goal does it.
+- **A sign-in that ends on an unfinished step is said (#380).** When the steps of `[auth]` end on `/onboarding` and the goal is
+  about another page, the checks were made from the onboarding form without a word. Now `contexer run --yes` and
+  `contexer verify "GOAL"` end with exit code 2, as they do when the app redirects there.
+- **A redirect in an app under a base path is warned about, and `/orders/items/[id]` in a goal is no longer read as `/orders` (#380).**
+- **A run that was killed is in `contexer runs` (#269).** It was missing, and only who knew its id could go on with it. Now it is
+  listed as `stopped`, with the step a resume goes on with and the command, and a run that is working as `running`. The next run
+  says that the one before it was ended before it finished, gives the `--resume` command, names the files that are not as
+  that run found them, your own changes since among them, and says how to put them back and how to undo that.
+- **An agent that asks through MCP or the stop hook is no longer told to fix a check only a person can judge (#398).** When the
+  page does not tell which item a check means, or what still holds a name that should be gone was there before, `contexer_verify`
+  and the stop hook now give the check's name and the reason, and say that a person has to decide. With only such checks the agent
+  is asked for no change and may stop. The checks still count as not passed, and the work as not proven. A button that does
+  nothing, a page that throws and a server that fails are still the agent's to fix.
+- **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
+  ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
+  request names the file.
 - **A change that is not pushed is told its own reason (#467).** A moved submodule was refused with a sentence about workflows and
   contracts. Now a workflow, a contract, a symbolic link and a submodule each have their own, and a submodule is named with the
   commits it went between.

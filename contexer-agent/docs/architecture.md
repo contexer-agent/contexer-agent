@@ -1487,6 +1487,11 @@ failure it raises `SignInError` with what did not hold, the final URL, any
 and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
+A sign-in page that gives no sign of life before a step did anything on it is
+opened once more in every try (`CheckRunner.sign_in`, #629): a computer short of
+memory does that to a right page, and nothing was typed or sent. Silent again,
+the message names both causes and `[auth]` is not blamed.
+
 The sign-in is tried once, except in a run where the same steps signed in
 before anything was spent: in its replay after a coding turn
 (`LoopState.signed_in_before`) and in its replay of the earlier contracts
@@ -2786,7 +2791,9 @@ prompts; `tests/test_controller.py` pins what those produce.
   test` and `contexer issue build` refuse a dollar limit they could not
   keep before anything is spent (`budget.unenforceable`): a model with no
   known price, or a coding agent that reports no cost (Codex, OpenCode)
-  under `max_usd`. `contexer test` and `contexer issue build` read the
+  under `max_usd`. The header of a run says in one sentence what bounds its
+  spending, or that nothing does (`cli/run_resources.py: _spending`).
+  `contexer test` and `contexer issue build` read the
   same `[agents] max_usd` and rates (an issue build has no `--max-usd`
   flag, and says the refusal on the issue). Cached input: the
   Anthropic model marks the tools and the system prompt for caching, and
@@ -2930,7 +2937,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   that was asked for is gone from the path. With `[auth]`, being sent to the
   sign-in holds unless the goal names that address. Without it the sign-in is
   where a page that is still to be built leads too, so it holds nothing unless
-  the app's first page is that sign-in, or it is another site's.
+  the app's first page is that sign-in, or it is another site's. A goal asks
+  for the sign-in also when it is about registering or a forgotten password
+  (#380), in the forms listed in `landing.py: _BESIDE_SIGN_IN` only ("register a
+  loan" is about another page). For those words alone the draft goes on with a
+  warning that it was made from the sign-in page (`made_from_the_sign_in`).
+  When the steps of `[auth]` end on a step that is not the sign-in, no redirect
+  is seen, and the app's address is what that page is compared with.
   `Grounding.warning`:
   a page the goal names was not seen. No query, fragment or segment that may
   be a token is said (`observer/network.py: without_tokens`).
@@ -3365,11 +3378,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   users, `saved per user`). `private` counts after "is" or "keep it", or
   before something a user writes or keeps (a note, a list, an order), and
   not in a private room, lesson or key, a badge or filter, or words a page
-  prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
+  prints. Nor does it count of a secret of the app (a key, a token, the server's
+  address, #379): a second user would not show that. Not `my` alone, nor `add my own tags`, a name in quotes, or
   `orders per user` as a number. A claim is shown by a check that signs
   in, saves something, signs out, signs in under another name and expects
   it gone, with nothing deleted in between and a text long enough to be
-  that text. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
+  that text. It shows it for what it saved and for nothing else (#379): the noun
+  the sentence says it of has to be the noun in the name of the field that was
+  filled, or of the button that saved it when the field has none ("Title"). A
+  file that is uploaded counts by its name. A sentence that names two things
+  needs both, and where the thing cannot be told ("it is private") the sentence
+  stays on the list. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
   one more line under "Stated in the goal, checked by nothing"
   (`Contract.unchecked_lines`): at approval, in `contexer contract
   approve`, the issue comment and the pull request, and by name in the
@@ -3378,6 +3397,24 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   changes. It is not sent back to the drafting model, which has no second
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
+  The second entry is what is kept on the server (#318): "tasks are saved in a
+  database", "see it on another device". A
+  check that opens the page again does so in the browser that saved the task, so
+  an app that writes to `localStorage` passes it. Only a check that types a text,
+  saves it, asks the app with a `request` step (`GET`) and expects that text in
+  the `body` takes the sentence off the list; an address that holds the text does
+  not count, nor does `status`. The sentence has to be in one of a few plain forms:
+  what is saved, the verb and then the place, or something seen on another device.
+  "Show an error when it could not be saved to the server", a
+  "not", and "the page looks good on all devices" are none. The drafting model is
+  not told of `request`, as it would have to guess the address, so the sentence is
+  not sent back to it. There is no step that opens the app in a fresh session yet.
+  The third entry is what other people see of what somebody wrote ("other users can
+  see my comment"). A `request` carries the cookies of the check's own session, so
+  it shows this only when a second user signed in before it. "Everyone sees the same
+  prices" is no claim: after "the same" there has to be a thing that users keep.
+  What is typed into a search or a filter counts as saved for none of them. Each
+  line ends with what a person can do to see for themselves.
 - **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
   page lists two loans as plain blocks, a program reads their rows and the draft is told
   of them, and 14 of 15 checks of a live draft typed into
@@ -4323,6 +4360,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   and a stop marker must name the run's own `stopped` snapshot.
   `contexer runs show RUN` says which of the two a resume would do
   (`graph/resume_point.py`); it reads the checkpoint and changes nothing.
+  `contexer runs` lists a run with a checkpoint and no outcome as `stopped`
+  with that sentence, or as `running` while the run lock is a living
+  process's (#269), and the next run names it (`left_by_a_kill`).
 - **Not built.** The Tester does not explore inside the loop: `test` replays
   approved checks only.
 
@@ -4576,6 +4616,19 @@ OpenCode 1.4.3 is such a client: its `tools/call` carries no `_meta`
 to it while a replay runs, and nothing is shown in its place. A
 listener that raises is ignored: the verdict is the result's, with a
 listener or without.
+
+A failed check is left to a person when the page does not tell which item it
+means, or what still holds a name that should be gone was there before its steps
+(`replay.py: _a_persons`, #398): `verdict` gives its name, the reason and what a
+person can do, and no expected value, actual value or page. These are fewer than
+a run leaves to a person (`CheckResult.in_doubt`): a page that stayed as it was,
+threw, or had a failing server is the agent's, and so is a check the rate limit
+stopped. The hook and the server have no baseline: whether such a check passed
+before the agent's work is not known, so one that the agent just broke can be
+left to a person too. When every
+reason is such a check (`only_for_a_person`), the agent is asked for no change
+and the stop hook lets it stop. The outcome stays as it was, and both say that
+the work is not proven.
 
 The server is something the agent may call. The stop hook is something it
 cannot forget, but it can defeat it: the hook reads files in the project,
@@ -5035,7 +5088,8 @@ models built from the same catalog:
   or `assumed` (nobody says: the agents' expectation, or "not known" for
   the window and the prices). `model_capabilities(provider, model)` builds
   it with one read of the model list and no model request. `contexer
-  doctor` prints every row with its source, `contexer setup` prints it
+  doctor` prints every row with its source (an assumed one without the mark of
+  a check that passed), `contexer setup` prints it
   after saving, and `build_model` keeps it so `capabilities_of(model)`
   returns it for the chat model an agent runs on. `crew/base.py` reads two
   facts from it: native tool calling (whether a call returned as text is
@@ -6229,7 +6283,9 @@ sequenceDiagram
   `git diff-index --raw`, refused when a path is under `.github/`, is a
   contract other than the approved one, is a symbolic link or a submodule,
   when the contract in it does not hold the approved checks and approval,
-  when it is over 5 MB or adds a secret; then committed with `commit-tree`
+  when it is over 5 MB or adds a secret; a draft for the reasons `hand_off` has
+  (`_held_back`, one function for both: a change that deletes a file holding
+  secrets by name was a ready pull request here, #393); committed with `commit-tree`
   and pushed by id. No file of the change is written to that job's checkout
   and no hook runs. The changed files CI runs (`runs_in_ci.py`) are named in
   the pull request and in the issue's comment. It pushes with the token the
@@ -6649,7 +6705,7 @@ not taken. What is not taken for these reasons is said on stderr too, with the n
 | The app posts its own passing status | The app a pull request brings runs as the same user as Contexer, and on Linux can read the environment of the process that started it (`/proc/<pid>/environ`), though its own holds no token. Up to 0.11.0 that process held a token with `statuses: write`. In the workflow `contexer init --ci` writes, the job that runs the app has `contents: read` only; a second job with `statuses: write` checks out nothing, installs nothing and posts what the first said (`status/action.yml`, `status/post.py`). In a workflow with one job the replay step has no token (the three names Contexer reads are set empty, so one set for the whole job is not inherited) and a later step posts, after what the app wrote to `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_OUTPUT` is dropped. That is less than two jobs: the checkout stores the job's token unless `persist-credentials: false`, a process the app leaves running can read the later step's environment, a file it changed (the Python interpreter, `post.py`) runs in that step, and with `sudo`, which GitHub's own runners allow, it can read the runner's memory. Two jobs are apart only on separate machines: GitHub-hosted or ephemeral runners, not a self-hosted one that keeps its processes and files between jobs. The read token stays within the app's reach and reads the whole repository, other branches included. A job with `id-token: write` gives every step a way to ask for an identity token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`), which the action does not take away: do not give that permission to the job that runs the app. The `outcome` output is `error` when it would say pass and the replay step did not succeed, so an app that writes `outcome=pass` and ends the step's shell gains nothing from a `continue-on-error`. Not covered by either: the verdict is made on the machine the app ran on, so code written to deceive the gate can change Contexer or its result there and have a pass posted for its own commit. Two jobs keep the token away (no status on another commit or under another name), not the verdict honest. Someone who can push a branch can also change the workflow file. The gate finds broken behaviour; it does not replace reading a change from someone you do not trust |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |
 | Ctrl+C leaves an agent running | The agent's tree is killed (or its OpenCode session aborted) and the project restored |
-| A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, and about a secret in a committed file; `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
+| A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, about a secret in a committed file, and about committed files named like a saved session (`auth.json`, `cookies.txt`; one line for all of them, outside the limit of 20); `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
 | Text the app printed steers the coding agent | The failures, page errors and server log in a repair prompt are inside `<untrusted>` under a line that says they are evidence, not instructions. `tests/test_security.py` puts twelve hostile strings through every channel to every agent |
 | Snapshotting the wrong folder | A home folder or drive root is refused |
 | The PyPI package leaks local files | The sdist respects `.gitignore`; `.env` is never included |

@@ -63,6 +63,10 @@ def signed_out(project: Path, browser: _Browser) -> _Browser:  # noqa: F811
     # The goal is about signing in, the page it names was seen, or the step is another one: as before.
     ("Signing in with a valid password opens /dashboard", {"*": "/login"}, ""),
     ("On /login the password can be shown", {"*": "/login"}, ""),
+    ("Users can register", {"/": "/login"}, ""),
+    ("Add a forgot password link under the password field", {"/": "/login"}, ""),
+    ("Add a /forgot-password page that asks for an email", {"/": "/login", "*": "/login"}, ""),
+    ("Users can register a new loan", {"/": "/login"}, "/"),
     ("Signed-out visitors opening /admin end up at /login", {"*": "/login"}, ""),
     ("On /pricing there are 3 plans", {"/": "/login"}, ""),
     (GOAL, {"*": "/onboarding"}, ""),
@@ -246,6 +250,25 @@ def test_a_missed_redirect_is_said_after_the_trial(project: Path, signed_out: _B
     assert result.exit_code == 0 and len(model.prompts) == 1, result.output
     assert "every check ended on the sign-in page" in out.lower() and 'url = "/login"' in out
     assert "review it, then" not in out and "draft again" in out
+
+
+@pytest.mark.parametrize("seen_at_once", [True, False])
+def test_a_goal_about_registering_is_warned_about_once(
+    project: Path, signed_out: _Browser, monkeypatch: pytest.MonkeyPatch, fake_llm: Any, seen_at_once: bool  # noqa: F811
+) -> None:
+    """Whether the redirect was seen before the draft or only when it was tried. The draft can still be approved (#380)."""
+    signed_out.sends = {"/": "/login"} if seen_at_once else {}
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_: fake_llm(DRAFT, DRAFT))
+
+    async def preview(session: VerificationSession, app: Any, _contract: Any) -> Any:
+        return session.result(app, [], GateDecision(outcome="fail", refuted=1), require_approval=False)
+
+    monkeypatch.setattr(gate_cli, "preview_draft", preview)
+    monkeypatch.setattr(gate_cli, "_tried_results", lambda _result: _ran(LANDED, LANDED))
+    result = _invoke("contract", "draft", "Users can register", "--dir", str(project))
+    out = _plain(result.output)
+    assert result.exit_code == 0, result.output
+    assert out.count("made from the app's sign-in page") == 1 and "review it, then" in out
 
 
 # -- how long a page that is still loading is waited for -------------------------------------------------------
