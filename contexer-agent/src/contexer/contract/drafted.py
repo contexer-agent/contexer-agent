@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from contexer.contract.gone import closed_before_a_reload
 from contexer.contract.models import Contract
@@ -11,24 +11,62 @@ from contexer.contract.openform import apart_from_the_form
 from contexer.contract.plainrow import as_items
 from contexer.contract.sendback import Drafted
 from contexer.contract.unused import find_unused
-from contexer.verification.checks import Check, Locator
+from contexer.verification.checks import Check, Locator, whole_words
 from contexer.verification.models import AcceptanceCriterion
 
 # The goal says that it is a field for numbers, and not only what is typed there.
 _ASKS_FOR_NUMBERS = re.compile(r"(?<!\w )\bnumber\s+(?:input|field|box)(?:e?s)?\b|\b(?:an?|the|as|is) number\s+(?:input|field|box)(?:e?s)?\b|\bnumeric(?:al)?\s+(?:input|field|box)(?:e?s)?\b|\bspin\s?(?:button|box)|type=.?number", re.IGNORECASE)
+
+# A field one types into, as an outline writes it, the line for a field's placeholder (observer/playwright.py), and a text beside a field.
+_FIELD_LINE = re.compile(r"""^\s*- '?(?:textbox|searchbox|spinbutton) "((?:[^"\\]|\\.)*)["]""", re.MULTILINE)
+_PLACEHOLDER_LINE = re.compile(r'^- placeholder="(.*)"$', re.MULTILINE)
+_TEXT_LINE = re.compile(r"^\s*- '?text: (.*)$", re.MULTILINE)
 
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None, *, correction: str = "") -> list[list[Drafted]]:
     """What each of ``drafts`` becomes, so that a right app can pass it: a row is not asked for beside its open form
     (``openform.py``, #405). And that a form is closed is looked at before the page is opened again too (``gone.py``, #346).
     And what is looked for inside a list item that the page has as plain blocks is looked for in the ``item`` (``plainrow.py``, #437).
+    And a field with no label is not looked for by one (``as_named_fields``, #254).
 
     ``correction`` is what a person said of the draft: who asks for a list item there gets one. ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
-    made = [(name, said, as_items(as_text_boxes(goal, check, seen), seen, f"{goal}\n{correction}")) for name, said, check in drafts]
+    made = [(name, said, as_items(as_text_boxes(goal, as_named_fields(check, seen), seen), seen, f"{goal}\n{correction}")) for name, said, check in drafts]
     apart = apart_from_the_form(goal, made, seen)
     beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts], goal, seen))
     return [[made for _draft in parts for made in next(beside)] for parts in apart]
+
+
+def as_named_fields(check: Check, seen: str | None) -> Check:
+    """``check`` with ``textbox "Note title"`` for ``label "Note title"``, where the only name ``seen`` has for that field is its placeholder (#254).
+
+    An outline calls a field by its placeholder when it has nothing else, and a model takes that for a label, which no such field
+    has. The role finds it by either, also once it is a field for numbers or a search box. A field with a real label stays
+    as it was drafted, also when its placeholder says the same: a label that a person sees has a line of its own in the outline. The
+    label finds such a field also when the work makes a list to choose from of it, and the role does not.
+    """
+    fields = {_folded(name.replace('\\"', '"')) for name in _FIELD_LINE.findall(seen or "")}
+    fields &= {_folded(name) for name in _PLACEHOLDER_LINE.findall(seen or "")}
+    texts = _TEXT_LINE.findall(seen or "")
+
+    def named(target: Locator | None) -> Locator | None:
+        label = target.label if target is not None else None
+        if target is None or not label or _folded(label) not in fields or any(whole_words(label).search(text) for text in texts):
+            return target
+        return target.model_copy(update={"label": None, "role": "textbox", "name": label})
+
+    return _with_targets(check, named)
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _with_targets(check: Check, named: Callable[[Locator | None], Locator | None]) -> Check:
+    """``check`` with what ``named`` makes of each target; the very same one when that changes none."""
+    steps = [step.model_copy(update={"target": named(step.target)}) for step in check.steps]
+    expect = [e.model_copy(update={"target": named(e.target), "before": named(e.before)}) for e in check.expect]
+    return check if steps == check.steps and expect == check.expect else check.model_copy(update={"steps": steps, "expect": expect})
 
 
 def as_text_boxes(goal: str, check: Check, seen: str | None) -> Check:
@@ -44,9 +82,7 @@ def as_text_boxes(goal: str, check: Check, seen: str | None) -> Check:
             return target
         return target.model_copy(update={"role": "textbox"})
 
-    steps = [step.model_copy(update={"target": named(step.target)}) for step in check.steps]
-    expect = [e.model_copy(update={"target": named(e.target), "before": named(e.before)}) for e in check.expect]
-    return check if steps == check.steps and expect == check.expect else check.model_copy(update={"steps": steps, "expect": expect})
+    return _with_targets(check, named)
 
 
 def as_drafted(contract: Contract, seen: str | None) -> Contract:

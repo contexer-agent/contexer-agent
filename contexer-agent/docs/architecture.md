@@ -3209,6 +3209,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
   it does. The expectation may then be left out, as long as something still says
   what stays, or come back as the heading by its role (`still_there`, above).
+- **A label that is only a placeholder is looked for as a text box** (`contract/drafted.py: as_named_fields`, #254). The outline calls a
+  field by its placeholder when it has nothing else, and `get_by_label` never finds one. Written anew only where the page has a field of
+  exactly that name, a placeholder that says the same, and no text beside it that does: a field with a real label keeps its
+  `label`. A `<label>` that is not tied to its field, above a placeholder with the same words, is not told from a real one and stays too.
 - **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
   the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
