@@ -115,6 +115,29 @@ the run: it watches while the agent works, its eyes are wide during a replay,
 it sleeps when the model has sent nothing for three minutes, and it shows how
 the last verdict went. None of it is drawn in a log, a pipe or with `--plain`.
 
+In a terminal of at least 84 columns and 24 rows, with 256 colours or more,
+the lanes give way to an owl that acts out the run. It reads, searches, writes
+and runs commands as the coding agent does, and flies from check to check while
+the browser replays them:
+
+- The wire under it has a mark for each check: `✓` proven, `✗` failed, `?` could
+  not be tried, `●` under replay, `○` still to come. Checks that do not fit are
+  counted at the ends.
+- The bold line says what happens now, the one under it who does it.
+- Beside the owl is what failed in the last verdict, with what the browser saw,
+  and what the agent did last.
+- It nods off after 30 seconds with nothing from the model and sleeps after three
+  minutes.
+
+When the checks are ready to approve, the owl holds up a sign and the arrow keys
+go through the checks, each with its steps. Type `y` and press Enter to approve,
+or `n`, `e` or a sentence, as at the prompt of a smaller terminal. No key
+approves by itself, and neither does pasted text: a paste waits in the line until
+you press Enter. The terminal's tab says how far the run is and when it waits for
+you.
+
+To hold it still, set `CONTEXER_NO_MOTION=1`: the words stay the same.
+
 The pictures below are from real runs with Claude Code and were made before
 the lanes and the mascot were added: the block in the first two looks as it
 did then, and the lines that stay are unchanged.

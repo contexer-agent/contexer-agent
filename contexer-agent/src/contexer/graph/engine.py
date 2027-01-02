@@ -355,7 +355,8 @@ class GraphController:
             if became := what_became(ctx.shadow, ctx.run.run_id, ctx.shadow.times_kept(ctx.run.run_id), current, f"in attempt {asking}"):
                 ctx.event("revert", became)
         elif left:
-            ctx.event("revert", f"Not put back to where the run left off, because a program has it open: {', '.join(left)}. This run goes on with it as it is.")
+            said = f"Not put back to where the run left off, because a program has it open: {', '.join(left)}. This run goes on with it as it is."
+            ctx.event("revert", said, put_back=False)
         said = ""
         if put_back:
             # It may be what a cut-off turn left, or what the person changed since. Code cannot tell which, so it

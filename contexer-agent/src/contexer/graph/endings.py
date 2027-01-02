@@ -136,7 +136,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
         kept = f" The unfinished work is kept: `contexer restore {ctx.run.run_id} --stopped` brings it back."
     (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)  # what the project holds now is what the outcome says it does
     # The files that hold secrets are in no snapshot; their own copy is from before the first turn (kept_secrets.py).
-    said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
+    said, remains, _ = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
     if remains and best is None:
         put_back += f", except {named(remains)}"
     kept += f" {said}" if said else ""

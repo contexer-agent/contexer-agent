@@ -4,6 +4,18 @@
 
 ### Added
 
+- **An owl shows what a run is doing (#625, #626).** In a terminal of at least 84 columns and 24 rows the block that is
+  redrawn is mostly a picture now: the steps of the run, a wire with a mark for each check, and an owl that flies to the
+  check the browser replays. While the coding agent works it reads, searches, writes or runs a command as the agent
+  does, and it falls asleep when the model is silent. One line says what happens now and one who does it; what failed
+  stands beside the owl with what the browser saw. A smaller terminal, or one with fewer colours, keeps the block it
+  had. Logs, pipes, `--plain` and `--json` do not change. `CONTEXER_NO_MOTION=1` holds the owl still.
+  `contexer demo --fix` shows its repair loop the same way, with no key and no model.
+- **The checks can be read one by one where they are approved (#627).** In such a terminal the arrow keys go through the
+  checks under the question, each with its steps and what it expects. Only a typed `y` or `yes` and then Enter approves:
+  not an arrow key, an empty Enter, a paste, or a key pressed before the question was there. The owl carries a letter
+  while the pull request is opened, and the terminal's tab says how far the run is and when it waits for you. A script
+  that types at the question should use `--yes`: a `y` and Enter sent at once count as a paste.
 - **A fault that only the review saw gets a repair (#262).** When every check passed, the review's medium and high notes
   are now put to the coding agent once, also where no program could confirm them. In live runs such notes named a payment
   taken twice after a lost connection and one of two payments lost, and nothing was done about them. The coding agent is
@@ -191,6 +203,13 @@
 
 ### Fixed
 
+- **A check that could not be tried is not drawn as a failure while the browser is at work (#625).** When a button a
+  check clicks is not on the page, the run view marked it `✗` and counted it in red until the verdict came and called it
+  "could not be checked". It is marked `?` from the start now.
+- **Checks that were never shown cannot be approved (#627).** `contexer run --resume ID --correct "..." --json` at a
+  terminal asked for an approval without printing the checks, and a `y` approved them. Nothing is asked there now: the
+  run ends not approved and says to run without `--json`, or to add `--yes`. And a `y` that was typed or pasted before
+  the second question, for checks drafted without seeing the app, is no answer to it any more.
 - **A rate limit no longer hides a crash in a run (#573).** A page crashed while nothing was stored, your app answered the
   check with 429 all through the next attempt, and in the one after it the check passed on what other checks had saved: the
   run could end as succeeded. Now the last attempt in which the check really ran is what counts, unless a turn since

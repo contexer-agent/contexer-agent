@@ -15,6 +15,7 @@ from contexer.cli import term
 from contexer.cli.ctrl_c import ends_at_ctrl_c
 from contexer.cli.gate_cli import compiler_llm, run_verification
 from contexer.cli.run_cli import _render
+from contexer.cli.runview import RunView
 from contexer.cli.setup_cli import ensure_browser
 from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
@@ -64,16 +65,16 @@ def demo(
     agent = ScriptedAgent([{"app.js": fixed_app_js()}])
     contract = ContractStore(project).load("todo-basics")
 
-    def on_event(kind: str, message: str) -> None:
-        if kind == "verdict":
-            passed = ": PASS:" in message
-            console.print(f"  {term.mark('pass' if passed else 'fail')} [{'green' if passed else 'red'}]{escape(message)}[/]")
-        elif kind in ("phase", "revert", "strategy", "agent-done"):
-            console.print(f"  [dim]{escape(message)}[/]")
-
-    # The loop of `contexer run`, with no model: fixed rules decide each next step.
+    # The loop and the view of `contexer run`, with no model: fixed rules decide each next step.
+    settings = RunSettings(max_repair_rounds=1)
+    view = RunView(
+        console, project=project, goal=contract.goal, max_attempts=settings.max_repair_rounds + 1, agent=agent.describe()
+    )
     with ends_at_ctrl_c(console, project, also=where) as stop:
-        outcome = stop.run(GraphController(project, agent, RunSettings(max_repair_rounds=1), on_event=on_event).run(contract))
+        try:
+            outcome = stop.run(GraphController(project, agent, settings, on_detail=view.handle).run(contract))
+        finally:
+            view.stop()
     _render(console, outcome)
     _maybe_open(Path(outcome.run_dir, "report.html"), open_report)
     raise typer.Exit(code=outcome.exit_code)

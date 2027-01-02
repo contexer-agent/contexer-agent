@@ -6524,7 +6524,9 @@ the values a view needs). Two things come from the same events:
   review are one line each. They are printed once, so a terminal, a CI
   log and a pasted issue show the same thing. The coding agent's tool
   calls are not printed unless `--verbose`.
-- *A block redrawn in place*, in a terminal only (`cli/runblock.py`): the
+- *A block redrawn in place*, in a terminal only. With 84 columns, 24 rows
+  and 256 colours or more it is the stage described below; in every other
+  terminal it is this one (`cli/runblock.py`): the
   mascot (`cli/mascot.py`) beside the plan of the run (`✓ draft  ✓ approve
   › build  · prove  · review  · hand off`, the step it is at marked), the
   attempt and the most attempts the run may make, and the run's clock with
@@ -6540,6 +6542,34 @@ the values a view needs). Two things come from the same events:
   kinds of events, so a redraft after a correction in the middle of a run
   still shows `build`. Nothing says how full a model's context is, so the
   block does not either.
+
+  *The stage* (`cli/stage.py`) is always 23 rows, so nothing jumps. The goal,
+  the clock and the money are at the top, then the steps of the run. Under
+  them an owl stands on a wire with a mark for each check, at the check the
+  browser replays, and one line says what happens now with one under it for
+  who does it. Beside the owl is what failed in the last verdict and what the
+  agent did last. More checks than fit are counted at the ends of the wire
+  (`‹ 2`, `2 ›`). The marks are honest about three ends: proven, failed, and
+  could not be tried. `cli/gestures.py` reads the owl's gesture from the run's
+  own events and `cli/owl.py` draws it; a tool no table knows is the plain
+  owl, and the run never waits for a gesture to end. The owl is blue: green,
+  red and yellow keep their one meaning. The text has the terminal's own
+  colours, so it reads on a light background. `CONTEXER_NO_MOTION=1` holds
+  everything still and keeps the words. If drawing the stage fails, the
+  smaller block is drawn: a picture never stops a run. One limit is known: a
+  window made lower during a run scrolls the top rows of the stage away before
+  the view hears of it, and those few rows stay in the scrollback.
+
+  *The question* (`cli/ask_panel.py`). Under the list of checks to approve, a
+  terminal with room for the stage has a panel: the owl with its sign, the
+  chosen check with its steps (the arrow keys choose) and the line being typed.
+  The panel decides nothing. It gives back the line that was typed when Enter
+  is pressed, and `run_approval.py` judges it as it judges a prompt's. Keys
+  pressed before the panel was drawn are thrown away, and an Enter that arrives
+  with other text, or within 50 ms of it, is part of a paste and becomes a
+  space. Where the keys cannot be read the prompt asks. While the pull request
+  is opened the owl carries a letter (`stage.handing_over`), and the terminal's
+  tab says how far the run is (`term.tab`).
 
   The block is always at least one row shorter than the terminal
   (`runblock.draw`). It is erased from the row under it, and a terminal
@@ -6627,7 +6657,7 @@ lane, so a tool call is never read as Contexer editing the project.
 ReplayProgress`); the graph sends each report as an event: `browser` once
 the browser is launched (`browser`, `version` and `headless` as the browser
 itself reported them, `url`, `checks`), then `check-start` and `check-done`
-(`id`, `index`, `of`, and on the second `passed`, `seconds`, `flaky`) for
+(`id`, `index`, `of`, and on the second `passed`, `verdict`, `seconds`, `flaky`) for
 every check, before the verdict. A watcher that raises does not fail the
 replay. `result.json` records the browser (`browser: {name, version,
 headless}`), and the report and `contexer verify` name it. `--headed`

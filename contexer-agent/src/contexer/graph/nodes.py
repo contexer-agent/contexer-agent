@@ -1076,6 +1076,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # attempt: its verdict from then stands in for it (COST-10). It is replayed once more at the end.
             carried = _carried_from_baseline(ctx, stale)
             proving = check_count(contracts) - len(carried)
+            _announce_checks(ctx)  # a run resumed here had no coding turn that told which checks are its own
             ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving, actor="chromium")
             log_from = _log_size(ctx.run.server_log)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
@@ -1762,12 +1763,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         elif terminal != "succeeded" and best is None and final_n > 0:
             _go_back(ctx, baseline)
         # The files that hold secrets are in no snapshot: a missing one comes back from its own copy (kept_secrets.py).
-        secrets_said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
+        secrets_said, remains, secrets_back = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
         if terminal not in ("succeeded", "tampered") and best is None and final_n > 0:
             but = f", except {named(remains)}, which no snapshot holds" if remains else ""
             ctx.event("revert", f"No attempt produced a working app; restored the project as it was{but}.")
         if secrets_said:
-            ctx.event("revert", secrets_said)
+            ctx.event("revert", secrets_said, put_back=secrets_back)
         waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
@@ -2812,7 +2813,7 @@ def _replay_watcher(ctx: RunContext) -> Callable[[str, ReplayProgress], None]:
             return
         said: dict[str, Any] = {"actor": "chromium", "contract": contract_id, "id": progress.criterion_id, "index": progress.index, "of": progress.total}
         if progress.kind == "check-done":
-            said.update(passed=bool(progress.passed), seconds=round(progress.seconds, 2), flaky=progress.flaky)
+            said.update(passed=bool(progress.passed), verdict=progress.verdict, seconds=round(progress.seconds, 2), flaky=progress.flaky)
         ctx.detail(progress.kind, **said)
 
     return tell

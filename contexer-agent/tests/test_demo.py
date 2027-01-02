@@ -1,6 +1,7 @@
 """`contexer demo`: the zero-setup first run."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -109,3 +110,24 @@ def test_demo_catches_the_bug_then_fix_passes(tmp_path: Path) -> None:
 
     runs = [json.loads(p.read_text(encoding="utf-8")) for p in (tmp_path / "b" / ".contexer" / "runs").glob("*/run.json")]
     assert [r["engine"] for r in runs] == ["graph"] and runs[0]["terminal"] == "succeeded"
+
+def test_the_repair_loop_of_the_demo_is_shown_as_a_run_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is where a new user first sees a run, so it has the view of `contexer run`, and takes it away at the end."""
+    from contexer.cli import demo_cli, runview
+
+    seen: list[str] = []
+
+    class Watched(runview.RunView):
+        def handle(self, event: Any) -> None:
+            seen.append(event.kind)
+            super().handle(event)
+
+        def stop(self) -> None:
+            seen.append("stopped")
+            super().stop()
+
+    monkeypatch.setattr(demo_cli, "RunView", Watched)
+    fixed = CliRunner().invoke(app, ["demo", "--dir", str(tmp_path / "demo"), "--fix"])
+    assert fixed.exit_code == 0, fixed.output
+    assert {"check-start", "check-done", "verdict"} <= set(seen) and seen[-1] == "stopped"
+    assert "Attempt 1" in fixed.output and "7 of 7 checks proven" in fixed.output

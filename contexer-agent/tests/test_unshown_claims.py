@@ -267,9 +267,9 @@ def test_the_words_of_the_goal_are_not_read_as_the_agents_rate_limit() -> None:
 
 @pytest.mark.parametrize("unit", ["not a private ", "keep it x ", "\n", "private "])
 def test_a_long_goal_is_read_in_a_moment(unit: str) -> None:
-    began = time.perf_counter()
+    began = time.process_time()
     unshown_claims(unit * (40_000 // len(unit)), [])
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < 5
 
 
 # -- one check clears the sentence it is about, and no other (#379) ------------------------------------------------------

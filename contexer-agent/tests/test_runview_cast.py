@@ -215,6 +215,21 @@ def test_a_check_that_failed_in_this_replay_is_marked_before_the_verdict() -> No
     assert line.split()[0] == "✗"
 
 
+def test_a_check_that_could_not_be_tried_is_not_counted_or_marked_as_failed() -> None:
+    view, _ = _view()
+    _turn(view)
+    _replay(view)
+    _send(view, "check-done", at=32, actor="chromium", contract="todo", id="add", index=1, of=3, passed=False, verdict="unverified", seconds=0.8, flaky=False)
+    lines = _block(view, 33.0)
+    assert any("1 of 3 replayed" in line for line in lines) and "failed" not in "\n".join(lines)
+    assert next(line for line in lines if "Adding a task" in line).split()[0] == "?"
+    _send(view, "check-done", at=34, actor="chromium", contract="todo", id="count", index=2, of=3, passed=False, verdict="refuted", seconds=0.8, flaky=False)
+    _send(view, "check-done", at=35, actor="chromium", contract="todo", id="delete", index=3, of=3, passed=False, seconds=0.8, flaky=False)  # an older run's event
+    lines = _block(view, 36.0)
+    assert any("3 of 3 replayed · 2 failed" in line for line in lines)
+    assert next(line for line in lines if "Completing a task" in line).split()[0] == "✗"
+
+
 def test_after_the_verdict_the_browser_lane_says_what_the_last_replay_proved() -> None:
     view, _ = _view()
     _turn(view)

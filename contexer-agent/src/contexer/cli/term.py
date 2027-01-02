@@ -40,8 +40,8 @@ TERMINAL_STYLE = {
     "internal_error": "red",
 }
 
-_MARKS = {"pass": ("✓", "+"), "fail": ("✗", "x"), "open": ("?", "?"), "warn": ("!", "!"), "info": ("›", ">"), "todo": ("·", "-")}
-_MARK_STYLE = {"pass": "green", "fail": "red", "open": "yellow", "warn": "yellow", "info": "dim", "todo": "dim"}
+_MARKS = {"pass": ("✓", "+"), "fail": ("✗", "x"), "open": ("?", "?"), "warn": ("!", "!"), "info": ("›", ">"), "todo": ("·", "-"), "at": ("●", "*"), "wait": ("○", "o")}
+_MARK_STYLE = {"pass": "green", "fail": "red", "open": "yellow", "warn": "yellow", "info": "dim", "todo": "dim", "at": "cyan", "wait": "dim"}
 
 
 def _encodable(char: str) -> bool:
@@ -147,6 +147,24 @@ def plain_console(file: Any = None) -> Console:
 
 def is_plain(console: Console) -> bool:
     return isinstance(console.file, _PlainFile)
+
+
+def tab(console: Console, text: str) -> None:
+    """Name the terminal's tab ``contexer: text``; "" gives it back. Only a terminal of a person's own has one.
+
+    ``FORCE_COLOR`` in a CI job makes Rich call a log a terminal, so the file itself is asked."""
+    if console.is_terminal and not console.is_dumb_terminal and console.file.isatty() and not is_plain(console):
+        console.set_window_title(f"contexer: {text}" if text else "")
+
+
+@contextmanager
+def waiting(console: Console) -> Iterator[None]:
+    """Around a question to the person: the tab says that Contexer waits for them."""
+    tab(console, "waiting for you")
+    try:
+        yield
+    finally:
+        tab(console, "")
 
 
 def header(console: Console, command: str, subject: str = "") -> None:
