@@ -157,6 +157,16 @@ def tab(console: Console, text: str) -> None:
         console.set_window_title(f"contexer: {text}" if text else "")
 
 
+@contextmanager
+def waiting(console: Console) -> Iterator[None]:
+    """Around a question to the person: the tab says that Contexer waits for them."""
+    tab(console, "waiting for you")
+    try:
+        yield
+    finally:
+        tab(console, "")
+
+
 def header(console: Console, command: str, subject: str = "") -> None:
     """``contexer run · Users can export their data``: the first line of a command's output."""
     console.print()

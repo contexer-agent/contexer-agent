@@ -6416,7 +6416,7 @@ lane, so a tool call is never read as Contexer editing the project.
 ReplayProgress`); the graph sends each report as an event: `browser` once
 the browser is launched (`browser`, `version` and `headless` as the browser
 itself reported them, `url`, `checks`), then `check-start` and `check-done`
-(`id`, `index`, `of`, and on the second `passed`, `seconds`, `flaky`) for
+(`id`, `index`, `of`, and on the second `passed`, `verdict`, `seconds`, `flaky`) for
 every check, before the verdict. A watcher that raises does not fail the
 replay. `result.json` records the browser (`browser: {name, version,
 headless}`), and the report and `contexer verify` name it. `--headed`

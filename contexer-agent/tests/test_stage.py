@@ -636,3 +636,36 @@ def test_the_tab_is_left_alone_without_a_terminal_of_its_own() -> None:
     _turn(view, 1.0)
     view.stop()
     assert "\x1b]0;" not in file.getvalue()
+
+
+def test_a_replay_of_a_resumed_run_says_its_attempt_and_blames_no_earlier_contract() -> None:
+    """A run that was cut off while it proved goes on with no coding turn, so nothing named the attempt."""
+    view = RunView(_console(), agent=AGENT, max_attempts=3)
+    view._refresh = lambda: None  # type: ignore[method-assign]
+    _send(view, "phase", "Attempt 2: proving 3 checks in Chromium", at=1.0, n=2, proving=3, actor="chromium")
+    _start(view, 0, 2.0)
+    shown = "\n".join(_lines(view, 3.0))
+    assert "earlier contract" not in shown  # whose checks they are is not known
+    assert "attempt 2 of 3" in shown
+
+
+def test_a_fault_in_the_picture_does_not_stop_the_hand_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fault(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("no such picture")
+
+    monkeypatch.setattr(stage.owl, "frame", fault)
+    console, did = _console(100, 30), []
+    with stage.handing_over(console, "Opening a pull request"):
+        did.append("pushed")
+    assert did == ["pushed"]
+    assert "Opening a pull request" in console.file.getvalue()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(("still", "times"), [("1", 2), ("", 8)])
+def test_a_picture_that_holds_still_is_drawn_less_often(monkeypatch: pytest.MonkeyPatch, still: str, times: int) -> None:
+    """Only its clock changes, and every drawing is some kilobytes: that counts over SSH."""
+    monkeypatch.setenv("CONTEXER_NO_MOTION", still)
+    view = RunView(_console(), agent=AGENT, max_attempts=3)
+    view.start()
+    assert view._live is not None and view._live.refresh_per_second == times
+    view.stop()

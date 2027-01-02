@@ -833,3 +833,36 @@ def test_the_keys_of_a_pty_and_its_mode_are_put_back(monkeypatch: pytest.MonkeyP
         after[3] &= ~getattr(termios, "PENDIN", 0x20000000) if sys.platform == "darwin" else ~0
         assert after == before
     os.close(master)
+
+
+def _tab_at(monkeypatch: pytest.MonkeyPatch, screen: Screen, name: str, answer: Any) -> list[str]:
+    """Replace the question ``name`` of ``run_cli`` or typer; the titles of the tab until it is asked are kept."""
+    asked: list[str] = []
+
+    def question(*_args: Any, **_kwargs: Any) -> Any:
+        asked.extend(re.findall(r"\x1b\]0;(.*?)\x07", screen.raw))
+        return answer
+
+    monkeypatch.setattr(run_cli, name, question) if hasattr(run_cli, name) else monkeypatch.setattr(typer, name, question)
+    return asked
+
+
+def test_the_tab_says_it_waits_at_the_questions_around_a_run_too(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The approval of a contract before the run, and whether to publish after it."""
+    monkeypatch.setattr(run_cli, "is_interactive", lambda: True)
+    said = ["contexer: waiting for you"]
+
+    screen = Screen(300)
+    asked = _tab_at(monkeypatch, screen, "_ask_approval", ("reject", ""))
+    with pytest.raises(typer.Exit):
+        run_cli._approve(screen.console, ContractStore(tmp_path), Contract(id="todo", goal="A task can be added"), False)
+    assert asked == said and re.findall(r"\x1b\]0;(.*?)\x07", screen.raw)[-1] == ""
+
+    for publish in (
+        lambda console: run_cli._publish_unproven(console, 2, ask=True),
+        lambda console: run_cli._publish_own_work(console, ["notes.md"], ask=True),
+    ):
+        screen = Screen(300)
+        asked = _tab_at(monkeypatch, screen, "confirm", True)
+        assert publish(screen.console) is True
+        assert asked == said and re.findall(r"\x1b\]0;(.*?)\x07", screen.raw)[-1] == ""

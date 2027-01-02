@@ -15,6 +15,7 @@ from contexer.agents.base import AgentTurn, SessionTotals
 from contexer.contract import ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.graph import GraphController, ResumeError
+from contexer.graph.context import RunEvent
 from contexer.procutil import spawn_tree
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import (
@@ -630,10 +631,15 @@ async def test_a_run_stopped_while_proving_resumes_with_the_app_running(project:
     stopped = controller.last_outcome
 
     agent = RecordingAgent([{"app.js": GOOD_JS}])
-    resumed = await _graph(project, agent).resume(stopped.run_id)
+    events: list[RunEvent] = []
+    resumed = await _graph(project, agent, on_detail=events.append).resume(stopped.run_id)
 
     assert resumed.terminal == "succeeded", resumed.reason
     assert [a.outcome for a in resumed.attempts] == ["pass"]
+    # No coding turn told the view which checks are this run's own: it is told before they are replayed.
+    kinds = [event.kind for event in events]
+    assert kinds.count("checks") == 1 and kinds.index("checks") < kinds.index("check-start")
+    assert events[kinds.index("checks")].data["goal"] == GOAL
     assert not any("did not start" in (a.note or "") for a in resumed.attempts)
 
 

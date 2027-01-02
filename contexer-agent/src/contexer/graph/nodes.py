@@ -1057,6 +1057,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # attempt: its verdict from then stands in for it (COST-10). It is replayed once more at the end.
             carried = _carried_from_baseline(ctx, stale)
             proving = check_count(contracts) - len(carried)
+            _announce_checks(ctx)  # a run resumed here had no coding turn that told which checks are its own
             ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving, actor="chromium")
             log_from = _log_size(ctx.run.server_log)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())

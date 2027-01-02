@@ -150,7 +150,10 @@ def handing_over(console: Console, text: str) -> Iterator[None]:
     began, still = time.monotonic(), is_still()
 
     def picture() -> Group:
-        return Group(*_letter(text, time.monotonic() - began, console.size.width, still))
+        try:
+            return Group(*_letter(text, time.monotonic() - began, console.size.width, still))
+        except Exception:  # a fault in a picture is no reason to keep the work back
+            return Group(Text(f"  {_said(text)}...", "dim"))
 
     with Live(get_renderable=picture, console=console, refresh_per_second=8, transient=True):
         yield
@@ -339,7 +342,8 @@ def _replayed(view: RunView) -> str:
     replay, check = view.replay, _own_check(view)
     if check is not None:
         return _said(check.get("description") or check.get("id"))
-    at_one = replay is not None and not replay["aside"] and (replay["running"] or replay["done"])
+    # Whose checks these are is known once the run has named its own.
+    at_one = view.contract_id and replay is not None and not replay["aside"] and (replay["running"] or replay["done"])
     return "A check of an earlier contract" if at_one and view.step == "prove" else ""
 
 

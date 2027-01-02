@@ -75,7 +75,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from contexer.cli import gestures, runblock, term
+from contexer.cli import gestures, runblock, stage, term
 from contexer.cli.lastwords import say_why
 from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK
 from contexer.cli.term import escape
@@ -255,6 +255,7 @@ class RunView:
             self._now("", event.at)
         elif kind == "phase" and data.get("proving"):
             self.step = "prove"
+            self.attempt = int(data.get("n") or self.attempt)  # a run resumed here began no attempt
             self._now(f"Proving {data['proving']} checks in Chromium", event.at, "chromium")
             self._begin_replay(int(data["proving"]))
         elif kind == "phase-quiet":
@@ -567,7 +568,8 @@ class RunView:
         """Begin drawing the live block. Does nothing where there is no terminal (CI, a pipe)."""
         with self._lock:
             if self._live is None and self.console.is_terminal:
-                self._live = Live(_Block(self), console=self.console, refresh_per_second=8, transient=True)
+                often = 2 if stage.is_still() else 8  # with nothing that moves only the clock changes
+                self._live = Live(_Block(self), console=self.console, refresh_per_second=often, transient=True)
                 self._live.start()
 
     def stop(self) -> None:
