@@ -139,10 +139,24 @@ def coding_tokens(outcome: RunOutcome) -> str:
     return turns_words((a.agent.usage.model_dump() if a.agent.usage is not None else None, a.agent.tokens) for a in outcome.attempts)
 
 
-def _run_budget_note(budget: Budget | None) -> str:
-    if budget is None or budget.max_total_usd is None:
-        return ""
-    return f" · one budget of ${budget.max_total_usd:.2f} for the coding agent and Contexer's agents"
+def _spending(agent: CodingAgentAdapter, settings: RunSettings, budget: Budget | None, has_model: bool) -> str:
+    """What bounds the spending of a run, in one sentence; that nothing does is said too (#263).
+
+    ``has_model``: Contexer's own agents have a model. Without one they spend nothing, and nothing is said of them.
+    """
+    first = settings.budget_usd
+    if budget is not None and budget.max_total_usd is not None and agent.reports_cost:  # refused before the run where it does not
+        both = f"one budget of ${budget.max_total_usd:.2f} for the coding agent and Contexer's agents"
+        return both + (f", of which the coding agent stops at ${first:.2f}" if first else "")
+    own = f"Contexer's own agents stop at ${budget.max_cost_usd:.2f}" if has_model and budget is not None and budget.max_cost_usd else ""
+    if not agent.reports_cost:  # Codex and OpenCode
+        said = f"no spending limit: {agent.name} does not report what it costs (attempts and time still limit the run)"
+    elif first:
+        said = f"the coding agent stops at ${first:.2f}"
+        own = own or ("Contexer's own agents have no dollar limit" if has_model else "")
+    else:
+        said = f"no spending limit{' for the coding agent' if own else ''} (set one with --max-usd)"
+    return said + (f"; {own}" if own else "")
 
 
 def _estimate(
@@ -203,21 +217,14 @@ def repair_rounds(project: AgentSettings, *, rounds: int | None, attempts: int |
     return rounds if rounds is not None else project.repair_rounds
 
 
-def _limits_line(agent: CodingAgentAdapter, settings: RunSettings) -> str:
+def _limits_line(agent: CodingAgentAdapter, settings: RunSettings, budget: Budget | None, has_model: bool) -> str:
     repairs = settings.max_repair_rounds
     limits = (
         f"up to {repairs + 1} attempts (1 build, then up to {repairs} repair{'' if repairs == 1 else 's'})"
         if repairs
         else "1 attempt (the build, no repair)"
     )
-    if settings.budget_usd:
-        # Codex and OpenCode report no cost: the round and time limits bound their runs instead.
-        limits += (
-            f" · no spending limit ({agent.name} reports no cost)"
-            if not agent.reports_cost
-            else f" · budget ${settings.budget_usd:.2f}"
-        )
-    return limits
+    return f"{limits} · {_spending(agent, settings, budget, has_model)}"
 
 
 def choose_agent(project: AgentSettings, flag_name: str | None, flag_model: str | None) -> tuple[str, str | None]:

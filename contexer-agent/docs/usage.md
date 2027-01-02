@@ -936,7 +936,8 @@ What real projects ran into:
   onboarding, accepted the terms or paid is sent to that step from every page,
   and the checks would be about that step. A warning says so, `contexer run` asks
   a second time, and `contexer run --yes` and `contexer verify "GOAL"` end with
-  exit code 2. Finish the step for the test account, for example in the command
+  exit code 2. The same goes when the steps of `[auth]` themselves end on such a
+  step. Finish the step for the test account, for example in the command
   of `[app] reset`, and draft again; if the other page is the one you mean, name
   it in the goal. Any other redirect is only said, with a warning when a page the
   goal names was not seen, as one that is still to be built. That goes for a step
@@ -952,7 +953,13 @@ What real projects ran into:
   the values of a test account in `.env`, and run the command again. An app may
   send every address it does not know to its sign-in, so a goal for a new public
   page can be stopped too: `--signed-out` drafts it for somebody who is not
-  signed in. A goal about signing in is not stopped. When the app sends the
+  signed in. A goal about signing in is not stopped. Nor is one about
+  registering or a forgotten password, in some wordings only: "Users can
+  register", "Visitors can create an account", "register with an email and a
+  password", "Add a forgot password link", "People can reset their password".
+  Such words can also be about a record behind the sign-in, so a warning says
+  that the checks were made from the sign-in page. For any other wording add
+  `--signed-out`, or name the page (`/login`) in the goal. When the app sends the
   browser on only after the page was read, the draft is made, and `contract
   draft` says that every check ended on the sign-in page.
 - **The first sign-in on a dev server is slow.** The first visit compiles each

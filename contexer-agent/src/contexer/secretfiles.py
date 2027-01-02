@@ -71,5 +71,38 @@ def is_secret_file(path: str) -> bool:
     return name.startswith("id_") and "." not in name and not _is_program(name, folders)
 
 
+# What tools call a saved session or an account's credentials, without `-`, `_` and the dot in front.
+_SESSION_NAMES = frozenset(
+    {"auth.json", "cookies.txt", "cookies.json", "credentials.json", "storagestate.json", "serviceaccount.json", "serviceaccountkey.json"}
+)
+# `locales/en/auth.json` is the text of a sign-in page, and so is `content/de/auth.json`: a folder named as a language.
+_TEXT_FOLDERS = frozenset("i18n intl lang langs language languages locale locales messages translation translations".split())
+_LANGUAGE_FOLDER = re.compile(
+    r"(ar|bg|bn|ca|cs|da|de|el|en|es|et|fa|fi|fr|he|hi|hr|hu|id|it|ja|ko|lt|lv|ms|nb|nl|no|pl|pt|ro|ru|sk|sl|sr|sv|th|tr|uk|ur|vi|zh)"
+    r"([-_]([a-z]{2}|[a-z]{4}|419))?"
+)
+# In a `.auth/` folder, where a browser's state is kept, these are no state.
+_SETTINGS = frozenset({"package", "tsconfig", "jsconfig"})
+
+
+def named_like_a_session(path: str) -> bool:
+    """True when the file at ``path`` is named like a saved session or credentials (``auth.json``, ``cookies.txt``).
+
+    Only for a warning that a person reads (``riskscan.py``): many such files hold neither, so nothing is kept
+    away from an agent, a snapshot or a commit for it. That is :func:`is_secret_file`.
+    """
+    *folders, name = [part for part in path.replace("\\", "/").lower().split("/") if part] or [""]
+    words = re.split(r"[._-]", name)
+    if "schema" in words or not _TEMPLATE_WORDS.isdisjoint(words):
+        return False
+    if name.endswith(".json") and any(
+        _LANGUAGE_FOLDER.fullmatch(folder) or not _TEXT_FOLDERS.isdisjoint(re.split(r"[._-]", folder)) for folder in folders
+    ):
+        return False
+    plain = re.sub(r"[-_]", "", name).lstrip(".")
+    state = ".auth" in folders and words[0] not in _SETTINGS
+    return plain in _SESSION_NAMES or (name.endswith(".json") and (plain.startswith("clientsecret") or state))
+
+
 def _is_program(name: str, folders: list[str]) -> bool:
     return name not in KEY_TYPES and bool(folders) and folders[-1] in _PROGRAM_FOLDERS

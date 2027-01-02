@@ -33,10 +33,10 @@ if TYPE_CHECKING:
     from contexer.config.project import AuthSettings, ProjectConfig, ServiceSettings
     from contexer.llm.chat import ModelChoice
 
-Status = Literal["ok", "warn", "fail"]
+Status = Literal["ok", "warn", "fail", "assumed"]  # assumed: nobody checked it, so it did not pass (#272)
 # Seconds doctor waits for the provider's model list: a provider that is not there must not make doctor slow.
 PROVIDER_TIMEOUT = 8.0
-_MARK = {"ok": "pass", "warn": "warn", "fail": "fail"}
+_MARK = {"ok": "pass", "warn": "warn", "fail": "fail", "assumed": "info"}
 
 
 @dataclass
@@ -505,7 +505,8 @@ def _model_findings(provider: str, model: str) -> list[Finding]:
             )
         record = model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url, models=listed)
     rows = record.rows()[1:]  # tool calling has its own line: it is the one that can stop the agents
-    return [*reached, _tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
+    facts = [Finding(name, "assumed" if origin.startswith("assumed") else "ok", f"{value} ({origin})") for name, value, origin in rows]
+    return [*reached, _tool_calling_finding(record), *facts]
 
 
 def _tool_calling_finding(record: ModelCapabilities) -> Finding:
@@ -514,7 +515,7 @@ def _tool_calling_finding(record: ModelCapabilities) -> Finding:
     if tools.source == "assumed":
         return Finding(
             "Tool calling",
-            "ok",
+            "assumed",
             f"{model} is assumed to call tools: {record.provider or 'the provider'} does not say, and it was not "
             "measured. `contexer setup` measures it with one tool call",
         )
