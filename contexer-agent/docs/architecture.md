@@ -4564,6 +4564,13 @@ to it while a replay runs, and nothing is shown in its place. A
 listener that raises is ignored: the verdict is the result's, with a
 listener or without.
 
+A failed check whose page may be right (`CheckResult.in_doubt`) is not among
+what the agent is told to fix (#398): `verdict` gives its name, the reason and
+what a person can do, and no expected value, actual value or page. When every
+reason is such a check (`only_for_a_person`), the agent is asked for no change
+and the stop hook lets it stop. The outcome stays as it was, and both say that
+the work is not proven.
+
 The server is something the agent may call. The stop hook is something it
 cannot forget, but it can defeat it: the hook reads files in the project,
 and the agent can write them. It can delete or edit a contract, write a

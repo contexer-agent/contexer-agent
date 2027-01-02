@@ -184,6 +184,10 @@
 
 ### Fixed
 
+- **An agent that asks through MCP or the stop hook is no longer told to fix a check only a person can judge (#398).** When the
+  page may be right and the check unclear, `contexer_verify` and the stop hook now give the check's name and the reason, and say
+  that a person has to decide. With only such checks the agent is asked for no change and may stop. The checks still count as not
+  passed, and the work as not proven.
 - **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
   ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
   request names the file.
