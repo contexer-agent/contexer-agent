@@ -322,6 +322,7 @@ def to_the_end(work: Callable[[], _Result]) -> _Result:
     if threading.current_thread() is not threading.main_thread():
         return work()
     raised: list[BaseException] = []
+    result: list[_Result] = []
     failure: BaseException | None = None
     working, before = [True], dict[signal.Signals, Callable[[int, FrameType | None], Any]]()
 
@@ -341,7 +342,7 @@ def to_the_end(work: Callable[[], _Result]) -> _Result:
             if callable(handler := signal.getsignal(press)):
                 before[press] = handler
                 signal.signal(press, held(handler))
-        result = work()
+        result.append(work())
     except BaseException as exc:
         failure = exc
     finally:
@@ -352,7 +353,7 @@ def to_the_end(work: Callable[[], _Result]) -> _Result:
         raise raised[-1] from failure
     if failure is not None:
         raise failure
-    return result
+    return result[0]
 
 
 def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
