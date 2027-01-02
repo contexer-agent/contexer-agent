@@ -1785,6 +1785,18 @@ always stopped on exit.
   answers 503 until it has built, a proxy 502 or 504 until its app is up, and
   such an app is waited for up to `ready_timeout`. So is a first start, and an
   app that had moved to another port.
+- One command can start two servers, a front end and an API on a port of its
+  own. When the server is stopped, the ports its tree listens on are noted
+  (`listener.py: ports_of`; at the stop and not at the start, because the API
+  can be up later than the page), without those of the range the system hands
+  out, which are others at the next start. Once the page answers after a
+  restart, each noted port must be open again and not another program's
+  (`DevServer._wait_for_the_others`, #382). That ends after 30 s, or after the
+  time the first start took when that was longer, and never after more than
+  `ready_timeout`; the status line then names the port and the checks start. A
+  port stays noted: a server one attempt broke is waited for after the repair,
+  and one that was taken away for good costs that time at each restart. macOS
+  cannot say whose a port is, so nothing is waited for there.
 - An error of a start is `quick` when a process ended or the port was held,
   and not when a wait ran out. Only a quick one is tried again in a run.
 - A held port is an error at a restart too, also when the app itself left

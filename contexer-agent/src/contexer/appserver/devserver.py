@@ -32,7 +32,7 @@ import httpx
 
 from contexer.appserver.detect import WRITTEN_AT_THE_TOP, StartPlan
 from contexer.appserver.installs import being_made, has_packages, installed, linked_to, made, unfinished
-from contexer.appserver.listener import listener_in_tree, listens_here
+from contexer.appserver.listener import listener_in_tree, listens_here, ports_of
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
 
@@ -65,6 +65,9 @@ _NOT_YET_STATUSES = {502, 503, 504}
 # A change can break the page that says the app is ready: the checks say what is wrong with it, and a longer wait does
 # not (#341).
 _ERROR_IS_AN_ANSWER = 15.0
+# How long after a restart the app's other ports are waited for once its page answers, if its first start took no longer
+# (#382). A change can take such a server away or break it: the checks say what is wrong, and a longer wait does not.
+_OTHERS_WITHIN = 30.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
@@ -188,6 +191,9 @@ class DevServer:
         self.url: str | None = None
         # When the app was found on another port than the given one: that port, and what the given one said then.
         self._found: tuple[int, str] | None = None
+        # The ports the command had open when it was stopped, such as its API's, and how long its first start took.
+        self._had_open: set[int] = set()
+        self._took = 0.0
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
         self._printed: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)  # by the command that was started last
@@ -245,12 +251,19 @@ class DevServer:
                 taken=True,
             )
         self.on_status(f"Starting `{self.plan.display}` on port {self.plan.port}")
+        began, again = time.monotonic(), self.url is not None
         self._spawn()
         self.url = self._wait_until_ready()
+        if again:
+            self._wait_for_the_others(httpx.URL(self.url).port)
+        else:
+            self._took = time.monotonic() - began
         return self.url
 
     def stop(self) -> None:
         if self._proc is not None:
+            if self.url is not None:  # now and not at the start: a second server can be up later than the page
+                self._had_open |= ports_of(self._proc)
             self._proc.kill()
         if self._reader is not None:
             self._reader.join(timeout=5)
@@ -462,6 +475,24 @@ class DevServer:
             self.log_tail(),
             printed=self.printed(),
         )
+
+    def _wait_for_the_others(self, app: int | None) -> None:
+        """Wait until the ports the command had open before this restart, beside the ``app``'s, are open again (#382).
+
+        One command can start a front end and an API. The page answers first, and a check that began then failed on a right
+        app. Where the system does not say which ports are the command's (macOS), there are none to wait for.
+        """
+        until = time.monotonic() + min(max(_OTHERS_WITHIN, self._took), self.plan.ready_timeout)
+        closed = sorted(self._had_open - {app, self.plan.port})
+        while closed := [port for port in closed if not port_in_use(port) or self._ours(port) is False]:
+            leave_if_stopping()
+            if not self.is_alive():
+                return  # the next use of the app says so
+            if time.monotonic() >= until:
+                named = f"port{'s' if len(closed) > 1 else ''} {', '.join(map(str, closed))}"
+                self.on_status(f"`{self.plan.display}` had {named} open before the restart and has not now: the checks start without it")
+                return
+            time.sleep(0.25)
 
     def _says_its_port_is_taken(self) -> bool:
         """Whether the log of this start says that the port it was given is in use. Not when it names another port: the app

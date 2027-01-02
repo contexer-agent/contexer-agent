@@ -195,6 +195,11 @@
   so is a Yarn project without `node_modules`: these were installed again at every start. When an install changes a lockfile
   or a `package.json` above the project folder all the same, a status line names it. Tried with stand-ins for yarn and bun,
   not yet with the real ones.
+- **After a restart the checks wait for the app's second server too (#382).** Where one command starts a front end and an API on
+  a port of its own, the checks began as soon as the page answered. The API was still starting, so a right app failed a check,
+  which then counted as flaky. Now a restart also waits for the ports the command had open before, for 30 s or as long as
+  the first start took, and says so when one stays closed. An app with one server waits for nothing. On macOS Contexer
+  cannot see which ports are the app's, and a restart is as before. So is a port from the range the system hands out.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
