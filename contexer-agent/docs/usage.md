@@ -953,8 +953,13 @@ What real projects ran into:
   the values of a test account in `.env`, and run the command again. An app may
   send every address it does not know to its sign-in, so a goal for a new public
   page can be stopped too: `--signed-out` drafts it for somebody who is not
-  signed in. A goal about signing in is not stopped, nor one about registering
-  ("Users can register") or a forgotten password. When the app sends the
+  signed in. A goal about signing in is not stopped. Nor is one about
+  registering or a forgotten password, in some wordings only: "Users can
+  register", "Visitors can create an account", "register with an email and a
+  password", "Add a forgot password link", "People can reset their password".
+  Such words can also be about a record behind the sign-in, so a warning says
+  that the checks were made from the sign-in page. For any other wording add
+  `--signed-out`, or name the page (`/login`) in the goal. When the app sends the
   browser on only after the page was read, the draft is made, and `contract
   draft` says that every check ended on the sign-in page.
 - **The first sign-in on a dev server is slow.** The first visit compiles each

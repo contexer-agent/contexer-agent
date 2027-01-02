@@ -186,15 +186,16 @@
 
 - **`contexer doctor` no longer ticks what it only assumes (#272).** "Vision no (assumed)" or a price that is not known has the
   mark of a remark and not the green check of something that was looked up or measured.
-- **A committed file that is named like a saved session is warned about (#272).** `contexer doctor`, and `contexer run` before it
+- **Committed files that are named like a saved session are warned about (#272).** `contexer doctor`, and `contexer run` before it
   starts, name files that git tracks and that are called `auth.json`, `cookies.txt`, `credentials.json`, `storageState.json` and the
-  like. Nothing of what is in them is shown. A file of translations (`locales/en/auth.json`) is not named.
-- **The header of a run says when spending has no limit (#263).** With no budget, which is the default, it said nothing of money.
-  Now it says "no spending limit for the whole run (--max-usd is not set)", and with OpenCode and Codex that they report no cost,
-  so neither `--budget` nor `--max-usd` can limit it.
+  like: the first three, and how many more. Nothing of what is in them is shown. Files of translations (`locales/en/auth.json`) are left out.
+- **The header of a run says what bounds its spending, and when nothing does (#263).** With no budget, which is the default, it said
+  nothing of money. Now it says "no spending limit (set one with --max-usd)", with OpenCode and Codex that they do not report what
+  they cost, and with `--budget` whether Contexer's own agents have a limit too.
 - **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
-  for one that needs `[auth]` first, and nothing was drafted. Now a goal about registering or a forgotten password is drafted from
-  that page, as one about signing in already was. "Users can register a new loan" still stops, because it is about a page behind it.
+  for one that needs `[auth]` first, and nothing was drafted. Now some wordings of a goal about registering or a forgotten password are
+  drafted from that page, with a warning that says so. "Users can register a new loan" still stops, because it is about a page
+  behind it. For any other wording, `--signed-out` or `/login` in the goal does it.
 - **A sign-in that ends on an unfinished step is said (#380).** When the steps of `[auth]` end on `/onboarding` and the goal is
   about another page, the checks were made from the onboarding form without a word. Now `contexer run --yes` and
   `contexer verify "GOAL"` end with exit code 2, as they do when the app redirects there.
