@@ -17,8 +17,8 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `claims.py` | A part of the goal no check shows |
 | `lint.py` | What always passes, or cannot pass |
 | `kinds.py` | The flags `--yes` stops at |
-| `gaps.py`, `amounts.py` | What the checks leave out |
-| `marks.py` | What a goal says of a mark |
+| `gaps.py`, `amounts.py`, `emptied.py` | What the checks leave out |
+| `marks.py` | A goal's words of a mark |
 | `filters.py`, `itself.py`, `everyitem.py` | Checks no correct app passes |
 | `owndata.py` | A check that finds its own data |
 | `untouched.py` | A value a row lacks |
