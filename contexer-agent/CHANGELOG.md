@@ -184,6 +184,9 @@
 
 ### Fixed
 
+- **A database kept in git is no longer said to be in no snapshot (#399).** With `!seed.db` in the `.gitignore`, a turn that changed
+  that file made the run say that no commit holds it, and the pull request became a draft. The snapshot after the turn is asked now.
+  An ignored database is named as before.
 - **A SQLite database with any name goes back with its log (#390).** One named `store.db3` or `data/store` was an ordinary file to
   a snapshot. Where an ignore file named its log, a restore put the older database beside the newer log, and SQLite could not read
   it any more. Now a file that has a `-wal` or `-journal` beside it and begins as a SQLite database is recorded and put back with it.

@@ -33,7 +33,7 @@ from contexer.appserver import AppStartError, RunningApp, ServiceStartError, ope
 from contexer.appserver.app import installs_first, is_files
 from contexer.appserver.reset import data_changed_line, data_files, starting_data
 from contexer.checkpoint.outside import changed as changed_outside
-from contexer.checkpoint.outside import fingerprint, ignored_files, outside_line
+from contexer.checkpoint.outside import fingerprint, ignored_files, is_database, outside_line
 from contexer.checkpoint.shadow import SnapshotError
 from contexer.config.project import (
     CONFIG_FILE,
@@ -945,7 +945,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # A secret file the turn deleted is put back before the checks, and is still named as changed (``_outside_changes``).
         back = put_back_missing(ctx)
         links = [link for link in ctx.shadow.made_links if link not in state.get("outside_changes", [])]
-        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links], ignored=bool(state.get("note_repair")))
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links], snapshot, ignored=bool(state.get("note_repair")))
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -2003,13 +2003,16 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 # -- helpers ----------------------------------------------------------------------------------------------
 
 
-async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str], ignored: bool = False) -> list[str]:
+async def _outside_changes(
+    ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str], snapshot: str, ignored: bool = False
+) -> list[str]:
     """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server at ``--url`` that
     reloaded during the turn may still run without that file, and the checks would pass on it. A link to another folder
     that the turn made is one of them: the app reads what is behind it.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
-    changes in ``node_modules`` are not counted. Env files and databases always are. ``ignored``: and every other file git
+    changes in ``node_modules`` are not counted. Env files always are, and databases that ``snapshot``, the one after the
+    turn, does not hold: one that is kept in git is in the commit (#399). ``ignored``: and every other file git
     ignores, for a turn that a model's note had a part in (crew/model_notes.py).
     """
     if before is None:  # the run was stopped between the turn and here: only the copy of the secret files can tell
@@ -2022,6 +2025,9 @@ async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, chang
     moved = sorted({*moved, *back})
     if DEPENDENCY_FILES & {Path(p).name for p in changed}:
         moved = [path for path in moved if "node_modules/" not in path]
+    if any(map(is_database, moved)):
+        held = ctx.shadow.files(snapshot) | (set(changed) - ctx.shadow.paths(snapshot))  # one the turn deleted is in the diff
+        moved = [path for path in moved if not is_database(path) or path not in held]
     if moved:
         ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
     return moved

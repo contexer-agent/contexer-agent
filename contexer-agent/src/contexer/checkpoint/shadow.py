@@ -632,6 +632,10 @@ class ShadowRepo:
         """The files a snapshot holds."""
         return self._names(commit)
 
+    def files(self, commit: str) -> set[str]:
+        """The files a snapshot holds the content of: no link, of which it has where it leads, and no repository."""
+        return {path for path, (mode, _) in self._entries(commit).items() if mode in _FILE_MODES}
+
     def changed_paths(self, a: str, b: str) -> list[str]:
         """The files that differ. A log is named as its database: that is what a program changed."""
         a, b = self._without_secrets(a), self._without_secrets(b)
