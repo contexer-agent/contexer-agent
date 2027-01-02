@@ -236,6 +236,7 @@ class ShadowRepo:
         self._by_bytes: set[str] = set()
         self._beside_logs: set[str] = set()
         self._logs_by_bytes: set[str] = set()
+        self._called_logs: dict[str, tuple[set[str], set[str]]] = {}  # a snapshot -> its files that are called like a log, and those that are one
         self._told: dict[tuple[str, str], bool] = {}  # a blob and the end of its name -> whether it is such a log ("": a database)
         self._inside: set[str] = set()  # the repositories inside the project, as the last snapshot found them: `lib/`
         self._unread: set[str] = set()  # those of which it is not known whether they changed, as ``changed_inside`` found them
@@ -553,27 +554,38 @@ class ShadowRepo:
         """Find the databases that are told by their bytes, as ``commit`` has them: those with a log beside them, and among
         ``names``. Never a file that holds secrets."""
 
-        def told(path: str, end: str) -> bool:
-            mode, blob = entries[path]
-            if mode not in _FILE_MODES or is_secret_file(path):
-                return False
-            if (blob, end) not in self._told:
-                with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:  # to a file: it can be larger than the memory
-                    file = self._write_out(commit, [path], Path(scratch)) / path
-                    self._told[blob, end] = databases.is_log(file, end) if end else databases.is_sqlite(file)
-            return self._told[blob, end]
+        def told(ends: Mapping[str, str]) -> set[str]:
+            """Those of the paths in ``ends`` that are what a file with that end of its name is called for."""
+            asked = {path: (entries[path][1], end) for path, end in ends.items() if entries[path][0] in _FILE_MODES and not is_secret_file(path)}
+            unknown = {about: path for path, about in asked.items() if about not in self._told}
+            if unknown:  # all at once: git is asked twice however many there are
+                with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:  # to files: one can be larger than the memory
+                    written = self._write_out(commit, list(unknown.values()), Path(scratch))
+                    for (blob, end), path in unknown.items():
+                        self._told[blob, end] = databases.is_log(written / path, end) if end else databases.is_sqlite(written / path)
+            return {path for path, about in asked.items() if self._told[about]}
 
         beside = {path: name for path in entries if (name := _before_log(path))}
-        logs = _with_their_wal({path for path, name in beside.items() if told(path, path[len(name) :])}, self._logs_by_bytes)
+        ends = {path: path[len(name) :] for path, name in beside.items() if name in entries or name in self._by_bytes}
+        logs = _with_their_wal(told(ends), self._logs_by_bytes)
+        self._called_logs[commit] = ({*beside}, logs)
         self._logs_by_bytes |= logs
-        self._by_bytes |= {name for name in entries.keys() & {*names, *(beside[path] for path in logs)} - self._by_bytes if told(name, "")}
+        self._by_bytes |= told(dict.fromkeys(entries.keys() & {*names, *(beside[path] for path in logs)} - self._by_bytes, ""))
+
+    def _as_in(self, *commits: str) -> None:
+        """Take for a log what is one in ``commits``: the last that has a file of the name decides. One that was a log can be a text by now."""
+        for commit in commits:
+            if commit not in self._called_logs:
+                self._entries(commit)
+            called, logs = self._called_logs[commit]
+            self._logs_by_bytes = self._logs_by_bytes - called | logs
 
     def _learn(self, names: Iterable[str]) -> None:
         """Find the databases that are told by their bytes among the files that have a log beside them, of ``names``."""
         beside = {path: name for path in names if (name := _before_log(path))}
         found = {path for path, name in beside.items() if databases.is_plain(there := self.work_tree / path) and databases.is_log(there, path[len(name) :])}
         logs = _with_their_wal(found, ())
-        self._logs_by_bytes |= logs
+        self._logs_by_bytes = self._logs_by_bytes - beside.keys() | logs  # what is there now decides
         self._beside_logs = {beside[path] for path in logs}
         self._by_bytes |= {name for name in self._beside_logs if databases.is_plain(self.work_tree / name) and databases.is_sqlite(self.work_tree / name)}
 
@@ -677,16 +689,18 @@ class ShadowRepo:
 
     def with_files(self, commit: str, other: str, paths: Collection[str], message: str = "contexer snapshot") -> str:
         """A snapshot of ``commit`` in which ``paths`` are as ``other`` has them: gone where it has none. A database goes with its log."""
-        commit, wanted = self._without_secrets(commit), {fold(path) for path in paths}
+        commit, other, wanted = self._without_secrets(commit), self._without_secrets(other), {fold(path) for path in paths}
 
         def those(of: str) -> dict[str, tuple[str, str]]:
-            return {path: entry for path, entry in self._entries(of).items() if fold(self._database_of(path)) in wanted}
+            entries = self._entries(of)
+            self._as_in(commit, other)
+            return {path: entry for path, entry in entries.items() if fold(self._database_of(path)) in wanted}
 
         with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
             index = Path(scratch) / "index"
             self._git("read-tree", commit, index=index)
             self._forget(sorted(those(commit)), index)
-            self._index(those(self._without_secrets(other)), index)  # a file or a folder in the way of one goes
+            self._index(those(other), index)  # a file or a folder in the way of one goes
             tree = self._git("write-tree", index=index).strip()
         return self._git("commit-tree", tree, given=message).strip()  # not in the command line, which has a length limit
 
@@ -716,6 +730,7 @@ class ShadowRepo:
         a, b = self._without_secrets(a), self._without_secrets(b)
         out = self._git(*_AS_NAMED, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", a, b)
         paths = _named_in(out)
+        self._as_in(a, b)
         logs = {path: database for path in paths if (database := self._database_of(path)) != path}
         if not logs:
             return paths
@@ -725,13 +740,17 @@ class ShadowRepo:
     def changed_logs(self, a: str, b: str) -> list[str]:
         """The logs of databases that are told by their bytes which ``b`` has and ``a`` has not, or otherwise. No diff shows one
         and no commit gets it, so the rows in it are missing there, or whatever else somebody put into it."""
-        before, after = self._entries(self._without_secrets(a)), self._entries(self._without_secrets(b))
+        a, b = self._without_secrets(a), self._without_secrets(b)
+        before, after = self._entries(a), self._entries(b)
+        self._as_in(a, b)
         return sorted(path for path in after.keys() & self._logs_by_bytes if self._database_of(path) != path and after[path] != before.get(path))
 
     def unlike(self, now: str, *others: str) -> set[str]:
         """The files that ``now`` has otherwise than every one of ``others``, or lacks where each has one: by the names on the
         disk, as ``now`` spells them, and a log as its database."""
-        read = [self._entries(self._without_secrets(commit)) for commit in (now, *others)]
+        commits = [self._without_secrets(commit) for commit in (now, *others)]
+        read = [self._entries(commit) for commit in commits]
+        self._as_in(*reversed(commits))
         spelled = {fold(path): path for entries in reversed(read) for path in entries}
         here, *there = ({fold(path): entry for path, entry in entries.items()} for entries in read)
         return {self._database_of(path) for name, path in spelled.items() if all(here.get(name) != of.get(name) for of in there)}
@@ -739,11 +758,12 @@ class ShadowRepo:
     def created_paths(self, a: str, b: str) -> list[str]:
         """The files ``b`` holds that ``a`` did not: what was made between the two snapshots."""
         a, b = self._without_secrets(a), self._without_secrets(b)
-        out = self._git(*_AS_NAMED, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "--diff-filter=A", a, b, "--", ".", *self._no_logs())
+        out = self._git(*_AS_NAMED, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "--diff-filter=A", a, b, "--", ".", *self._no_logs(a, b))
         return _named_in(out)
 
-    def _no_logs(self) -> list[str]:
-        """What keeps the logs of databases out of a diff. Ask it once the snapshots were read (``_without_secrets``)."""
+    def _no_logs(self, a: str, b: str) -> list[str]:
+        """What keeps the logs of databases out of a diff from ``a`` to ``b``."""
+        self._as_in(a, b)
         return [*_NO_LOGS, *(f":(exclude,literal){path}" for path in sorted(self._logs_by_bytes) if self._database_of(path) != path)]
 
     def read_file(self, commit: str, path: str, max_bytes: int = 1_000_000) -> str | None:
@@ -786,7 +806,7 @@ class ShadowRepo:
         ``whole``: with every line of the files that changed, and not only those near a change.
         """
         a, b = self._without_secrets(a), self._without_secrets(b)
-        text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", *(["--unified=1000000"] if whole else []), a, b, "--", ".", *self._no_logs())
+        text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", *(["--unified=1000000"] if whole else []), a, b, "--", ".", *self._no_logs(a, b))
         return text if max_chars is None else cut_diff(text, max_chars)
 
     def ignored(self) -> list[str]:

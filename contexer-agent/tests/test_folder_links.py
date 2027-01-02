@@ -98,3 +98,38 @@ def test_an_ignored_folder_with_links_to_itself(tmp_path: Path, link: Link, few_
     link(tmp_path / "uploads" / "a", tmp_path / "uploads")
     link(tmp_path / "uploads" / "b", tmp_path / "uploads")
     assert sorted(ignored_files(tmp_path, ["uploads/", "data.txt"])) == ["data.txt", "uploads/a.txt"]
+
+
+@windows
+@pytest.mark.parametrize("walk", [_since_ever, _fingerprinted])
+@pytest.mark.parametrize("other", ["assets", "data"])
+def test_two_links_to_one_folder_of_which_one_is_called_build(tmp_path: Path, link: Link, few_folders: None, walk: Callable[[Path], list[str]], other: str) -> None:  # noqa: F811
+    """In `build/` only files that hold secrets are looked for, so to have been there is not to have looked at the rest."""
+    root = tmp_path / "project"
+    _write(tmp_path, {"shared/real.db": "x\n", "project/app.js": "1\n"})
+    for name in ("build", other):  # before it in the alphabet, and after it
+        link(root / name, tmp_path / "shared")
+    assert f"{other}/real.db" in walk(root)
+
+
+@windows
+def test_a_link_to_the_build_folder_of_the_project(tmp_path: Path, link: Link, few_folders: None) -> None:  # noqa: F811
+    _write(tmp_path, {"build/real.db": "x\n"})
+    link(tmp_path / "data", tmp_path / "build")
+    link(tmp_path / "build" / "a", tmp_path / "build")
+    link(tmp_path / "build" / "b", tmp_path / "build")
+    assert _fingerprinted(tmp_path) == ["data/real.db"]
+
+
+def test_without_a_link_no_folder_is_asked_where_it_leads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once for each package was half of the time a fingerprint took."""
+    _write(tmp_path, {f"node_modules/dep{number}/lib/index.js": "1\n" for number in range(20)})
+    asked, realpath = list[str](), os.path.realpath
+
+    def counted(path: Any, **kwargs: Any) -> Any:
+        asked.append(str(path))
+        return realpath(path, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counted)
+    assert len(fingerprint(tmp_path)) == 20
+    assert not [path for path in asked if "node_modules" in path]

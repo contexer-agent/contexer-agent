@@ -28,6 +28,7 @@ _NOT_WALKED = frozenset(
 )
 # A snapshot holds this one, so a restore puts its files back, except those that hold secrets: only they are looked for.
 _ONLY_SECRETS = "build"
+_FOR_SECRETS = "\0"  # after the path of a folder that was looked into for them alone (``_walk``)
 _DATABASES = (".db", ".sqlite", ".sqlite3")
 # What one fingerprint may stat; a project with more is fingerprinted up to here.
 _MAX_FILES = 300_000
@@ -204,20 +205,28 @@ def _walk(root: Path, rel: str, enters: Callable[[str], bool], walked: set[str] 
     """``root`` and every folder under it with a name that ``enters``, as (folder, ``rel`` and its path in ``root``, what is in it).
 
     A Windows junction is entered like a folder, wherever it leads, and no folder twice: one can lead back to a folder it is in.
-    Those come last, so what is in the project is named by its own path. ``walked``: the folders that were entered.
+    Those come last, so what is in the project is named by its own path. To have been in ``build/``, where only secrets are looked
+    for, does not count under another name. ``walked``: the folders that were entered, for more than one walk.
     """
+    start = str(root)
+    asked = walked is not None  # where ``root`` is once its links are followed: asked at the first link only, as it takes time
     walked = set() if walked is None else walked
-    pending = [(root, rel, os.path.realpath(root))]
+    pending = [(root, rel, os.path.realpath(root) if asked else start)]
     links: list[tuple[Path, str]] = []
     while pending or links:
         if pending:
             folder, at, real = pending.pop()
         else:
+            if not asked:
+                asked, there = True, os.path.normcase(os.path.realpath(root))
+                walked = {there + path[len(start) :] for path in walked}
             folder, at = links.pop()
             real = os.path.realpath(folder)
-        if os.path.normcase(real) in walked:
+        real_name = os.path.normcase(real)
+        only_secrets = f"/{_ONLY_SECRETS}/" in f"/{at}"
+        if real_name in walked or (only_secrets and f"{real_name}{_FOR_SECRETS}" in walked):
             continue
-        walked.add(os.path.normcase(real))
+        walked.add(f"{real_name}{_FOR_SECRETS}" if only_secrets else real_name)
         try:
             entries = sorted(os.scandir(folder), key=lambda e: e.name)
         except OSError:

@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -254,3 +255,57 @@ async def test_a_log_that_is_as_it_was_is_not_named(tmp_path: Path, no_page: Non
     _sql(path, f"create table notes(text); {_rows(300, 'old')}", end="kill")
     outcome, _model, _events = await _run(project, lambda _root: None)
     assert outcome.terminal == "succeeded" and outcome.outside_changes == []
+
+
+# -- what is there now decides ---------------------------------------------------------------------------------------------
+
+_LOG_BYTES = {"-wal": bytes.fromhex("377f0682") + bytes(28), "-journal": bytes.fromhex("d9d505f920a163d7") + bytes(20), "-shm": (3007000).to_bytes(4, "little") + bytes(28)}
+
+
+@pytest.mark.parametrize("empty", [True, False], ids=["empty", "a real log"])
+@pytest.mark.parametrize("end", ENDS)
+def test_a_text_that_takes_the_place_of_a_log_is_a_file_like_any_other(tmp_path: Path, end: str, empty: bool) -> None:
+    """One turn makes the log, and the next one of the same run writes a text under its name."""
+    (tmp_path / "app.js").write_text("1\n", encoding="utf-8")
+    shadow, run = _began(tmp_path)
+    (tmp_path / "d").write_bytes(STARTS_WITH)
+    for log in {"-wal", end}:
+        (tmp_path / f"d{log}").write_bytes(b"" if empty else _LOG_BYTES[log])
+    one = shadow.snapshot(f"{run}/1")
+    (tmp_path / f"d{end}").write_bytes(b"mine\n")
+    two = shadow.snapshot(f"{run}/2")
+
+    for asked in (shadow, ShadowRepo(tmp_path, run)):  # the run itself, and one that goes on in another process
+        assert asked.changed_logs(one, two) == []  # the commit gets it, so nothing is missing there
+        assert asked.changed_paths(one, two) == [f"d{end}"]
+        assert asked.changed_paths(_first(shadow, run), two) == ["d", f"d{end}"]
+        assert asked.created_paths(_first(shadow, run), two) == ["d", f"d{end}"]
+        assert "+mine" in asked.diff(_first(shadow, run), two)
+        assert f"d{end}" in asked.paths(asked.with_files(_first(shadow, run), two, [f"d{end}"]))
+
+    _restored(tmp_path, run, "--attempt", "1")
+    there = tmp_path / f"d{end}"
+    assert not there.exists() or there.read_bytes() != b"mine\n"
+    _restored(tmp_path, run, "--undo")
+    assert there.read_bytes() == b"mine\n"
+
+
+@pytest.mark.parametrize("pairs", [False, True], ids=["alone", "each beside a file"])
+def test_many_files_that_are_called_like_a_log_cost_no_git_call_each(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pairs: bool) -> None:
+    for number in range(30):
+        (tmp_path / f"{number}-journal").write_text(f"entry {number}\n", encoding="utf-8")
+        if pairs:
+            (tmp_path / f"{number}").write_text(f"file {number}\n", encoding="utf-8")
+    _shadow, run = _began(tmp_path)
+    (tmp_path / "0-journal").write_text("changed\n", encoding="utf-8")
+    asked, calls = ShadowRepo._git, list[str]()
+
+    def counted(self: ShadowRepo, *args: str, **kwargs: Any) -> str:
+        calls.append(args[0])
+        return asked(self, *args, **kwargs)
+
+    monkeypatch.setattr(ShadowRepo, "_git", counted)
+    shadow = ShadowRepo(tmp_path, run)
+    shadow.restore(_first(shadow, run))
+    assert (tmp_path / "0-journal").read_text(encoding="utf-8") == "entry 0\n"
+    assert calls.count("checkout-index") <= 1 and len(calls) < 40
