@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
@@ -307,38 +308,50 @@ def outside_ctrl_c() -> dict[str, Any]:
     return {"start_new_session": True}
 
 
+# A handler of these may raise, and does so wherever the program is: Ctrl+C, a terminal that closes, a stop from outside.
+_PRESSES = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)]
+
+
 def to_the_end(work: Callable[[], _Result]) -> _Result:
     """``work()``, which Ctrl+C must not cut short: files on their way to another name, a git that writes.
 
-    Python raises KeyboardInterrupt in the main thread only, so the work is done in another one, and the press is
-    raised once it has ended. The work says that itself: on macOS and Linux, a press that comes while Python 3.11 or 3.12
-    waits for a thread marks it as ended, and it still writes (#658).
+    A press is taken as ever, so what it says to the person and to the run is not late. Only what its handler raises waits until
+    the work has ended. Python runs such handlers in the main thread alone. To work in another thread and wait for it was not
+    enough: a press while that one started, or while Python 3.11 or 3.12 waited for it on macOS and Linux, was raised at once (#658).
     """
-    ended = threading.Event()
-    result: list[_Result] = []
-    failure: list[BaseException] = []
+    if threading.current_thread() is not threading.main_thread():
+        return work()
+    raised: list[BaseException] = []
+    working, before = [True], dict[signal.Signals, Callable[[int, FrameType | None], Any]]()
 
-    def run() -> None:
-        try:
-            result.append(work())
-        except BaseException as exc:  # handed to the caller as it is, a timeout included
-            failure.append(exc)
-        finally:
-            ended.set()
+    def held(handler: Callable[[int, FrameType | None], Any]) -> Callable[[int, FrameType | None], None]:
+        def taken(number: int, frame: FrameType | None) -> None:
+            try:
+                handler(number, frame)
+            except BaseException as exc:
+                if not working[0]:  # a press while the handlers are put back: the work is over
+                    raise
+                raised.append(exc)
 
-    worker = threading.Thread(target=run, name="contexer-command", daemon=True)
-    worker.start()
-    pressed: KeyboardInterrupt | None = None
-    while not ended.is_set():
-        try:
-            ended.wait()
-        except KeyboardInterrupt as exc:
-            pressed = exc
-    if pressed is not None:
-        raise pressed
-    if failure:
-        raise failure[0]
-    return result[0]
+        return taken
+
+    try:
+        for press in _PRESSES:
+            if callable(handler := signal.getsignal(press)):
+                before[press] = handler
+                signal.signal(press, held(handler))
+        result = work()
+    except BaseException as exc:
+        if raised:
+            raise raised[-1] from exc
+        raise
+    finally:
+        working[0] = False
+        for press, handler in before.items():
+            signal.signal(press, handler)
+    if raised:
+        raise raised[-1]
+    return result
 
 
 def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:

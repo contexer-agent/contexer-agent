@@ -130,49 +130,96 @@ def test_what_the_command_returned_or_raised_comes_back_as_it_was(monkeypatch: p
         procutil.run_to_the_end(["git", "slow"], timeout=5)
 
 
-class _AsPython312Waits(threading.Thread):
-    """On macOS and Linux, a press that comes while Python 3.11 or 3.12 waits for a thread marks it as ended: it still works (#658)."""
-
-    marked = False
-
-    def join(self, timeout: float | None = None) -> None:
-        if not self.marked:
-            self.marked = True
-            raise KeyboardInterrupt
-        super().join(timeout)
-
-    def is_alive(self) -> bool:
-        return not self.marked and super().is_alive()
+@pytest.fixture
+def python_s_own_handler() -> Any:
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
 
 
-def test_the_work_says_itself_when_it_has_ended(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(procutil, "threading", SimpleNamespace(**{**vars(threading), "Thread": _AsPython312Waits}))
-    ended: list[bool] = []
-    press = threading.Timer(0.1, _thread.interrupt_main)
-    press.start()
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            procutil.to_the_end(lambda: (time.sleep(0.5), ended.append(True)))
-            time.sleep(2)
-    finally:
-        press.cancel()
-        press.join()
-    assert ended == [True]
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="a press there is no signal that a process can send itself")
-def test_real_presses_during_the_work_are_raised_once_it_has_ended() -> None:
+@pytest.mark.usefixtures("python_s_own_handler")
+def test_presses_from_the_first_moment_of_the_work_on_are_raised_once_it_has_ended() -> None:
+    """One that came while the thread of the work was started was raised at once, and the work went on alone (#658)."""
     ended: list[bool] = []
 
     def work() -> None:
         for _ in range(3):
-            os.kill(os.getpid(), signal.SIGINT)
-            time.sleep(0.2)
+            _thread.interrupt_main()
+            time.sleep(0.05)
         ended.append(True)
 
     with pytest.raises(KeyboardInterrupt):
         procutil.to_the_end(work)
     assert ended == [True]
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+@pytest.mark.usefixtures("python_s_own_handler")
+def test_a_press_is_heard_at_once_and_wins_over_what_the_work_raises() -> None:
+    heard: list[str] = []
+
+    def handler(_number: int, _frame: object) -> None:
+        heard.append("press")
+        raise KeyboardInterrupt("first")
+
+    def work() -> None:
+        _thread.interrupt_main()
+        time.sleep(0.05)
+        heard.append("work")
+        raise OSError("held by another program")
+
+    signal.signal(signal.SIGINT, handler)
+    with pytest.raises(KeyboardInterrupt, match="first") as caught:
+        procutil.to_the_end(work)
+    assert heard == ["press", "work"] and isinstance(caught.value.__cause__, OSError)
+    assert signal.getsignal(signal.SIGINT) is handler
+
+
+@pytest.mark.usefixtures("python_s_own_handler")
+def test_work_in_work_and_work_in_another_thread() -> None:
+    ended: list[str] = []
+
+    def inner() -> None:
+        _thread.interrupt_main()
+        time.sleep(0.05)
+        ended.append("inner")
+
+    with pytest.raises(KeyboardInterrupt):
+        procutil.to_the_end(lambda: (procutil.to_the_end(inner), ended.append("outer")))
+    assert ended == ["inner", "outer"]
+    worker = threading.Thread(target=lambda: ended.append(procutil.to_the_end(lambda: "elsewhere")))
+    worker.start()
+    worker.join()
+    assert ended[-1] == "elsewhere"
+
+
+_PRESSED = """
+import os, signal, sys, threading, time
+from contexer import procutil
+
+def press(after):
+    time.sleep(after)
+    os.kill(os.getpid(), signal.SIGINT)
+
+def work():
+    os.kill(os.getpid(), signal.SIGINT)
+    threading.Thread(target=press, args=(0.3,)).start()
+    time.sleep(0.8)
+    print("ended", flush=True)
+
+try:
+    procutil.to_the_end(work)
+except KeyboardInterrupt:
+    print("raised", flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a press there is no signal that a process can send itself")
+def test_real_signals_during_the_work_are_raised_once_it_has_ended() -> None:
+    """In a process of its own: one that is raised too late would stop pytest."""
+    env = {**os.environ, "PYTHONPATH": str(Path(contexer.__file__).parents[1])}
+    done = subprocess.run([sys.executable, "-c", _PRESSED], capture_output=True, text=True, timeout=60, env=env)
+    assert done.stdout.split() == ["ended", "raised"], done.stderr
 
 
 # -- a real press, on a console of its own (Windows) ------------------------------------------------------
