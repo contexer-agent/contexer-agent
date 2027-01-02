@@ -43,6 +43,7 @@ from contexer.contract.amounts import (
     only_numbers,
     shows_as_another,
 )
+from contexer.contract.emptied import never_emptied
 from contexer.contract.filters import (
     ACROSS,
     PAIRS,
@@ -348,6 +349,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 )
             )
     gaps += unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
+    gaps += never_emptied(plain(goal), checks)
     return gaps + _not_refused(goal, checks) + letters_in_amounts(goal, checks, seen) + no_cents(plain(goal), _all_saved(checks), seen)
 
 
@@ -904,7 +906,7 @@ def _keeps_old(check: Check) -> bool:
         return any(_shows_value(check, value, edit.typed) for value in edit.before if value not in edit.typed)
     # The value was there from the start, and its text is not known here: any text that is not the typed one counts.
     return any(
-        e.kind in ("visible", "text") and ((e.target is not None and e.target.text) or e.equals or e.contains)
+        (e.kind in ("visible", "text") or (e.kind == "count" and (e.min or 0) > 0)) and ((e.target is not None and e.target.text) or e.equals or e.contains)
         and not any(_names_value(e, value) for value in edit.typed)
         for e in check.expect
     )
