@@ -29,7 +29,7 @@ from contexer.cli import gate_cli, issue_cli, run_approval, run_cli
 from contexer.contract import ContractStore
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.evidence import RunDir
-from contexer.gate import GateDecision
+from contexer.gate import GateDecision, landing
 from contexer.gate.grounding import Grounding, pages_in_goal, read_goal_pages
 from contexer.gate.landing import place
 from contexer.gate.session import VerificationSession
@@ -254,6 +254,39 @@ SIGNED_OUT = [
     ("Signed-out visitors opening /admin end up at /login", {"*": "/login", "/login": "/login"}, "said"),
     ("Add a /register page", {"*": "/login"}, "warned"),
     ("Add a sign-up wizard with three steps at /register", {"/": "/login", "*": "/login"}, "warned"),
+    # The goal is about what the sign-in page itself is for (#380).
+    # The words can be about a record too, so it is always said where the checks were made from.
+    ("Users can register", {"/": "/login"}, "warned"),
+    ("Users can register", {"/": "https://accounts.example.com/"}, "warned"),
+    ("Visitors can register with an email and a password", {"/": "/login"}, "warned"),
+    ("Visitors can register with name, email and password", {"/": "/login"}, "warned"),
+    ("Users can register using their Google account", {"/": "/login"}, "warned"),
+    ("Register with a used email: an error is shown", {"/": "/login"}, "warned"),
+    ("As a new user I want to register so that I can save my loans", {"/": "/login"}, "warned"),
+    ("Add a registration form with name, email and password", {"/": "/login"}, "warned"),
+    ("A visitor can create an account with an email and a password", {"/": "/login"}, "warned"),
+    ("Visitors can create an account", {"/": "/login"}, "warned"),
+    ("Add a forgot password link under the password field", {"/": "/login"}, "warned"),
+    ("Whoever forgot their password can ask for a new one", {"/": "/login"}, "warned"),
+    ("People can reset their password by email", {"/": "/login"}, "warned"),
+    ("Visitors can sign up and then register", {"/": "/login"}, "said"),  # "sign up" leaves no doubt, as before
+    # The same words about something in the app: still held.
+    ("Members can register, edit and delete items", {"/": "/login"}, "held"),
+    ("Staff can register with a badge number for a shift", {"/": "/login"}, "held"),
+    ("Staff can register with a password entry for the vault", {"/": "/login"}, "held"),
+    ("Admins can create an account for a client and set its password", {"/": "/login"}, "held"),
+    ("The vault shows forgotten passwords", {"/": "/login"}, "held"),
+    ("Add a registration form for patients", {"/": "/login"}, "held"),
+    ("Users can register a new loan", {"/": "/login"}, "held"),
+    ("Users can register and approve loans", {"/": "/login"}, "held"),
+    ("The cash register shows the total", {"/": "/login"}, "held"),
+    ("The teacher opens the attendance register.", {"/": "/login"}, "held"),
+    ("Registered users are listed by name", {"/": "/login"}, "held"),
+    ("The vehicle registration is shown", {"/": "/login"}, "held"),
+    ("An admin can create an account for a customer", {"/": "/login"}, "held"),
+    ("An admin can reset the password of a user", {"/": "/login"}, "held"),
+    ("The password is changed in the settings", {"/": "/login"}, "held"),
+    ("Users can register", {"/": "/onboarding"}, "held"),  # another step than the sign-in
 ]
 
 
@@ -266,10 +299,70 @@ async def test_what_a_redirect_does_to_a_draft(
     assert _verdict(await _read(project, browser, goal, auth=auth)) == verdict
 
 
+@pytest.mark.parametrize(("between", "counts"), [(100, True), (300, False)])
+def test_a_password_far_from_the_form_is_not_looked_for(between: int, counts: bool) -> None:
+    """The look ahead has a bound: without one a goal of 54,000 characters took seconds to read."""
+    goal = f"Add a registration form {'x' * between} password"
+    assert landing.about(goal, landing.SIGN_IN, "http://a/login") is counts
+
+
+@pytest.mark.anyio
+async def test_what_is_said_of_a_draft_from_the_sign_in_page(project: Path, browser: _Browser) -> None:
+    browser.sends = {"/": "/login"}
+    seen = await _read(project, browser, "Users can register", auth=False)
+    assert seen.warning == (
+        "These checks were made from the app's sign-in page (/login). If the goal is about a page behind it, set up [auth] in contexer.toml."
+    )
+    assert not seen.held and seen.sign_in is None
+
+
+@pytest.mark.parametrize(("lands", "goal", "verdict"), [
+    ("/onboarding", "The profile page shows my name", "held"),
+    ("/onboarding", "The onboarding asks for a name", "nothing"),
+    ("/login", "The profile page shows my name", "nothing"),  # a sign-in that stays on its own address
+    ("/setup", "The profile page shows my name", "nothing"),  # it may be a section
+    ("/dashboard", "The profile page shows my name", "nothing"),
+])
+@pytest.mark.anyio
+async def test_the_sign_in_itself_ends_on_a_step(
+    project: Path, browser: _Browser, monkeypatch: pytest.MonkeyPatch, lands: str, goal: str, verdict: str
+) -> None:
+    """No redirect is seen then: the page that is opened after the sign-in is the step (#380)."""
+
+    async def signs_in(self: CheckRunner, base_url: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        self.signed_in_url = f"{base_url.rstrip('/')}{lands}"
+        return {"cookies": [], "origins": []}
+
+    monkeypatch.setattr(CheckRunner, "sign_in", signs_in)
+    browser.sends = {}
+    seen = await _read(project, browser, goal)
+    assert _verdict(seen) == verdict
+    assert seen.line == f"Drafted from: {lands} (after sign-in)"
+
+
+@pytest.mark.anyio
+async def test_a_redirect_of_an_app_under_a_base_path(project: Path, browser: _Browser) -> None:
+    (project / "contexer.toml").unlink()
+    session = VerificationSession(project, RunDir.create(project))
+    app = RunningApp(url="http://127.0.0.1:3000/shop", kind="static")
+    browser.sends = {"/shop/reports": "/shop/account"}
+    await session.observe_to_draft(app)
+    seen = await read_goal_pages(session, app, "On /reports a total is shown")
+    assert browser.opened == ["/shop", "/shop/reports"]
+    assert _verdict(seen) == "warned" and "If /account is the page you mean" in seen.warning  # as a goal names it: below the base
+    browser.sends = {"/shop/reports": "/shop"}
+    home = await read_goal_pages(session, app, "On /reports a total is shown")
+    assert _verdict(home) == "warned" and "name it in the goal" not in home.warning  # "/shop" in a goal is /shop/shop
+    browser.sends = {"/shop/reports": "/shop/account"}
+    again = await read_goal_pages(session, app, "On /reports, which leads to /account, a total is shown")
+    assert "not made from" not in again.warning
+
+
 def test_what_is_a_page_in_a_goal() -> None:
     assert pages_in_goal("On /reports, /a.b/c and (/index.php) there is a total") == ["/reports", "/a.b/c", "/index.php"]
     for other in (
         "The </form> tag", "Use @/components/Button", "~/config/app", "/users/[id]/edit", "/users/:id shows",
+        "/orders/items/[id]", "/shop/orders/{id}/edit", "/a/b/c/:id",  # not read as /orders (#380)
         "/src/app/reports/page.tsx", "Error at /home/runner/server.js", "GET /api/orders", "/api",
     ):  # fmt: skip
         assert pages_in_goal(other) == [], other

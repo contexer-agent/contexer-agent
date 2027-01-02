@@ -51,6 +51,7 @@ from contexer.gate.behind_sign_in import SignInNeeded, ended_on_the_sign_in
 from contexer.gate.decision import flaky_policy, goal_not_proven, running_in_ci
 from contexer.gate.definition import BaseComparison, compare_with_base, contract_changes, held_for_base
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
+from contexer.gate.landing import made_from_the_sign_in
 from contexer.gate.models import FlakyPolicy
 from contexer.gate.redraft import redraft_once
 from contexer.gate.session import SignInFailed, VerificationSession
@@ -1218,6 +1219,8 @@ def contract_draft(
         term.note(console, "warn", f"Every check ended on the sign-in page: {escape(behind.why)}.")
         say_auth_example(console, SignInNeeded(behind))
         then = f"do not approve it: {behind.advice.replace('run the command', 'draft')}"
+    elif not signed_out and not grounding.warning and (at := ended_on_the_sign_in(_tried_results(preview), goal, in_doubt=True)):
+        term.note(console, "warn", escape(made_from_the_sign_in(at.at)))
     term.fields(console, [("Saved", escape(term.path(path))), ("Next", escape(then))], indent=0)
 
 

@@ -189,6 +189,32 @@
   time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
   memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
   that is not opened again.
+- **A goal that says data is kept on the server no longer ends as wholly checked when no check looked there (#318).** For "Tasks
+  are kept on the server" the drafted check opens the page again in the same browser, so an app that keeps the tasks only in that
+  browser passed and the run said nothing. Such a part of the goal is now listed as checked by nothing, at approval and at the
+  end of the run. So is one about a database, another device or what other people see. The checks and their verdicts are as
+  before, and the line says how to see for yourself. A check of your own that saves a text and finds it with a `request` step
+  takes the line away; for what other people see, a second user has to sign in before the request.
+- **A check clears only the "private" sentence it is about (#379).** For "I can keep a private note on each deal. My uploaded
+  documents are private to me." one check of the note, made as a second user, took both sentences off the list of what is not
+  checked. Now the documents stay on it until a check saves a document. Where code cannot tell what a sentence is about, it
+  stays. "The API key must stay private" is no longer listed: that is a secret of the app, and no second user would show it.
+- **`contexer doctor` no longer ticks what it only assumes (#272).** "Vision no (assumed)" or a price that is not known has the
+  mark of a remark and not the green check of something that was looked up or measured.
+- **Committed files that are named like a saved session are warned about (#272).** `contexer doctor`, and `contexer run` before it
+  starts, name files that git tracks and that are called `auth.json`, `cookies.txt`, `credentials.json`, `storageState.json` and the
+  like: the first three, and how many more. Nothing of what is in them is shown. Files of translations (`locales/en/auth.json`) are left out.
+- **The header of a run says what bounds its spending, and when nothing does (#263).** With no budget, which is the default, it said
+  nothing of money. Now it says "no spending limit (set one with --max-usd)", with OpenCode and Codex that they do not report what
+  they cost, and with `--budget` whether Contexer's own agents have a limit too.
+- **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
+  for one that needs `[auth]` first, and nothing was drafted. Now some wordings of a goal about registering or a forgotten password are
+  drafted from that page, with a warning that says so. "Users can register a new loan" still stops, because it is about a page
+  behind it. For any other wording, `--signed-out` or `/login` in the goal does it.
+- **A sign-in that ends on an unfinished step is said (#380).** When the steps of `[auth]` end on `/onboarding` and the goal is
+  about another page, the checks were made from the onboarding form without a word. Now `contexer run --yes` and
+  `contexer verify "GOAL"` end with exit code 2, as they do when the app redirects there.
+- **A redirect in an app under a base path is warned about, and `/orders/items/[id]` in a goal is no longer read as `/orders` (#380).**
 - **A run that was killed is in `contexer runs` (#269).** It was missing, and only who knew its id could go on with it. Now it is
   listed as `stopped`, with the step a resume goes on with and the command, and a run that is working as `running`. The next run
   says that the one before it was ended before it finished, gives the `--resume` command, names the files that are not as
