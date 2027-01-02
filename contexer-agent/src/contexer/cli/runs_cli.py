@@ -28,7 +28,7 @@ from rich.text import Text
 
 from contexer.checkpoint import MEANWHILE, PartlyRestored, ShadowRepo, SnapshotError
 from contexer.checkpoint.kept import KeptSecrets, every_copy
-from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.checkpoint.lock import RunLocked, run_lock, who_works
 from contexer.checkpoint.outside import named, written_since
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
@@ -52,6 +52,9 @@ _STYLE = {
     "internal_error": "red",
     "tampered": "red",
 }
+
+
+STOPPED = "stopped"  # how a run that wrote no outcome is listed; no run.json says it
 
 
 # `contexer runs` lists, as it always did; `contexer runs prune` is its one sub-command.
@@ -81,7 +84,8 @@ def runs(
             _print_stats(console, found, by_model=by == "model")
         return
     root = project_dir.resolve() / CONTEXER_DIR / RUNS_DIR
-    rows = [row for row in (_summarise(d) for d in sorted(root.glob("*"), reverse=True) if d.is_dir()) if row]
+    rows = [row for row in (_summarise(d) or _no_outcome(d) for d in sorted(root.glob("*"), reverse=True) if d.is_dir()) if row]
+    _say_how_to_go_on(rows[:limit], project_dir.resolve())
     if as_json:
         typer.echo(json.dumps(rows[:limit], indent=2))
         return
@@ -419,6 +423,43 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         "detail": contracts or ((result or {}).get("error") or ""),
         "report": str(report) if report.exists() else "",
     }
+
+
+def _no_outcome(run_dir: Path) -> dict[str, Any] | None:
+    """The row of an agent run that wrote no outcome: it was killed with its process, or is working now (#269)."""
+    from contexer.graph.build import CHECKPOINT_FILE  # the graph, only for a folder that nothing else tells of
+
+    if not (run_dir / CHECKPOINT_FILE).is_file():
+        return None  # a look, a probe, or a verification that was cut off: there is nothing to go on with
+    row = {"run_id": run_dir.name, "kind": "run", "outcome": STOPPED, "first_line": "", "checks": "", "detail": "", "report": ""}
+    return {"attempts": None, "cost_usd": None, **row}
+
+
+def _say_how_to_go_on(rows: list[dict[str, Any]], project: Path) -> None:
+    """Fill in the rows of the runs with no outcome: which one is working, and where a resume of another would go on."""
+    left = [row for row in rows if row["outcome"] == STOPPED]
+    if not left:
+        return
+    working, since = who_works(project) or (None, 0.0)
+    if working == "":
+        # A new run takes the lock before it has an id, so its lock has none: it is the newest of them, once it has a checkpoint.
+        working = left[0]["run_id"] if _checkpoint_time(project, left[0]["run_id"]) >= since else None
+    for row in left:
+        if row["run_id"] == working:
+            row.update(outcome="running", detail="no outcome yet")
+        else:
+            # The lock of a run on another computer, in a folder both see, says nothing here.
+            resumes = _resume_line(project, row["run_id"], None)
+            row["detail"] = "no outcome written" + (f". If it is not running: {resumes}" if resumes else "")
+
+
+def _checkpoint_time(project: Path, run: str) -> float:
+    from contexer.graph.build import CHECKPOINT_FILE
+
+    try:
+        return (project / CONTEXER_DIR / RUNS_DIR / run / CHECKPOINT_FILE).stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _proven_of(decision: dict[str, Any]) -> str:
