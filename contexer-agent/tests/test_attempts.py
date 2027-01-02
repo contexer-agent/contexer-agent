@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import app
-from contexer.cli.run_resources import AttemptsRefused, _limits_line, _run_budget_note, repair_rounds
+from contexer.cli.run_resources import AttemptsRefused, _limits_line, repair_rounds
 from contexer.config.project import AgentSettings, ProjectConfigError, load_project_config
 from contexer.controller import RunSettings
 from contexer.crew.budget import Budget
@@ -103,29 +103,37 @@ def test_a_run_of_no_attempts_is_refused(project: Path) -> None:
 )
 def test_the_limits_line_counts_attempts_and_says_what_they_are(rounds: int, said: str) -> None:
     agent: Any = ScriptedAgent([])
-    assert _limits_line(agent, RunSettings(max_repair_rounds=rounds)).startswith(said)
+    assert _limits_line(agent, RunSettings(max_repair_rounds=rounds), None, False).startswith(said)
 
 
-OPEN_END = "no spending limit for the whole run (--max-usd is not set)"
+NO_COST = "no spending limit: scripted does not report what it costs (attempts and time still limit the run)"
+OPEN = "no spending limit (set one with --max-usd)"
 
 
 @pytest.mark.parametrize(
-    ("reports_cost", "budget_usd", "max_usd", "said"),
+    ("reports_cost", "budget", "limits", "has_model", "said"),
     [
-        (True, None, None, OPEN_END),
-        (True, 3.0, None, f"budget $3.00 · {OPEN_END}"),  # --budget is the coding agent's alone
-        (True, None, 5.0, "one budget of $5.00 for the coding agent and Contexer's agents"),
-        (False, None, None, f"scripted reports no cost, so neither --budget nor --max-usd can limit it · {OPEN_END}"),
-        (False, 3.0, None, f"scripted reports no cost, so neither --budget nor --max-usd can limit it · {OPEN_END}"),
+        (True, None, {}, True, OPEN),
+        (True, None, {}, False, OPEN),
+        (True, None, {"max_cost_usd": 2.5}, True, "no spending limit for the coding agent (set one with --max-usd); Contexer's own agents stop at $2.50"),
+        (True, None, {"max_cost_usd": 2.5}, False, OPEN),  # no model: the limit bounds nobody
+        (True, 3.0, {}, True, "the coding agent stops at $3.00; Contexer's own agents have no dollar limit"),
+        (True, 3.0, {}, False, "the coding agent stops at $3.00"),
+        (True, 3.0, {"max_cost_usd": 2.5}, True, "the coding agent stops at $3.00; Contexer's own agents stop at $2.50"),
+        (True, None, {"max_total_usd": 5.0}, True, "one budget of $5.00 for the coding agent and Contexer's agents"),
+        (True, 3.0, {"max_total_usd": 5.0}, True, "one budget of $5.00 for the coding agent and Contexer's agents, of which the coding agent stops at $3.00"),
+        (False, None, {}, True, NO_COST),
+        (False, 3.0, {}, True, NO_COST),
+        (False, None, {"max_cost_usd": 2.5}, True, f"{NO_COST}; Contexer's own agents stop at $2.50"),
     ],
 )
 def test_the_header_says_when_spending_has_no_limit(
-    monkeypatch: pytest.MonkeyPatch, reports_cost: bool, budget_usd: float | None, max_usd: float | None, said: str
+    monkeypatch: pytest.MonkeyPatch, reports_cost: bool, budget: float | None, limits: dict[str, float], has_model: bool, said: str
 ) -> None:
     """#263: with no budget, which is the default, the header said nothing of money."""
     monkeypatch.setattr(ScriptedAgent, "reports_cost", reports_cost)
     agent: Any = ScriptedAgent([])
-    line = _limits_line(agent, RunSettings(max_repair_rounds=0, budget_usd=budget_usd)) + _run_budget_note(Budget(max_total_usd=max_usd))
+    line = _limits_line(agent, RunSettings(max_repair_rounds=0, budget_usd=budget), Budget(**limits), has_model)
     assert line == f"1 attempt (the build, no repair) · {said}"
 
 
