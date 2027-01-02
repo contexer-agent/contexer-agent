@@ -36,7 +36,17 @@ from urllib.parse import urljoin, urlsplit
 from contexer.addresses import credential_values, with_credentials_of
 from contexer.appserver import RunningApp
 from contexer.gate.behind_sign_in import SignInPage
-from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
+from contexer.gate.landing import (
+    SIGN_IN,
+    about,
+    below,
+    made_from_the_sign_in,
+    may_be_behind,
+    place,
+    same_page,
+    same_site,
+    step,
+)
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import site
@@ -342,7 +352,7 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
     # Whoever is signed in and is sent to the sign-in is not where the goal is, whatever it says of signing in or out.
     unfinished = bool(found) and ((found == SIGN_IN and signed_in) or not about(goal, found, landed))
     if not unfinished and (not named or below(asked, landed)):
-        return "", False, False
+        return made_from_the_sign_in(to) if found == SIGN_IN and may_be_behind(goal, landed) else "", False, False
     held = unfinished and (found != SIGN_IN or signed_in or not app_seen or not same_site(asked, landed))
     said = f"These checks were not made from {name}: the app sent the browser to {to}"
     if held:
@@ -355,7 +365,7 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
     if found == SIGN_IN and not signed_in:
         said += " For a page behind a sign-in, set up [auth] in contexer.toml."
     under = urlsplit(base).path
-    page = to.removeprefix(under) if under and to.startswith(f"{under}/") else to  # as a goal names it
+    page = to.removeprefix(under) if under and f"{to}/".startswith(f"{under}/") else to  # as a goal names it; "" for the base
     return said + (f" If {page} is the page you mean, name it in the goal." if pages_in_goal(page) == [page] else ""), held, unfinished and found == SIGN_IN and not signed_in
 
 
