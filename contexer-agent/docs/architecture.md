@@ -6047,7 +6047,8 @@ tampered or cancelled, and only when files changed:
    given to `patch_problems`, the rules the issue workflow's publish job
    applies to a patch: a path under `.github/`, a contract other than the
    approved one, a symbolic link or a submodule is committed and not pushed,
-   and the note says why, as for a secret the scan finds. What is read is
+   and the note says why, each kind by its own reason (`_why_refused`), as for
+   a secret the scan finds. What is read is
    everything the push adds to the commit the checkout was on when
    `plan_handoff` ran, before the agent's first turn (`HandoffPlan.start`),
    not what is staged against `HEAD`: the agent has a shell and can commit, and

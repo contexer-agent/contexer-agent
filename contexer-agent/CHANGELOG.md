@@ -184,6 +184,9 @@
 
 ### Fixed
 
+- **A change that is not pushed is told its own reason (#467).** A moved submodule was refused with a sentence about workflows and
+  contracts. Now a workflow, a contract, a symbolic link and a submodule each have their own, and a submodule is named with the
+  commits it went between.
 - **A database kept in git is no longer said to be in no snapshot (#399).** With `!seed.db` in the `.gitignore`, a turn that changed
   that file made the run say that no commit holds it, and the pull request became a draft. The snapshot after the turn is asked now.
   An ignored database is named as before.
