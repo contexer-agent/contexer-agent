@@ -3082,7 +3082,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   left.` What is still flagged is printed as before, and a person may
   approve it. `--yes` stops at one kind of flag (next entry).
 - **`--yes` does not approve a check no correct app can pass** (#317,
-  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
+  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: a check
+  that only opens a page and expects a style, a text or a value to have changed
+  (#607, `itself.py`), as long as it does not wait and neither it nor the goal speaks of something that
+  goes on by itself (a clock, an animation, "every 5 seconds"); two
   checks that cannot both pass, and two that expect the opposite, where the
   steps they share are the same as they are written (each check's own id
   taken out) and the element is what these steps made: it has a role, and its
@@ -3217,6 +3220,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   once, and only `"max": 0` or `hidden` is taken in its place: "at most 99" would take the flag away and say as little. Two lines against
   each other are left to the person: a model can keep the wrong one, and then a right app fails and nothing is flagged. `--yes` goes on with such a
   check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
+  So is one that only opens a page and expects that something changed (#607): `changed` compares with what the page said before the first
+  step that acts on it. It goes back once, and only the value itself is taken in its place: the same kind of the same element, with the
+  same steps. This one stops `--yes` (above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where

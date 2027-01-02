@@ -184,6 +184,10 @@
 
 ### Fixed
 
+- **A check that expects a change where nothing is done is sent back (#607).** "The address is in bold letters" was drafted as
+  "open the page, its font weight changes". Nothing changes on a page that is only opened, so a right app failed three of four
+  checks and the run used up its attempts. The drafting model is now asked once for the value itself, and when it keeps the
+  check, `--yes` stops before the coding agent starts. Nothing is said where the goal speaks of a clock, an animation or the like.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
