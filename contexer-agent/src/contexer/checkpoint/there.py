@@ -10,7 +10,7 @@ import hashlib
 import os
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 
 REPOSITORY = "160000"  # the mode of a repository in the project: git records the commit it is on, and none of its files
@@ -21,11 +21,43 @@ def junction(path: Path) -> str | None:
     if sys.platform != "win32":
         return None
     try:
-        if os.lstat(_any_length(path)).st_reparse_tag != stat.IO_REPARSE_TAG_MOUNT_POINT:
+        if os.lstat(any_length(path)).st_reparse_tag != stat.IO_REPARSE_TAG_MOUNT_POINT:
             return None
-        return os.readlink(_any_length(path)).removeprefix("\\\\?\\")
+        return os.readlink(any_length(path)).removeprefix("\\\\?\\")
     except FileNotFoundError:
         return None
+
+
+def is_junction_entry(entry: os.DirEntry[str]) -> bool:
+    """:func:`is_junction` for what a folder's listing says already: no further look at the disk."""
+    if sys.platform != "win32":
+        return False
+    return entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
+def junctions_in(root: Path, skip: Collection[str]) -> list[str]:
+    """The Windows junctions in the folder ``root``, by their path in it. None is entered, nor a folder called as one of ``skip``."""
+    if sys.platform != "win32":
+        return []
+    found: list[str] = []
+    pending = [""]
+    while pending:
+        at = pending.pop()
+        try:
+            with os.scandir(any_length(root / at)) as entries:
+                for entry in entries:
+                    if is_junction_entry(entry):
+                        found.append(f"{at}{entry.name}")
+                    elif entry.name not in skip and entry.is_dir(follow_symlinks=False):
+                        pending.append(f"{at}{entry.name}/")
+        except FileNotFoundError:  # gone since it was listed
+            continue
+    return found
+
+
+def is_there(path: Path) -> bool:
+    """Whether anything stands at ``path``, however long that is. What the disk does not say counts as there."""
+    return bool(_kind(path))
 
 
 def is_junction(path: Path) -> bool:
@@ -72,7 +104,7 @@ def _blocks(root: Path, path: str, mode: str, blob: str, held: Callable[[str], b
 def _holds_more(root: Path, folder: str, held: Callable[[str], bool]) -> bool:
     """Whether anything under ``folder`` is in no snapshot."""
     try:
-        with os.scandir(_any_length(root / folder)) as entries:
+        with os.scandir(any_length(root / folder)) as entries:
             names = [f"{folder}/{entry.name}" for entry in entries]
     except OSError:
         return True
@@ -82,7 +114,7 @@ def _holds_more(root: Path, folder: str, held: Callable[[str], bool]) -> bool:
 def _kind(path: Path) -> str:
     """'folder', 'junction', 'file' (a symlink too), 'unknown' when the disk does not say, and '' when nothing is there."""
     try:
-        found = os.lstat(_any_length(path))
+        found = os.lstat(any_length(path))
         if stat.S_ISDIR(found.st_mode):
             return "folder" if junction(path) is None else "junction"
     except FileNotFoundError:
@@ -95,7 +127,7 @@ def _kind(path: Path) -> str:
 def _is(path: Path, blob: str) -> bool:
     """Whether the file is what the blob holds: git names one by a hash of its size and its bytes."""
     try:
-        with open(_any_length(path), "rb") as file:
+        with open(any_length(path), "rb") as file:
             digest = hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % os.fstat(file.fileno()).st_size)
             while part := file.read(1 << 20):
                 digest.update(part)
@@ -104,7 +136,7 @@ def _is(path: Path, blob: str) -> bool:
     return digest.hexdigest() == blob
 
 
-def _any_length(path: Path) -> str:
+def any_length(path: Path) -> str:
     """``path`` for the system: without this form, Windows says of a path over 260 characters that nothing is there."""
     text = str(path)
     if os.name != "nt" or text.startswith("\\\\?\\"):

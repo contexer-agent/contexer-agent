@@ -308,6 +308,25 @@
   followed by "12 left in each card", which a right app fails as soon as it has two cards. The flag is for the person: the
   drafting model is not asked and `--yes` goes on, because the goal may want it in all of them, and a check that reads the one
   card would pass an app that shows it nowhere else.
+- **A change that is not pushed is told its own reason (#467).** A moved submodule was refused with a sentence about workflows and
+  contracts. Now a workflow, a contract, a symbolic link and a submodule each have their own, and a submodule is named with the
+  commits it went between.
+- **A database kept in git is no longer said to be in no snapshot (#399).** With `!seed.db` in the `.gitignore`, a turn that changed
+  that file made the run say that no commit holds it, and the pull request became a draft. The snapshot after the turn is asked now.
+  An ignored database is named as before.
+- **A SQLite database with any name goes back with its log (#390).** One named `store.db3` or `data/store` was an ordinary file to
+  a snapshot. Where an ignore file named its log, a restore put the older database beside the newer log, and SQLite could not read
+  it any more. Now a file that begins as a SQLite database and has such a log beside it is recorded and put back with it. A file that
+  is only called like a log stays a file like any other. A new or changed log is named, and the pull request is a draft: no commit
+  holds the rows in it. Rows that only reached such a log are no sign that a failing check was repaired.
+- **`contexer restore` went round a folder link that leads back to its own folder without end.** With two such Windows junctions in
+  a folder, looking for local databases never came to an end, before and after a coding turn too. Each folder is looked into once now.
+- **A git repository inside the project stops no run, and a change in it is named (#466).** With one that had no commit yet, the
+  run ended at once in git's own words. With one that had a commit, what the coding agent changed in that folder was in no
+  snapshot, and nothing said so. Now the run starts, says before the coding turn which folders hold a repository of their own,
+  and names one whose files changed: in the result, the report and the pull request, which is a draft then, and in what
+  `contexer restore` says. Contexer changes no file that is there. A submodule is named only when its files changed. Where git cannot
+  read such a folder, the run and the restore go on and say so. A restore also names a `.git` that stays in a folder it put back.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

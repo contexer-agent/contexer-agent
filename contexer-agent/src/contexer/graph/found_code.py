@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 from contexer.appserver import RunningApp
 from contexer.appserver.services import ServiceError
 from contexer.checkpoint import SnapshotError
-from contexer.checkpoint.outside import is_database
+from contexer.checkpoint.outside import written_by_the_app
 from contexer.controller.shared import DEPENDENCY_FILES
 from contexer.evidence.rundir import write_whole
 from contexer.gate.models import WHOSE_DATA, RunResult
@@ -150,7 +150,7 @@ def _why_not(ctx: RunContext, state: LoopState) -> str:
     if ctx.url:
         return "the app is at --url, and Contexer cannot put other code in it"
     as_before = set(state.get("put_back", [])) - set(changed_since_the_start(ctx))
-    lost = [path for path in state.get("outside_changes", []) if not is_database(path) and path not in as_before]
+    lost = [path for path in state.get("outside_changes", []) if not written_by_the_app(path) and path not in as_before]
     return f"{named(lost)} changed during a coding turn, and no snapshot holds what it was" if lost else ""
 
 

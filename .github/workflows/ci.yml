@@ -85,6 +85,13 @@ jobs:
           node-version: "22"
       - name: Install
         run: python -m pip install --quiet -e ".[dev]"
+      - name: Do not wait for the name of 127.0.0.1
+        # On these machines each new process waits 35 seconds the first time it asks for it (measured on 2027-01-02), and
+        # Python's http.server asks at every start. Most apps in the tests are one, and the job came within 2 minutes of its limit.
+        if: runner.os == 'macOS'
+        run: |
+          echo 'import socket; socket.getfqdn = lambda name="": name or "localhost"' > "$(python -c 'import site; print(site.getsitepackages()[0])')/sitecustomize.py"
+          python -c "import http.server as h, time; b = time.monotonic(); h.HTTPServer(('127.0.0.1', 0), h.BaseHTTPRequestHandler); assert time.monotonic() - b < 5"
       - name: Playwright version
         id: playwright
         if: matrix.browser
