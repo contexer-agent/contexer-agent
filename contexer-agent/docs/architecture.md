@@ -3223,6 +3223,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   taken from the answer. A time, a number or a mark beside the name is let pass ("08:00 Atorvastatin 20 mg"), any other word is
   another name. Not seen: a list that `under` could not find either, such as one with a line of description below its heading, and an item whose first
   words are not its name.
+- **What is typed into one item and expected in each is flagged** (`contract/everyitem.py`, #343): a count `within` something holds only
+  when it holds in every element that matches. It goes back once, and only the item by its role and name is taken, the one that the steps
+  name when they name one. Not said after a filter, where two items are acted in, where a press or the goal is about all of them, or where
+  the page was read whole and has no second item. Of a test id or a selector it is said when the page has two, or when its name
+  says that it is one of many ("loan-item"). What a check presses and does not type is not looked at.
 - **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
   place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which any number meets (#610). Only the second goes back,
   once, and only `"max": 0` or `hidden` is taken in its place: "at most 99" would take the flag away and say as little. Two lines against

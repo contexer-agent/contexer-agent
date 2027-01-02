@@ -195,6 +195,9 @@
   under "Current medicines", a check that pressed a button in that item could act in the wrong one. The flag names both
   headings, also where one item reads "08:00 Atorvastatin 20 mg", and the drafting model is asked once which list it means. Code
   does not choose, and `--yes` goes on with the flag.
+- **A check that changes one item and expects that in every item is sent back (#343).** "Set the tablets left of one card to 12" was
+  followed by "12 left in each card", which a right app fails as soon as it has two cards. The drafting model is asked once
+  for the one item by its name. `--yes` goes on with the flag, because with one item on the page the check is right.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

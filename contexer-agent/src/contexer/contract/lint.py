@@ -71,6 +71,7 @@ import re
 from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
+from contexer.contract.everyitem import every_item_flags
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import TAKES_AWAY, gap_flags, opened_after_a_save, saves_nothing
 from contexer.contract.gone import (
@@ -158,7 +159,7 @@ def check_flags(
     # that the page does not have, when the work leaves its rows as they are (plainrow.py).
     absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
     absent += item_flags(check, seen) + several_flags(check, seen, goal) + two_lists_flags(check, seen, goal)
-    absent += itself_flags(check) + never_changes_flags(check, f"{goal}\n{description}")
+    absent += every_item_flags(check, seen, goal) + itself_flags(check) + never_changes_flags(check, f"{goal}\n{description}")
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)]  # owndata.py
     absent += order_already_flags(check, goal, beside) + [flag for _e, flag, _ask in undecided_orders(check, goal)]
     if not reads:
