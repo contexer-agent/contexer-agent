@@ -1549,7 +1549,7 @@ class CheckRunner:
                 twice = self.twice if self.twice is not None and self.twice.at == n else None
                 if twice is not None:
                     await twice.begin(page, url)
-                self._double[page] = twice is not None
+                self._double[page] = twice is not None and not twice.once
                 if n == last_press:
                     pressed_at = time.monotonic()
                 try:

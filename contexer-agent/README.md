@@ -322,7 +322,7 @@ prove_notes = true                       # a model writes a unit test for a revi
                                          # Also: one browser check drafted from one note, replayed once
 repair_notes = true                      # the coding agent is asked once about a note no program confirmed
 double_click = true                      # one check that saves a form is replayed with a double click on its button
-                                         # (only with an `[app] reset`); a form sent twice asks for a repair
+                                         # (only with an `[app] reset`); a save that counts twice asks for a repair
 
 [look]                                   # how the pages look: measured in the browser, never a pass or a fail
 mode = "repair"                          # one coding turn may fix what is broken or looks generated; "report" only

@@ -150,7 +150,18 @@ from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
 from contexer.graph.double_press import FOLDER as DOUBLE_PRESS_FOLDER
-from contexer.graph.double_press import LEAST_SECONDS, not_known_note, sent_again, shown_button, to_press, twice_note
+from contexer.graph.double_press import (
+    LEAST_SECONDS,
+    Reopened,
+    SentAgain,
+    Shows,
+    compared,
+    not_known_note,
+    sent_again,
+    shown_button,
+    to_press,
+    twice_note,
+)
 from contexer.graph.doubt import agent_doubt_lines, only_doubted, rule_doubt_line, set_aside, turn_doubts, with_doubts
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
@@ -2425,17 +2436,17 @@ def _one_more_turn(ctx: RunContext, state: LoopState, prompt: str) -> dict[str, 
 def _past_its_bounds(ctx: RunContext, state: LoopState, snapshot: str, changed: list[str]) -> str:
     """Why the turn that a model's notes had a part in is undone before anything of it is run, or '' (crew/model_notes.py).
 
-    One for a double click that sends twice, and no other note but the looks, may change any file, but no table (#630).
+    One for a double click that sends twice has the same bounds, alone or beside the looks (#630).
     """
     accepted, snapshots = state.get("review_passed"), state.get("snapshots", {})
     backed = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review", [])])
-    any_file = not state.get("note_repair") and spent_on_advice(state) and any(note.source == "press" for note in backed)
-    if accepted is None or not (state.get("note_repair") or any_file):
+    for_a_press = spent_on_advice(state) and any(note.source == "press" for note in backed)
+    if accepted is None or not (state.get("note_repair") or for_a_press):
         return ""
     passed = snapshots[str(accepted)]
     # All of it, as for the review's scans: they look for a secret in it. With every line, for a table is made over many.
     change = ctx.shadow.diff(passed, snapshot, max_chars=None, whole=True)
-    return out_of_bounds(change, changed, ctx.shadow.changed_paths(snapshots["0"], passed), backed, any_file=any_file)
+    return out_of_bounds(change, changed, ctx.shadow.changed_paths(snapshots["0"], passed), backed)
 
 
 def _note_repair(ctx: RunContext, state: LoopState, attempts: list[Attempt], best: int | None) -> NoteRepair | None:
@@ -2585,10 +2596,11 @@ async def _data_put_back(ctx: RunContext) -> str | None:
 
 
 async def _double_press(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
-    """Replay one check that saves a form with its last press as a double click (``double_press.py``). One replay, at most.
+    """Replay one check that saves a form with its last press as a double click (``double_press.py``).
 
-    What it sends twice is a note of the review, and asks for its one repair. After a repair the same check is taken, and then it is a
-    note for a person: no second turn is made, and a pass is none the less one. Without an ``[app] reset`` nothing is tried.
+    When that sends the form twice, the same check is replayed with one press, and what the page shows after each is compared: only
+    where it differs the note asks for the one repair of the review. After that repair the same check is taken, and a form still sent
+    twice is a note for a person: no second turn is made, and a pass is none the less one. Without an ``[app] reset`` nothing is tried.
     """
     if not (ctx.settings.double_click and double_click(ctx.project)):
         return {}
@@ -2597,31 +2609,52 @@ async def _double_press(ctx: RunContext, state: LoopState, contract: Contract, f
     own = [outcome.verification for outcome in result.contracts if outcome.contract.id == contract.id] if result is not None else []
     results = {row.criterion_id: row.check_result for one in own if one is not None for row in one.criteria_results}
     picked = to_press(contract.goal, [(cid, check, results.get(cid)) for cid, check in _with_checks(contract)], only=before.get("check", ""))
+    again = repaired and before.get("twice") is not False  # known or not before it: it is not new with the turn, and is for a person
     # A repair that was paid for is looked at whatever it left of the budget: a replay costs none.
     no_money = not before and (bool(ctx.spent(cost)) or (ctx.settings.budget_usd is not None and ctx.settings.budget_usd <= cost))
-    short = no_money or ctx.settings.wall_clock - ctx.elapsed() < LEAST_SECONDS
-    mask, notes, ran, twice = _page_mask(ctx), list[ReviewNote](), None, None
-    if picked is not None and not short and config is not None and config.app.reset:
-        twice = TwoPresses(picked.at)
-        try:
-            ran = await _replay_alone(
-                ctx, contract, picked.check, DOUBLE_PRESS_FOLDER, "A form that is saved with a double click", "Replaying a check with a double click on its last button", twice=twice
-            )
-        finally:
-            if problem := await _data_put_back(ctx):
-                notes.append(not_put_back_note(problem, mask, "A program saved a form with a double click"))
-    sent = sent_again(twice.posts, picked.typed) if twice is not None and picked is not None and ran is not None and twice.told and not ran.stubbed else None
-    if picked is not None and sent is not None and sent.pair is not None:
-        # New with the turn, it is the turn's: only when the same look saw the form sent once before it.
-        notes.append(twice_note(picked.button, sent.pair, picked.typed, mask, again=repaired and before.get("twice") is not False))
-    elif before.get("twice") and (sent is None or not sent.once):
+
+    def time_for(replays: int) -> bool:
+        return ctx.settings.wall_clock - ctx.elapsed() >= replays * LEAST_SECONDS
+
+    if picked is None or no_money or config is None or not config.app.reset or not time_for(1 if again else 2):
+        if before.get("twice"):
+            found.notes = [not_known_note(before.get("button", ""), _page_mask(ctx)), *found.notes]
+        return {"double_press": {}}
+    mask, notes = _page_mask(ctx), list[ReviewNote]()
+
+    async def press(presses: TwoPresses, seen: Reopened, say: str) -> SentAgain | None:
+        """What the form sent; None when the replay could not be done. It starts from the reset data, as every replay does."""
+        ran = await _replay_alone(
+            ctx, contract, picked.check, DOUBLE_PRESS_FOLDER, "A form that is saved with a double click", say,
+            on_judged=seen.on_judged, before_step=seen.before_step, twice=presses,
+        )
+        return sent_again(presses.posts, picked.typed) if ran is not None and ran.passed and presses.told and not ran.stubbed else None
+
+    twice = TwoPresses(picked.at)
+    shows: Shows = "unknown"
+    double = Reopened(picked.at, lambda: not again and sent_again(twice.posts, picked.typed).pair is not None)
+    try:
+        sent = await press(twice, double, "Replaying a check with a double click on its last button")
+        if sent is not None and sent.pair is not None and not again and time_for(1):
+            single = Reopened(picked.at)
+            one = await press(TwoPresses(picked.at, once=True), single, "Replaying it with one click, to compare what the page shows")
+            if one is not None and one.sent == one.saved == 1:
+                shows = compared(double, single)
+    finally:
+        if problem := await _data_put_back(ctx):
+            did = "A program saved a form with a double click" if twice.posts else "A program replayed a check for a double click"
+            notes.append(not_put_back_note(problem, mask, did))
+    if sent is not None and sent.pair is not None:
+        notes.append(twice_note(picked.button, sent.pair, picked.typed, mask, again=again, shows=before.get("shows", "unknown") if again else shows))
+    elif before.get("twice") and (sent is None or sent.sent != 1):
         notes.append(not_known_note(before.get("button", ""), mask))
     elif before.get("twice"):
         ctx.event("strategy", f'A double click on "{before.get("button", "")}" sends the form once now.')
     found.notes = [*notes, *found.notes]
-    if picked is None or sent is None or not sent.once:
-        return {"double_press": before}
-    return {"double_press": {"check": picked.check_id, "button": shown_button(picked, mask), "twice": sent.pair is not None}}
+    if sent is None or (sent.pair is None and sent.sent != 1):  # two that are not the same, or one that failed: nothing is known
+        return {"double_press": {}}
+    known = {"check": picked.check_id, "button": shown_button(picked, mask), "twice": sent.pair is not None}
+    return {"double_press": {**known, "shows": shows} if sent.pair is not None else known}
 
 
 async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:

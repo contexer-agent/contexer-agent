@@ -41,10 +41,13 @@ class Post:
 
 
 class TwoPresses:
-    """Makes the step ``at`` of a check a double click. ``told`` says that it was made and ``posts`` is all it sent."""
+    """Makes the step ``at`` of a check a double click. ``told`` says that it was made and ``posts`` is all it sent.
 
-    def __init__(self, at: int) -> None:
-        self.at = at
+    ``once``: it stays one press, and what that sends is read in the same way, to compare the two.
+    """
+
+    def __init__(self, at: int, *, once: bool = False) -> None:
+        self.at, self.once = at, once
         self.told = False
         self.posts: list[Post] = []
         self._sent: list[Any] = []

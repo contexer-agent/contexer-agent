@@ -9,6 +9,8 @@ The browser, the page and its server are real here. No model is asked for anythi
 
 from __future__ import annotations
 
+import asyncio
+import difflib
 import json
 import sys
 import threading
@@ -24,15 +26,18 @@ from contexer.agents import ScriptedAgent
 from contexer.config.project import double_click
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
-from contexer.crew.model_notes import needs_a_free_hand, new_facts
+from contexer.crew.model_notes import needs_a_free_hand, new_facts, out_of_bounds
 from contexer.crew.reviewer import ReviewNote, blocking_notes, found_by, review_section
 from contexer.crew.to_read import to_read
-from contexer.graph import GraphController, nodes
+from contexer.graph import GraphController, double_press, nodes
 from contexer.graph.double_press import Pressed, not_known_note, sent_again, to_press, twice_note
+from contexer.verification import twice as twice_module
 from contexer.verification.checks import Check, CheckResult
 from contexer.verification.runner import CheckRunner
 from contexer.verification.twice import Post, TwoPresses
+from tests.fakes import AgentScript, submit
 from tests.loop_helpers import fast_runner
+from tests.test_review_model_notes import _handed_in
 
 GOAL = 'Let me record a payment on a loan: type an amount, press "Save payment", and the balance goes down by it.'
 # `SAVE` is what the button does. `send(extra, options)` posts what was typed.
@@ -150,7 +155,7 @@ def _picked(check: Check = PAYS, result: CheckResult | None = None) -> Pressed |
         pytest.param(GUARDED, False, id="a flag and a disabled button"),
         pytest.param("el('save').disabled = true; await send(); el('save').disabled = false; await show()", False, id="a button disabled at once"),
         pytest.param("if (busy) return; busy = true; await send(); busy = false; await show()", False, id="a flag in the code"),
-        pytest.param("setTimeout(() => { el('save').disabled = true }, 300); await send(); await show()", True, id="a button disabled too late"),
+        pytest.param("const sent = send(); sent.then(() => { el('save').disabled = true }); await sent; await show()", True, id="a button disabled too late"),
         pytest.param("await send(); el('place').innerHTML = ''; await show()", True, id="a form that closes once it is saved, on a server that answers at once"),
         pytest.param("await send({}, { headers: { 'Idempotency-Key': key } }); await show()", False, id="the same key in a header"),
         pytest.param("await send({}, { headers: { 'Idempotency-Key': crypto.randomUUID() } }); await show()", True, id="a new key each time"),
@@ -169,7 +174,7 @@ async def test_what_a_double_click_sends(served: Callable[..., _Loans], save: st
     pressed = await _twice(served(save), picked)
     assert pressed.told
     found = sent_again(pressed.posts, picked.typed)
-    assert found.once and (found.pair is not None) is twice
+    assert found.sent == len(pressed.posts) >= 1 and (found.pair is not None) is twice
 
 
 @pytest.mark.anyio
@@ -256,6 +261,8 @@ def test_the_check_ends_with_its_last_press() -> None:
         pytest.param(PAYS, _result("DELETE /payments 200"), id="a DELETE"),
         pytest.param(PAYS, _result("POST /api/search 200"), id="a search"),
         pytest.param(PAYS, _result("POST /login 200"), id="a sign-in"),
+        pytest.param(PAYS, _result("POST /api/auth/callback/credentials 200"), id="a sign-in of a library"),
+        *(pytest.param(PAYS, _result(f"POST /api/{word} 200"), id=word) for word in ("session", "quote", "convert", "filter", "reports/query")),
         pytest.param(PAYS, _result("POST /payments 201", stubbed=["/payments answered from a.json"]), id="a stub answered"),
         pytest.param(PAYS, CheckResult(criterion_id="pays", passed=False, press_sent=["POST /payments 201"]), id="it did not pass"),
         pytest.param(_check(OPEN, {**TYPE, "value": "${CONTEXER_TEST_PIN}"}, SAVE), _result("POST /payments 201"), id="a secret is typed"),
@@ -263,6 +270,10 @@ def test_the_check_ends_with_its_last_press() -> None:
 )
 def test_a_check_that_is_not_taken(check: Check, result: CheckResult) -> None:
     assert _picked(check, result) is None
+
+
+def test_quotes_and_sessions_that_are_kept_are_forms_like_any_other() -> None:
+    assert all(_picked(PAYS, _result(f"POST /api/{word} 201")) for word in ("quotes", "sessions", "filters"))
 
 
 def test_one_that_saves_and_sees_its_value_comes_first_and_only_one_is_taken() -> None:
@@ -299,6 +310,41 @@ def test_two_requests_are_the_same_form(posts: list[Post], twice: bool) -> None:
     assert (sent_again(posts, ["10"]).pair is not None) is twice
 
 
+@pytest.mark.parametrize(
+    ("answer", "twice"),
+    [
+        ('{"id": 7, "amount": 10}', False),
+        ('{"loan": {"id": 7}}', False),
+        ('{"uuid": "a-b"}', False),
+        ('{"success": true}', True),
+        ('{"id": 3, "balance": 0}', True),  # the loan the payment is for, as the address says
+        ('{"id": 99, "balance": 0}', True),  # as the body says
+        ('{"success": true, "loan": {"id": 7}, "amount": 10}', True),
+        ('[{"id": 7}]', True),
+        ("", True),
+    ],
+)
+def test_the_same_record_as_both_answers_is_one_row_when_its_id_is_new(answer: str, twice: bool) -> None:
+    posts = [_post('{"amount": 10, "account": 99}', url="http://localhost:1/api/loans/3/payments", answer=answer) for _ in range(2)]
+    assert (sent_again(posts, ["10"]).pair is not None) is twice
+
+
+@pytest.mark.parametrize(
+    ("typed", "body", "found"),
+    [
+        ("19.99", '{"cents": 1999}', True),
+        ("19.99", '{"cents": 1998.9999999999998}', True),
+        ("19.99", '{"cents": 1998}', False),
+        ("1,000", '{"amount": 1000}', True),
+        ("1000", '{"amount": "1,000"}', True),
+        ("1,000.50", '{"amount": 1000.5}', True),
+        ("1", '{"amount": "1,000"}', False),
+    ],
+)
+def test_an_amount_is_found_as_apps_write_it(typed: str, body: str, found: bool) -> None:
+    assert (sent_again([_post(body), _post(body)], [typed]).pair is not None) is found
+
+
 @pytest.mark.parametrize("body", ['{"name": "Zo\\u00eb & co"}', "name=Zo%C3%AB+%26+co", '{"name": "zoë & co"}'])
 def test_what_was_typed_is_found_however_it_is_written(body: str) -> None:
     assert sent_again([_post(body), _post(body)], [" Zoë & co "]).pair is not None
@@ -315,6 +361,15 @@ def test_the_note_is_a_fact_that_may_start_a_repair_and_names_the_button_and_bot
     assert note.explanation.startswith('A double click on "Save payment" sends the same form twice.')
     assert note.evidence.count("POST /payments 201") == 2 and found_by(note) == "a program, in the browser"
     assert to_read([note]) == ['A double click on "Save payment" sends the same form twice']
+
+
+@pytest.mark.parametrize(
+    ("shows", "said", "for_person"),
+    [("more", "more on it than after one press", False), ("other", "something else than after one press", False), ("same", "may only set a value", True), ("unknown", "could not be told", True)],
+)
+def test_only_what_is_seen_twice_on_the_page_may_start_a_repair(shows: str, said: str, for_person: bool) -> None:
+    note = twice_note("Save payment", PAIR, ["10"], shows=shows)  # type: ignore[arg-type]
+    assert said in note.explanation and note.for_person is for_person and bool(blocking_notes([note])) is not for_person
 
 
 def test_after_the_repair_it_is_a_note_to_read_and_starts_nothing() -> None:
@@ -342,6 +397,33 @@ def test_a_fault_that_came_with_the_turn_is_new_and_one_that_was_there_is_not() 
     assert "double click" in new_facts([], [note]) and new_facts([note], [note]) == ""
     assert new_facts([], [twice_note("Save payment", PAIR, ["10"], again=True)]) == ""
     assert not needs_a_free_hand([note]), "the bounds of a turn with a model's note hold beside it"
+
+
+def _diff(path: str, old: str, new: str) -> str:
+    lines = difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a/{path}" if old else "/dev/null", f"b/{path}" if new else "/dev/null")
+    return f"diff --git a/{path} b/{path}\n" + "".join(lines)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new", "why"),
+    [
+        ("tests/pay.test.js", "expect(1).toBe(1)\n", "expect(1).toBe(2)\n", "a test"),
+        ("package.json", '{"dependencies": {}}\n', '{"dependencies": {"left-pad": "1"}}\n', "dependencies"),
+        ("package-lock.json", '{"a": 1}\n', '{"a": 2}\n', "dependencies"),
+        ("index.html", "x\n", "ALTER TABLE payments ADD COLUMN key TEXT;\n", "tables"),
+        (".github/workflows/ci.yml", "a: 1\n", "a: 2\n", "not part of the change"),
+        ("src/button.js", "let a = 1\n", "let a = 2\n", ""),
+    ],
+)
+def test_a_turn_for_it_has_the_bounds_of_one_for_a_model_s_note(path: str, old: str, new: str, why: str) -> None:
+    said = out_of_bounds(_diff(path, old, new), [path], ["index.html"], [twice_note("Save", PAIR, ["10"])])
+    assert why in said and bool(said) is bool(why)
+
+
+def test_it_may_change_two_files_beside_the_change() -> None:
+    paths = ["src/a.js", "src/b.js", "src/c.js"]
+    diff = "".join(_diff(path, "let a = 1\n", "let a = 2\n") for path in paths)
+    assert "more than 2 files" in out_of_bounds(diff, paths, ["index.html"], [twice_note("Save", PAIR, ["10"])])
 
 
 # -- in a run -----------------------------------------------------------------------------------------------------------------
@@ -378,12 +460,14 @@ Quick(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
 BEFORE = "<!doctype html><title>Loans</title><h1>Loans</h1>"
 
 
-async def _run(folder: Path, *pages: str, reset: bool = True, toml: str = "", rounds: int = 2, **settings: Any) -> tuple[RunOutcome, ScriptedAgent, list[str], Path]:
+async def _run(
+    folder: Path, *pages: str | dict[str, str], reset: bool = True, toml: str = "", rounds: int = 2, app: str = APP, model: Any = None, **settings: Any
+) -> tuple[RunOutcome, ScriptedAgent, list[str], Path]:
     """A run whose coding agent writes ``pages`` in turn, what it said, and the file its app keeps the payments in."""
     project, kept = folder / "loans", folder / "payments.json"
-    project.mkdir()
+    project.mkdir(exist_ok=True)
     python = Path(sys.executable).as_posix()
-    (project / "app.py").write_text(APP, encoding="utf-8")
+    (project / "app.py").write_text(app, encoding="utf-8")
     (project / "index.html").write_text(BEFORE, encoding="utf-8")
     (project / "reset.py").write_text("import pathlib\n(pathlib.Path(__file__).parent.parent / 'payments.json').write_text('[]')\n", encoding="utf-8")
     back = f"reset = '\"{python}\" reset.py'\n" if reset else ""
@@ -392,8 +476,8 @@ async def _run(folder: Path, *pages: str, reset: bool = True, toml: str = "", ro
     store, said = ContractStore(project), list[str]()
     store.save(Contract.model_validate({"id": "loans", "goal": GOAL, "criteria": [criterion]}))
     store.approve("loans", by="test")
-    agent = ScriptedAgent([{"index.html": page} for page in pages])
-    graph = GraphController(project, agent, RunSettings(max_repair_rounds=rounds, **settings), runner=fast_runner(), on_event=lambda _kind, line: said.append(line))
+    agent = ScriptedAgent([page if isinstance(page, dict) else {"index.html": page} for page in pages])
+    graph = GraphController(project, agent, RunSettings(max_repair_rounds=rounds, **settings), runner=fast_runner(), model=model, on_event=lambda _kind, line: said.append(line))
     return await graph.run(store.load("loans")), agent, said, kept
 
 
@@ -438,6 +522,63 @@ async def test_a_repair_that_changes_a_table_is_undone_and_the_pass_stands(tmp_p
     assert [note.source for note in outcome.review] == ["press"] and "tables of the database" in outcome.attempts[-1].note
 
 
+def test_the_bounds_are_asked_for_in_a_turn_for_it_alone() -> None:
+    diff = _diff("tests/pay.test.js", "expect(1).toBe(1)\n", "expect(1).toBe(2)\n")
+    ctx: Any = SimpleNamespace(shadow=SimpleNamespace(diff=lambda *_a, **_k: diff, changed_paths=lambda *_a: ["index.html"]))
+    state: Any = {"review_passed": 1, "snapshots": {"0": "a", "1": "b"}, "review": [twice_note("Save", PAIR, ["10"]).model_dump(mode="json")]}
+    assert "it changed a test" in nodes._past_its_bounds(ctx, state, "c", ["tests/pay.test.js"])
+
+
+@pytest.mark.anyio
+async def test_a_repair_that_changes_a_test_is_undone_before_anything_is_replayed(tmp_path: Path) -> None:
+    (tmp_path / "loans" / "tests").mkdir(parents=True)
+    (tmp_path / "loans" / "tests" / "pay.test.js").write_text("expect(1).toBe(1)\n", encoding="utf-8")
+    outcome, agent, _, _ = await _run(tmp_path, {"index.html": PAGE % UNGUARDED}, {"index.html": PAGE % GUARDED, "tests/pay.test.js": "expect(1).toBe(2)\n"})
+    assert outcome.terminal == "succeeded" and outcome.best_attempt == 1 and len(agent.prompts) == 2, outcome.reason
+    assert "it changed a test" in outcome.attempts[-1].note
+
+
+@pytest.mark.anyio
+async def test_a_form_that_only_sets_a_value_is_a_note_to_read_and_gets_no_turn(tmp_path: Path) -> None:
+    """Its request goes out twice as well, and what the page shows afterwards is the same as after one press."""
+    sets = APP.replace("json.dumps([*self.paid(), int(sent", "json.dumps([int(sent")
+    assert sets != APP
+    outcome, agent, _, kept = await _run(tmp_path, PAGE % UNGUARDED, app=sets)
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1, outcome.reason
+    [note] = outcome.review
+    assert note.source == "press" and note.for_person and "may only set a value" in note.explanation
+    assert json.loads(kept.read_text()) == []
+
+
+RACY = """        left = json.loads(KEPT.read_text())[-1] - int(sent["amount"]) if self.paid() else 90
+        BOTH.wait(10)  # both have read the balance before either has stored its own
+        KEPT.write_text(json.dumps([left]))
+"""
+ATOMIC = """        with LOCK:
+            left = (self.paid() or [100])[-1] - int(sent["amount"])
+            KEPT.write_text(json.dumps([left]))
+"""
+
+
+@pytest.mark.anyio
+async def test_a_good_repair_of_a_race_is_not_undone_for_what_it_makes_visible(tmp_path: Path) -> None:
+    """The reviewer's run: two payments at once were lost in each other, so both answers were one record. Counted right after the
+    repair, the double click shows. Nobody had seen the form sent once before, so it is no fault of the repair's."""
+    app = APP.replace('import http.server, json, pathlib, socketserver, sys\n', 'import http.server, json, pathlib, socketserver, sys, threading\nLOCK, BOTH = threading.Lock(), threading.Event()\n')
+    app = app.replace("100 - sum(self.paid())", "(self.paid() or [100])[-1]").replace('self.say(201, "{}")', 'self.say(201, json.dumps({"id": 3, "balance": left}))')
+    app = app.replace("class Quick(http.server.HTTPServer):", "class Quick(http.server.ThreadingHTTPServer):")
+    stores = '        KEPT.write_text(json.dumps([*self.paid(), int(sent["amount"])]))\n'
+    assert stores in app
+    racy = app.replace(stores, RACY.replace("BOTH.wait(10)", "BOTH.wait(0.5)"))
+    line = racy.splitlines().index('        left = json.loads(KEPT.read_text())[-1] - int(sent["amount"]) if self.paid() else 90')
+    given = _handed_in(file="app.py", line=line + 1, severity="medium", category="logic", quote=racy.splitlines()[line], explanation="Two payments at once: one is lost.")
+    model = AgentScript(reviewer=[submit(notes=[given]), submit(notes=[])])
+    outcome, agent, _, _ = await _run(tmp_path, {"index.html": PAGE % UNGUARDED, "app.py": racy}, {"app.py": app.replace(stores, ATOMIC)}, app=app.replace(stores, "        left = 0\n"), model=model)
+    assert outcome.terminal == "succeeded" and outcome.best_attempt == 2 and len(agent.prompts) == 2, [(a.n, a.note) for a in outcome.attempts]
+    [note] = [note for note in outcome.review if note.source == "press"]
+    assert note.for_person
+
+
 def test_the_switch_is_on_by_default_and_off_where_the_file_cannot_be_read(tmp_path: Path) -> None:
     assert double_click(tmp_path) and RunSettings().double_click
     for text in ("[review]\ndouble_click = false\n", "[review\n"):
@@ -454,19 +595,33 @@ def _contract() -> Contract:
 
 
 async def _step(
-    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], posts: list[Post] | None, *, elapsed: float = 0.0, spent: str = "", problem: str | None = None
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], posts: list[Post] | None, *, elapsed: float = 0.0, spent: str = "", problem: str | None = None,
+    single: list[Post] | None = None, shown: tuple[str | None, str | None] = ("Balance $80", "Balance $90"),
 ) -> tuple[list[ReviewNote], dict[str, Any], list[str]]:
-    """What :func:`nodes._double_press` adds, keeps and does when the double click sends ``posts``; None: it could not be made."""
+    """What :func:`nodes._double_press` adds, keeps and does when the double click sends ``posts``; None: it could not be made.
+
+    One press sends ``single``, and the page shows ``shown`` after the two and after the one; None: it does not settle."""
     done: list[str] = []
     contract = _contract()
 
-    async def alone(_ctx: Any, _contract: Any, check: Check, *_rest: Any, twice: TwoPresses, **_more: Any) -> CheckResult | None:
-        done.append("pressed")
+    async def shows(page: Any, _url: str) -> Any:
+        return None if page.text is None else tuple(page.text.splitlines())
+
+    async def alone(_ctx: Any, _contract: Any, check: Check, *_rest: Any, twice: TwoPresses, on_judged: Any = None, before_step: Any = None, **_more: Any) -> CheckResult | None:
+        once = getattr(twice, "once", False)
+        done.append("pressed once" if once else "pressed")
         assert check.steps == PAYS.steps
-        if posts is None:
+        sends = ([_post()] if single is None else single) if once else posts
+        if sends is None:
             return None
-        twice.told, twice.posts = True, posts
+        twice.told, twice.posts = True, sends
+        if on_judged is not None:
+            page = SimpleNamespace(url="http://localhost:1/", text=shown[once])
+            await before_step(twice.at, page)
+            await on_judged("x", check, page, None)
         return CheckResult(criterion_id="x", passed=True)
+
+    monkeypatch.setattr(double_press, "_shows", shows, raising=False)
 
     class Session:
         def __init__(self, *_: Any, **__: Any) -> None: ...
@@ -480,7 +635,7 @@ async def _step(
     criteria = [SimpleNamespace(check_result=_result("POST /payments 201"), criterion_id="pays")]
     passed = SimpleNamespace(contracts=[SimpleNamespace(contract=contract, verification=SimpleNamespace(criteria_results=criteria))])
     ctx: Any = SimpleNamespace(
-        elapsed=lambda: elapsed, settings=SimpleNamespace(wall_clock=600.0, double_click=True, budget_usd=None), runner=None, app=SimpleNamespace(url="http://localhost:1"),
+        elapsed=elapsed if callable(elapsed) else lambda: elapsed, settings=SimpleNamespace(wall_clock=600.0, double_click=True, budget_usd=None), runner=None, app=SimpleNamespace(url="http://localhost:1"),
         project=Path("nowhere"), run=None, event=lambda *_a, **_k: None, config=lambda: SimpleNamespace(app=SimpleNamespace(reset="reset it")), spent=lambda _cost: spent, result=lambda _n: passed,
     )  # fmt: skip
     found = SimpleNamespace(notes=[])
@@ -495,7 +650,7 @@ async def test_a_replay_that_could_not_be_done_says_nothing_and_changes_nothing(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("short", [{"elapsed": 590.0}, {"spent": "the budget is used up"}])
+@pytest.mark.parametrize("short", [{"elapsed": 590.0}, {"elapsed": 500.0}, {"spent": "the budget is used up"}])
 async def test_nothing_is_replayed_when_time_or_money_is_short(monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]) -> None:
     notes, kept, done = await _step(monkeypatch, {}, list(PAIR), **short)
     assert notes == [] and kept == {"double_press": {}} and done == []
@@ -503,9 +658,58 @@ async def test_nothing_is_replayed_when_time_or_money_is_short(monkeypatch: pyte
 
 @pytest.mark.anyio
 async def test_data_that_was_not_put_back_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
-    notes, _, done = await _step(monkeypatch, {}, [_post()], problem="`reset it` hung")
-    [note] = notes
-    assert done == ["pressed", "put back"] and note.for_person and "`reset it` hung" in note.explanation and "double click" in note.explanation
+    for posts in ([_post()], None):
+        notes, _, done = await _step(monkeypatch, {}, posts, problem="`reset it` hung")
+        [note] = notes
+        assert done == ["pressed", "put back"] and note.for_person and "`reset it` hung" in note.explanation and "double click" in note.explanation
+        assert ("saved a form" in note.explanation) is (posts is not None), "nothing is said to be saved when nothing was pressed"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("posts", "kept"),
+    [
+        ([_post()], False),
+        ([_post(status=500)], False),
+        ([_post(status=None)], False),
+        ([_post(), _post(status=500)], None),
+        ([_post(), _post(status=None)], None),
+        ([_post(answer='{"id": 7}'), _post(answer='{"id": 7}')], None),
+        ([_post('{"amount": 10, "k": "a"}'), _post('{"amount": 10, "k": "b"}')], None),
+        ([_post('{"event": "click"}')], None),
+    ],
+)
+async def test_sent_once_is_known_only_of_one_request(monkeypatch: pytest.MonkeyPatch, posts: list[Post], kept: bool | None) -> None:
+    notes, state, _ = await _step(monkeypatch, {}, posts)
+    assert notes == [] and state["double_press"].get("twice") is kept
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("shown", "single", "for_person"),
+    [
+        (("Loans\nPaid 10\nPaid 10", "Loans\nPaid 10"), None, False),
+        (("Balance $80", "Balance $90"), None, False),
+        (("Amount 10", "Amount 10"), None, True),
+        ((None, "Balance $90"), None, True),
+        (("Balance $80", None), None, True),
+        (("Balance $80", "Balance $90"), [], True),
+        (("Balance $80", "Balance $90"), [_post(status=500)], True),
+    ],
+    ids=["a row more", "another number", "the same", "no rest after two", "no rest after one", "one press sent nothing", "one press failed"],
+)
+async def test_the_page_says_whether_it_counts_twice(monkeypatch: pytest.MonkeyPatch, shown: Any, single: Any, for_person: bool) -> None:
+    [note], state, done = await _step(monkeypatch, {}, list(PAIR), shown=shown, single=single)
+    assert note.for_person is for_person and done == ["pressed", "pressed once", "put back"] and state["double_press"]["twice"] is True
+    assert "Paid" not in note.model_dump_json() and "$" not in note.model_dump_json()
+
+
+@pytest.mark.anyio
+async def test_the_second_replay_is_left_out_when_time_is_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    left = iter([0.0, 590.0])
+    monkeypatch.setattr(nodes, "LEAST_SECONDS", 60.0)
+    [note], _, done = await _step(monkeypatch, {}, list(PAIR), elapsed=lambda: next(left, 590.0))  # type: ignore[arg-type]
+    assert note.for_person and done == ["pressed", "put back"]
 
 
 @pytest.mark.anyio
@@ -515,10 +719,12 @@ async def test_data_that_was_not_put_back_is_said(monkeypatch: pytest.MonkeyPatc
         ({"check": "pays", "twice": True}, list(PAIR), "after the repair", True),
         ({"check": "pays", "twice": True}, [_post()], "", None),
         ({"check": "pays", "twice": True}, None, "could not", True),
+        ({"check": "pays", "twice": True}, [_post('{"amount": 10, "k": 1}'), _post('{"amount": 10, "k": 2}')], "could not", True),
+        ({"check": "pays", "twice": True}, [_post(), _post(status=500)], "could not", True),
         ({"check": "pays", "twice": False}, list(PAIR), "sends the same form twice", False),
         ({}, list(PAIR), "sends the same form twice", True),
     ],
-    ids=["still there", "gone", "nobody knows", "the turn made it", "not known before"],
+    ids=["still there", "gone", "nobody knows", "two that differ", "the second fails", "the turn made it", "not known before"],
 )
 async def test_what_the_look_after_a_repair_says(monkeypatch: pytest.MonkeyPatch, before: dict[str, Any], posts: list[Post] | None, said: str, for_person: bool | None) -> None:
     notes, _, _ = await _step(monkeypatch, {"review_passed": 1, "n": 2, "double_press": before}, posts, spent="the budget is used up" if before else "")
@@ -527,3 +733,82 @@ async def test_what_the_look_after_a_repair_says(monkeypatch: pytest.MonkeyPatch
         assert said in note.explanation.lower() and note.for_person is for_person
 
 
+@pytest.mark.anyio
+async def test_the_look_after_the_repair_makes_one_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, _, done = await _step(monkeypatch, {"review_passed": 1, "n": 2, "double_press": {"check": "pays", "twice": True}}, list(PAIR))
+    assert done == ["pressed", "put back"]
+
+
+@pytest.mark.anyio
+async def test_a_turn_is_not_blamed_for_a_value_that_is_set_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    notes, _, _ = await _step(monkeypatch, {"review_passed": 1, "n": 2, "double_press": {"check": "pays", "twice": False}}, list(PAIR), shown=("Amount 10", "Amount 10"))
+    assert new_facts([], notes) == "" and notes[0].for_person
+
+
+# -- what the page shows when it is opened again ------------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("page", "steady"),
+    [
+        pytest.param("<h1>Loans</h1><p>Paid 10</p><p>Updated 12:03:45</p>", True, id="with the time of day, which is left out"),
+        pytest.param("<h1>Loans</h1><p id=n></p><script>n.textContent = Math.random()</script>", False, id="another number each time"),
+        pytest.param("<h1>Loans</h1><p id=n></p><script>let k = 0; setInterval(() => { n.textContent = ++k }, 100)</script>", False, id="a counter"),
+        pytest.param("", False, id="nothing"),
+    ],
+)
+async def test_a_page_that_does_not_settle_tells_nothing(served: Callable[..., _Loans], page: str, steady: bool) -> None:
+    from playwright.async_api import async_playwright
+
+    server = served(page=f'<!doctype html><link rel="icon" href="data:,">{page}')
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        opened = await browser.new_page()
+        said = await double_press._shows(opened, server.url)
+        await browser.close()
+    assert (said == ("Loans", "Paid 10", "Updated")) if steady else said is None
+
+
+# -- the hold -----------------------------------------------------------------------------------------------------------------
+
+
+class _Route:
+    def __init__(self, method: str = "POST", kind: str = "fetch") -> None:
+        self.request, self.let_through = SimpleNamespace(method=method, resource_type=kind), asyncio.Event()
+
+    async def fallback(self) -> None:
+        self.let_through.set()
+
+
+async def _turns() -> None:
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.anyio
+async def test_a_request_is_held_until_both_presses_are_made() -> None:
+    presses, route = TwoPresses(3), _Route()
+    held = asyncio.ensure_future(presses._hold(route))
+    await _turns()
+    assert not route.let_through.is_set() and not held.done()
+    presses.release()
+    await held
+    assert route.let_through.is_set()
+
+
+@pytest.mark.anyio
+async def test_a_request_is_let_through_at_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(twice_module, "HELD_SECONDS", 0.01)
+    route = _Route()
+    await TwoPresses(3)._hold(route)
+    assert route.let_through.is_set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("method", "kind"), [("GET", "fetch"), ("POST", "document")])
+async def test_what_only_reads_and_a_page_that_opens_are_not_held(method: str, kind: str) -> None:
+    route = _Route(method, kind)
+    held = asyncio.ensure_future(TwoPresses(3)._hold(route))
+    await _turns()
+    assert route.let_through.is_set() and held.done()
