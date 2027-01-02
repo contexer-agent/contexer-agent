@@ -1318,7 +1318,8 @@ from before the change. For a database that is what you want. For a worker
 that runs your code it is not: start it with a command that ends what it
 started. When the run is over it names what still runs and on which port.
 Stop it before the next run (`docker compose stop db`), which is refused a
-port that is taken when it starts.
+port that is taken when it starts. A service whose process cannot be ended is
+named in the same way.
 
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called

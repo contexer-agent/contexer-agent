@@ -1876,6 +1876,12 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A service whose own process does not end when it is stopped is treated the
+  same way (#391, `StartedServices.not_ended`): the others are stopped and
+  started, this one is used as it is if it still gets ready, and the status
+  line and the result name it. It was skipped before as one that runs, and the
+  run said nothing. Each later restart tries to stop it again, and once that
+  works it is started as any other.
 - A port is held (`port_taken`, the app's own port too) when a connection is
   taken, and free when it is refused. Windows refuses only after two seconds,
   and a program that is busy is late as well (#432). So when 127.0.0.1 and

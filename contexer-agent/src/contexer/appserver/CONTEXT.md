@@ -40,9 +40,9 @@ Gets the target app running for a verification, and puts its data back. Group: P
   names it (`ServiceStartError`). Its folder is inside the project.
 - `RunningApp.start`, the first: services, install when due (its script may need one), app. A service that fails while an
   install is due is started again after it; the others stay up (#360).
-- `RunningApp.restart`: stop the app, decide anew what starts it (files can become a server, and back), install
+- `RunningApp.restart`: stop the app, decide anew what starts it (files or a server), install
   when due beside the services, services and app again: all ran old code (#341). A failed install is made once more the other way round, then the app is started without it.
-- A service that outlives its command (a container) is kept at a restart, and that is said. Nothing is ended by its
+- A service that outlives a stop (a container, or a process that does not end) is kept, and that is said. Nothing is ended by its
   port, and a port held at the first start is refused. One that Contexer picked is picked once more (#504).
 - An error that is `quick` (a process ended) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it.

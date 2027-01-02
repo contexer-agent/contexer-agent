@@ -184,6 +184,10 @@
 
 ### Fixed
 
+- **A service that cannot be stopped is no longer counted as restarted (#391).** Before each attempt on changed files a run
+  stops your `[[app.services]]` and starts them again. One whose process did not end was passed over without a word, so a check
+  could be judged on the code from before the change. Now it is used as it is only if it still answers, a status line says so,
+  and the result names it, as it does for a container that goes on. The next restart tries to stop it again.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
