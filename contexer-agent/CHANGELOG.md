@@ -184,6 +184,10 @@
 
 ### Fixed
 
+- **A SQLite database with any name goes back with its log (#390).** One named `store.db3` or `data/store` was an ordinary file to
+  a snapshot. Where an ignore file named its log, a restore put the older database beside the newer log, and SQLite could not read
+  it any more. Now a file that has a `-wal` or `-journal` beside it and begins as a SQLite database is recorded and put back with it.
+  No other file is looked into.
 - **A git repository inside the project stops no run, and a change in it is named (#466).** With one that had no commit yet, the
   run ended at once in git's own words. With one that had a commit, what the coding agent changed in that folder was in no
   snapshot, and nothing said so. Now the run starts, says before the coding turn which folders hold a repository of their own,

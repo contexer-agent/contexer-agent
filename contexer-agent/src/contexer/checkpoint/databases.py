@@ -14,6 +14,8 @@ import shutil
 import time
 from pathlib import Path
 
+from contexer.checkpoint.sqlitefile import STARTS_WITH
+
 LOGS = ("-wal", "-journal")
 _ALL = ("", *LOGS, "-shm")  # the last holds no rows: SQLite makes it anew
 _PART = 1 << 20
@@ -26,6 +28,15 @@ _RETRIES = (0.0, 0.01, 0.05, 0.1, 0.2)
 def is_plain(path: Path) -> bool:
     """A file of its own: no folder and no link."""
     return path.is_file() and not path.is_symlink()
+
+
+def is_sqlite(path: Path) -> bool:
+    """Whether the file begins as every SQLite database does, whatever it is called."""
+    try:
+        with path.open("rb") as read:
+            return read.read(len(STARTS_WITH)) == STARTS_WITH
+    except OSError:
+        return False
 
 
 def copy(source: Path, to: Path) -> str | None:

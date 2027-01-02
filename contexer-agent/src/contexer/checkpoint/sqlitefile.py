@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 # What SQLite's files begin with (https://www.sqlite.org/fileformat2.html).
-_DATABASE = b"SQLite format 3\0"
+STARTS_WITH = b"SQLite format 3\0"
 _JOURNAL = bytes.fromhex("d9d505f920a163d7")
 # The header's fields about the file and not the data: rollback or WAL mode, two change counters, SQLite's version.
 _ABOUT_THE_FILE = ((18, 20), (24, 28), (92, 100))
@@ -131,7 +131,7 @@ def _digest(path: Path) -> str:
     digest = hashlib.sha1(usedforsecurity=False)
     with path.open("rb") as main:
         start = bytearray(main.read(100))
-        if start.startswith(_DATABASE) and len(start) == 100:
+        if start.startswith(STARTS_WITH) and len(start) == 100:
             for here, there in _ABOUT_THE_FILE:
                 start[here:there] = bytes(there - here)
         digest.update(start)

@@ -8,7 +8,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | File | What it holds |
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
-| `databases.py` | `read`, `put`, `in_use`: a SQLite database that the project keeps in git, with its log |
+| `databases.py` | `read`, `put`, `in_use`: a SQLite database that the project keeps in git, with its log; `is_sqlite` |
 | `ignored.py` | `ignored_now`, `among`: what git ignored before any agent ran, for the hand-over and the snapshots |
 | `there.py` | `in_the_way`, `junction`: what stands where a restore writes |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time; `this_process`, `still_running`: who holds a file |
@@ -43,12 +43,11 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
   under `.contexer/`. An older snapshot that holds one is read through `_without_secrets`.
 - A database with another state of its log is a damaged one: git never reads or writes either (`databases.py`).
 - SQLite opens only copies: opening a database changes it. One behind a link is not read (#373).
-- A home folder or a drive root is no work tree.
 - The lock names the holder by process id and start time; a dead holder's is taken over.
 
 ## Tests
 
 `tests/test_checkpoint.py`, `tests/test_going_back.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`,
 `tests/test_diff_order.py`, `tests/test_local_databases.py`, `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`,
-`tests/test_repository_inside.py`.
+`tests/test_repository_inside.py`, `tests/test_database_by_its_bytes.py`.
 Reference: `docs/architecture.md`, §10.
