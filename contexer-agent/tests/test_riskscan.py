@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from contexer.cli import app
 from contexer.cli.doctor_cli import project_findings
 from contexer.riskscan import scan_project
+from contexer.secretfiles import named_like_a_session
 
 KEY = "q7Rk2ZpX9vLm" + "4TnB8sWd3Yf6"  # in two halves so no scanner takes this file for a leak
 
@@ -76,11 +77,12 @@ def test_a_folder_that_is_not_a_repository_is_only_checked_for_what_needs_no_git
 
 SESSIONS = [
     "auth.json", "cookies.txt", "credentials.json", "config/storageState.json", "e2e/.auth/user.json", "keys/client_secret_42.json",
-    "serviceAccountKey.json",
+    "serviceAccountKey.json", "language/cookies.txt",
 ]
 NO_SESSIONS = [
     "locales/en/auth.json", "src/i18n/auth.json", "auth.ts", "docs/cookies.md", "auth.example.json", "signup.json", "session.json",
-    "src/auth/routes.json",
+    "src/auth/routes.json", "app-i18n/auth.json", "_locales/auth.json", "content/de/auth.json", "content/pt-BR/auth.json",
+    "e2e/.auth/package.json", "e2e/.auth/tsconfig.json", "e2e/.auth/user.schema.json", "client_secret.schema.json",
 ]
 
 
@@ -92,9 +94,33 @@ def test_a_committed_file_that_is_named_like_a_saved_session_is_a_risk(repo: Pat
     assert scan_project(repo) == []  # not committed: the run's own commits are another rule's matter
     git(repo, "add", "-A")
     git(repo, "commit", "--quiet", "-m", "sessions")
+    assert {path for path in [*SESSIONS, *NO_SESSIONS] if named_like_a_session(path)} == set(SESSIONS)
+    [risk] = scan_project(repo)
+    first = sorted(SESSIONS)[:3]
+    assert risk.kind == "session-committed" and risk.message.startswith(f"{', '.join(first)} and {len(SESSIONS) - 3} more are committed")
+    assert "history" in risk.message and "value-of" not in risk.message
+
+
+def test_files_that_are_only_named_so_leave_room_for_a_real_secret(repo: Path) -> None:
+    for n in range(21):
+        (repo / f"content/part{n:02}").mkdir(parents=True)
+        (repo / f"content/part{n:02}/auth.json").write_text("{}\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src/config.js").write_text(f'const apiKey = "{KEY}";\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    found, named = scan_project(repo)
+    assert (found.kind, found.path) == ("secret-committed", "src/config.js")
+    assert named.kind == "session-committed" and "and 18 more are committed" in named.message
+
+
+def test_real_findings_up_to_the_limit_do_not_hide_them_either(repo: Path) -> None:
+    for n in range(25):
+        (repo / f"f{n}.js").write_text(f'const apiKey = "{KEY}";\n', encoding="utf-8")
+    (repo / "zz").mkdir()
+    (repo / "zz/cookies.txt").write_text("sid\n", encoding="utf-8")
+    git(repo, "add", "-A")
     risks = scan_project(repo)
-    assert {(r.kind, r.path) for r in risks} == {("session-committed", path) for path in SESSIONS}
-    assert all(r.path in r.message and "history" in r.message and "value-of" not in r.message for r in risks)
+    assert len(risks) == 21 and risks[-1].message.startswith("zz/cookies.txt is committed")
 
 
 def test_a_secret_found_in_such_a_file_is_said_once_with_its_line(repo: Path) -> None:

@@ -29,6 +29,7 @@ from contexer.crew.reviewer import secret_kind
 from contexer.secretfiles import is_secret_file, named_like_a_session
 
 MAX_RISKS = 20
+_SESSIONS_NAMED = 3
 _MAX_FILES = 3000
 _MAX_BYTES = 200_000
 _SKIP_SUFFIXES = (".lock", ".min.js", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".pdf")
@@ -51,13 +52,22 @@ def _committed(path: str) -> Risk:
     )
 
 
-def _session(path: str) -> Risk:
-    return Risk(
-        kind="session-committed",
-        path=path,
-        message=f"{path} is committed, and a file of this name often holds a saved session or credentials. If this one does, they "
-        f"are in the repository's history: take it out of git, add {path} to .gitignore, and change or end what is real.",
-    )
+def _sessions(paths: list[str]) -> list[Risk]:
+    """One risk for all files that are only named like a saved session: many such files hold none, so they stay one line."""
+    if not paths:
+        return []
+    more = len(paths) - _SESSIONS_NAMED
+    named = ", ".join(paths[:_SESSIONS_NAMED]) + (f" and {more} more" if more > 0 else "")
+    one = len(paths) == 1
+    return [
+        Risk(
+            kind="session-committed",
+            path=paths[0],
+            message=f"{named} {'is' if one else 'are'} committed, and a file of such a name often holds a saved session or credentials. "
+            f"If {'this one' if one else 'one of them'} does, they are in the repository's history: take it out of git, add it to "
+            ".gitignore, and change or end what is real.",
+        )
+    ]
 
 
 # npm's settings that are a credential, by the last part of their name: `_authToken`, `//host/:_authToken`.
@@ -186,12 +196,12 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
         if name in _SKIP_NAMES or name.endswith(_SKIP_SUFFIXES):
             continue
         file = project / path
-        lines: list[str] = []
         try:
-            if file.is_file() and file.stat().st_size <= _MAX_BYTES:
-                lines = file.read_text(encoding="utf-8").splitlines()
+            if not file.is_file() or file.stat().st_size > _MAX_BYTES:
+                continue
+            lines = file.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
-            pass
+            continue
         for number, text in enumerate(lines, 1):
             found = secret_kind(text)
             if found:
@@ -205,10 +215,9 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
                     )
                 )
                 break  # one line per file is enough to send a person there
-        else:
-            if named_like_a_session(path):  # nothing that looks like a secret was read in it: a cookie does not
-                risks.append(_session(path))
-    return risks[:MAX_RISKS]
+    # Names alone come last and do not count toward the limit: they must not push out a secret that was found.
+    found_in = {risk.path for risk in risks}
+    return risks[:MAX_RISKS] + _sessions([path for path in tracked if path not in found_in and named_like_a_session(path) and not is_secret_file(path)])
 
 
 def _git(cwd: Path, *args: str) -> str | None:
