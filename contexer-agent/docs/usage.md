@@ -1323,7 +1323,15 @@ next attempt that changes a file makes it again, once if it ends with the same
 error, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
-empty. The services start before that install. When one of them does not
+empty. In a workspace it also looks for the app's packages at the top, and installs
+when the lockfile there or the app's `package.json` is newer than they are. An
+install can write a lockfile inside the project, as bun does when it does not match
+`package.json`. `npm ci` and pnpm fail then, and so, probably, do Yarn 2 and
+later. A lockfile at the top of a workspace is put back as it was after each install.
+A status line says so and names a copy of what it held, in `~/.contexer/installs`
+(the last five that differ are kept). When the change adds a package, update that lockfile
+yourself before you merge. Another file at the top that changed during the install,
+such as `package.json`, is named and left as it is. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is
 made beside them, and that service is started again; if the install fails, it
 is made once more when all of them run. A database that itself runs from
@@ -1345,7 +1353,8 @@ from before the change. For a database that is what you want. For a worker
 that runs your code it is not: start it with a command that ends what it
 started. When the run is over it names what still runs and on which port.
 Stop it before the next run (`docker compose stop db`), which is refused a
-port that is taken when it starts.
+port that is taken when it starts. A service whose process cannot be ended is
+named in the same way.
 
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
@@ -1851,8 +1860,7 @@ git repository (`--repo-root PATH` puts it elsewhere), with
 - With a `package.json` it sets up Node and makes pnpm, yarn or bun available
   when the lockfile or `packageManager` names it. In a folder that a workspace
   above it lists (`workspaces` in `package.json`, `packages` in
-  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
-  change files above the project folder. Contexer installs the
+  `pnpm-workspace.yaml`), the workspace's own is used. Contexer installs the
   packages itself, unless `[app] install = false`: then the job has a step
   for it.
 - For each `${NAME}` that `[auth]` types it writes an `env:` line that reads

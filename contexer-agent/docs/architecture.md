@@ -1712,17 +1712,54 @@ always stopped on exit.
 - Package manager, from the project's folder, else from the top of a workspace in its git
   repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
-  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
-  install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
-  only when `[app] install` is true.
+  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json` in the
+  project; pnpm with a lockfile gets `--frozen-lockfile`, and so do yarn and bun
+  when the lockfile is at the top of a workspace, with `--immutable` for Yarn 2
+  and later (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
+  `.yarnrc.yml`, else the format of the lockfile); else `<manager> install`. A
+  lockfile in the project is in the run's snapshots, and yarn and bun held to it
+  would refuse a turn that gives `package.json` a new package. `npm ci` and pnpm
+  refuse that in a project of its own. Yarn 2 and later probably do too, since
+  an install runs with `CI=1`, for which they keep the lockfile (not tried).
+  Only when `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing or empty, when the last install here
+- Installs when the packages are not there, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
   `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
   on a port of its own would stay in its buffer.
+- The packages are there (`installs.py: installed`) when the app's
+  `node_modules` holds anything; in a workspace also when the one at its top
+  has every name of the app's `dependencies` and `devDependencies`, since yarn,
+  bun and npm often put them only there (#336). The top alone is not enough:
+  it may hold the tools of the repository, or the package manager may keep each
+  app's packages in the app's folder. For Yarn's Plug'n'Play it is
+  `.pnp.cjs` with `.yarn/install-state.gz`, which Yarn writes at an install and
+  nobody commits. A name says nothing of its version. So packages outside the
+  app's folder are not "there" when the lockfile or the app's `package.json` is
+  newer than the last install: the file the package manager writes last, or
+  `~/.contexer/installs/<project hash>.done`, which Contexer writes after one of
+  its own that worked (a manager with nothing to do may leave its file as it is,
+  and bun has none); with neither, the folder itself.
+- No snapshot of a run reaches above the project folder. So a lockfile at the
+  top of a workspace that changed during an install is put back after it, with
+  its time, however the install ends (`DevServer._put_back`); only a kill of
+  Contexer itself leaves it changed. It is replaced in one step
+  (`installs.py: put_back`), after what it held was copied to
+  `~/.contexer/installs/<hash of the top>.kept/` (for its owner only; the last
+  five that differ stay): a person
+  may have written it. When that copy cannot be made, the file is left and
+  named. A `package.json` or `pnpm-workspace.yaml` there that changed meanwhile
+  is named and never touched, and so is a file that was not there before. While
+  this lasts a note for the top (`installs.py: at_the_top`) makes a Contexer in
+  another app of the workspace wait: it would take the changed lockfile for the
+  person's. Making that note is the test (`installs.py: _take`), so two that
+  begin in the same moment see each other, and each deletes only its own. When a
+  package manager
+  refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
+  is made once more without being held to it (`detect.py: free_of_the_lockfile`).
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1735,7 +1772,8 @@ always stopped on exit.
   it was (`npm ci` that refuses the lockfile; one that stops at a file an
   editor holds has emptied others by then), or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
-  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  `.modules.yaml`, Yarn's `.yarn-integrity`, `.yarn-state.yml` or
+  `install-state.gz`, at the top of the workspace too) is newer than
   the note: a person installed by hand, or only the project's own script
   failed. The time of `node_modules` itself says nothing, since a kill leaves
   it newer than the note. Bun writes no such file: after a cut-off and an
@@ -1775,6 +1813,20 @@ always stopped on exit.
   answers 503 until it has built, a proxy 502 or 504 until its app is up, and
   such an app is waited for up to `ready_timeout`. So is a first start, and an
   app that had moved to another port.
+- One command can start two servers, a front end and an API on a port of its
+  own. When the server is stopped, the ports its tree listens on are noted
+  (`listener.py: ports_of`; at the stop and not at the start, because the API
+  can be up later than the page), without those of the range the system hands
+  out, which are others at the next start. Once the page answers after a
+  restart, each noted port must be open again and not another program's
+  (`DevServer._wait_for_the_others`, #382). That ends after 30 s, or after the
+  time the first start took when that was longer, and never after more than
+  `ready_timeout`; the status line then names the port and the checks start. A
+  port stays noted after a restart on changed files: a server one attempt broke
+  is waited for after the repair. One that was taken away costs that time at
+  each of them, until it stays closed after a restart on the same files too
+  (`DevServer.same_files`). Then it is not waited for again, unless it is open at
+  a later stop. macOS cannot say whose a port is, so nothing is waited for there.
 - An error of a start is `quick` when a process ended or the port was held,
   and not when a wait ran out. Only a quick one is tried again in a run.
 - A held port is an error at a restart too, also when the app itself left
@@ -1881,6 +1933,12 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A service whose own process does not end when it is stopped is treated the
+  same way (#391, `StartedServices.not_ended`): the others are stopped and
+  started, this one is used as it is if it still gets ready, and the status
+  line and the result name it. It was skipped before as one that runs, and the
+  run said nothing. Each later restart tries to stop it again, and once that
+  works it is started as any other.
 - A port is held (`port_taken`, the app's own port too) when a connection is
   taken, and free when it is refused. Windows refuses only after two seconds,
   and a program that is busy is late as well (#432). So when 127.0.0.1 and
@@ -3095,7 +3153,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   left.` What is still flagged is printed as before, and a person may
   approve it. `--yes` stops at one kind of flag (next entry).
 - **`--yes` does not approve a check no correct app can pass** (#317,
-  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
+  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: a check
+  that only opens a page and expects a style to have changed
+  (#607, `itself.py`), as long as it does not wait and neither it nor the goal speaks of something that
+  goes on by itself (a clock, an animation, "every 5 seconds"). Of a text or a value it is only a flag, as that may come from a
+  server later. A saved contract that only `--yes` approved and that holds such a check is drafted again; two
   checks that cannot both pass, and two that expect the opposite, where the
   steps they share are the same as they are written (each check's own id
   taken out) and the element is what these steps made: it has a role, and its
@@ -3219,17 +3281,40 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
   it does. The expectation may then be left out, as long as something still says
   what stays, or come back as the heading by its role (`still_there`, above).
+- **A label that is only a placeholder is looked for as a text box** (`contract/drafted.py: as_named_fields`, #254). The outline calls a
+  field by its placeholder when it has nothing else, and `get_by_label` never finds one. Written anew only where the page has a field of
+  exactly that name and no other whose name holds it, a placeholder that says the same, and no text beside it that does: a field with
+  a real label keeps its `label`, and the outline says beside the placeholder when a label or an `aria-label` says it too
+  (`observer/playwright.py`, with the mark `(=)`). And only where the check types into the field and expects something that is not about it and that
+  the page does not show yet: where all it expects is about the field, a name for it may be what has to be built, and by its placeholder the
+  app as it is would pass. Left alone too where the goal, a correction or the check's description is about labels or a screen reader (the
+  label is then what has to be built) or about something to choose from, and where the check selects in that field. A `<label>` that is not tied to its field, above a placeholder with the same words, is not told from a real one and stays too.
 - **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
   the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
   `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
   Of an item named `under` a heading, those under it in the page's outline count (#611), up to the first line that is in none of
   its items (`gone.py: under_heading`): that may be the title of the next list, and a check that is right would be sent back.
+  Where the name is once in each of several lists, the flag names their headings and asks for `under` instead (#577), and that is
+  taken from the answer whatever else it changes, so a second fault of the same check can be put right with it. A time, a number or a mark beside the name is let pass ("08:00 Atorvastatin 20 mg"), any other word is
+  another name. Not seen: a list that `under` could not find either, such as one with a line of description below its heading, and an item whose first
+  words are not its name.
+- **What is typed into one item and expected in each is flagged** (`contract/everyitem.py`, #343): a count `within` something holds only
+  when it holds in every element that matches. It is for the person only. It does not go back: the goal may want it in all, and a count in the
+  one item would pass an app that shows it nowhere else. Not said after a filter, where two items are acted in, where a press or the goal is about all of them ("shows on all
+  cards", "the discount is global", "the others too"), or where
+  the page was read whole and has no second item. Of a test id or a selector it is said when the page has two, or when its name
+  says that it is one of many ("loan-item"). What a check presses and does not type is not looked at.
 - **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
   place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which any number meets (#610). Only the second goes back,
   once, and only `"max": 0` or `hidden` is taken in its place: "at most 99" would take the flag away and say as little. Two lines against
   each other are left to the person: a model can keep the wrong one, and then a right app fails and nothing is flagged. `--yes` goes on with such a
   check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
+  So is one that only opens a page and expects that something changed (#607): `changed` compares with what the page said before the first
+  step that acts on it. It goes back once, and only the value itself is taken in its place: the same kind of the same element, with the
+  same steps. A pattern or a part that one of ten ordinary values meets (`itself.py: _ORDINARY`) is not taken, nor a text the page shows already or that cannot be looked up
+  because the page was not read whole. Not asked where the goal or the check names a control or an action: the check forgot its step, and a
+  value would prove less. Not seen: a value the page has now, such as `"400"` for letters that should be bold, or a pattern that only an unlisted value of the page meets. Of a style it stops `--yes` (above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where

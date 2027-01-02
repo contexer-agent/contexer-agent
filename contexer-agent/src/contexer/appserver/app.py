@@ -216,7 +216,7 @@ class RunningApp:
         self.server.wait_for_another_install()
         if not (self.needs_install or self.server.install_due()):
             return False
-        target = linked_to(self.server.plan.cwd)
+        target = linked_to(self.server.plan.cwd, self.server.plan.top)
         if target is None:
             return True
         why = (
@@ -238,6 +238,8 @@ class RunningApp:
         the other way round: with the services stopped if any ran, and then, if one did not, once all run. Raises
         what a start raises, and ``files_changed`` is then set: a service may be back and the app not.
         """
+        if self.server is not None:
+            self.server.same_files = not self.files_changed
         self.files_changed = True
         try:
             self._decide_again()
@@ -550,9 +552,9 @@ def installs_first(project_dir: str | Path, settings: AppSettings) -> bool:
         plan = plan_start(project, settings)
     except StartPlanError:
         return False
-    if plan.install_argv is None or linked_to(plan.cwd) is not None:
+    if plan.install_argv is None or linked_to(plan.cwd, plan.top) is not None:
         return False
-    return being_made(plan.cwd) or DevServer(plan).install_due()
+    return being_made(plan.cwd, plan.top) or DevServer(plan).install_due()
 
 
 def _is_web_address(url: str) -> bool:
