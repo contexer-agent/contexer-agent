@@ -195,6 +195,11 @@
 - **A server error is repaired when the other replay of the check is in doubt (#392).** One replay failed on a 500, and the
   other got further and failed on something only a person can judge. The run ended with a question about the check, and
   the 500 stood only beside it. Now the coding agent is sent the 500, and is still not told what is in doubt.
+- **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
+  sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
+  time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
+  memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
+  that is not opened again.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
