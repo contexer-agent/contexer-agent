@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 from ctypes import wintypes
 
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
 
 
 class _IoCounters(ctypes.Structure):
@@ -46,6 +49,14 @@ class _BasicLimitInformation(ctypes.Structure):
     ]
 
 
+class _BasicProcessIdList(ctypes.Structure):
+    _fields_ = [
+        ("NumberOfAssignedProcesses", wintypes.DWORD),
+        ("NumberOfProcessIdsInList", wintypes.DWORD),
+        ("ProcessIdList", ctypes.c_size_t * 1024),
+    ]
+
+
 class _ExtendedLimitInformation(ctypes.Structure):
     _fields_ = [
         ("BasicLimitInformation", _BasicLimitInformation),
@@ -68,6 +79,8 @@ class KillOnCloseJob:
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.SetInformationJobObject.restype = wintypes.BOOL
         kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+        kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD]
         kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         kernel32.TerminateJobObject.restype = wintypes.BOOL
@@ -76,6 +89,8 @@ class KillOnCloseJob:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         kernel32.IsProcessInJob.restype = wintypes.BOOL
         kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
         self._kernel32 = kernel32
@@ -116,9 +131,30 @@ class KillOnCloseJob:
         finally:
             self._kernel32.CloseHandle(process)
 
-    def terminate(self) -> None:
-        if self._handle is not None:
+    def _processes(self) -> list[int]:
+        """A handle to wait on for each process in this job; the caller closes them."""
+        found = _BasicProcessIdList()
+        # With more than fit it fails and gives the ones that do.
+        self._kernel32.QueryInformationJobObject(self._handle, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(found), ctypes.sizeof(found), None)
+        pids = found.ProcessIdList[: found.NumberOfProcessIdsInList]
+        return [handle for pid in pids if (handle := self._kernel32.OpenProcess(_SYNCHRONIZE, False, pid))]
+
+    def terminate(self, within: float) -> bool:
+        """End every process of this job and wait until none is left; False when one still is after ``within`` seconds.
+
+        Windows only begins to end them here. Until one is gone it has its ports and can still write a file (#583). The count
+        of active processes that a job keeps is 0 before that, so each process is waited for.
+        """
+        if self._handle is None:
+            return True
+        processes = self._processes()
+        try:
             self._kernel32.TerminateJobObject(self._handle, 1)
+            until = time.monotonic() + within
+            return all(self._kernel32.WaitForSingleObject(one, max(0, int((until - time.monotonic()) * 1000))) == 0 for one in processes)
+        finally:
+            for one in processes:
+                self._kernel32.CloseHandle(one)
 
     def close(self) -> None:
         if self._handle is not None:
