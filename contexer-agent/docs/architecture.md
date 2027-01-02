@@ -1487,6 +1487,11 @@ failure it raises `SignInError` with what did not hold, the final URL, any
 and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
+A sign-in page that gives no sign of life before a step did anything on it is
+opened once more in every try (`CheckRunner.sign_in`, #629): a computer short of
+memory does that to a right page, and nothing was typed or sent. Silent again,
+the message names both causes and `[auth]` is not blamed.
+
 The sign-in is tried once, except in a run where the same steps signed in
 before anything was spent: in its replay after a coding turn
 (`LoopState.signed_in_before`) and in its replay of the earlier contracts
@@ -3373,11 +3378,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   users, `saved per user`). `private` counts after "is" or "keep it", or
   before something a user writes or keeps (a note, a list, an order), and
   not in a private room, lesson or key, a badge or filter, or words a page
-  prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
+  prints. Nor does it count of a secret of the app (a key, a token, the server's
+  address, #379): a second user would not show that. Not `my` alone, nor `add my own tags`, a name in quotes, or
   `orders per user` as a number. A claim is shown by a check that signs
   in, saves something, signs out, signs in under another name and expects
   it gone, with nothing deleted in between and a text long enough to be
-  that text. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
+  that text. It shows it for what it saved and for nothing else (#379): the noun
+  the sentence says it of has to be the noun in the name of the field that was
+  filled, or of the button that saved it when the field has none ("Title"). A
+  file that is uploaded counts by its name. A sentence that names two things
+  needs both, and where the thing cannot be told ("it is private") the sentence
+  stays on the list. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
   one more line under "Stated in the goal, checked by nothing"
   (`Contract.unchecked_lines`): at approval, in `contexer contract
   approve`, the issue comment and the pull request, and by name in the
@@ -3386,6 +3397,24 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   changes. It is not sent back to the drafting model, which has no second
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
+  The second entry is what is kept on the server (#318): "tasks are saved in a
+  database", "see it on another device". A
+  check that opens the page again does so in the browser that saved the task, so
+  an app that writes to `localStorage` passes it. Only a check that types a text,
+  saves it, asks the app with a `request` step (`GET`) and expects that text in
+  the `body` takes the sentence off the list; an address that holds the text does
+  not count, nor does `status`. The sentence has to be in one of a few plain forms:
+  what is saved, the verb and then the place, or something seen on another device.
+  "Show an error when it could not be saved to the server", a
+  "not", and "the page looks good on all devices" are none. The drafting model is
+  not told of `request`, as it would have to guess the address, so the sentence is
+  not sent back to it. There is no step that opens the app in a fresh session yet.
+  The third entry is what other people see of what somebody wrote ("other users can
+  see my comment"). A `request` carries the cookies of the check's own session, so
+  it shows this only when a second user signed in before it. "Everyone sees the same
+  prices" is no claim: after "the same" there has to be a thing that users keep.
+  What is typed into a search or a filter counts as saved for none of them. Each
+  line ends with what a person can do to see for themselves.
 - **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
   page lists two loans as plain blocks, a program reads their rows and the draft is told
   of them, and 14 of 15 checks of a live draft typed into
