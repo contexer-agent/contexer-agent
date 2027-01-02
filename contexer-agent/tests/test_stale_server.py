@@ -1228,6 +1228,7 @@ def test_a_secret_file_that_is_put_back_has_the_app_started_again_with_it(tmp_pa
     server: Any = _Process(log, "app")
     ctx, _said = _ctx(RunningApp(url="x", kind="dev", server=server))
     ctx.project, ctx.run, ctx.kept = tmp_path, SimpleNamespace(run_id="r1"), None
+    ctx.shadow = SimpleNamespace(resolve=lambda _name: None, unread_inside=list)
     keep_before_the_first_turn(ctx, begun=False)
 
     def put() -> None:
