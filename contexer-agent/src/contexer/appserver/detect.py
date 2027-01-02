@@ -55,6 +55,9 @@ class StartPlan:
     port_hint: str = ""
     # Contexer chose the port, and nobody asked for it: another one is as good when it is taken before the start (#504).
     picked: bool = False
+    # The top of the workspace the app belongs to, whose lockfile pins its packages and where they may all be. None: it is
+    # a project of its own.
+    top: Path | None = None
 
     @property
     def url(self) -> str:
@@ -93,6 +96,7 @@ def plan_start(
     manager, named_in = _manager(project, pkg)
     # Runs when node_modules is missing, or after an agent changes dependencies.
     install = _install_argv(manager, project, named_in) if pkg is not None and settings.install else None
+    top = named_in if named_in != project else None
 
     if settings.start:
         port = settings.port or was_on or free_port()
@@ -110,6 +114,7 @@ def plan_start(
             host=settings.host,
             port_hint=start_port_hint(settings),
             picked=not settings.port,
+            top=top,
         )
 
     named = (pkg or {}).get("scripts")
@@ -144,6 +149,7 @@ def plan_start(
         ready_timeout=settings.ready_timeout,
         host=settings.host,
         picked=pinned is None and not settings.port,
+        top=top,
     )
 
 
@@ -188,6 +194,11 @@ _LOCKFILES = (
     ("package-lock.json", "npm"),
     ("npm-shrinkwrap.json", "npm"),
 )
+
+
+LOCKFILES = tuple(name for name, _ in _LOCKFILES)
+# What an install in a folder of a workspace can change at its top, apart from what it installs.
+WRITTEN_AT_THE_TOP = (*LOCKFILES, "package.json", PNPM_WORKSPACE)
 
 
 def package_manager(project: Path, pkg: dict | None) -> str:
@@ -235,17 +246,45 @@ def _run_script_argv(manager: str, script: str, extra: list[str]) -> list[str]:
 
 
 def _install_argv(manager: str, project: Path, named_in: Path) -> list[str]:
-    """Install exactly what the lockfile pins, as CI does, and never rewrite it.
+    """Install what the lockfile pins, as CI does.
 
     It runs in ``project``. In a folder its workspace lists, the package manager finds the top itself and installs
     all of it, so what is above the project can change too. ``named_in``: that top, or the project (``_manager``).
+    yarn and bun are held to a lockfile at the top alone: one in the project is in the snapshots of a run, and they would
+    refuse a turn that gives `package.json` a new package (#336). `npm ci` and pnpm do refuse that in a project of its own,
+    and so, probably, do Yarn 2 and later: an install runs with ``CI=1``, for which they keep the lockfile.
     """
     exe = _resolve(manager)
     if manager == "npm" and (project / "package-lock.json").exists():
         return [exe, "ci"]
-    if manager == "pnpm" and (named_in / "pnpm-lock.yaml").exists():
-        return [exe, "install", "--frozen-lockfile"]
+    held = manager == "pnpm" or (manager != "npm" and named_in != project)
+    if held and any((named_in / name).exists() for name, whose in _LOCKFILES if whose == manager):
+        return [exe, "install", "--immutable" if manager == "yarn" and _is_yarn_2(named_in) else "--frozen-lockfile"]
     return [exe, "install"]
+
+
+def free_of_the_lockfile(install_argv: list[str]) -> list[str] | None:
+    """The same install, free to write the lockfile; None when it is already. It runs with ``CI=1``, for which pnpm and Yarn 2
+    and later keep the lockfile unless they are told otherwise."""
+    *command, last = install_argv
+    if last == "--immutable":
+        return [*command, "--no-immutable"]
+    if last == "--frozen-lockfile":
+        return [*command, "--no-frozen-lockfile"] if Path(command[0]).stem == "pnpm" else command
+    return None
+
+
+def _is_yarn_2(top: Path) -> bool:
+    """Whether the project at ``top`` is for Yarn 2 or later. Yarn 1 passes over ``--immutable``, and would write the lockfile."""
+    declared = re.match(r"yarn@(\d+)", str((_package_json_above(top) or {}).get("packageManager") or ""))
+    if declared:
+        return int(declared[1]) > 1
+    if (top / ".yarnrc.yml").exists():  # Yarn 1 reads `.yarnrc`
+        return True
+    try:
+        return "__metadata:" in (top / "yarn.lock").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 def node_install(project: Path) -> tuple[str, str, Path] | None:

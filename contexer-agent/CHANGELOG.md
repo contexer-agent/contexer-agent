@@ -249,6 +249,46 @@
 - **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
   ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
   request names the file.
+- **A service that cannot be stopped is no longer counted as restarted (#391).** Before each attempt on changed files a run
+  stops your `[[app.services]]` and starts them again. One whose process did not end was passed over without a word, so a check
+  could be judged on the code from before the change. Now it is used as it is only if it still answers, a status line says so,
+  and the result names it, as it does for a container that goes on. The next restart tries to stop it again.
+- **An install in a workspace leaves the lockfile at its top as it was (#336).** The lockfile there is above the project folder,
+  where no snapshot of a run reaches. Yarn and bun are now asked to keep it first, as pnpm was. When they refuse, because a turn
+  gave `package.json` a new package, the packages are installed all the same, and then the lockfile at the top is put back byte
+  for byte, also after an install that fails or is stopped. What it held is kept in `~/.contexer/installs`, the last five of a
+  workspace that differ, and a status line names the copy. A `package.json` or `pnpm-workspace.yaml` at the top that changed meanwhile is
+  named and not touched, since a person may have saved it. Two runs in two apps of one workspace install one after the other. An npm workspace with its only lockfile at the top gets the same. A project with a lockfile of its own installs as before.
+  Packages that are all at the top are found there, and so is a Yarn project without `node_modules`: these were installed again
+  at every start. They are installed once more when the lockfile or the app's `package.json` is newer. Tried with bun 1.3.1,
+  and with stand-ins for yarn and npm.
+- **Claude Code may run `yarn install`, `bun add` and `bun install` in a run**, as it may `npm install` and `pnpm add`.
+- **After a restart the checks wait for the app's second server too (#382).** Where one command starts a front end and an API on
+  a port of its own, the checks began as soon as the page answered. The API was still starting, so a right app failed a check,
+  which then counted as flaky. Now a restart also waits for the ports the command had open before. When one stays closed, that
+  takes 30 s, or as long as the first start took if that was longer, at each restart on changed files, and a status line says
+  so; after one on the same files it is not waited for again. An app with one server waits for nothing. On macOS Contexer
+  cannot see which ports are the app's, and a restart is as before. So is a port from the range the system hands out.
+- **A check that expects a change where nothing is done is sent back (#607).** "The address is in bold letters" was drafted as
+  "open the page, its font weight changes". Nothing changes on a page that is only opened, so a right app failed three of four
+  checks and the run used up its attempts. The drafting model is now asked once for the value itself, and only a value that says
+  something is taken: not a pattern that common values meet, nor a text the page shows already. When it keeps a check of a style, `--yes`
+  stops before the coding agent starts. A text or a value may come from a server after the page was opened, so there `--yes` goes
+  on with the flag. Where the goal names a button or an action the model is not asked, and nothing is said where it speaks of a
+  clock, an animation or the like.
+- **A field that has only a placeholder is found (#254).** The outline a draft is made from calls such a field by its placeholder,
+  and the drafted check looked for a label of that name, which is not there. So it failed at its first step whatever the app
+  did. Code now writes `textbox "What needs doing?"` for it, which finds the field by either. A field with a label keeps it,
+  and so does one that the check is about: only a field that is used on the way to another result is looked for anew. Nothing is
+  changed either where the work is about labels or a list to choose from, or where two fields have that name.
+- **A draft says when the item it names is in two lists (#577, #400).** With "Atorvastatin 20 mg" under "Today's medicines" and
+  under "Current medicines", a check that pressed a button in that item could act in the wrong one. The flag names both
+  headings, also where one item reads "08:00 Atorvastatin 20 mg", and the drafting model is asked once which list it means. Code
+  does not choose, and `--yes` goes on with the flag.
+- **A check that changes one item and expects that in every item is flagged (#343).** "Set the tablets left of one card to 12" was
+  followed by "12 left in each card", which a right app fails as soon as it has two cards. The flag is for the person: the
+  drafting model is not asked and `--yes` goes on, because the goal may want it in all of them, and a check that reads the one
+  card would pass an app that shows it nowhere else.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

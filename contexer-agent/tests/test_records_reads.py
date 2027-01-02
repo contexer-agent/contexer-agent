@@ -131,6 +131,11 @@ def test_claude_code_is_started_with_the_records_denied() -> None:
     assert allowed == list(DEFAULT_ALLOWED_TOOLS) and "Read" in allowed  # the project is read as before
 
 
+def test_a_package_can_be_added_with_each_package_manager() -> None:
+    for command in ("npm install", "npm i", "pnpm add", "pnpm install", "yarn add", "yarn install", "bun add", "bun install"):
+        assert f"Bash({command}:*)" in DEFAULT_ALLOWED_TOOLS
+
+
 # -- what each adapter says of a call --------------------------------------------------------------------------
 
 

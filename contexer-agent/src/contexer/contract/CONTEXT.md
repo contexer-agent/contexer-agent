@@ -19,9 +19,9 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `kinds.py` | The flags `--yes` stops at |
 | `gaps.py`, `amounts.py` | What the checks leave out |
 | `marks.py` | What a goal says of a mark |
-| `filters.py`, `itself.py` | Checks no correct app passes |
+| `filters.py`, `itself.py`, `everyitem.py` | Checks no correct app passes |
 | `owndata.py` | A check that finds its own data |
-| `untouched.py` | A value an untouched row lacks |
+| `untouched.py` | A value a row lacks |
 | `stays.py` | Whether a check says so: other rows stay |
 | `openform.py` | An open form's row, values |
 | `leftout.py` | Values the new form lacks |
@@ -29,7 +29,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `gone.py` | Checks on what is gone |
 | `unused.py` | A form field no check changes |
 | `otherfields.py` | The check code makes for them |
-| `drafted.py` | `mended`: what code does to a draft |
+| `drafted.py` | `mended`: code's part |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
 | `runrecord.py` | A run's record; where it began |
 | `unproven.py` | Approved contracts that never passed |
