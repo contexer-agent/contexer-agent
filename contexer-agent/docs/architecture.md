@@ -3983,6 +3983,70 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     runner's `before_step`). An app that shows a changing text after
     each save (a tip, "2 seconds ago") therefore gets no note.
 
+  - **a save button pressed twice** (`graph/double_press.py`,
+    `verification/twice.py`, #630). Seen live: ten of ten checks were
+    proven, and a double click on "Save payment" with 10 took 20 off the
+    balance, as a check presses once. So code takes one check of the run
+    (`to_press`): a value is typed, the last press is a click on a button,
+    and in its own replay that press made the page send exactly one `POST`
+    (`CheckResult.press_sent`), answered with a 2xx. One that sees its value
+    saved comes first. One that types a `${NAME}` secret, that a stub
+    answers, or whose address says sign-in, search, preview or analytics is
+    not taken. It is replayed once, up to that press, which is a double
+    click then, and the answers are waited for as before a page is opened
+    again. The requests of the page's script are held until the second press
+    is made, for 3 seconds at most: a server on the same machine answers
+    sooner than any on a network, and a form that closes once it has saved
+    would look guarded. Two requests are the same form (`sent_again`) when
+    address and body are equal, both got a 2xx, and a typed value is in the
+    body. Not when a key such as `Idempotency-Key` is the same on both or a
+    field of that kind is in the body, and not when both answers are one
+    record with the same id, at the top of the answer or in the one object
+    it consists of: the server knew the second one. An id that the address
+    or the body has too is of what the form belongs to and does not count.
+    **Did the second one count?** A `POST` that only sets a value does no
+    harm twice, and the requests do not tell. So after a pair the same check
+    is replayed once more with one press (`TwoPresses(once=True)`), and the
+    page with the form and the page the press ended on are opened again in
+    both replays and compared (`Reopened`, `compared`), without the time of
+    day, "2 minutes ago" and the order of the lines. Each is read twice, and
+    one that says something else the second time, or never stops asking its
+    server, tells nothing. Where the pages differ, one more replay with one
+    press is the control: when the two with one press differ as well, as
+    with a reference made anew each time, nothing is told. Else the note may
+    start the one repair turn. Where the pages are the same, or nothing is
+    told, it is a note for a person and starts none. So three replays at
+    most, and one after a repair. Only with an `[app] reset`, run before each
+    replay and once after the last, and not with less than three minutes or
+    no budget left (one minute after a repair, whatever is left of the
+    budget). A replay that could not be done
+    says nothing. The note is `backed` and `medium`, source `press`, and
+    names the button and both requests, without the values or any text of
+    the page. One replay after the turn says whether it is gone: only when
+    the form was sent exactly once. Sent twice still, or not to be told (two
+    that differ, a second that failed), it is a note for a person and the
+    run is `succeeded` all the same: unlike a lost field it never ends a run
+    `needs_human`. A form sent twice after a turn is that turn's fault only
+    when the look before it saw the form sent once. Like the looks it is no
+    verdict, so a turn made for it has the bounds of one for a model's note
+    (below: no file added or deleted, no test, dependency, configuration or
+    table), and is undone when it fails a check or breaks a command that
+    passed. Beside a note on the looks it may change any page or style file
+    that is there, and nothing else more. Beside a command that fails or a
+    lost field, which may need any file, none of these bounds hold. `[review] double_click = false` turns it off. Not seen: a body
+    that differs each time (a time, a random id), a form the browser sends
+    by itself and that is answered with a redirect, a save to another host
+    (a hosted database), one sent with Enter, a typed value the body has in
+    another form, and two rows for which the server gives one and the same
+    answer with an id that the request does not have. Only for a person: a
+    row that is added on a page that is neither of the two, and a page that
+    polls, or shows something made anew in each replay, such as a new
+    record's id where the reset does not start the ids again. What still
+    makes a right page differ, and so starts a repair it does not need: a
+    version or a count of saves beside a value that is only set, and what
+    differs by chance after the two presses and not between the two single
+    ones, as a random order within a line.
+
   - **the values the form has no field for** (`contract/leftout.py`,
     #509). Seen live: "Edit" was to open the values of a loan in a form,
     a loan has five, the form that was built had two, and the run ended
@@ -4084,7 +4148,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     not measured**, and a message can stand much farther off there.
 
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field, and one about a message out of sight, which is always
+  lost field, one about a form that a double click sends twice, and one
+  about a message out of sight, which is always
   for a person and asks for no turn. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
@@ -6607,6 +6672,7 @@ provider's bare error.
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
 | `[review] repair_notes` | `true` | Whether a medium or high note of the model's that no program confirmed may start the one repair turn of a run that passed, or join it (`crew/model_notes.py`). `false`: such a note is only reported |
+| `[review] double_click` | `true` | Whether one check of a passing run that saves a form is replayed with a double click on its button, which needs an `[app] reset` (`graph/double_press.py`). `false`: it is not |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `repair` | How the pages look, measured in a run: `repair` tells a person and lets what is broken or looks generated start the one repair turn a review may start, `report` only tells, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |

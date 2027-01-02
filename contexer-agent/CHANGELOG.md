@@ -15,6 +15,13 @@
   code; a fault that a browser then sees ends the run for a person (exit 2), unless the same check passes on the code from before
   the turn: then the turn is undone. A high note
   whose code was changed keeps the pull request a draft. Off with `[review] repair_notes = false`.
+- **A double click on a save button that sends the form twice is found (#630).** In a live run all ten checks were proven,
+  and a double click on "Save payment" with 10 took 20 off the balance. Once every check has passed, one check that saves a
+  form is replayed with a double click on its button. When the page sends the same form twice and the server answers both with
+  success, the check is replayed again with one click. Where the page then shows something else, and a second
+  replay with one click shows that it does not do so by itself, the coding agent is asked once to ignore the second press. Where it shows the same, as for a form that only sets a value, or the two cannot be compared, it is a
+  note to read. So is one still there after the repair. It never changes the exit code. Only with an `[app] reset`, which puts the data back. Off with
+  `[review] double_click = false`.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
