@@ -87,41 +87,102 @@ def test_it_goes_back_to_the_drafter_and_the_check_that_comes_is_kept() -> None:
         {**CLEARS, "steps": [*CLEARS["steps"][:6], CANCEL]},  # emptied, and not saved
         {**CLEARS, "steps": [GO, EDIT, _type("Name", "With food"), SAVE, EDIT, _type("Name", ""), SAVE]},  # another field
         {**CLEARS, "steps": [GO, EDIT, _type("Instructions", ""), SAVE, EDIT, _type("Instructions", "With food"), SAVE]},  # the other way round
+        {**CLEARS, "steps": [GO, EDIT, _type("Instructions", "With food"), CANCEL, EDIT, _type("Instructions", ""), SAVE]},  # it never was there
+        {**CLEARS, "steps": [GO, EDIT, _type("Instructions", "With food"), _type("Instructions", ""), SAVE]},
+        {**CLEARS, "steps": [GO, EDIT, _type("Instructions", "With food"), SAVE, _press("Edit Bisoprolol"), _type("Instructions", ""), SAVE]},  # another item
+        {"steps": [GO, EDIT, _type("Name", "q7k3v"), _type("Instructions", ""), SAVE], "expect": [_none("Atorvastatin")]},  # a new name
+        {"steps": [GO, EDIT, _type("Instructions", ""), SAVE], "expect": [_none("Name and dose are required.")]},  # a message
     ],
 )
 def test_a_check_that_does_not_show_it_closes_nothing(check: dict[str, Any]) -> None:
-    assert len(_said(NOT_EMPTIED, renames=RENAMES, check=check)) == 1
+    assert len(_said(NOT_EMPTIED, seen='- listitem: Atorvastatin 20 mg After meals\n- text: Name and dose are required.', renames=RENAMES, check=check)) == 1
+
+
+def _clears(value: str, gone: str, field: str = "Instructions") -> dict[str, Any]:
+    return {"steps": [GO, EDIT, _type(field, value), SAVE, EDIT, _type(field, ""), SAVE], "expect": [_none(gone), _there("20 mg")]}
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        _clears("2031-07-08", "Jul 8, 2031"),  # as the page writes it
+        _clears("4321", "$4,321"),
+        _clears("With food", "Instructions: With food"),
+        _clears("With food", "Instructions:"),
+        _clears("With food", "With food", "Instructions (optional)"),
+        _clears("With food", "With food", "Directions"),  # the form has another word for it
+        {**CLEARS, "steps": [*CLEARS["steps"][:7], _press("Edit Bisoprolol"), _type("Instructions", "At night"), SAVE]},
+        {**CLEARS, "steps": [*CLEARS["steps"], EDIT], "expect": [{"kind": "value", "target": {"label": "Instructions"}, "equals": ""}]},
+    ],
+)
+def test_a_right_check_closes_it_whatever_the_page_writes(check: dict[str, Any]) -> None:
+    assert _said(NOT_EMPTIED, renames=RENAMES, check=check) == []
 
 
 def test_a_text_that_was_there_from_the_start_need_not_be_typed_first() -> None:
     clears = {"steps": [GO, EDIT, _type("Instructions", ""), SAVE], "expect": [_none("After meals", ROW), _there("Atorvastatin", ROW)]}
-    assert _said(NOT_EMPTIED, clears=clears) == []
+    assert _said(NOT_EMPTIED, seen="- listitem: Atorvastatin 20 mg After meals", clears=clears) == []
+    assert len(_said(NOT_EMPTIED, clears=clears)) == 1  # nobody knows that it was there
+
+
+FORM = "An Edit form has the fields title, name, note, notes, due date, nickname, email, invoice, debt and instructions. "
 
 
 @pytest.mark.parametrize(
-    ("sentence", "asked"),
+    ("sentence", "field"),
     [
-        ("If the note is cleared, it is no longer shown on the card.", True),
-        ("When the due date is emptied the badge disappears.", True),
-        ("Emptying the nickname field and saving it hides the line.", True),
-        ("Clearing the list removes every task.", False),
-        ("Clearing the search shows all of them.", False),
-        ("When the cart is emptied, the total is hidden.", False),
-        ("The field is cleared after adding a task.", False),
-        ('A "Clear note" button: clearing the note removes it.', False),
-        ("Clearing the name is refused.", False),
-        ("Clearing completed tasks removes them.", False),
+        ("If the note is cleared, it is no longer shown on the card.", "note"),
+        ("When the due date is emptied it disappears.", "due date"),
+        ("Emptying the nickname and saving removes it.", "nickname"),
+        ("Clearing the note will remove it.", ""),
+        ("Clearing the note removes its text from the card.", "note"),
+        ("Leaving the note empty removes it.", "note"),
+        ("If I clear the note and save, it is gone.", "note"),
+        ("- Clearing the **note** removes\n  it from the card", "note"),
     ],
 )
-def test_only_a_field_whose_text_goes_is_asked_for(sentence: str, asked: bool) -> None:
-    assert bool(_said(NOT_EMPTIED, sentence, renames=RENAMES)) is asked
+def test_the_field_is_named_as_the_goal_names_it(sentence: str, field: str) -> None:
+    gaps = _said(NOT_EMPTIED, FORM + sentence, renames=RENAMES)
+    assert [f'"{field or "note"}"' in gap.flag for gap in gaps] == [True]
 
 
-def test_a_control_that_clears_is_pressed_and_not_typed() -> None:
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Clearing the name does not remove the item.",
+        "Clearing the name never removes it.",
+        "Clearing the note doesn't delete it.",
+        "Clearing the title must not delete it.",
+        "If the title is cleared, the Save button is hidden.",
+        "When the email is cleared, the error is gone.",
+        "Clearing the name hides the suggestions.",
+        "Clearing the note removes the error message.",
+        "When the due date is cleared, the task is no longer overdue.",
+        "When the due date is cleared, it is no longer overdue.",
+        "Bug: clearing the note deletes the card.",
+        "Clearing the note removes its badge.",
+        "Once the invoice is cleared, it disappears.",
+        "When a debt is cleared, it disappears from the list.",
+        "Clearing the list removes them.",
+        "Emptying the trash deletes them for good.",
+        "Clearing the search removes it.",
+        "When the cart is emptied, it is hidden.",
+        "The note is cleared after adding a task.",
+        'A "Clear note" button: clearing the note removes it.',
+        "Clearing the name is refused.",
+        "Clearing the calculator removes them.",  # nothing says that somebody types into it
+    ],
+)
+def test_nothing_is_said_where_it_is_not_the_text_of_a_field_that_goes(sentence: str) -> None:
+    assert _said(NOT_EMPTIED, FORM + sentence, renames=RENAMES) == []
+
+
+def test_a_control_that_clears_the_field_is_pressed_and_another_one_is_no_matter() -> None:
     assert _said(NOT_EMPTIED, clears={"steps": [GO, EDIT, _press("Clear instructions"), SAVE], "expect": [_none("With food")]}) == []
+    assert len(_said(NOT_EMPTIED, GOAL + ' "Clear filters" shows all of them.', renames=RENAMES)) == 1
 
 
-@pytest.mark.parametrize("words", ["clearing the a ", "when the a ", "clearing the " + "a " * 40, "when the a is cleared "])
+@pytest.mark.parametrize("words", ["clearing the note ", "when the note ", "clearing the " + "note " * 40, "when the note is cleared ", "clearing the note removes it. ", "clearing the note" + " " * 300])
 def test_a_long_goal_is_read_in_bounded_time(words: str) -> None:
     goal = (words * (65_000 // len(words) + 1))[:65_000]
     began = time.process_time()

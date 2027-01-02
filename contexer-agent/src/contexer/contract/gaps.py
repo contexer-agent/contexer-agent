@@ -349,7 +349,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                 )
             )
     gaps += unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
-    gaps += never_emptied(plain(goal), [(check_id, check, _saved_in(check)) for check_id, check in checks])
+    gaps += never_emptied(plain(goal), [(check_id, check, _saved_in(check)) for check_id, check in checks], seen)
     return gaps + _not_refused(goal, checks) + letters_in_amounts(goal, checks, seen) + no_cents(plain(goal), _all_saved(checks), seen)
 
 

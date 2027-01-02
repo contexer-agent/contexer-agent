@@ -3411,9 +3411,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   picks them (`two_parts`). Where no check says it, nothing is said.
   *A field that is cleared* (#655, `contract/emptied.py`): the goal says what
   goes then ("Clearing the instructions removes them from the list"), and no
-  check saves that field empty and expects its text gone. A form that leaves an
-  empty field out of what it sends keeps the old text. Nothing is said of a
-  list, a search or a cart, nor where a "Clear" is a control of its own.
+  check saves a value in it, saves it empty and expects the value gone. A form
+  that leaves an empty field out of what it sends keeps the old text. Only
+  where the field's own text goes ("removes them", not "hides the error"), and
+  something is typed into what the goal calls so. Nothing is said where a
+  button "Clear" does it.
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
   `Rename` (not one a check expects gone) and some check types a value,
