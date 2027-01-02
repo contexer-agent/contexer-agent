@@ -298,7 +298,10 @@ async def test_pages_load_their_data_and_ask_for_nothing_more_while_they_are_mea
 async def test_a_frame_of_the_app_asks_for_nothing_either() -> None:
     """The frame hears of the new width as the page does, and what it asks for by itself is held as the page's is."""
     kind, html = ASKS
-    framed = {**ASSETS, "/": page("<h1>Shop</h1><iframe src=/inside style='width:100vw;height:400px;border:0'></iframe>"), "/inside": (kind, html)}
+    # It has its size before its address. One that loads before the page is laid out is narrow at first: it hears of a new width while
+    # the page still opens, and asks for everything then, which no look can hold.
+    sized = "<script>const inside = document.querySelector('iframe'); inside.getBoundingClientRect(); inside.src = '/inside';</script>"
+    framed = {**ASSETS, "/": page(f"<h1>Shop</h1><iframe style='width:100vw;height:400px;border:0'></iframe>{sized}"), "/inside": (kind, html)}
     meter = StyledMeter(widths=[375])
     with Served(framed) as app:
         await measure_pages(app.url, ["/"], meter)
