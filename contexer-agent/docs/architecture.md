@@ -4024,8 +4024,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     (below: no file added or deleted, no test, dependency, configuration or
     table), and is undone when it fails a check or breaks a command that
     passed. Beside a note on the looks it may change any page or style file
-    that is there, and nothing else more. Beside a command that fails, which
-    may need any file, the rules about files do not hold. `[review] double_click = false` turns it off. Not seen: a body
+    that is there, and nothing else more. Beside a command that fails or a
+    lost field, which may need any file, none of these bounds hold. `[review] double_click = false` turns it off. Not seen: a body
     that differs each time (a time, a random id), a form the browser sends
     by itself and that is answered with a redirect, a save to another host
     (a hosted database), one sent with Enter, a typed value the body has in

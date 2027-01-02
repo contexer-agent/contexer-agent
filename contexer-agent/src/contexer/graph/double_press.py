@@ -239,8 +239,11 @@ async def _at_rest(page: Page) -> tuple[str, ...]:
 
 
 def _lines(text: str) -> tuple[str, ...]:
-    """The lines of a page, without times and in an order of their own: where a line stands says nothing of how often it was saved."""
-    lines = (" ".join(_AGO.sub(" ", _TIME_OF_DAY.sub(" ", line)).split()) for line in text.splitlines())
+    """The lines of a page in an order of their own: where a line stands says nothing of how often it was saved.
+
+    A mark stands for a time: what it says differs between two replays, and how many there are (booked times) can have doubled.
+    """
+    lines = (" ".join(_AGO.sub("…", _TIME_OF_DAY.sub("…", line)).split()) for line in text.splitlines())
     return tuple(sorted(line for line in lines if line))
 
 
@@ -257,7 +260,7 @@ def compared(double: Reopened, single: Reopened) -> Shows:
 _SHOWS: dict[str, str] = {
     "more": "Opened again, the page has more on it than after one press, so what was saved is there twice.",
     "other": "Opened again, the page shows something else than after one press, so the second press counted too.",
-    "same": "Opened again, the page shows the same as after one press. It may only set a value, and then nothing is wrong; or what is there twice is not on that page.",
+    "same": "Opened again, the page shows the same as after one press, apart from times. It may only set a value, and then nothing is wrong; or what is there twice is not on that page.",
     "unknown": "Whether what it saves is there twice could not be told from the page.",
 }
 

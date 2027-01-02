@@ -789,9 +789,14 @@ def test_what_changes_by_itself_is_left_out(one: str, other: str) -> None:
     assert double_press._lines(one) == double_press._lines(other) != ()
 
 
-@pytest.mark.parametrize(("one", "other"), [("$10.50", "$21.00"), ("2 payments", "3 payments"), ("Paid 10", "Paid 10\nPaid 10"), ("2 minutes", "4 minutes")])
+@pytest.mark.parametrize(("one", "other"), [("$10.50", "$21.00"), ("2 payments", "3 payments"), ("Paid 10", "Paid 10\nPaid 10"), ("2 minutes", "4 minutes"), ("10:30", "10:30\n10:30"), ("just now", "just now\njust now")])
 def test_what_was_saved_is_not_left_out(one: str, other: str) -> None:
     assert double_press._lines(one) != double_press._lines(other)
+
+
+def test_the_note_says_that_times_were_not_compared() -> None:
+    """Logged hours ("Total 3:00 h") can have doubled, and a comparison without times does not see it."""
+    assert "the same as after one press, apart from times" in twice_note("Save", PAIR, (), shows="same").explanation
 
 
 @pytest.mark.anyio
@@ -849,7 +854,7 @@ async def test_a_page_that_does_not_settle_tells_nothing(served: Callable[..., _
         opened = await browser.new_page()
         said = await double_press._shows(opened, server.url)
         await browser.close()
-    assert (said == ("Loans", "Paid 10", "Updated")) if steady else said is None
+    assert (said == ("Loans", "Paid 10", "Updated …")) if steady else said is None
 
 
 # -- the hold -----------------------------------------------------------------------------------------------------------------
