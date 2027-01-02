@@ -191,6 +191,7 @@ from contexer.graph.facts import (
     port_taken,
     port_taken_line,
     proved_more_line,
+    repair_not_checked,
     repeated_line,
     same_failure_line,
     session_cost,
@@ -1185,10 +1186,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
 
         if accepted is not None and str(accepted) in snapshots:
             # This attempt was the repair a review asked for, on work that had already passed. It broke a check, or one
-            # fails since that nobody can judge, so it is undone: a review can ask for more, it cannot take a pass away.
+            # fails since that nobody can judge, or nothing was seen of it, so it is undone: a review can ask for more, it
+            # cannot take a pass away.
             _go_back(ctx, snapshots[str(accepted)])
             attempt.reverted_to = accepted
-            broke = "could not be checked" if result.no_browser else f"left {', '.join(to_judge)} failing, on the code as it was found too" if to_judge and result.decision.outcome == "pass" else "broke a check"
+            unseen = repair_not_checked(result)
+            broke = "could not be checked" if result.no_browser else unseen if unseen else f"left {', '.join(to_judge)} failing, on the code as it was found too" if to_judge and result.decision.outcome == "pass" else "broke a check"
             attempt.note = f"The repair the review asked for {broke}; went back to attempt {accepted}, which passed."
             ctx.event("revert", attempt.note)
             _restart_if_dependencies_changed(ctx, snapshots[str(n)], snapshots[str(accepted)])
@@ -1200,7 +1203,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 current=snapshots[str(accepted)],
                 reverted_from=accepted,
                 terminal="succeeded",
-                reason=f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone.",
+                reason=f"Every check proven in the browser (attempt {accepted}). A repair the review asked for {f'{unseen}, so it ' if unseen else ''}was undone.",
             )
             return updates
         if no_browser := no_browser_line(result, contract.id):

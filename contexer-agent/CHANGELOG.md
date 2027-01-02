@@ -189,6 +189,9 @@
   run could end as succeeded. Now the last attempt in which the check really ran is what counts, unless a turn since
   changed a file or you corrected the check. And the line of a check whose pass was not counted says what settles it:
   `[app] reset`.
+- **A repair that could not be checked is not said to have broken a check (#473).** When your app's rate limit, or the end of
+  its session, stopped the checks of a repair the review had asked for, or Contexer could not sign in, the run said that
+  the repair broke a check. It is still undone, and the run now says that it could not be checked, and why.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

@@ -44,8 +44,9 @@ from contexer.cli.issue_cli import _result_headline
 from contexer.contract import Contract, ContractStore
 from contexer.contract.unproven import note_approval
 from contexer.controller import RunSettings
+from contexer.gate.models import GateDecision, RunResult
 from contexer.github.handoff import hand_off, left_open_checks, plan_handoff, pull_request_body
-from contexer.graph import GraphController, facts, resume_point
+from contexer.graph import GraphController, facts, nodes, resume_point
 from contexer.graph.baseline_reuse import not_judged_since
 from contexer.graph.resume_point import FilesNotPutBack, left_asking
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
@@ -316,6 +317,76 @@ async def test_a_repair_a_review_asked_for_that_leaves_a_check_to_a_person_is_un
     # It is not forgotten: said beside the pass, and to the next run.
     assert any(KEEPS in said and "another attempt" in said for said in ran.outcome.caveats)
     assert ran.outcome.not_judged_since == {KEEPS: ran.outcome.run_id}
+
+
+class _SignsOut(_Asks):
+    """The app ends the session of the asks in ``limited``, where the other stand-in answers them 429."""
+
+    def _ask(self, url: str, cid: str) -> CheckResult:
+        seen = super()._ask(url, cid)
+        return CheckResult(criterion_id=cid, passed=False, signed_out="/login") if seen.rate_limited else seen
+
+
+STOPPED_IN_2 = {"keeps:3", "keeps:4"}  # once before the first turn, once in attempt 1, and now in the repair and its last replay
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("base", "why"),
+    [(_Asks, "the app limited the replay's requests (429 on /keeps)"), (_SignsOut, "the replay was signed out: the browser was on /login")],
+    ids=["429", "signed out"],
+)
+async def test_a_repair_a_review_asked_for_that_the_app_did_not_let_be_checked_broke_nothing(tmp_path: Path, base: type[_Asks], why: str) -> None:
+    """It is undone, since nothing was seen of it. Who reads "broke a check" looks for a fault that is not there (#473)."""
+    project, contracts = _app(tmp_path, server=SERVER)
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new", "key.js": LEAK}, {"key.js": "// none\n"}]
+    ran = await _run(project, contracts, turns, review=True, limited=STOPPED_IN_2, base=base)
+
+    assert _check(_result(ran.outcome, 2), KEEPS).limited
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.best_attempt == 1, ran.outcome.reason
+    assert ran.outcome.attempts[1].reverted_to == 1 and _text(project, "key.js") == LEAK
+    note = ran.outcome.attempts[1].note
+    for said in (note, ran.outcome.reason):
+        assert f"could not be checked: {why} ({KEEPS})" in said and "broke" not in said, said
+    assert "went back to attempt 1" in note and note in ran.said
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("touched", [[], ["login.js"]], ids=["the sign-in untouched", "the sign-in touched"])
+async def test_a_repair_a_review_asked_for_after_which_contexer_cannot_sign_in_broke_no_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, touched: list[str]
+) -> None:
+    """No check ran, so none is said to be broken (#473). That the change touched the sign-in is said beside it."""
+    real = nodes.measured
+
+    async def measured(ctx: Any, n: int, *args: Any) -> RunResult:
+        result = await real(ctx, n, *args)
+        if n == 2:
+            decision = GateDecision(outcome="error", reasons=["the sign-in failed"])
+            return result.model_copy(update={"contracts": [], "decision": decision, "sign_in_failed": "no button", "sign_in_touched": touched})
+        return result
+
+    monkeypatch.setattr(nodes, "measured", measured)
+    project, contracts = _app(tmp_path, server=SERVER)
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new", "key.js": LEAK}, {"key.js": "// none\n"}]
+    ran = await _run(project, contracts, turns, review=True)
+
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.attempts[1].reverted_to == 1, ran.outcome.reason
+    for said in (ran.outcome.attempts[1].note, ran.outcome.reason):
+        assert "could not be checked: Contexer could not sign in (no button)" in said and "broke" not in said, said
+        assert ("login.js" in said) is bool(touched)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("limited", [set(), {"greets:2", "greets:3"}], ids=["alone", "beside one the app stopped"])
+async def test_a_repair_a_review_asked_for_that_breaks_a_check_is_still_said_to(tmp_path: Path, limited: set[str]) -> None:
+    project, contracts = _app(tmp_path, server=SERVER)
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new", "key.js": LEAK}, {"key.js": "// none\n", "keeps.txt": "gone"}]
+    ran = await _run(project, contracts, turns, review=True, limited=limited)
+
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.attempts[1].reverted_to == 1, ran.outcome.reason
+    assert "asked for broke a check; went back to attempt 1" in ran.outcome.attempts[1].note
+    assert "could not be checked" not in ran.outcome.reason
 
 
 class _TimesOut(ScriptedAgent):

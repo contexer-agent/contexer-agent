@@ -905,6 +905,23 @@ def retry_after(result: RunResult) -> float:
     return max((r.check_result.retry_after for _label, r in result.rate_limited() if r.check_result is not None), default=0.0)
 
 
+def _stopped_by(rows: Sequence[tuple[str, CriterionResult]]) -> str:
+    """What stopped the checks of ``rows``, each reason once, and which they are."""
+    why = dict.fromkeys(r.check_result.limit_reason() for _label, r in rows if r.check_result is not None)
+    return f"{'; '.join(why)} ({', '.join(label for label, _r in rows)})"
+
+
+def repair_not_checked(result: RunResult) -> str:
+    """For a repair a review asked for of which nothing was seen: what stopped its checks; '' when one of them failed (#473).
+
+    A sign-in of Contexer's own that failed is said as that, also after a change to the sign-in: no check ran, so none broke.
+    """
+    if result.sign_in_failed:
+        touched = f"; the change touched what names the sign-in: {', '.join(result.sign_in_touched[:5])}" if result.sign_in_touched else ""
+        return f"could not be checked: Contexer could not sign in ({result.sign_in_failed}){touched}"
+    return f"could not be checked: {_stopped_by(result.not_checked())}" if only_not_checked(result) else ""
+
+
 def only_not_checked(result: RunResult, earlier: Mapping[int, RunResult] | None = None, *, replayed: str = "") -> str:
     """Why no repair is asked, when all that keeps ``result`` from a pass is what the app stopped; else ''.
 
@@ -921,7 +938,6 @@ def only_not_checked(result: RunResult, earlier: Mapping[int, RunResult] | None 
     if not limited or result.decision.outcome != "needs_action" or signatures(result):
         return ""
     held = [r.check_result for _label, r in limited if r.check_result is not None]
-    why = list(dict.fromkeys(check.limit_reason() for check in held))
     one = len(limited) == 1
     because: list[str] = []
     if any(check.rate_limited for check in held):
@@ -935,7 +951,7 @@ def only_not_checked(result: RunResult, earlier: Mapping[int, RunResult] | None 
         on = "; ".join(f"{label} passed on attempt {n}" for label, n in before.items())
     passed = f" {on}, on other files: {'it is' if one else 'they are'} not proven on this attempt." if before else ""
     return (
-        f"{len(limited)} check{'' if one else 's'} could not be checked: {'; '.join(why)} ({', '.join(label for label, _r in limited)}).{passed} "
+        f"{len(limited)} check{'' if one else 's'} could not be checked: {_stopped_by(limited)}.{passed} "
         f"{replayed + ' ' if replayed else ''}No repair turn was sent for {'it' if one else 'them'}: {' Also: '.join(because)}"
     )
 

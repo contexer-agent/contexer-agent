@@ -2266,7 +2266,10 @@ result (a coding turn that was cut off, a flaky or a stubbed check:
 One such run ends on another attempt. When the repair a review asked for leaves
 an earlier check failing on both codes, and the attempt it was asked on did
 not, the repair is undone as one that broke a check is (`score`): the run
-succeeds on the attempt that passed, with a caveat that names the check.
+succeeds on the attempt that passed, with a caveat that names the check. So is a
+repair of which nothing was seen, because the app stopped its checks (429, signed
+out) or Contexer could not sign in: it is said to be one that could not be checked, and why (`repair_not_checked`,
+#473), and not one that broke a check.
 
 **The next run** finds the check failing before its first turn, so it is
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,
