@@ -3361,11 +3361,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   users, `saved per user`). `private` counts after "is" or "keep it", or
   before something a user writes or keeps (a note, a list, an order), and
   not in a private room, lesson or key, a badge or filter, or words a page
-  prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
+  prints. Nor does it count of a secret of the app (a key, a token, the server's
+  address, #379): a second user would not show that. Not `my` alone, nor `add my own tags`, a name in quotes, or
   `orders per user` as a number. A claim is shown by a check that signs
   in, saves something, signs out, signs in under another name and expects
   it gone, with nothing deleted in between and a text long enough to be
-  that text. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
+  that text. It shows it for what it saved and for nothing else (#379): the noun
+  the sentence says it of has to be the noun in the name of the field that was
+  filled, or of the button that saved it when the field has none ("Title"). A
+  file that is uploaded counts by its name. A sentence that names two things
+  needs both, and where the thing cannot be told ("it is private") the sentence
+  stays on the list. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
   one more line under "Stated in the goal, checked by nothing"
   (`Contract.unchecked_lines`): at approval, in `contexer contract
   approve`, the issue comment and the pull request, and by name in the

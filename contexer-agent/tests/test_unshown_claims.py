@@ -271,6 +271,82 @@ def test_a_long_goal_is_read_in_a_moment(unit: str) -> None:
     assert time.perf_counter() - began < 5
 
 
+# -- one check clears the sentence it is about, and no other (#379) ------------------------------------------------------
+
+TWO = "I can keep a private note on each deal. My uploaded documents are private to me."
+DOCUMENTS = "My uploaded documents are private to me"
+
+
+def _hides_from_a_second_user(*keeps: dict[str, Any], text: str) -> dict[str, Any]:
+    steps = [*_as("a@example.test"), *keeps, _click("Sign out"), *_as("b@example.test")]
+    return {"steps": steps, "expect": [{"kind": "hidden", "target": {"text": text}}]}
+
+
+NOTE_CHECK = _hides_from_a_second_user(_fill("Note", "only mine"), _click("Save"), text="only mine")
+UPLOADS = {"action": "upload", "target": {"label": "Choose a file"}, "value": "tests/fixtures/lease-2027.pdf"}
+
+
+def test_a_check_of_the_note_leaves_the_sentence_about_documents_on_the_list() -> None:
+    assert _parts(TWO, NOTE_CHECK) == [DOCUMENTS]
+
+
+@pytest.mark.parametrize(
+    "documents",
+    [
+        _hides_from_a_second_user(UPLOADS, _click("Upload"), text="lease-2027.pdf"),
+        _hides_from_a_second_user(_fill("Title", "my lease"), _click("Add document"), text="my lease"),
+        _hides_from_a_second_user(_fill("Document name", "my lease"), _click("Save"), text="my lease"),
+    ],
+)
+def test_a_check_for_each_sentence_clears_both(documents: dict[str, Any]) -> None:
+    assert _parts(TWO, NOTE_CHECK, documents) == []
+    assert _parts(TWO, documents) == ["I can keep a private note on each deal"]
+
+
+@pytest.mark.parametrize(
+    ("goal", "check"),
+    [
+        ("My notes and documents are private", NOTE_CHECK),  # one of two
+        ("My deals are private", _hides_from_a_second_user(_fill("Deal note", "only mine"), _click("Save"), text="only mine")),
+        ("My documents are private", _hides_from_a_second_user(_fill("Note", "only mine"), _click("Save document"), text="only mine")),
+        ("Nobody else can see the page", NOTE_CHECK),  # which thing that is, the sentence does not say
+        ("Add a page. It is private", NOTE_CHECK),
+        ("My wish list is private", _hides_from_a_second_user(_fill("Shopping list", "only mine"), _click("Save"), text="only mine")),
+        ("My documents are private", _hides_from_a_second_user(UPLOADS, text="lease-2027.pdf")),  # never sent
+    ],
+)
+def test_what_cannot_be_told_stays_on_the_list(goal: str, check: dict[str, Any]) -> None:
+    assert len(_parts(goal, check)) == 1
+
+
+@pytest.mark.parametrize("goal", ["Drafts are visible only to me", "Let me keep my own drafts", "Keep my drafts private", "Each member sees only their own drafts", "My draft list is private"])
+def test_other_words_for_it_are_cleared_by_their_own_check(goal: str) -> None:
+    draft = _hides_from_a_second_user(_fill("New draft", "only mine"), _click("Save"), text="only mine")
+    assert _parts(goal, draft) == [] and _parts(goal, NOTE_CHECK) == [goal]
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "The API key must stay private",
+        "Keep the server's address private",
+        "The webhook secret is private",
+        "Keep the access token and the database password private",
+        "The API keys are kept private",
+        "The server addresses are private",
+    ],
+)
+def test_a_secret_of_the_app_is_not_what_a_second_user_would_show(goal: str) -> None:
+    assert _parts(goal) == []
+
+
+@pytest.mark.parametrize(
+    "goal", ["My address stays private", "Keep notes and the key private", "Deals are private", "The salary of each employee must stay private"]
+)
+def test_what_a_user_has_is_still_a_claim(goal: str) -> None:
+    assert _parts(goal) == [goal]
+
+
 # -- said wherever the checks are read ------------------------------------------------------------------------------
 
 

@@ -184,6 +184,10 @@
 
 ### Fixed
 
+- **A check clears only the "private" sentence it is about (#379).** For "I can keep a private note on each deal. My uploaded
+  documents are private to me." one check of the note, made as a second user, took both sentences off the list of what is not
+  checked. Now the documents stay on it until a check saves a document. Where code cannot tell what a sentence is about, it
+  stays. "The API key must stay private" is no longer listed: that is a secret of the app, and no second user would show it.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
