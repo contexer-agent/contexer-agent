@@ -6,6 +6,7 @@ check failed at its first step whatever the app did.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +131,7 @@ def test_a_label_the_page_has_no_field_for_stays(seen: str | None) -> None:
 
 def test_where_it_is_looked_for_is_kept() -> None:
     step: dict[str, Any] = {"action": "fill", "target": {"label": "note title", "within": {"role": "article", "name": "Milk"}}, "value": "1"}
-    check = Check.model_validate({"steps": [step], "expect": [{"kind": "no_errors"}]})
+    check = Check.model_validate({"steps": [step], "expect": [{"kind": "visible", "target": {"text": "typed 1"}}]})
     target = _made(check, '- main:\n  - textbox "Note title"\n- placeholder="Note title"').steps[0].target
     assert target is not None and target.describe() == 'textbox "note title" in article "Milk"'
 
@@ -150,11 +151,19 @@ FIELD = '- main:\n  - textbox "Category"\n- placeholder="Category"'
         "Typing in Category shows suggestions",
         "Category gets an autocomplete",
         "The user selects a category",
+        "Every field has its name visible above it, not only as a placeholder",
+        "Blind users can tell what the Category field is for",
+        "Put a caption on the Category field",
+        "The form works with NVDA and JAWS",
+        "Recent searches appear below the search field",
+        "The city field completes the name",
+        "Names are shown while the user types",
+        "Matches are listed as you type",
     ],
 )
 def test_a_label_the_work_is_about_stays(words: str) -> None:
     """The label is what has to be built, or the field becomes a list: the role would pass the app as it is, or fail the right one."""
-    check = Check.model_validate({"steps": [{"action": "goto", "value": "/"}], "expect": [{"kind": "visible", "target": {"label": "Category"}}]})
+    check = _drafted("Category")
     assert _made(check, FIELD) != check  # with no such word
     assert _made(check, FIELD, goal=words) == _made(check, FIELD, said=words) == _made(check, FIELD, correction=words) == check
 
@@ -171,3 +180,67 @@ def test_a_name_two_fields_have_stays() -> None:
         seen = FIELD.replace("- placeholder", f"{more}- placeholder")
         assert _made(_drafted("Category"), seen) == _drafted("Category"), more
     assert _made(_drafted("Category"), FIELD + '\n- placeholder="Category"') == _drafted("Category")
+
+
+CATEGORY = {"label": "Category"}
+OPEN = {"action": "goto", "value": "/"}
+FILL = {"action": "fill", "target": CATEGORY, "value": "Work"}
+OTHER = {"action": "fill", "target": {"label": "Title"}, "value": "Milk"}
+SHOWN = FIELD.replace("- placeholder", '  - heading "Notes" [level=1]\n  - button "Add"\n- placeholder')
+THERE = {"kind": "visible", "target": CATEGORY}
+ONLY_THE_FIELD: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {
+    "it is there": ([OPEN], [THERE]),
+    "it is there after typing": ([OPEN, FILL], [THERE]),
+    "it holds what was typed": ([OPEN, FILL], [{"kind": "value", "target": CATEGORY, "equals": "Work"}]),
+    "its state": ([OPEN, FILL], [{"kind": "attribute", "target": CATEGORY, "attribute": "required", "equals": ""}]),
+    "the field by its placeholder": ([OPEN, FILL], [{"kind": "visible", "target": {"placeholder": "Category"}}]),
+    "its caption": ([OPEN, FILL], [{"kind": "visible", "target": {"text": "Category:"}}]),
+    "its caption by a selector": ([OPEN, FILL], [{"kind": "text", "target": {"css": "label[for=c]"}, "changed": True}]),
+    "its caption by a test id": ([OPEN, FILL], [{"kind": "visible", "target": {"test_id": "category-caption"}}]),
+    "and no errors": ([OPEN, FILL], [THERE, {"kind": "no_errors"}]),
+    "and what the page shows already": ([OPEN, FILL], [THERE, {"kind": "visible", "target": {"role": "heading", "name": "Notes"}}]),
+    "and a text that is there already": ([OPEN, FILL], [THERE, {"kind": "text", "target": {"role": "heading"}, "contains": "Notes"}]),
+    "and what was never there": ([OPEN, FILL], [THERE, {"kind": "hidden", "target": {"text": "Error"}}]),
+    "and another field it typed into": ([OPEN, FILL, OTHER], [THERE, {"kind": "value", "target": {"label": "Title"}, "equals": "Milk"}]),
+    "and a result it does not use the field for": ([OPEN, OTHER], [THERE, {"kind": "visible", "target": {"text": "Milk"}}]),
+}
+
+
+@pytest.mark.parametrize("name", ONLY_THE_FIELD)
+def test_a_check_that_is_about_the_field_keeps_its_label(name: str) -> None:
+    """Whatever words the goal has for it: found by its placeholder, the check passes on the app as it is."""
+    steps, expect = ONLY_THE_FIELD[name]
+    check = Check.model_validate({"steps": steps, "expect": expect})
+    assert _made(check, SHOWN, goal="People can tell what each box is for") == check
+
+
+RESULTS: list[dict[str, Any]] = [
+    {"kind": "visible", "target": {"text": "Work"}},
+    {"kind": "visible", "target": {"text": "Category: Work"}},  # it says what was typed, which no caption does
+    {"kind": "count", "target": {"role": "listitem"}, "min": 1, "max": 1},
+    {"kind": "hidden", "target": {"role": "heading", "name": "Notes"}},
+    {"kind": "hidden", "target": {"text": "Work"}},
+    {"kind": "text", "target": {"test_id": "total"}, "equals": "1 note"},
+    {"kind": "url", "contains": "/notes/1"},
+]
+
+
+@pytest.mark.parametrize("result", RESULTS)
+def test_a_field_on_the_way_to_a_result_is_found_by_its_role(result: dict[str, Any]) -> None:
+    add = {"action": "click", "target": {"role": "button", "name": "Add"}}
+    made = _made(Check.model_validate({"steps": [OPEN, FILL, add], "expect": [result, THERE]}), SHOWN)
+    for target in (made.steps[1].target, made.expect[1].target):
+        assert target is not None and target.describe() == 'textbox "Category"'
+
+
+def test_a_goal_about_done_tasks_is_not_taken_for_one_about_suggestions() -> None:
+    for goal in ("A todo can be completed", "Complete a task and it moves to the end"):
+        assert _made(_drafted("Category"), FIELD, goal=goal) != _drafted("Category")
+
+
+@pytest.mark.anyio
+async def test_what_the_outline_says_of_a_label_is_no_word_of_the_page() -> None:
+    """A check for a field called "label" or "name" was told that the page has it."""
+    page = {"one": '<input aria-label="Colour" placeholder="Colour">'}
+    line = (await _outlines(page))["one"].splitlines()[-1]
+    assert line.startswith('- placeholder="Colour" ') and not re.search(r"\w", line.removeprefix('- placeholder="Colour"'))

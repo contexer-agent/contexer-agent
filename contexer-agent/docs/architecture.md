@@ -3227,7 +3227,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   field by its placeholder when it has nothing else, and `get_by_label` never finds one. Written anew only where the page has a field of
   exactly that name and no other whose name holds it, a placeholder that says the same, and no text beside it that does: a field with
   a real label keeps its `label`, and the outline says beside the placeholder when a label or an `aria-label` says it too
-  (`observer/playwright.py`). Left alone where the goal, a correction or the check's description is about labels or a screen reader (the
+  (`observer/playwright.py`, with the mark `(=)`). And only where the check types into the field and expects something that is not about it and that
+  the page does not show yet: where all it expects is about the field, a name for it may be what has to be built, and by its placeholder the
+  app as it is would pass. Left alone too where the goal, a correction or the check's description is about labels or a screen reader (the
   label is then what has to be built) or about something to choose from, and where the check selects in that field. A `<label>` that is not tied to its field, above a placeholder with the same words, is not told from a real one and stays too.
 - **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
@@ -3252,9 +3254,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
   So is one that only opens a page and expects that something changed (#607): `changed` compares with what the page said before the first
   step that acts on it. It goes back once, and only the value itself is taken in its place: the same kind of the same element, with the
-  same steps. A value that ordinary pages meet (`".+"`, "0") is not taken, nor a text the page shows already or that cannot be looked up
+  same steps. A pattern or a part that one of ten ordinary values meets (`itself.py: _ORDINARY`) is not taken, nor a text the page shows already or that cannot be looked up
   because the page was not read whole. Not asked where the goal or the check names a control or an action: the check forgot its step, and a
-  value would prove less. Not seen: a value the page has now, such as `"400"` for letters that should be bold. Of a style it stops `--yes` (above).
+  value would prove less. Not seen: a value the page has now, such as `"400"` for letters that should be bold, or a pattern that only an unlisted value of the page meets. Of a style it stops `--yes` (above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where

@@ -11,7 +11,7 @@ from contexer.contract.openform import apart_from_the_form
 from contexer.contract.plainrow import as_items
 from contexer.contract.sendback import Drafted
 from contexer.contract.unused import find_unused
-from contexer.verification.checks import Check, Locator, whole_words
+from contexer.verification.checks import Check, Expectation, Locator, whole_words
 from contexer.verification.models import AcceptanceCriterion
 
 # The goal says that it is a field for numbers, and not only what is typed there.
@@ -23,11 +23,14 @@ _FIELD_LINE = re.compile(r"""^\s*- '?(textbox|searchbox|spinbutton|combobox|list
 _PLACEHOLDER_LINE = re.compile(r'^- placeholder="(.*)"$', re.MULTILINE)
 _TEXT_LINE = re.compile(r"^\s*- '?text: (.*)$", re.MULTILINE)
 
-_ABOUT_LABELS = re.compile(r"\blabel|accessib|\ba11y\b|\bscreen[- ]?reader|\baria\b|\bassistive|\bwcag\b|\bvoice ?over\b|\baccessible name", re.IGNORECASE)
+_ABOUT_LABELS = re.compile(r"\blabel|\bcaption|\bplaceholder|\bblind\b|\bnvda\b|\bjaws\b|accessib|\ba11y\b|\bscreen[- ]?reader|\baria\b|\bassistive|\bwcag\b|\bvoice ?over\b|\baccessible name", re.IGNORECASE)
 _ABOUT_A_CHOICE = re.compile(
-    r"\bdrop[- ]?down|\bselect|\bchoice|\bchoos|\boptions?\b|\bsuggest|\bauto[- ]?complet|\btype[- ]?ahead|\bcombo ?box|\bdata ?list|\bpick|\blist of\b|\bpredefined\b",
+    r"\bdrop[- ]?down|\bselect|\bchoice|\bchoos|\boptions?\b|\bsuggest|\bauto[- ]?complet|\btype[- ]?ahead|\bcombo ?box|\bdata ?list|\bpick|\blist of\b|\bpredefined\b"
+    r"|\brecent|\b(?:while|as) (?:\w+ ){0,3}typ(?:e|es|ing)\b|\b(?:field|box|input)\b[^.!?\n]{0,30}\bcomplet|\bcompletions?\b",
     re.IGNORECASE,
 )
+# A selector that may find the field itself or its caption.
+_OF_A_FIELD = re.compile(r"label|input|textarea|placeholder|aria|legend", re.IGNORECASE)
 
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None, *, correction: str = "") -> list[list[Drafted]]:
@@ -51,7 +54,10 @@ def as_named_fields(check: Check, seen: str | None, said: str) -> Check:
     has. The role finds it by either, also once it is a field for numbers or a search box. A field with a real label stays
     as it was drafted, also when its placeholder says the same: the line of the placeholder tells of one, and so does a text beside it.
 
-    Left alone is what a wrong app could pass then, or a right one fail: where ``said`` (the goal, a person's correction and what the check
+    Only a field that the check uses on the way to another result (``_leads_on``). Where all it expects is about the field, its name may be what
+    has to be built, in whatever words the goal asks for it, and by its placeholder the app as it is would pass.
+
+    Left alone is also what a wrong app could pass then, or a right one fail: where ``said`` (the goal, a person's correction and what the check
     is said to prove) is about labels or a screen reader, the label is what has to be built. Where it is about something to choose from, or
     the check selects, the field may become a list, which the label finds and the role does not. And with a second field whose name holds
     that one, the label may be the other's.
@@ -70,9 +76,46 @@ def as_named_fields(check: Check, seen: str | None, said: str) -> Check:
         holding = [(role, name) for role, name in fields if _folded(label) in name]
         if len(holding) != 1 or holding[0][0] not in _TYPED_INTO or holding[0][1] != _folded(label) or any(whole_words(label).search(text) for text in texts):
             return target
-        return target.model_copy(update={"label": None, "role": "textbox", "name": label})
+        return target.model_copy(update={"label": None, "role": "textbox", "name": label}) if _leads_on(check, label, seen or "") else target
 
     return _with_targets(check, named)
+
+
+def _leads_on(check: Check, label: str, seen: str) -> bool:
+    """Whether ``check`` types into the field ``label`` and expects something that is not about it, and that the page in ``seen`` does not meet already."""
+    filled = [step for step in check.steps if step.action == "fill" and step.target is not None]
+    if not any(step.target is not None and _folded(step.target.label or "") == _folded(label) for step in filled):
+        return False
+    typed = [step.value for step in filled if step.value and step.value.strip()]
+
+    def says_typed(text: str) -> bool:
+        return any(whole_words(value).search(text) for value in typed)
+
+    def is_a_result(e: Expectation) -> bool:
+        target = e.target
+        if e.kind == "no_errors" or (e.kind == "value" and any(step.target == target for step in filled)):
+            return False
+        if target is None:
+            return True
+        if (target.role in _TYPED_INTO and not target.name) or _OF_A_FIELD.search(target.css or ""):
+            return False
+        names = [name for name in (target.label, target.placeholder, target.text, target.name, target.test_id, target.css) if name]
+        if any(whole_words(_in_words(label)).search(_in_words(name)) and not says_typed(name) for name in names):
+            return False
+        there = any(whole_words(name).search(seen) for name in names)
+        if e.kind == "visible" or (e.kind == "count" and e.min and e.max is None):
+            return bool(names) and not target.css and not there
+        if e.kind == "hidden":
+            return there or any(says_typed(name) for name in names)
+        said = e.equals or e.contains
+        return not (e.kind == "text" and said and whole_words(said).search(seen))
+
+    return any(is_a_result(e) for e in check.expect)
+
+
+def _in_words(name: str) -> str:
+    """``category-caption`` and ``Category:`` as the words they have."""
+    return " ".join(re.sub(r"[\W_]+", " ", name).split())
 
 
 def _folded(text: str) -> str:

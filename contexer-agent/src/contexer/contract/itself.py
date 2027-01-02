@@ -59,7 +59,7 @@ _ACTS = re.compile(
     re.IGNORECASE,
 )
 # Values of ordinary pages. What one of them meets says nothing of this one.
-_ORDINARY = ("a", "0", "400", "normal", "rgb(0, 0, 0)", "0px")
+_ORDINARY = ("a", "0", "400", "normal", "rgb(0, 0, 0)", "0px", "16px", "rgb(255, 255, 255)", "none", "block")
 
 
 def names_an_action(said: str) -> bool:

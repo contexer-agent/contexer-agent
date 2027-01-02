@@ -230,14 +230,15 @@
 - **A check that expects a change where nothing is done is sent back (#607).** "The address is in bold letters" was drafted as
   "open the page, its font weight changes". Nothing changes on a page that is only opened, so a right app failed three of four
   checks and the run used up its attempts. The drafting model is now asked once for the value itself, and only a value that says
-  something is taken: not one that any page has, nor a text the page shows already. When it keeps a check of a style, `--yes`
+  something is taken: not a pattern that common values meet, nor a text the page shows already. When it keeps a check of a style, `--yes`
   stops before the coding agent starts. A text or a value may come from a server after the page was opened, so there `--yes` goes
   on with the flag. Where the goal names a button or an action the model is not asked, and nothing is said where it speaks of a
   clock, an animation or the like.
 - **A field that has only a placeholder is found (#254).** The outline a draft is made from calls such a field by its placeholder,
   and the drafted check looked for a label of that name, which is not there. So it failed at its first step whatever the app
   did. Code now writes `textbox "What needs doing?"` for it, which finds the field by either. A field with a label keeps it,
-  and nothing is changed where the work is about labels or a list to choose from, or where two fields have that name.
+  and so does one that the check is about: only a field that is used on the way to another result is looked for anew. Nothing is
+  changed either where the work is about labels or a list to choose from, or where two fields have that name.
 - **A draft says when the item it names is in two lists (#577, #400).** With "Atorvastatin 20 mg" under "Today's medicines" and
   under "Current medicines", a check that pressed a button in that item could act in the wrong one. The flag names both
   headings, also where one item reads "08:00 Atorvastatin 20 mg", and the drafting model is asked once which list it means. Code

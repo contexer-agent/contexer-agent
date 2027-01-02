@@ -73,12 +73,12 @@ _LOCATOR_EXTRAS_JS = """([most, room]) => {
         put(`[data-testid="${given(el, 'data-testid')}"] text=`, () => el.innerText || '');
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        // A label that says the same is told: a check may look for that one, and not for one that is not there (contract/drafted.py).
+        // A label that says the same is told by a mark, as a word would be taken for the page's: a check may look for that one, and not for one that is not there (contract/drafted.py).
         const ids = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean);
         const named = [...(el.labels || []), ...ids.map(id => el.getRootNode().getElementById?.(id))].map(label => label?.textContent || '');
         const plain = (text) => text.replace(/[\\s\\x85]+/g, ' ').trim().toLowerCase();
         const says = plain(el.placeholder) && [el.getAttribute('aria-label') || '', ...named].some(label => plain(label).includes(plain(el.placeholder)));
-        put(`placeholder="${given(el, 'placeholder')}"${says ? ' (and a label that says it)' : ''}`, null);
+        put(`placeholder="${given(el, 'placeholder')}"${says ? ' (=)' : ''}`, null);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.

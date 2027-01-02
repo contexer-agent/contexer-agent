@@ -101,7 +101,7 @@ def test_it_is_counted_once_and_named_alone() -> None:
 
 
 PROVE_NOTHING: list[dict[str, Any]] = [
-    *({"matches": said} for said in (".*", ".+", r"\d+", r"^\d", "^[a-z]+$", "rgb", "px$", "^[4-9]00$")),
+    *({"matches": said} for said in (".*", ".+", r"\d+", r"^\d", "^[a-z]+$", "rgb", "px$", "^[4-9]00$", r"^\d{2}px$", r"255, 255\)$", "^(none|flex)$", "^(block|grid)$")),
     *({"contains": said} for said in ("0", "7", " ", "px", "00")),
     {"equals": ""},
 ]
