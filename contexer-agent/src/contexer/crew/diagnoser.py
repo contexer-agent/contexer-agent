@@ -416,7 +416,7 @@ def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], ch
     if changed_files:
         lines.append(f"Files the change touched: {_named(changed_files)}.")
     if outside_changes:
-        lines.append(f"Also changed during its turns, in no diff because they hold secrets, data or installed packages: {_named(outside_changes)}.")
+        lines.append(f"Also changed during its turns, in no diff because they hold secrets, data or installed packages, or are in a git repository of their own: {_named(outside_changes)}.")
     return ["## What is known of the change", *lines, ""] if lines else []
 
 

@@ -4628,6 +4628,15 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the same repository, which it looks for itself. Those the person had are folders of the
   project, as before. A symbolic link is recorded as a link, never what is
   behind it.
+- No file that is in a repository of its own inside the project is changed. git records the commit it is on and none of its files; one
+  without a commit would stop `git add --all`, so that is left out
+  (`_add_all`). The last line of a snapshot's message has a digest of the files
+  in each (`repositories`, by path, size and time; git is asked for the names
+  with an empty index, so no setting of that repository is read).
+  `changed_inside` compares it with now, for a run's result and a restore.
+  The digest never stops a snapshot: junctions are found first and not entered
+  (`there.py: junctions_in`), and a folder git cannot read is noted as such, so
+  that two such digests do not pass for "unchanged" (`unread_inside`).
 - The snapshot before a `contexer restore` puts the ignore files back too, so
   what it left out is noted as well (`<run>.undo`), and `--undo` goes by that:
   a rule that lets a file in again would have it deleted. An undo moves both
@@ -6261,7 +6270,8 @@ tampered or cancelled, and only when files changed:
    given to `patch_problems`, the rules the issue workflow's publish job
    applies to a patch: a path under `.github/`, a contract other than the
    approved one, a symbolic link or a submodule is committed and not pushed,
-   and the note says why, as for a secret the scan finds. What is read is
+   and the note says why, each kind by its own reason (`_why_refused`), as for
+   a secret the scan finds. What is read is
    everything the push adds to the commit the checkout was on when
    `plan_handoff` ran, before the agent's first turn (`HandoffPlan.start`),
    not what is staged against `HEAD`: the agent has a shell and can commit, and

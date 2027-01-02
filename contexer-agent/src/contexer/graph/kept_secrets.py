@@ -59,7 +59,21 @@ def put_back_at_the_end(ctx: RunContext, outside: Sequence[str], earlier: Sequen
         found = {path: ("lost", "there is no copy of it from before the run") for path in outside if is_secret_file(path)}
     found |= {path: ("back", "") for path in earlier if found.get(path) == ("same", "")}
     as_before = {path for path, (how, _why) in found.items() if how in ("same", "back")}
-    return _line(ctx.run.run_id, found), sorted({*outside, *changed_since_the_start(ctx)} - as_before)
+    said, inside = _line(ctx.run.run_id, found), changed_inside(ctx)
+    unread = ctx.shadow.unread_inside()
+    if known := [path for path in inside if path not in unread]:
+        own = "a git repository of its own" if len(known) == 1 else "git repositories of their own"
+        said = f"{said} Changed since the run began, by the agent or by you, and left as it is: {named(known)} ({own}).".strip()
+    if unread:
+        own = "a git repository of its own" if len(unread) == 1 else "git repositories of their own"
+        said = f"{said} Could not be read, so a change since the run began would not be known: {named(unread)} ({own}).".strip()
+    return said, sorted({*outside, *changed_since_the_start(ctx), *inside} - as_before)
+
+
+def changed_inside(ctx: RunContext) -> list[str]:
+    """The git repositories inside the project that are not as they were when the run began (#466)."""
+    began = ctx.shadow.resolve(f"{ctx.run.run_id}/0")
+    return ctx.shadow.changed_inside(began) if began is not None else []
 
 
 def drop_when_as_before(ctx: RunContext) -> None:

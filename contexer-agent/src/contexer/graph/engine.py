@@ -25,6 +25,7 @@ from langgraph.types import Command
 from contexer.agents.base import CodingAgentAdapter
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.checkpoint.ignored import before_a_run
+from contexer.checkpoint.outside import named
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.kinds import in_short
 from contexer.contract.lint import flagged_lines
@@ -169,6 +170,13 @@ class GraphController:
         baseline = ctx.shadow.snapshot(f"{ctx.run.run_id}/0", "baseline")
         ctx.shadow.begin()
         self._keep_start(ctx)
+        if inside := ctx.shadow.unsubmodules():
+            one = len(inside) == 1
+            ctx.event(
+                "strategy",
+                f"{named(inside)} {'is a git repository of its own' if one else 'are git repositories of their own'} inside the project. What changes in "
+                f"{'it' if one else 'them'} is in no snapshot, diff or commit of this run, and the run cannot put it back.",
+            )
         lean = getattr(ctx.agent, "lean", None)
         ctx.were_files = servers_in(self.project) if ctx.repo is not None and ctx.repo.is_static_site else None
         return LoopState(

@@ -12,10 +12,16 @@ import os
 import secrets
 import shutil
 import time
+from collections.abc import Collection
 from pathlib import Path
+
+from contexer.checkpoint.sqlitefile import JOURNAL, STARTS_WITH
 
 LOGS = ("-wal", "-journal")
 _ALL = ("", *LOGS, "-shm")  # the last holds no rows: SQLite makes it anew
+# What each begins with (https://www.sqlite.org/fileformat2.html, walformat.html). SQLite writes zeros over a journal that is played out.
+_LOG_STARTS: dict[str, tuple[bytes, ...]] = {"-wal": (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83"), "-journal": (JOURNAL, bytes(len(JOURNAL)))}
+_LOG_STARTS["-shm"] = tuple((3007000).to_bytes(4, order) for order in ("little", "big"))  # as the computer has its numbers
 _PART = 1 << 20
 # How long a snapshot waits for a moment in which the app does not write.
 _PATIENCE = 5.0
@@ -26,6 +32,30 @@ _RETRIES = (0.0, 0.01, 0.05, 0.1, 0.2)
 def is_plain(path: Path) -> bool:
     """A file of its own: no folder and no link."""
     return path.is_file() and not path.is_symlink()
+
+
+def is_sqlite(path: Path) -> bool:
+    """Whether the file begins as every SQLite database does, whatever it is called."""
+    try:
+        with path.open("rb") as read:
+            return read.read(len(STARTS_WITH)) == STARTS_WITH
+    except OSError:
+        return False
+
+
+def is_log(path: Path, end: str) -> bool:
+    """Whether the file is what SQLite keeps beside a database under a name with ``end``. One without a byte is."""
+    for wait in _RETRIES:  # Windows refuses for a moment a log that SQLite is deleting (#431)
+        time.sleep(wait)
+        try:
+            with path.open("rb", buffering=0) as read:  # no more than is asked for: SQLite locks bytes further on in a `-shm`
+                start = read.read(8)
+        except PermissionError:
+            continue
+        except OSError:
+            return False
+        return not start or start.startswith(_LOG_STARTS[end])
+    return False
 
 
 def copy(source: Path, to: Path) -> str | None:
@@ -54,11 +84,11 @@ def _starts_as(path: Path, digest: str, size: int) -> bool:
     return size == 0 and found.hexdigest() == digest
 
 
-def read(path: Path, to: Path) -> dict[str, Path] | None:
+def read(path: Path, to: Path, known: Collection[str] = LOGS) -> dict[str, Path] | None:
     """Copy the database ``path`` with its logs, as they are at one moment, into the folder ``to``.
 
     Returns the copies by what stands behind the name (``""``, ``"-wal"``); a log without a byte is not one of
-    them. None when there is no database. ``TimeoutError`` when the app writes to it without a pause, and
+    them, and what is not in ``known`` is one only when it begins as one. None when there is no database. ``TimeoutError`` when the app writes to it without a pause, and
     ``PermissionError`` when a file stays closed to us. Windows says that for a moment of a log SQLite is deleting (#431).
 
     SQLite is not asked for a lock, which the app would run into. A file that was the same before and after its
@@ -75,7 +105,7 @@ def read(path: Path, to: Path) -> dict[str, Path] | None:
         try:
             copies = {end: to / f"database{end}" for end in ("", *LOGS)}
             digests = {"": copy(path, copies[""])}
-            digests |= {log: copy(there, copies[log]) if is_plain(there := beside(path, log)) else None for log in LOGS}
+            digests |= {log: copy(there, copies[log]) if is_plain(there := beside(path, log)) and (log in known or is_log(there, log)) else None for log in LOGS}
             if digests[""] is None:
                 return None
             held = {end: digest for end, digest in digests.items() if digest and (not end or copies[end].stat().st_size)}
@@ -108,8 +138,9 @@ def in_use(path: Path) -> bool:
     return False
 
 
-def put(path: Path, new: dict[str, Path]) -> bool:
-    """Make the database ``path`` and its logs those in ``new`` (none: remove them).
+def put(path: Path, new: dict[str, Path], known: Collection[str] = _ALL) -> bool:
+    """Make the database ``path`` and its logs those in ``new`` (none: remove them). A file beside it that is not in
+    ``known``, and does not begin as a log, is no log and stays.
 
     False, and nothing is changed, when a program has it open where that keeps it from being replaced. Elsewhere
     the program goes on with the files it has open, which have no name any more: SQLite sees that the file under
@@ -126,7 +157,7 @@ def put(path: Path, new: dict[str, Path]) -> bool:
         try:
             for end in _ALL:
                 there = beside(path, end)
-                if is_plain(there):
+                if is_plain(there) and (end in known or is_log(there, end)):
                     away = path.with_name(f"{mark}-old-{there.name}")
                     _rename(there, away)
                     aside.append((away, there))

@@ -389,7 +389,7 @@ def test_a_submodule_is_read_whatever_the_change_says_of_it(checkout: Path) -> N
     plan = plan_handoff(checkout)
     _names_a_commit_elsewhere(checkout)
     handoff, fake = _hand_over(checkout, plan)
-    assert _stays_here(checkout, handoff, fake) and "vendor is a symbolic link or a submodule" in handoff.note
+    assert _stays_here(checkout, handoff, fake) and "vendor is a submodule, added at commit " in handoff.note
 
 
 def test_nor_is_it_missing_in_a_patch(checkout: Path) -> None:
@@ -397,6 +397,79 @@ def test_nor_is_it_missing_in_a_patch(checkout: Path) -> None:
     _names_a_commit_elsewhere(checkout)
     patch = make_patch(plan, *_ran(checkout))
     assert patch is not None and b"b/vendor" in patch
+
+
+# -- why a change is not pushed (#467) ---------------------------------------------------------------
+
+WHY = {
+    "a workflow": "A pushed workflow runs with the repository's secrets",
+    "a contract": "later pull requests are held to",
+    "a link": "points to something the run did not show",
+    "a submodule": "holds code the run did not show",
+}
+
+
+def _adds(root: Path, what: str) -> None:
+    """Commit one change of the kind ``what``."""
+    if what == "a submodule":
+        git(root, "update-index", "--add", "--cacheinfo", f"160000,{git(root, 'rev-parse', 'HEAD')},vendor")
+    elif what == "a link":
+        _write(root, {"target.txt": "/etc/hosts"})
+        blob = git(root, "hash-object", "-w", "target.txt")
+        (root / "target.txt").unlink()
+        git(root, "update-index", "--add", "--cacheinfo", f"120000,{blob},notes")
+    else:
+        path = WORKFLOW if what == "a workflow" else ".contexer/contracts/always-passes.json"
+        _write(root, {path: "{}\n"})
+        git(root, "add", "-f", "--", path)
+    git(root, "commit", "--quiet", "-m", what)
+
+
+@pytest.mark.parametrize("what", WHY)
+def test_each_refused_change_is_told_its_own_reason(checkout: Path, what: str) -> None:
+    plan = plan_handoff(checkout)
+    _adds(checkout, what)
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake)
+    assert [kind for kind, why in WHY.items() if why in handoff.note] == [what], handoff.note
+
+
+@pytest.mark.parametrize("what", WHY)
+def test_so_is_one_that_another_job_made(checkout: Path, tmp_path: Path, what: str) -> None:
+    plan = plan_handoff(checkout)
+    _adds(checkout, what)
+    outcome, contract = _ran(checkout)
+    patch = make_patch(plan, outcome, contract)
+    assert patch is not None
+    fresh = tmp_path / "fresh"
+    git(tmp_path, "clone", "--quiet", "-c", "core.autocrlf=false", str(tmp_path / "remote.git"), str(fresh))
+    with pytest.raises(HandoffError) as refused:
+        publish_patch(plan_handoff(fresh), patch, outcome, contract, approved_by="alice")
+    assert [kind for kind, why in WHY.items() if why in str(refused.value)] == [what], str(refused.value)
+
+
+def test_two_kinds_are_told_both_reasons_once(checkout: Path) -> None:
+    plan = plan_handoff(checkout)
+    _adds(checkout, "a workflow")
+    _write(checkout, {".github/workflows/second.yml": "{}\n"})
+    _commit(checkout, "another")
+    _adds(checkout, "a contract")
+    handoff, _fake = _hand_over(checkout, plan)
+    assert [handoff.note.count(why) for why in WHY.values()] == [1, 1, 0, 0], handoff.note
+
+
+def test_a_submodule_that_moved_is_named_with_both_commits(checkout: Path) -> None:
+    library = _library(checkout, git_has_it=True)
+    was = git(library, "rev-parse", "HEAD")
+    plan = plan_handoff(checkout)
+    _write(library, {"index.js": "let lib = 1;\n"})
+    now = _commit(library, "newer")
+    outcome, contract = _ran(checkout)
+    outcome.changed_files = ["app.js", "lib"]  # as a snapshot names it
+    fake = FakeGitHub()
+    handoff = hand_off(plan, outcome, contract, client_factory=fake.factory)
+    assert handoff is not None and _stays_here(checkout, handoff, fake)
+    assert f"lib is a submodule, moved from commit {was[:12]} to {now[:12]}" in handoff.note, handoff.note
 
 
 # -- a repository inside the project -----------------------------------------------------------------

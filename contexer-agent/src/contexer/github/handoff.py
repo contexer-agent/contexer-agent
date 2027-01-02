@@ -563,7 +563,7 @@ def hand_off(
 
     in_history = [(mode, path) for mode, _blob, path in own.entries] if own is not None else []
     now_staged = [(mode, path) for mode, _blob, path in entries or []]
-    refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
+    refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file, _moved(plan.root, plan.start, [*(entries or []), *(own.entries if own else [])]))))
     # What a commit has is not said to be left out, a deletion the agent committed among it.
     committed = {_in_project(path, prefix): mode for mode, path in in_history + now_staged}
     outside = [path for path in outcome.outside_changes if path not in committed]
@@ -639,13 +639,12 @@ def hand_off(
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
     if staged is None or entries is None or own is None:
         why.append("the change could not be read back to scan it for secrets. ")
-    # So does a workflow or another contract: a pushed workflow runs with the repository's secrets, unread.
+    # So does what ``patch_problems`` refuses, each kind for its own reason (#467).
     if refused:
         at_fault = [_in_project(path, prefix) for mode, path in now_staged + in_history if patch_problems([(mode, path)], contract_file)]
         more = f" and {len(refused) - 3} more" if len(refused) > 3 else ""
         why.append(
-            f"{'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, and the contracts are what later "
-            f"pull requests are held to. {put_in(at_fault)}"
+            f"{'; '.join(refused[:3])}{more}. {_why_refused(now_staged + in_history, contract_file)}{put_in(at_fault)}"
         )
     # By its path, from git's own list: the scan below reads lines, and a binary, a UTF-16 or an empty file has none.
     secret = _secret_paths(now_staged + in_history)
@@ -1045,26 +1044,68 @@ def _held_back(outcome: RunOutcome, contract: Contract, deleted: Sequence[str], 
     )
 
 
-def patch_problems(entries: list[tuple[str, str]], contract_file: str) -> list[str]:
+_LINK, _SUBMODULE = "120000", "160000"
+_WHY_REFUSED = {
+    "workflow": "A pushed workflow runs with the repository's secrets. ",
+    "contract": "The contracts are what later pull requests are held to. ",
+    "link": "A symbolic link points to something the run did not show. ",
+    "submodule": "A submodule's commit holds code the run did not show. ",
+}
+
+
+def _kind_refused(mode: str, path: str, contract_file: str) -> str:
+    """Which of ``_WHY_REFUSED`` a changed path is; '' for what may be pushed, as far as its name goes."""
+    parts = [part.casefold() for part in path.split("/")]
+    if parts[0] == ".github":
+        return "workflow"
+    if path != contract_file and any(pair == (CONTEXER_DIR, CONTRACTS_DIR) for pair in zip(parts, parts[1:], strict=False)):
+        return "contract"
+    return {_LINK: "link", _SUBMODULE: "submodule"}.get(mode, "")
+
+
+def _why_refused(entries: list[tuple[str, str]], contract_file: str) -> str:
+    """Why the kinds of change among ``entries`` are refused, each reason once. '' for a name that is at fault by itself."""
+    kinds = {_kind_refused(mode, path, contract_file) for mode, path in entries}
+    return "".join(why for kind, why in _WHY_REFUSED.items() if kind in kinds)
+
+
+def _moved(root: Path, start: str, entries: list[tuple[str, str, str]]) -> dict[str, str]:
+    """What to say of each submodule among ``entries`` (new mode, new id, path; the whole change first): the commits it went between."""
+    said: dict[str, str] = {}
+    for mode, commit, path in entries:
+        if mode == _SUBMODULE and path not in said:
+            was = (_git(root, "ls-tree", "--full-tree", start, "--", path) or "").split()
+            there = was[2][:12] if was[:1] == [_SUBMODULE] else ""
+            said[path] = f"moved from commit {there} to {commit[:12]}" if there else f"added at commit {commit[:12]}"
+    return said
+
+
+def patch_problems(entries: list[tuple[str, str]], contract_file: str, moved: Mapping[str, str] | None = None) -> list[str]:
     """Why a change may not be published, one sentence per entry at fault. ``entries`` are (new mode, path).
 
     Nothing under ``.github/``: a workflow there runs with the repository's secrets. No contract except the
     approved one, added, changed or deleted: the contracts are what later pull requests are held to. Only files.
+    ``moved``: what to say of a submodule (``_moved``).
     """
     problems: list[str] = []
     for mode, path in entries:
         parts =[part.casefold() for part in path.split("/")]
         shown = _code(path)[:200]
+        kind = _kind_refused(mode, path, contract_file)
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in path) or "\\" in path:
             problems.append(f"a file name has a control character or a backslash ({shown})")
         elif ".git" in parts or ".." in parts:
             problems.append(f"{shown} is not a path inside the repository's files")
-        elif parts[0] == ".github":
+        elif kind == "workflow":
             problems.append(f"{shown} is under .github/")
-        elif path != contract_file and any(pair == (CONTEXER_DIR, CONTRACTS_DIR) for pair in zip(parts, parts[1:], strict=False)):
+        elif kind == "contract":
             problems.append(f"{shown} is a contract other than the approved one")
+        elif kind == "link":
+            problems.append(f"{shown} is a symbolic link")
+        elif kind == "submodule":
+            problems.append(f"{shown} is a submodule{f', {moved[path]}' if moved and path in moved else ''}")
         elif mode not in _FILE_MODES:
-            problems.append(f"{shown} is a symbolic link or a submodule (mode {_code(mode)})")
+            problems.append(f"{shown} is no file (mode {_code(mode)})")
     return problems
 
 
@@ -1111,7 +1152,8 @@ def publish_patch(
         if not entries:
             raise HandoffError("the change is empty once applied; nothing was pushed")
         paths = [(mode, path) for mode, _blob, path in entries]
-        problems = patch_problems(paths, contract_file)
+        problems = patch_problems(paths, contract_file, _moved(plan.root, "HEAD", entries))
+        reasons = _why_refused(paths, contract_file)
         problems += [f"{_code(path)[:200]} holds secrets by its name" for path in _secret_paths(paths)]
         for _mode, blob, path in entries:
             if path == contract_file and not problems:
@@ -1124,7 +1166,7 @@ def publish_patch(
                     shown = held
         if problems:
             more = f" and {len(problems) - 3} more" if len(problems) > 3 else ""
-            raise HandoffError(f"the change was not pushed: {'; '.join(problems[:3])}{more}")
+            raise HandoffError(f"the change was not pushed: {'; '.join(problems[:3])}{more}{f'. {reasons}' if reasons else ''}".rstrip(". "))
         staged = _raw_or_fail(plan.root, "diff-index", "--cached", "-p", *_SCANNED, "HEAD", index=index)
         leaked = [n for n in prescan(_scanned(staged)) if n.category == "security" and n.severity == "high"]
         if leaked:

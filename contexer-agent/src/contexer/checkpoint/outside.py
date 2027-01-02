@@ -13,10 +13,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 from contexer.checkpoint.sqlitefile import look, look_behind, same, written_at
+from contexer.checkpoint.there import any_length, is_junction_entry
 from contexer.oneline import drawn
 from contexer.secretfiles import is_secret_file, is_template
 
@@ -27,13 +28,16 @@ _NOT_WALKED = frozenset(
 )
 # A snapshot holds this one, so a restore puts its files back, except those that hold secrets: only they are looked for.
 _ONLY_SECRETS = "build"
+_FOR_SECRETS = "\0"  # after the path of a folder that was looked into for them alone (``_walk``)
 _DATABASES = (".db", ".sqlite", ".sqlite3")
 # What one fingerprint may stat; a project with more is fingerprinted up to here.
 _MAX_FILES = 300_000
 # How much of the databases one fingerprint may read; those beyond it are compared by size and time.
 _MAX_READ = 256 * 1024 * 1024
+# What SQLite puts behind a database's name for the files it keeps beside it.
+_LOGS = ("-wal", "-shm", "-journal")
 # What a tool writes by itself in an ignored place, and nobody loads: these files, and what is in a hidden or a temporary folder.
-_BY_A_TOOL = (".log", ".tsbuildinfo", ".pyc", "-wal", "-shm", "-journal")
+_BY_A_TOOL = (".log", ".tsbuildinfo", ".pyc", *_LOGS)
 _MAX_IGNORED = 20_000
 # Paths a sentence names, and how much of each one a restore names; the rest are counted.
 _MAX_NAMED = 6
@@ -54,6 +58,18 @@ def is_database(path: str) -> bool:
     """Whether ``path``, as a fingerprint names it, is a local database: the one kind the running app writes by itself."""
     folder, _, name = path.lower().rpartition("/")
     return "node_modules" not in folder.split("/") and not name.startswith((".env", ".dev.vars")) and name.endswith(_DATABASES)
+
+
+def written_by_the_app(path: str) -> bool:
+    """Whether ``path``, named as changed outside the snapshots, is what the running app writes by itself: a local database, or the log
+    of one that is told by its bytes (``shadow.py: changed_logs``). A change there is no sign that somebody mended something."""
+    return is_database(path) or path.lower().endswith(_LOGS)
+
+
+def without_rows(changed: Sequence[str], outside: Iterable[str]) -> list[str]:
+    """The ``changed`` files of a turn without the databases that only got rows in a log: the log is among those changed ``outside``."""
+    got_rows = {path.rpartition("-")[0] for path in outside if path.lower().endswith(_LOGS)}
+    return [path for path in changed if path not in got_rows]
 
 
 def secret_files(project: str | Path) -> dict[str, str]:
@@ -109,17 +125,43 @@ def ignored_files(project: str | Path, ignored: Sequence[str]) -> dict[str, str]
     """
     found: dict[str, str] = {}
     skipped = _NOT_WALKED.union({"node_modules", _ONLY_SECRETS})
-    pending = [path for path in ignored if not any(part in skipped or _by_a_tool(part) for part in path.split("/")[:-1])]
-    while pending and len(found) < _MAX_IGNORED:
-        path = pending.pop()
-        with contextlib.suppress(OSError):
-            if path.endswith("/"):
-                with os.scandir(Path(project) / path) as entries:
-                    pending += [f"{path}{e.name}{'/' if _is_dir(e) else ''}" for e in entries if not (_is_dir(e) and (e.name in skipped or _by_a_tool(e.name)))]
-            elif not loadable(path.rpartition("/")[2]) and not path.lower().endswith(_BY_A_TOOL):
+
+    def enters(name: str) -> bool:
+        return name not in skipped and not _by_a_tool(name)
+
+    def files(listed: Iterable[str]) -> Iterator[str]:
+        walked: set[str] = set()
+        for path in listed:
+            if not path.endswith("/"):
+                yield path
+                continue
+            for _folder, rel, entries in _walk(Path(project) / path, path, enters, walked):
+                yield from (f"{rel}{entry.name}" for entry in entries if not _is_dir(entry))
+
+    listed = [path for path in ignored if not any(part in skipped or _by_a_tool(part) for part in path.split("/")[:-1])]
+    for path in files(listed):
+        if len(found) >= _MAX_IGNORED:
+            break
+        if not loadable(path.rpartition("/")[2]) and not path.lower().endswith(_BY_A_TOOL):
+            with contextlib.suppress(OSError):
                 stat = (Path(project) / path).lstat()
                 found[path] = f"{stat.st_size}:{stat.st_mtime_ns}"
     return found
+
+
+def files_digest(folder: Path, files: Iterable[str]) -> str:
+    """A digest of the path, size and time of ``files`` in ``folder``, which is a repository of its own (``shadow.py: repositories``).
+
+    Not of what :func:`fingerprint` names by itself (files that hold secrets, databases), nor of what a tool writes.
+    """
+    digest = hashlib.sha1(usedforsecurity=False)
+    for path in sorted(files)[:_MAX_FILES]:
+        if loadable(path.rpartition("/")[2]) or path.lower().endswith(_BY_A_TOOL):
+            continue
+        with contextlib.suppress(OSError):
+            stat = os.lstat(any_length(folder / path))
+            digest.update(f"{path}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode("utf-8", errors="replace"))
+    return digest.hexdigest()
 
 
 def _by_a_tool(folder: str) -> bool:
@@ -169,18 +211,51 @@ def outside_line(paths: Sequence[str]) -> str:
 
 def _folders(root: Path, rel: str) -> Iterator[tuple[Path, str]]:
     """``root`` and every folder under it that is walked, as (folder, its path in the project with a slash)."""
-    yield root, rel
-    try:
-        entries = sorted(os.scandir(root), key=lambda e: e.name)
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name in _NOT_WALKED or entry.name == "node_modules" or not _is_dir(entry):
+    for folder, at, _entries in _walk(root, rel, lambda name: name not in _NOT_WALKED and name != "node_modules"):
+        yield folder, at
+
+
+def _walk(root: Path, rel: str, enters: Callable[[str], bool], walked: set[str] | None = None) -> Iterator[tuple[Path, str, list[os.DirEntry[str]]]]:
+    """``root`` and every folder under it with a name that ``enters``, as (folder, ``rel`` and its path in ``root``, what is in it).
+
+    A Windows junction is entered like a folder, wherever it leads, and no folder twice: one can lead back to a folder it is in.
+    Those come last, so what is in the project is named by its own path. To have been in ``build/``, where only secrets are looked
+    for, does not count under another name. ``walked``: the folders that were entered, for more than one walk.
+    """
+    start = str(root)
+    asked = walked is not None  # where ``root`` is once its links are followed: asked at the first link only, as it takes time
+    walked = set() if walked is None else walked
+    pending = [(root, rel, os.path.realpath(root) if asked else start)]
+    links: list[tuple[Path, str]] = []
+    while pending or links:
+        if pending:
+            folder, at, real = pending.pop()
+        else:
+            if not asked:
+                asked, there = True, os.path.normcase(os.path.realpath(root))
+                walked = {there + path[len(start) :] for path in walked}
+            folder, at = links.pop()
+            real = os.path.realpath(folder)
+        real_name = os.path.normcase(real)
+        only_secrets = f"/{_ONLY_SECRETS}/" in f"/{at}"
+        if real_name in walked or (only_secrets and f"{real_name}{_FOR_SECRETS}" in walked):
             continue
-        yield from _folders(Path(entry.path), f"{rel}{entry.name}/")
+        walked.add(f"{real_name}{_FOR_SECRETS}" if only_secrets else real_name)
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            entries = []
+        yield folder, at, entries
+        for entry in entries:
+            if not _is_dir(entry) or not enters(entry.name):
+                continue
+            if is_junction_entry(entry):
+                links.append((Path(entry.path), f"{at}{entry.name}/"))
+            else:
+                pending.append((Path(entry.path), f"{at}{entry.name}/", os.path.join(real, entry.name)))
 
 
-def _packages(modules: Path, rel: str) -> Iterator[tuple[str, Path]]:
+def _packages(modules: Path, rel: str, scoped: bool = False) -> Iterator[tuple[str, Path]]:
     """The package folders of one ``node_modules``: ``left-pad``, and ``@scope/name`` one level down."""
     try:
         entries = sorted(os.scandir(modules), key=lambda e: e.name)
@@ -190,24 +265,18 @@ def _packages(modules: Path, rel: str) -> Iterator[tuple[str, Path]]:
         if entry.name.startswith(".") or not entry.is_dir():  # a pnpm package is a link to a folder: followed once
             continue
         if entry.name.startswith("@"):
-            yield from _packages(Path(entry.path), f"{rel}{entry.name}/")
+            if not scoped:  # one in another is no scope, and can be a link back
+                yield from _packages(Path(entry.path), f"{rel}{entry.name}/", scoped=True)
         else:
             yield f"{rel}{entry.name}", Path(entry.path)
 
 
 def _digest(package: Path, budget: list[int]) -> str:
-    """One package folder as a digest of (path, size, time) of its files. Links inside it are not followed."""
+    """One package folder as a digest of (path, size, time) of its files. Symbolic links inside it are not followed."""
     digest = hashlib.sha1(usedforsecurity=False)
-    pending = [(package, "")]
-    while pending:
-        folder, rel = pending.pop()
-        try:
-            entries = sorted(os.scandir(folder), key=lambda e: e.name)
-        except OSError:
-            continue
+    for _folder, rel, entries in _walk(package, "", lambda _name: True):
         for entry in entries:
             if _is_dir(entry):
-                pending.append((Path(entry.path), f"{rel}{entry.name}/"))
                 continue
             if budget[0] <= 0:
                 digest.update(b"(more files than are fingerprinted)")
