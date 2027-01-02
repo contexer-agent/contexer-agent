@@ -51,7 +51,7 @@ from contexer.contract.runrecord import project_key
 from contexer.contract.store import CONTEXER_DIR, unread_readings
 from contexer.evidence.rundir import write_whole
 from contexer.gate import RunResult
-from contexer.integrations.replay import ReplayNote, checks_said, replay, verdict
+from contexer.integrations.replay import ReplayNote, checks_said, for_a_person, only_for_a_person, replay, verdict
 from contexer.verification.runner import CheckRunner
 
 MAX_BLOCKS = 3
@@ -328,6 +328,11 @@ def _decide(
                 block=False,
                 message="Contexer did not replay the approved checks: nothing changed since it gave up on them, so the work is NOT proven.",
             )
+        if same_session and state.get("outcome") == "for_a_person":
+            return StopAnswer(
+                block=False,
+                message="Contexer did not replay the approved checks: nothing changed since they left a check to a person, so the work is NOT proven.",
+            )
         if state.get("outcome") == "pass" and not held:  # a pass is never recorded while a contract is held
             return StopAnswer(block=False, message="Contexer did not replay the approved checks: no file changed since they passed.")
     if held:
@@ -352,6 +357,10 @@ def _decide(
         said = " ".join(part for part in (passed, unread_readings(approved)) if part)
         return StopAnswer(block=False, message=said) if said else _ALLOW
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
+    if only_for_a_person(result):  # sent back to work, the agent would change a page that may be right (#398)
+        _write_state(project, session, 0, seen, "for_a_person")
+        head = f"Contexer: the approved checks did not all pass ({result.decision.headline()}), and nothing is left for the agent to do. The work is NOT proven."
+        return StopAnswer(block=False, message="\n".join([head, *for_a_person(result), *filter(None, [result.install_problem]), *_live(result)]) + evidence)
     if blocks >= max_blocks:
         _write_state(project, session, 0, seen, "gave_up")
         return StopAnswer(
