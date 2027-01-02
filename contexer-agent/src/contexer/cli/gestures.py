@@ -237,7 +237,8 @@ def _doing(view: RunView) -> str:
     if view.actor == "coder":
         return _TOOLS.get(view.tool.lower(), "idle") if view.in_call else "think" if view.busy else "idle"
     if view.actor == "chromium":
-        return "test" if view.replay is not None and view.replay["running"] else "idle"
+        replay = view.replay  # none, or set aside: the browser does something else than replay the checks, a double click say
+        return "test" if replay is None or replay["running"] or replay["aside"] else "idle"
     if view.actor == "contexer":
         agent = "" if view.cues.approved else str(view.crew.get("agent") or "")
         return "run" if view.in_command else _CREW.get(agent, "idle")

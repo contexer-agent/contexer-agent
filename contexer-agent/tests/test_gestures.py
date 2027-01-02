@@ -81,6 +81,22 @@ def test_each_of_contexers_own_agents_has_its_gesture(view: RunView, agent: str,
     assert _mood(view, 2.0) == _mood(view, 60.0) == mood  # at once, and for as long as it works
 
 
+@pytest.mark.parametrize("during", ["after the verdict", "in a replay"])
+def test_it_looks_closely_while_the_browser_works_beside_the_replay_of_the_checks(view: RunView, during: str) -> None:
+    """A double click on a button that saves, a look at the pages: no check of the run is replayed, and the browser works."""
+    _replay(view, at=1)
+    _start(view, "add", at=2)
+    _done(view, "add", at=3)
+    if during == "after the verdict":
+        _verdict(view, "pass", at=4)
+    at, here = 10.0, replay_place(view, 10.0)
+    _send(view, "phase-quiet", "Replaying a check with a double click on its last button", at=at, actor="chromium")
+    assert _mood(view, at) == _mood(view, 60.0) == "test"  # at once, and for as long as it works
+    assert replay_place(view, 60.0) == here  # and it flies nowhere: the wire is of the checks
+    _crew(view, "reviewer", at=61)
+    assert _mood(view, 62.0) == "review"
+
+
 @pytest.mark.parametrize(
     ("tool", "mood"),
     [
