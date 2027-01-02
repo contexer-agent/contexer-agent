@@ -60,14 +60,36 @@ _READ_JS = """
     return contentVisibility === "hidden" && !/^(inline|contents|table-(row|column|header-group|footer-group).*)$/.test(display);
   };
   const inSight = (el) => !isFolded(el) ? [...el.childNodes] : el.nodeName === "DETAILS" ? [...el.children].filter((one) => one.nodeName === "SUMMARY").slice(0, 1) : [];
-  function textOf(root, reads, without) {
+  // Where a piece is drawn: from the start of `first` to the end of `last`, two texts side by side, or one element.
+  const boxesOf = ([first, last]) => {
+    if (first.nodeType === ELEMENT) return [...first.getClientRects()];
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(last, last.nodeValue.length);
+    return [...range.getClientRects()];
+  };
+  // Whether two pieces are one word to the eye: in one line, with less than the width of a space between them. So are two
+  // boxes of a row with no gap, and two words around an element that is not drawn. Not known, for want of a box, is yes.
+  const isOneWord = (one, other) => {
+    const [these, those] = [boxesOf(one), boxesOf(other)];
+    return !these.length || !those.length || these.some((a) => those.some((b) =>
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2
+      && Math.max(a.left - b.right, b.left - a.right) < 0.15 * Math.max(a.height, b.height)));
+  };
+  // With `nodes`, an empty list, the empty piece is a space where a person sees one, and `nodes` gets where each other piece is from.
+  function textOf(root, reads, without, nodes) {
     const pieces = [];
-    let apart = false;
-    const put = (text) => {
+    let apart = false, before;
+    const put = (text, ...drawn) => {
       if (!text) return;
-      if (apart && pieces.length) pieces.push("");
+      if (apart && pieces.length) {
+        pieces.push(nodes && !isOneWord(before, drawn) ? " " : "");
+        nodes?.push(null);
+      }
       apart = false;
+      before = drawn;
       pieces.push(text);
+      nodes?.push(drawn[0]);
     };
     const read = (node) => {
       if (["SCRIPT", "NOSCRIPT", "STYLE"].includes(node.nodeName) || without.includes(node)) return;
@@ -75,24 +97,27 @@ _READ_JS = """
       if (!isWhole && node !== root && !isDrawn(node)) {
         if (reads !== "offered" || !node.closest("option, optgroup, datalist")) return;
       }
-      if (isLabelled(node)) return put(node.value);
+      if (isLabelled(node)) return put(node.value, node);
       if (node !== root && reads === "seen" && isClosed(node)) {
-        if (isSeen(node)) for (const option of [...node.selectedOptions]) put(option.label || option.textContent);
+        if (isSeen(node)) for (const option of [...node.selectedOptions]) put(option.label || option.textContent, node);
         return;
       }
       const says = isWhole || reads === "laid out" || isSeen(node);
-      let text = "";
+      let text = "", first, last;
       for (const child of isWhole ? [...node.childNodes] : inSight(node)) {
-        if (child.nodeType === TEXT && says) text += child.nodeValue;
+        if (child.nodeType === TEXT && says) {
+          text += child.nodeValue;
+          [first, last] = [first || child, child];
+        }
         if (child.nodeType !== ELEMENT) continue;
-        put(text);
-        text = "";
+        put(text, first, last);
+        [text, first] = [""];
         const breaks = child.nodeName === "BR" || !["inline", "contents"].includes(getComputedStyle(child).display);
         apart = apart || breaks;
         read(child);
         apart = apart || breaks;
       }
-      put(text);
+      put(text, first, last);
       if (node.shadowRoot) {
         apart = true;
         read(node.shadowRoot);
@@ -141,11 +166,30 @@ _ENGINE_JS = f"""(() => {{
     const ids = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean);
     return el.getAttribute("aria-label") || ids.map((id) => el.getRootNode().getElementById?.(id)?.textContent || "").join(" ");
   }}
+  // Whether an element in `root` says just `words`, with nothing glued to them where a person sees them (#400): "Room 1" is not in
+  // "Room 1 B", nor in "Room 1" and "2" in one line. Words that are only the front of a longer line ("Milk" in "Milk 0 left") are not it.
+  function areApart(root, words, reads, inner) {{
+    const nodes = [], pieces = textOf(root, reads, inner, nodes), name = flat(words);
+    return pieces.some((_, i) => {{
+      let run = "";
+      for (let j = i; j < pieces.length && flat(run).length < name.length; j++) {{
+        run += pieces[j];
+        if (flat(run) !== name) continue;
+        const before = pieces.slice(0, i).join(""), after = pieces.slice(j + 1).join(""), held = nodes.slice(i, j + 1).filter(Boolean);
+        if ((before && !/\\s$/.test(before) && !/^\\s/.test(run)) || (after && !/^\\s/.test(after) && !/\\s$/.test(run))) return false;
+        let el = held[0].nodeType === ELEMENT ? held[0] : held[0].parentElement;
+        while (el && !held.every((node) => el.contains(node))) el = el.parentElement;
+        return !!el && flat(textOf(el, reads, inner, []).join("")) === name;
+      }}
+      return false;
+    }});
+  }}
   return {{
     queryAll(root, body) {{
       if (root.nodeType !== ELEMENT) return [];
-      const {{ role, words, pattern, flags, reads, named }} = JSON.parse(body);
+      const {{ role, words, pattern, flags, reads, named, apart }} = JSON.parse(body);
       if (!named && !mayHold(root, words)) return [];
+      if (apart) return areApart(root, words, reads, innerOf(root, role, reads)) ? [root] : [];
       const test = pattern === undefined ? (text) => flat(text).includes(flat(words)) : (text) => new RegExp(pattern, flags).test(text);
       // What is pressed is called by its tooltip too, which is there unseen until the mouse is over it.
       const says = (el) => test(piecesOf(el, role, reads).join("")) || (PRESSED.includes(role) && test(textOf(el, "laid out", []).join("")));
@@ -240,6 +284,15 @@ def selector(role: str, words: str, pattern: re.Pattern[str] | None = None, *, r
     if pattern is not None:
         asked |= {"pattern": pattern.pattern, "flags": "i" if pattern.flags & re.IGNORECASE else ""}
     return f"{ENGINE}={json.dumps(asked)}"
+
+
+def apart(role: str, words: str) -> str:
+    """For ``Locator.locator``, asked of elements of ``role``: each with an element that says just ``words``, apart from what stands beside it.
+
+    Also where the page's code has no space there: a cell, a line or a box with a gap is one to a person (#400). Two texts in one
+    line with nothing between them are one word, whatever elements they are in.
+    """
+    return f"{ENGINE}={json.dumps({'role': role, 'words': words, 'reads': 'seen', 'named': False, 'apart': True})}"
 
 
 async def pieces(elements: Locator, role: str, *, reads: Reads = "seen") -> list[list[str]]:
