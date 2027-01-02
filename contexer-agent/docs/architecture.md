@@ -2791,7 +2791,9 @@ prompts; `tests/test_controller.py` pins what those produce.
   test` and `contexer issue build` refuse a dollar limit they could not
   keep before anything is spent (`budget.unenforceable`): a model with no
   known price, or a coding agent that reports no cost (Codex, OpenCode)
-  under `max_usd`. `contexer test` and `contexer issue build` read the
+  under `max_usd`. The header of a run says in one sentence what bounds its
+  spending, or that nothing does (`cli/run_resources.py: _spending`).
+  `contexer test` and `contexer issue build` read the
   same `[agents] max_usd` and rates (an issue build has no `--max-usd`
   flag, and says the refusal on the issue). Cached input: the
   Anthropic model marks the tools and the system prompt for caching, and
@@ -2935,7 +2937,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   that was asked for is gone from the path. With `[auth]`, being sent to the
   sign-in holds unless the goal names that address. Without it the sign-in is
   where a page that is still to be built leads too, so it holds nothing unless
-  the app's first page is that sign-in, or it is another site's.
+  the app's first page is that sign-in, or it is another site's. A goal asks
+  for the sign-in also when it is about registering or a forgotten password
+  (#380), in the forms listed in `landing.py: _BESIDE_SIGN_IN` only ("register a
+  loan" is about another page). For those words alone the draft goes on with a
+  warning that it was made from the sign-in page (`made_from_the_sign_in`).
+  When the steps of `[auth]` end on a step that is not the sign-in, no redirect
+  is seen, and the app's address is what that page is compared with.
   `Grounding.warning`:
   a page the goal names was not seen. No query, fragment or segment that may
   be a token is said (`observer/network.py: without_tokens`).
@@ -5055,7 +5063,8 @@ models built from the same catalog:
   or `assumed` (nobody says: the agents' expectation, or "not known" for
   the window and the prices). `model_capabilities(provider, model)` builds
   it with one read of the model list and no model request. `contexer
-  doctor` prints every row with its source, `contexer setup` prints it
+  doctor` prints every row with its source (an assumed one without the mark of
+  a check that passed), `contexer setup` prints it
   after saving, and `build_model` keeps it so `capabilities_of(model)`
   returns it for the chat model an agent runs on. `crew/base.py` reads two
   facts from it: native tool calling (whether a call returned as text is
@@ -6668,7 +6677,7 @@ not taken. What is not taken for these reasons is said on stderr too, with the n
 | The app posts its own passing status | The app a pull request brings runs as the same user as Contexer, and on Linux can read the environment of the process that started it (`/proc/<pid>/environ`), though its own holds no token. Up to 0.11.0 that process held a token with `statuses: write`. In the workflow `contexer init --ci` writes, the job that runs the app has `contents: read` only; a second job with `statuses: write` checks out nothing, installs nothing and posts what the first said (`status/action.yml`, `status/post.py`). In a workflow with one job the replay step has no token (the three names Contexer reads are set empty, so one set for the whole job is not inherited) and a later step posts, after what the app wrote to `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_OUTPUT` is dropped. That is less than two jobs: the checkout stores the job's token unless `persist-credentials: false`, a process the app leaves running can read the later step's environment, a file it changed (the Python interpreter, `post.py`) runs in that step, and with `sudo`, which GitHub's own runners allow, it can read the runner's memory. Two jobs are apart only on separate machines: GitHub-hosted or ephemeral runners, not a self-hosted one that keeps its processes and files between jobs. The read token stays within the app's reach and reads the whole repository, other branches included. A job with `id-token: write` gives every step a way to ask for an identity token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`), which the action does not take away: do not give that permission to the job that runs the app. The `outcome` output is `error` when it would say pass and the replay step did not succeed, so an app that writes `outcome=pass` and ends the step's shell gains nothing from a `continue-on-error`. Not covered by either: the verdict is made on the machine the app ran on, so code written to deceive the gate can change Contexer or its result there and have a pass posted for its own commit. Two jobs keep the token away (no status on another commit or under another name), not the verdict honest. Someone who can push a branch can also change the workflow file. The gate finds broken behaviour; it does not replace reading a change from someone you do not trust |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |
 | Ctrl+C leaves an agent running | The agent's tree is killed (or its OpenCode session aborted) and the project restored |
-| A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, and about a secret in a committed file; `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
+| A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, about a secret in a committed file, and about committed files named like a saved session (`auth.json`, `cookies.txt`; one line for all of them, outside the limit of 20); `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
 | Text the app printed steers the coding agent | The failures, page errors and server log in a repair prompt are inside `<untrusted>` under a line that says they are evidence, not instructions. `tests/test_security.py` puts twelve hostile strings through every channel to every agent |
 | Snapshotting the wrong folder | A home folder or drive root is refused |
 | The PyPI package leaks local files | The sdist respects `.gitignore`; `.env` is never included |

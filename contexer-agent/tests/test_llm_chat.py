@@ -544,7 +544,7 @@ def test_doctor_reports_tool_calling_for_the_model_in_use(monkeypatch: pytest.Mo
     assert _tool_calling_finding(record("good", Fact(True, "catalogue"))).status == "ok"
     bad = _tool_calling_finding(record("bad", Fact(False, "catalogue")))
     assert (bad.status, "bad cannot call tools" in bad.detail, "contexer models" in bad.fix) == ("warn", True, True)
-    assert _tool_calling_finding(record("quiet", Fact(True))).status == "ok"  # nobody says: assumed, and said so
+    assert _tool_calling_finding(record("quiet", Fact(True))).status == "assumed"  # nobody says, and that is said
 
 
 # -- live: one real tool call per provider, only when asked for ----------------

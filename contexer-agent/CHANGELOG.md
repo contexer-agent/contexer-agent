@@ -199,6 +199,22 @@
   documents are private to me." one check of the note, made as a second user, took both sentences off the list of what is not
   checked. Now the documents stay on it until a check saves a document. Where code cannot tell what a sentence is about, it
   stays. "The API key must stay private" is no longer listed: that is a secret of the app, and no second user would show it.
+- **`contexer doctor` no longer ticks what it only assumes (#272).** "Vision no (assumed)" or a price that is not known has the
+  mark of a remark and not the green check of something that was looked up or measured.
+- **Committed files that are named like a saved session are warned about (#272).** `contexer doctor`, and `contexer run` before it
+  starts, name files that git tracks and that are called `auth.json`, `cookies.txt`, `credentials.json`, `storageState.json` and the
+  like: the first three, and how many more. Nothing of what is in them is shown. Files of translations (`locales/en/auth.json`) are left out.
+- **The header of a run says what bounds its spending, and when nothing does (#263).** With no budget, which is the default, it said
+  nothing of money. Now it says "no spending limit (set one with --max-usd)", with OpenCode and Codex that they do not report what
+  they cost, and with `--budget` whether Contexer's own agents have a limit too.
+- **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
+  for one that needs `[auth]` first, and nothing was drafted. Now some wordings of a goal about registering or a forgotten password are
+  drafted from that page, with a warning that says so. "Users can register a new loan" still stops, because it is about a page
+  behind it. For any other wording, `--signed-out` or `/login` in the goal does it.
+- **A sign-in that ends on an unfinished step is said (#380).** When the steps of `[auth]` end on `/onboarding` and the goal is
+  about another page, the checks were made from the onboarding form without a word. Now `contexer run --yes` and
+  `contexer verify "GOAL"` end with exit code 2, as they do when the app redirects there.
+- **A redirect in an app under a base path is warned about, and `/orders/items/[id]` in a goal is no longer read as `/orders` (#380).**
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
