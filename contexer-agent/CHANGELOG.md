@@ -184,6 +184,11 @@
 
 ### Fixed
 
+- **A rate limit no longer hides a crash in a run (#573).** A page crashed while nothing was stored, your app answered the
+  check with 429 all through the next attempt, and in the one after it the check passed on what other checks had saved: the
+  run could end as succeeded. Now the last attempt in which the check really ran is what counts, unless a turn since
+  changed a file or you corrected the check. And the line of a check whose pass was not counted says what settles it:
+  `[app] reset`.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

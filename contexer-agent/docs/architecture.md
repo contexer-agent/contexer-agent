@@ -1364,8 +1364,8 @@ into.
   app still has. Not when nothing had run before its first replay and the second failed the same way: what the check
   added itself is then not why. It is no part of `summary`, `failure_report`, a reason or a caveat, because those reach a
   coding agent, a pull request or a commit status: a repair that reads "left data may be why" stops looking. The terminal, the
-  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` takes it
-  away, as what is said of such a pass names the reset. What to do about it is said once, at the end of a command
+  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` puts
+  what makes such a pass count there instead, so the check's own line names the reset (#573). What to do about it is said once, at the end of a command
   (`left_data.py: at_the_end`, `cli/gate_cli.py: data_rows`) and in the report, and not where another line names the
   reset; in CI only when a failed check has the hint. Its limits: a check that fails on what an earlier command left has
   only that command's end line, unless its two replays saw different things; in a later attempt of a run a wrong app's check
@@ -5551,7 +5551,10 @@ flowchart LR
   a step did not find its target, which is how a page that crashed often looks (its verdict is `unverified`); not
   when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`). A check the app stopped
   in this attempt is asked about once more when it was replayed after the others (`_replay_not_checked`): a 429
-  in between hid the failure. That looks one attempt back, so a 429 for the whole of an attempt still hides it.
+  in between hid the failure. The failure is that of the last attempt in which the check ran, as long as no turn since
+  changed a file (`_same_files`, `_last_ran`): a 429 for the whole of an attempt hid a crash in the one before it (#573).
+  A turn that changed a file ends that, whatever the file: it may be the repair, so the pass counts.
+  So does a correction of the check by a person: the old one's failure is not held against the new one.
   When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
   nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is

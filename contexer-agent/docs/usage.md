@@ -1119,7 +1119,7 @@ A pass on the second run does not count when other checks changed the data in
 between. With no `[app] reset`, what one check saves is there for the next, and a
 list page that crashes while nothing is stored passes once a row is there. Such a
 check stays failed and says "passed when replayed on the data the other checks
-left", and the result says to set `[app] reset`. This does not hold for a check of
+left", and a line under it says to set `[app] reset`. This does not hold for a check of
 a static site, of a project with a reset, or with `data` of its own: a pass on the
 second run is flaky there. What counts as saving is the request: a POST,
 PUT, PATCH or DELETE, to your server or to a hosted database, also one that only
@@ -1251,7 +1251,8 @@ hid the failure may still be there, so the run says in its reason that the
 pass may rest on it. It says nothing of a check you corrected or removed since.
 The same holds for a check that passes after a turn that changed no file: when
 other checks have saved something since it failed, it stays failed and is not
-called flaky. When nothing else still fails, the run ends there: the coding agent
+called flaky, also when your app answered the check with `429` in the attempts
+between. When nothing else still fails, the run ends there: the coding agent
 found nothing to change, and the last line names the check and `[app] reset`. And
 a run that succeeds after a repair says so when its checks began with
 what the checks of earlier attempts had saved: only a reset can tell then

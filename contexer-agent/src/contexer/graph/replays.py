@@ -47,7 +47,7 @@ from contexer.graph.facts import (
 )
 from contexer.graph.state import LoopState
 from contexer.observer.network import without_seconds
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, LEFT_BY_OTHERS, PUT_IT_BACK, RATE_LIMIT_WAIT
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, LEFT_BY_OTHERS, PUT_IT_BACK, RATE_LIMIT_WAIT, Check
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier, put_verdicts
@@ -558,21 +558,50 @@ async def _replay_failing(
     }
 
 
-def _began_from(state: LoopState) -> tuple[int, list[str]] | None:
-    """The attempt whose files this one replayed again, and the local databases that changed since; None when a turn changed what runs.
+def _same_files(state: LoopState) -> list[tuple[int, list[str]]]:
+    """The attempts whose files this one replayed again, the latest first, each with the local databases that changed since.
 
-    The turn began from the files of the attempt before it, or of the one they were put back to; with no file changed those are
-    the files this attempt replayed. A turn that changed only what no snapshot holds (a name in ``.env``, a package) changed what
+    Empty when this turn changed what runs, and nothing from before a turn that did. A turn began from the files of the
+    attempt before it, or of the one they were put back to; with no file changed those are the files it replayed. A turn that changed only what no snapshot holds (a name in ``.env``, a package) changed what
     the app runs. A local database is not a sign of that: the running app writes it by itself, also while the coding agent works.
     """
     every = _attempts(state)
     attempts = checked(every)
-    since_then = [attempt for attempt in every if len(attempts) > 1 and attempt.n > attempts[-2].n]
-    outside = sorted({name for attempt in since_then for name in attempt.outside_changes})
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
-        return None
-    before = attempts[-2]
-    return before.reverted_to if before.reverted_to is not None else before.n, outside
+    found: list[tuple[int, list[str]]] = []
+    outside: set[str] = set()
+    at = 0 if state.get("changed") else len(attempts) - 1
+    while at > 0:
+        now, before = attempts[at], attempts[at - 1]
+        outside |= {name for attempt in every if before.n < attempt.n <= now.n for name in attempt.outside_changes}
+        if now.changed_files or not all(map(is_database, outside)):
+            break
+        n = before.reverted_to if before.reverted_to is not None else before.n
+        found.append((n, sorted(outside)))
+        at = next((i for i, attempt in enumerate(attempts) if attempt.n == n), 0)
+    return found
+
+
+def _check_of(contracts: list[Contract], label: str) -> Check | None:
+    """The check ``contract/check`` of ``contracts``, as it is written there."""
+    return next((c.check for contract in contracts for c in contract.criteria if f"{contract.id}/{c.id}" == label), None)
+
+
+def _last_ran(ctx: RunContext, state: LoopState, label: str) -> tuple[int, list[str]] | None:
+    """The one of ``_same_files`` in which ``label`` last passed or failed on what the app showed; the latest when it did in none.
+
+    An attempt in which the app answered it with 429 throughout says nothing of it, and hid a crash in the one before (#573).
+    None too where a person has corrected the check since: what the old one failed on is nothing this one has to answer for.
+    """
+    same = _same_files(state)
+    for n, outside in same:
+        earlier = ctx.result(n)
+        was = _check_of([outcome.contract for outcome in earlier.contracts], label) if earlier is not None else None
+        if was is not None and was != _check_of(_contracts(ctx), label):
+            return None
+        row = _verdicts(earlier).get(label) if earlier is not None else None
+        if _failed_there(row) or (row is not None and row.verdict == "verified"):
+            return n, outside
+    return same[0] if same else None
 
 
 def _stored(rows: Mapping[str, CriterionResult], label: str, *, after: bool) -> bool:
@@ -613,10 +642,10 @@ def _others_stored(
     """Whether another check stored something between a failure of ``label`` and its pass, in ``result`` or in ``again``, the
     replays made after it (``more``: they are not the first of this attempt). ``last``: it passed after all the others had run.
 
-    The failure is that of the attempt this one began from when the turn changed no file, one attempt back and no further
-    (``_failed_there``); or, with ``again``, that of this attempt.
+    The failure is that of the last attempt in which the check ran, when no turn since changed a file (``_last_ran``); or,
+    with ``again``, that of this attempt.
     """
-    now, base = _verdicts(result), _began_from(state)
+    now, base = _verdicts(result), _last_ran(ctx, state, label)
     # A local database that changed since may be a fix: the check stays flaky, and the database is named (``_flaky_on_the_same_files``).
     earlier = ctx.result(base[0]) if base is not None and not base[1] else None
     then = _verdicts(earlier) if earlier is not None else {}
@@ -624,10 +653,17 @@ def _others_stored(
         held = then[label].check_result
         if held is not None and held.passed_on_left_data:  # it passed there already, and that was not counted: the data is still there
             return True
-        between = [ctx.result(attempt.n) for attempt in checked(_attempts(state)) if base[0] < attempt.n < state["n"]]
-        whole = [rows for ran in between if ran is not None for rows in (_verdicts(ran),)]
-        if _stored(then, label, after=True) or _stored(now, label, after=False) or any(_stored(rows, "", after=False) for rows in whole):
+        if _stored(then, label, after=True) or _stored(now, label, after=False):
             return True
+        same = {n for n, _outside in _same_files(state)}
+        for attempt in checked(_attempts(state)):
+            ran = ctx.result(attempt.n) if base[0] < attempt.n < state["n"] else None
+            if ran is None:
+                continue
+            # What it stored itself counts only where it ran on other files, in an attempt that was undone.
+            itself = label if attempt.n in same else ""
+            if _stored(_verdicts(ran), itself, after=False) or _stored(_verdicts(ran), itself, after=True):
+                return True
         if last and _stored(now, label, after=True):
             return True
     if again is None:
@@ -673,19 +709,17 @@ def saved_so_far(ctx: RunContext, n: int) -> list[str]:
     return found.may_have_saved if found is not None else []
 
 
-def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: list[str], base: int, *, last: bool = False) -> list[str]:
-    """The checks of ``passed`` whose pass counts. Each failed in attempt ``base`` on these same files (``last``: ``_others_stored``).
+def _that_count(ctx: RunContext, state: LoopState, result: RunResult, passed: Mapping[str, CriterionResult], *, last: bool = False) -> list[str]:
+    """The checks of ``passed`` whose pass counts, each with its failure on these same files (``last``: ``_others_stored``).
 
     Where nothing puts the data back and another check has stored something since, the pass may be the work of that data.
-    The check then stays failed in ``result`` as it was in ``base`` (#366).
+    The check then stays failed in ``result`` as it was then (#366).
     """
-    earlier = ctx.result(base)
-    then = _verdicts(earlier) if earlier is not None else {}
     rows: dict[str, CriterionResult] = {}
-    for label in passed:
+    for label, then in passed.items():
         if not _others_stored(ctx, state, result, label, last=last) or _data_put_back(ctx, label):
             continue
-        rows[label] = was = then[label].model_copy(deep=True)
+        rows[label] = was = then.model_copy(deep=True)
         if was.check_result is not None:
             was.check_result.wrote = False  # what it stored then is no part of this attempt
         _say_beside(was, _LEFT)
@@ -703,7 +737,7 @@ def only_such_passes(state: LoopState, result: RunResult) -> str:
     """
     failing, rows = sorted({sig_label(sig) for sig in signatures(result)}), _verdicts(result)
     held = [seen for label in failing if (seen := rows[label].check_result) is not None and seen.passed_on_left_data]
-    if not failing or len(held) < len(failing) or _began_from(state) is None:
+    if not failing or len(held) < len(failing) or not _same_files(state):
         return ""
     return f"{', '.join(failing)} failed first and passed later, on data that other checks may have changed, and the last turn changed no file. {PUT_IT_BACK}"
 
@@ -711,38 +745,39 @@ def only_such_passes(state: LoopState, result: RunResult) -> str:
 def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult, later: Collection[str] | None = None) -> None:
     """A check that failed on these files in an earlier attempt and passes now, after a turn that changed no file, is flaky.
 
-    A pass there says the check passes sometimes, not that anything was fixed (REL-20, ``_began_from``). When a local database
+    A pass there says the check passes sometimes, not that anything was fixed (REL-20, ``_last_ran``). When a local database
     changed since, the check is flaky as well, and the person is told of the database, since a migration can be a real fix.
 
     Nor does it say even that when it rests on what other checks stored in between (``_that_count``), whether it passed at once
     or on a second try. ``later``: only these, which the app had stopped and which were replayed after the others.
     """
-    began = _began_from(state)
-    if began is None:
-        return
-    base, outside = began
-    names = ", ".join(outside)
-    since = f", with a local database that changed since ({names})" if outside else ""
-    earlier = ctx.result(base)
-    if earlier is None:
-        return
-    failed_then = {label: r for label, r in _verdicts(earlier).items() if r.verdict != "verified"}
     now = _verdicts(result)
-    passed = sorted(label for label, r in now.items() if label in failed_then and r.verdict == "verified" and (later is None or label in later))
-    passed = _that_count(ctx, state, result, passed, base, last=later is not None)
+    failed_then: dict[str, CriterionResult] = {}
+    since_when: dict[str, tuple[int, str]] = {}
+    for label in sorted(label for label, r in now.items() if r.verdict == "verified" and (later is None or label in later)):
+        ran = _last_ran(ctx, state, label)
+        earlier = ctx.result(ran[0]) if ran is not None else None
+        row = _verdicts(earlier).get(label) if earlier is not None else None
+        if ran is not None and row is not None and row.verdict != "verified":
+            failed_then[label], since_when[label] = row, (ran[0], ", ".join(ran[1]))
+    passed = _that_count(ctx, state, result, failed_then, last=later is not None)
     flaky = [label for label in passed if (seen := now[label].check_result) is None or not seen.flaky]
     for label in flaky:
+        base, names = since_when[label]
+        since = f", with a local database that changed since ({names})" if names else ""
         _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
     if flaky:
         # The same verdicts, decided again so that the attempt's decision names them as well (#216).
         _decide_again(ctx, state, result)
         result.decision.regressions = _regressions(state, result)
-        one = len(flaky) == 1
+    for base, names in sorted({since_when[label] for label in flaky}):
+        alike = [label for label in flaky if since_when[label] == (base, names)]
+        one = len(alike) == 1
         ctx.event(
             "strategy",
-            f"{len(flaky)} check{'' if one else 's'} that failed in attempt {base} passed in attempt {state['n']}, whose turn "
-            f"changed no file{f' but a local database ({names})' if outside else ''}: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed"
-            + (", unless that was a migration the app needed." if outside else "."),
+            f"{len(alike)} check{'' if one else 's'} that failed in attempt {base} passed in attempt {state['n']}, whose turn "
+            f"changed no file{f' but a local database ({names})' if names else ''}: {', '.join(alike)}. {'It is' if one else 'They are'} flaky, not fixed"
+            + (", unless that was a migration the app needed." if names else "."),
         )
 
 
