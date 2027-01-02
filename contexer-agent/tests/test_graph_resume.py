@@ -639,7 +639,7 @@ async def test_a_run_stopped_while_proving_resumes_with_the_app_running(project:
     # No coding turn told the view which checks are this run's own: it is told before they are replayed.
     kinds = [event.kind for event in events]
     assert kinds.count("checks") == 1 and kinds.index("checks") < kinds.index("check-start")
-    assert events[kinds.index("checks")].data["goal"] == GOAL
+    assert events[kinds.index("checks")].data["goal"] == contract(project).goal
     assert not any("did not start" in (a.note or "") for a in resumed.attempts)
 
 
