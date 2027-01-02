@@ -184,6 +184,11 @@
 
 ### Fixed
 
+- **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
+  sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
+  time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
+  memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
+  that is not opened again.
 - **A goal that says data is kept on the server no longer ends as wholly checked when no check looked there (#318).** For "Tasks
   are kept on the server" the drafted check opens the page again in the same browser, so an app that keeps the tasks only in that
   browser passed and the run said nothing. Such a part of the goal is now listed as checked by nothing, at approval and at the

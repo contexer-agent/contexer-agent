@@ -19,6 +19,8 @@ from typing import Any, TypeVar
 import pytest
 
 from contexer.browser import stuck
+from contexer.evidence.rundir import RunDir
+from contexer.gate.session import VerificationSession
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import Check, CheckResult
 from contexer.verification.runner import CheckRunner, SignInError
@@ -190,6 +192,105 @@ async def test_what_goes_wrong_beside_it_is_passed_on() -> None:
     with pytest.raises(ValueError, match="its own"):
         async with stuck.answering(SimpleNamespace(pages=[], on=lambda *_: None)):
             raise ValueError("its own")
+
+
+@pytest.fixture
+def opened() -> Iterator[Callable[..., tuple[str, list[str]]]]:
+    """A server and the paths it was asked for. The page runs each of ``scripts`` in turn, and then the last one again."""
+    servers = list[ThreadingHTTPServer]()
+
+    def serve(*scripts: str) -> tuple[str, list[str]]:
+        asked = list[str]()
+
+        class App(BaseHTTPRequestHandler):
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                page = self.path == "/login"
+                body = PAGE.replace("SCRIPT", scripts[min(len(asked), len(scripts) - 1)]).encode() if page else b""
+                if page:
+                    asked.append(self.path)
+                self.send_response(200 if page else 404)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        servers.append(ThreadingHTTPServer(("127.0.0.1", 0), App))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{servers[-1].server_port}", asked
+
+    yield serve
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+SIGNS_IN = Check.model_validate({"steps": [EDIT, A_MOMENT, FILL, SAVE], "expect": [SAVED]})
+
+
+async def test_a_sign_in_page_that_was_silent_once_is_opened_again(opened: Callable[..., tuple[str, list[str]]], soon: None) -> None:
+    """A computer with no memory left did this to a page that was right, and the run ended there (#629)."""
+    url, asked = opened("loop();", "")
+    await _ends(CheckRunner().sign_in(url, "/login", SIGNS_IN))
+    assert asked == ["/login"] * 2
+
+
+@pytest.mark.parametrize(("free", "said"), [(180, "180 MB of memory free"), (6000, ""), (None, "")])
+async def test_a_sign_in_page_that_stays_silent_names_both_causes(
+    opened: Callable[..., tuple[str, list[str]]], soon: None, monkeypatch: pytest.MonkeyPatch, free: int | None, said: str
+) -> None:
+    monkeypatch.setattr(stuck, "free_memory", lambda: free)
+    url, asked = opened("loop();")
+    with pytest.raises(SignInError) as refused:
+        await _ends(CheckRunner().sign_in(url, "/login", SIGNS_IN))
+    told = str(refused.value)
+    assert refused.value.page_silent and asked == ["/login"] * 2
+    assert "endless loop" in told and "too busy" in told and "opened twice" in told
+    assert len(f"Contexer could not sign in (3 tries): {told}") <= 200  # what the last line of a run keeps of it
+    assert said in told and ("MB" in told) == bool(said)
+
+
+async def test_a_page_that_goes_silent_when_it_is_loaded_and_before_anything_is_typed_is_opened_again(
+    opened: Callable[..., tuple[str, list[str]]], soon: None
+) -> None:
+    """A page that takes over in the browser after it was loaded: the first step is still looking for its field."""
+    url, asked = opened("document.querySelector('input').disabled = true; addEventListener('load', () => setTimeout(loop, 300))", "")
+    await _ends(CheckRunner().sign_in(url, "/login", Check.model_validate({"steps": [A_MOMENT, FILL, SAVE], "expect": [SAVED]})))
+    assert asked == ["/login"] * 2
+
+
+async def test_a_sign_in_page_that_goes_silent_after_a_step_is_not_opened_again(opened: Callable[..., tuple[str, list[str]]], soon: None) -> None:
+    """What the steps sent may have arrived: a wrong password typed again and again can lock the account."""
+    url, asked = opened(PAGES["after-a-click"])
+    with pytest.raises(SignInError) as refused:
+        await _ends(CheckRunner().sign_in(url, "/login", SIGNS_IN))
+    assert asked == ["/login"] and not refused.value.page_silent
+
+
+async def test_a_silent_sign_in_page_sends_nobody_to_the_account(opened: Callable[..., tuple[str, list[str]]], soon: None, tmp_path: Path) -> None:
+    (tmp_path / "contexer.toml").write_text(
+        """[auth]
+url = "/login"
+steps = [{ action = "click", target = { role = "button", name = "Edit" } }]
+expect = [{ kind = "visible", target = { text = "Editing" } }]
+""",
+        encoding="utf-8",
+    )
+    session = VerificationSession(tmp_path, RunDir.create(tmp_path))
+    url, _ = opened("loop();")
+    app: Any = SimpleNamespace(url=url, shown_url=url, kind="dev")
+    assert await _ends(session.signed_in_state(app)) is None
+    for told in (session.sign_in_advice, session.sign_in_failure(app)):
+        assert "[auth] steps" not in told and "account" not in told and "credentials" not in told and "`host`" not in told
+    assert "Close other programs" in session.sign_in_advice
+    assert "take [auth] out of contexer.toml" in session.sign_in_advice  # the page with the loop may be what the goal repairs
+
+
+def test_the_free_memory_is_a_number_or_not_known() -> None:
+    free = stuck.free_memory()
+    assert free is None or free > 0
 
 
 async def test_the_sign_in_and_the_first_look_end_too(app: str, soon: None) -> None:
