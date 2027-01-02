@@ -90,6 +90,7 @@ from contexer.verification.drawn import (
 from contexer.verification.grown import is_known, know
 from contexer.verification.instead import InItsRow, Pressed, control_in_its_row, may_be_in_a_row
 from contexer.verification.left_data import Saves, can_be_why
+from contexer.verification.models import Verdict, verdict_of
 from contexer.verification.near import (
     FOR_A_SENTENCE_MS,
     NOT_VISIBLE,
@@ -325,8 +326,9 @@ class ReplayProgress:
 
     ``browser``: the browser was launched; ``browser`` and ``version`` are what it says about itself, and
     ``total`` is how many checks it is about to replay at ``url``. ``check-start`` and ``check-done``: one
-    check, the ``index``-th of ``total``; a finished one says whether it ``passed``, how long it took and
-    whether it only passed on its second replay (``flaky``).
+    check, the ``index``-th of ``total``; a finished one says whether it ``passed``, its ``verdict`` (a check that
+    could not be tried did not pass and refutes nothing), how long it took and whether it only passed on its
+    second replay (``flaky``).
 
     It reports and decides nothing: the verdict is the list ``CheckRunner.run`` returns.
     """
@@ -336,6 +338,7 @@ class ReplayProgress:
     index: int = 0
     total: int = 0
     passed: bool | None = None
+    verdict: Verdict | None = None
     seconds: float = 0.0
     flaky: bool = False
     browser: str = ""
@@ -345,6 +348,12 @@ class ReplayProgress:
 
 
 ReplayWatcher = Callable[[ReplayProgress], None]
+
+
+def _ended(cid: str, index: int, total: int, result: CheckResult, took: float) -> ReplayProgress:
+    """The check ``cid`` is over, with ``result``."""
+    verdict = verdict_of(result.passed, result)
+    return ReplayProgress("check-done", cid, index, total, passed=result.passed, verdict=verdict, seconds=took, flaky=result.flaky)
 
 
 def _tell(watcher: ReplayWatcher | None, progress: ReplayProgress) -> None:
@@ -772,7 +781,7 @@ class CheckRunner:
                         waits.hold = waits.take(ended.retry_after) or 0.0
                     results.append(result)
                     took = time.monotonic() - began  # the reset and a second replay included: what a person waited
-                    _tell(on_progress, ReplayProgress("check-done", cid, index, total, passed=result.passed, seconds=took, flaky=result.flaky))
+                    _tell(on_progress, _ended(cid, index, total, result, took))
                 if held:
                     await self._settle_held(browser, url, checks, results, held, artifacts_dir, storage_state, before_each, on_progress, waits)
                 return results
@@ -857,7 +866,7 @@ class CheckRunner:
                 )
             result = results[position]
             took = spent + time.monotonic() - began
-            _tell(on_progress, ReplayProgress("check-done", cid, position + 1, len(checks), passed=result.passed, seconds=took, flaky=result.flaky))
+            _tell(on_progress, _ended(cid, position + 1, len(checks), result, took))
 
     async def _replay(
         self,

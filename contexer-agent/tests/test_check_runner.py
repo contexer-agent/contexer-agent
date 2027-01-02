@@ -551,6 +551,8 @@ async def test_a_replay_says_the_browser_it_launched_then_each_check_as_it_start
     ]
     done = [p for p in told if p.kind == "check-done"]
     assert [p.passed for p in done] == [True, False, True]
+    assert [p.verdict for p in done] == ["verified", "refuted", "verified"]
+    assert {p.verdict for p in told if p.kind != "check-done"} == {None}
     assert all(p.total == 3 and p.seconds > 0 for p in done)
 
 

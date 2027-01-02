@@ -10,7 +10,7 @@ import signal
 import sys
 import webbrowser
 from collections.abc import Callable, Coroutine, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -25,7 +25,7 @@ from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
-from contexer.cli import live_site, term
+from contexer.cli import live_site, stage, term
 from contexer.cli.ending import shortened
 from contexer.cli.gate_cli import (
     SignedOutOption,
@@ -61,6 +61,7 @@ from contexer.cli.run_approval import (
     _edit_contract,
     _from_another_page,
     _not_at_a_terminal,
+    _not_shown,
     _numbered,
     approve_unseen,
     flagged_in,
@@ -637,7 +638,7 @@ def _finish(
         unproven = bool(outcome.changed_files) and handoff_plan.remote is not None and nothing_passed(outcome, contract)
         publish_unproven = draft_anyway or (unproven and _publish_unproven(console, own_checks(outcome, contract)[1], ask=ask))
         publish_own = (not unproven or publish_unproven) and _publish_own_work(console, own_work(handoff_plan, outcome), ask=ask)
-        with console.status("[dim]Committing the work to a branch and opening a pull request...[/dim]"):
+        with stage.handing_over(console, "Committing the work to a branch and opening a pull request"):
             try:
                 handoff = hand_off(
                     handoff_plan, outcome, contract, issue=issue, screenshots=screenshots, own_work_allowed=publish_own,
@@ -803,7 +804,8 @@ def _asker(
         if unseen and no_app:
             term.note(console, "warn", escape(no_app))
             console.print()
-        _numbered(console, [str(line) for line in request.get("checks", [])])
+        checks = [str(line) for line in request.get("checks", [])]
+        _numbered(console, checks)
         print_readings(console, [Narrowed.model_validate(reading) for reading in request.get("narrowed", [])])
         print_unused(console, [str(line) for line in request.get("unused_fields", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
@@ -845,6 +847,10 @@ def _asker(
             return {"approve": False, "why": f"{built}{why} Next: {next_step}"}
         if yes:
             return {"approve": True, "by": AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL}
+        if console.quiet:
+            why, next_step = _not_shown(contract_id)
+            built = "" if request.get("again") else "The checks were not approved, so nothing was built: "
+            return {"approve": False, "why": f"{built}{why}. Next: {next_step}"}
         if not is_interactive():
             why, next_step = _not_at_a_terminal(contract_id)
             term.note(console, "warn", escape(f"Not approved: {why}. Next: {next_step}"))
@@ -854,7 +860,7 @@ def _asker(
         path = store.path_for(contract_id) if store is not None else None
         drafted: bytes | None = None
         while True:
-            kind, text = _ask_approval(console, again=bool(request.get("again")))
+            kind, text = _ask_approval(console, again=bool(request.get("again")), checks=checks)
             if kind == "correction":
                 return {"correction": text}
             if kind == "reject" and path is not None and drafted is not None and path.read_bytes() != drafted:
@@ -874,7 +880,8 @@ def _asker(
             edited = _edit_contract(console, store, contract_id)
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
-                _numbered(console, flagged_lines(edited))
+                checks = flagged_lines(edited)
+                _numbered(console, checks)
                 print_readings(console, edited.narrowed)
                 print_unused(console, edited.unused_lines())
                 if edited.unchecked_lines():  # compared again with the checks as they are now
@@ -890,6 +897,10 @@ def _asker(
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
         activity.stop()
+        with term.waiting(console):
+            return answer(request)
+
+    def answer(request: dict[str, Any]) -> dict[str, Any]:
         if request.get("kind") == "approve":
             return approve(request)
         if request.get("kind") == "reading":
@@ -1072,6 +1083,7 @@ def execute_graph(
         console,
         verbose=verbose,
         project=project,
+        goal=subject,
         drafts=contract is None and not resume,
         max_attempts=settings.max_repair_rounds + 1,
         budget_usd=settings.budget_usd,
@@ -1186,7 +1198,8 @@ def _publish_unproven(console: Console, checks: int, *, ask: bool) -> bool:
         "  A pull request would publish code that fails its own checks, as a draft whose title says so.\n"
         "  With no, the work stays on a local branch and nothing is pushed."
     )
-    return typer.confirm("Open the draft pull request anyway?", default=False)
+    with term.waiting(console):
+        return typer.confirm("Open the draft pull request anyway?", default=False)
 
 
 def _publish_own_work(console: Console, files: list[str], *, ask: bool) -> bool:
@@ -1206,7 +1219,8 @@ def _publish_own_work(console: Console, files: list[str], *, ask: bool) -> bool:
         f"{'it' if one else 'them'}.\n  A pull request would publish all of {'it' if one else 'them'}, not only the changed "
         "lines. With no, the work stays on a local branch."
     )
-    return typer.confirm(f"Push {'it' if one else 'them'} in the pull request?", default=False)
+    with term.waiting(console):
+        return typer.confirm(f"Push {'it' if one else 'them'} in the pull request?", default=False)
 
 
 def _write_token_exposed(plan: HandoffPlan, allowed: bool) -> str | None:
@@ -1344,31 +1358,34 @@ def _approve(
     store.save(contract)
     if yes and flagged.cannot_pass and not anyway:  # before a coding agent is paid for what cannot pass (#317)
         _fail(console, "Not approved", *no_app_passes(store, contract.id, flagged.cannot_pass), code=2)
+    if not yes and console.quiet:
+        _fail(console, "Not approved", *_not_shown(contract.id), code=2)
     if not yes and not is_interactive():
         _fail(console, "Not approved", *_not_at_a_terminal(contract.id), code=2)
-    while not yes:
-        # No Intent agent in this path, so a sentence cannot redraft the checks: the keys are y, n and e.
-        kind, _ = _ask_approval(console, can_correct=False)
-        if kind == "approve" and unseen and not approve_unseen(console):
-            kind = "reject"
-        if kind == "approve" and held and not approve_unseen(console, ELSEWHERE_QUESTION):
-            kind = "reject"
-        if kind == "approve":
-            break
-        if kind == "reject":
-            _fail(
-                console,
-                "Not approved",
-                "you answered no, so nothing was built",
-                f"edit {store.path_for(contract.id)}, then `contexer run --contract {contract.id}`.",
-                code=2,
-            )
-        edited = _edit_contract(console, store, contract.id)
-        if edited is not None:
-            contract = edited
-            print_checklist(console, contract, seen=seen)
-            console.print()
-            say_flagged(console, in_short(contract, seen))
+    with term.waiting(console) if not yes else nullcontext():
+        while not yes:
+            # No Intent agent in this path, so a sentence cannot redraft the checks: the keys are y, n and e.
+            kind, _ = _ask_approval(console, can_correct=False, checks=flagged_lines(contract, seen))
+            if kind == "approve" and unseen and not approve_unseen(console):
+                kind = "reject"
+            if kind == "approve" and held and not approve_unseen(console, ELSEWHERE_QUESTION):
+                kind = "reject"
+            if kind == "approve":
+                break
+            if kind == "reject":
+                _fail(
+                    console,
+                    "Not approved",
+                    "you answered no, so nothing was built",
+                    f"edit {store.path_for(contract.id)}, then `contexer run --contract {contract.id}`.",
+                    code=2,
+                )
+            edited = _edit_contract(console, store, contract.id)
+            if edited is not None:
+                contract = edited
+                print_checklist(console, contract, seen=seen)
+                console.print()
+                say_flagged(console, in_short(contract, seen))
     return record_approval(console, store, contract, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
 
 

@@ -61,8 +61,10 @@ the next refresh, an eighth of a second later, draws the new one.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -73,12 +75,14 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from contexer.cli import runblock, term
+from contexer.cli import gestures, runblock, stage, term
 from contexer.cli.lastwords import say_why
 from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK
 from contexer.cli.term import escape
 from contexer.cli.usage import count, usage_of, usage_words
 from contexer.graph.context import RunEvent
+
+logger = logging.getLogger(__name__)
 
 # Failed checks listed under a verdict in the lines that stay.
 MAX_FAILED_LINES = 6
@@ -115,6 +119,7 @@ class RunView:
         *,
         verbose: bool = False,
         project: Path | None = None,
+        goal: str = "",
         drafts: bool = False,
         max_attempts: int | None = None,
         budget_usd: float | None = None,
@@ -129,15 +134,22 @@ class RunView:
         self.actor = ""
         # Which of Contexer's own agents works in a step of ``contexer``, and on which model.
         self.crew: dict[str, Any] = {}
+        # Whether that step is a command of the project that Contexer runs.
+        self.in_command = False
         self.contract_id = ""
-        self.goal = ""
+        # What the run is for: known from the start, or named by the checks.
+        self.goal = " ".join(goal.split())
         # The browser that replays the checks, as it said of itself: ``Chromium 131.0 (headless)``.
         self.browser = ""
         # A replay that is under way: how many checks, how many are behind it, how many of those failed, the
-        # one it is at, and whether the line that names the browser was printed. None: no replay is running.
+        # one it is at, whether the line that names the browser was printed, which of this run's own checks ended
+        # last ("": one of an earlier contract), and whether the browser is at something else for the moment.
+        # None: no replay is running.
         self.replay: dict[str, Any] | None = None
         # This run's own checks as the replay under way has left them, by id: passed or not.
         self.replayed: dict[str, bool] = {}
+        # How each of those ended: a check that could not be tried did not pass and is no failure.
+        self.replay_verdicts: dict[str, str] = {}
         self.running_check = ""
         self.last_replay = ""
         # The outcome of the last verdict, for the mascot's face between two steps.
@@ -162,6 +174,9 @@ class RunView:
         self.activity_since = 0.0
         # What was happening before a project command began, and who did it, to go back to when it ends.
         self._before_command: tuple[str, float, str, dict[str, Any]] = ("", 0.0, "", {})
+        # What the mascot's gestures need of the events beside the rest of this view (``gestures.py``).
+        self.cues = gestures.Cues()
+        self._tab_says = ""
         self.spent_usd = 0.0
         self._turn(None)
         self._started = time.monotonic()
@@ -190,6 +205,7 @@ class RunView:
         self._ahead = max(self._ahead, event.at - (time.monotonic() - self._started))
         data = event.data
         kind = event.kind
+        shown = self._mascot(gestures.gesture, event.at) or gestures.Gesture("idle", event.at)
         if kind == "checks":
             self.checks = list(data.get("checks") or [])
             self.earlier_checks = int(data.get("earlier_checks") or 0)
@@ -203,7 +219,7 @@ class RunView:
             self.step = "build"
             agent = str(data.get("agent") or self.agent or "the agent")
             self.agent, self.coder_model = agent, str(data.get("model") or "")
-            self.outcome, self.replayed = "", {}
+            self.outcome, self.replayed, self.replay_verdicts = "", {}, {}
             # Who is waited on while nothing arrives: the model when one is named, else the agent.
             self._turn(event.at, waited_on=str(data.get("model") or agent.split(" (")[0]))
             fresh = " in a fresh session" if data.get("fresh") else ""
@@ -239,6 +255,7 @@ class RunView:
             self._now("", event.at)
         elif kind == "phase" and data.get("proving"):
             self.step = "prove"
+            self.attempt = int(data.get("n") or self.attempt)  # a run resumed here began no attempt
             self._now(f"Proving {data['proving']} checks in Chromium", event.at, "chromium")
             self._begin_replay(int(data["proving"]))
         elif kind == "phase-quiet":
@@ -246,6 +263,8 @@ class RunView:
             self._now(event.message, event.at, actor, data if actor == "contexer" else None)
             if actor == "chromium" and data.get("proving"):  # the earlier checks, replayed before the first turn
                 self._begin_replay(int(data["proving"]))
+            elif self.replay is not None:
+                self.replay["aside"] = True  # pages are looked at, or a replay of a few checks is about to begin
             if not self.console.is_terminal:
                 who = self._crew_name(data)
                 self._line(f"  [dim]{escape(f'{who}: ' if who else '')}{escape(event.message)}[/]")
@@ -254,7 +273,7 @@ class RunView:
         elif kind == "verdict":
             self._verdict(data)
             self.outcome = str(data.get("outcome") or "")
-            self.replayed, self.running_check = {}, ""  # the verdicts say it from here on
+            self.replayed, self.replay_verdicts, self.running_check = {}, {}, ""  # the verdicts say it from here on
             if data.get("outcome") == "pass":
                 self.step = "review"  # what follows a pass; a repair the review asks for begins a new attempt
             self._now("", event.at)
@@ -265,6 +284,7 @@ class RunView:
             # Contexer runs it, not the coding agent: it is drawn in Contexer's lane.
             self._before_command = (self.activity, self.activity_since, self.actor, self.crew)
             self._now(event.message or f"Running {data.get('command')}", event.at, "contexer")
+            self.in_command = True
         elif kind == "command":
             self._line(f"  {_command_line(data)}")
             self._now(*self._before_command)
@@ -283,7 +303,30 @@ class RunView:
             # named, the line below started it again, and it stood there until the command stopped it once more.
             self._now("", event.at)
             self.stop()
+        self._mascot(gestures.follow, event, shown)
+        if kind != "end":
+            self._tab(self._far())
         self._refresh()
+
+    def _far(self) -> str:
+        """How far the run is, for the terminal's tab: ``prove, 3 of 7``."""
+        if self.replay is not None and self.replay["total"]:
+            return f"{self.step}, {self.replay['done']} of {self.replay['total']}"
+        of = f" of {self.max_attempts}" if self.max_attempts else ""
+        return f"{self.step}, attempt {self.attempt}{of}" if self.attempt else self.step
+
+    def _tab(self, text: str) -> None:
+        if text != self._tab_says:
+            self._tab_says = text
+            term.tab(self.console, text)
+
+    def _mascot(self, ask: Callable[..., Any], *about: Any) -> Any:
+        """What ``gestures.py`` answers. A fault in it is no reason to lose an event or stop a run: then it is None."""
+        try:
+            return ask(self, *about)
+        except Exception:  # noqa: BLE001 - a picture, never the run
+            logger.debug("The mascot's gesture could not be told", exc_info=True)
+            return None
 
     def _turn(self, at: float | None, waited_on: str = "") -> None:
         """A coding turn begins ``at`` seconds into the run, or (None) no turn is running: nothing of the last one is kept."""
@@ -297,6 +340,8 @@ class RunView:
         self.busy = ""
         self.busy_since = 0.0
         self.in_call = False
+        # The tool of that call, by the agent's own name for it.
+        self.tool = ""
         self.said = ""
         self.heard_at = at or 0.0
         # Counts the agent reported for the turn so far. None: it has not said, which is not zero.
@@ -338,6 +383,7 @@ class RunView:
             if data.get("running"):
                 self.calls.append(call)
                 self.busy, self.busy_since, self.in_call = call, event.at, True
+                self.tool = str(data.get("tool") or "")
             elif self.in_call:
                 self.calls.insert(len(self.calls) - 1, call)  # over already: it goes before the one that still runs
             else:
@@ -383,8 +429,8 @@ class RunView:
     # -- a replay, check by check (issue 234) -----------------------------------------------------
 
     def _begin_replay(self, total: int) -> None:
-        self.replay = {"total": total, "done": 0, "failed": 0, "running": False, "said": False}
-        self.replayed, self.running_check = {}, ""
+        self.replay = {"total": total, "done": 0, "failed": 0, "running": False, "said": False, "last": "", "aside": False}
+        self.replayed, self.replay_verdicts, self.running_check = {}, {}, ""
 
     def _replaying(self, event: RunEvent) -> None:
         """The browser that was launched, or one check as it starts or ends (``verification/runner.py: ReplayProgress``)."""
@@ -406,16 +452,18 @@ class RunView:
         if replay is None:
             return
         if kind == "check-start":
-            replay["running"] = True
+            replay["running"], replay["aside"] = True, False
             self.running_check = check if own else ""
             return
         passed = bool(data.get("passed"))
+        verdict = str(data.get("verdict") or ("verified" if passed else "refuted"))  # an older event says only whether it passed
         replay["running"] = False
         replay["done"] += 1
-        replay["failed"] += 0 if passed else 1
+        replay["last"] = check if own else ""
+        replay["failed"] += 1 if verdict == "refuted" else 0
         self.running_check = ""
         if own:
-            self.replayed[check] = passed
+            self.replayed[check], self.replay_verdicts[check] = passed, verdict
         if self.verbose:
             described = {str(c.get("id")): str(c.get("description") or c.get("id")) for c in self.checks}
             name = described.get(check, check) if own else f"{data.get('contract')}/{check}"
@@ -512,6 +560,7 @@ class RunView:
         """What is happening from ``at`` on, and in whose lane; ``crew`` names the agent of Contexer's that does it."""
         self.activity, self.activity_since = activity, at
         self.actor, self.crew = (actor if activity else ""), dict(crew or {})
+        self.in_command = False
         if self.actor != "chromium":
             self.replay, self.running_check = None, ""  # a replay that sent no verdict (the earlier checks) is over
 
@@ -519,12 +568,14 @@ class RunView:
         """Begin drawing the live block. Does nothing where there is no terminal (CI, a pipe)."""
         with self._lock:
             if self._live is None and self.console.is_terminal:
-                self._live = Live(_Block(self), console=self.console, refresh_per_second=8, transient=True)
+                often = 2 if stage.is_still() else 8  # with nothing that moves only the clock changes
+                self._live = Live(_Block(self), console=self.console, refresh_per_second=often, transient=True)
                 self._live.start()
 
     def stop(self) -> None:
         """Take the live block away, for a question to the person or at the end. ``handle`` brings it back."""
         with self._lock:
+            self._tab("")
             if self._live is not None:
                 # Rich's stop only tells its refresh thread to end. Waiting for it means nothing redraws the
                 # block once this returns: the thread never waits for the view (``live_block``), so it cannot hang.

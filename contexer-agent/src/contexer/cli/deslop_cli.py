@@ -807,7 +807,8 @@ def _approved(console: Console, ready: Ready, found: _Found, contract: Contract,
     )
     try:
         while not yes:
-            kind, _ = _ask_approval(console, can_correct=False, question=APPROVE_QUESTION)
+            with term.waiting(console):
+                kind, _ = _ask_approval(console, can_correct=False, question=APPROVE_QUESTION)
             if kind == "approve":
                 break
             if kind == "reject":

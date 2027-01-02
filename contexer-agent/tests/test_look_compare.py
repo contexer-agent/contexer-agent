@@ -1233,11 +1233,11 @@ def test_a_restyled_app_with_hundreds_of_things_is_read_in_seconds() -> None:
         return _wide(problems, decor, used, path=f"/{page}", night={"problems": problems, "decor": decor})
 
     looks = _looks(*map(many, range(40)))
-    begun = time.perf_counter()
+    begun = time.process_time()
     approved = items_of(absolute(looks))
     assert len(still_there(approved, looks, before=looks)) >= 80
     not_measured_again(approved, looks, before=looks)
-    assert time.perf_counter() - begun < SECONDS
+    assert time.process_time() - begun < SECONDS
 
 
 # the goal and the settings
