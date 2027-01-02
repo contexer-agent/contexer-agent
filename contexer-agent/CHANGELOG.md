@@ -184,6 +184,11 @@
 
 ### Fixed
 
+- **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
+  sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
+  time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
+  memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
+  that is not opened again.
 - **A run that was killed is in `contexer runs` (#269).** It was missing, and only who knew its id could go on with it. Now it is
   listed as `stopped`, with the step a resume goes on with and the command, and a run that is working as `running`. The next run
   says that the one before it was ended before it finished, gives the `--resume` command, names the files that are not as
