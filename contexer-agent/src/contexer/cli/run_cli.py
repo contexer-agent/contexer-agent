@@ -119,7 +119,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEE
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
-from contexer.crew.reviewer import ReviewNote
+from contexer.crew.reviewer import MAX_CASE_CHARS, ReviewNote
 from contexer.crew.to_read import A_MODELS
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
@@ -1515,6 +1515,9 @@ def _assumed_rows(assumed: list[str]) -> list[tuple[str, str]]:
     return [("Assumed" if index == 0 else " ", row) for index, row in enumerate(rows)]
 
 
+_CASE_CHARS = MAX_CASE_CHARS + 20  # the whole of it: a mask may be longer than what it hides
+
+
 def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
     """What reading the diff found: the notes themselves, the ones that need a person first."""
     order = {"high": 0, "medium": 1, "low": 2}
@@ -1528,6 +1531,8 @@ def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
         seen = f" [dim]{escape(one_line(note.seen))}[/]" if note.category == "look" and note.source == "scan" else ""
         text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said) + seen
         rows.append(("Review" if index == 0 else " ", text))
+        if note.case.strip() and note.severity != "low":  # the note is cut, and this says in one input what goes wrong (#649)
+            rows.append((" ", f"[dim]For example: {escape(one_line(masked_first(note.case), _CASE_CHARS))}[/]"))
     if len(of_diff) > 4:
         rows.append((" ", f"[dim]and {len(of_diff) - 4} more in the report[/]"))
     if outcome.note_repair is not None:  # what became of the turn a model's notes had a part in (#262)
