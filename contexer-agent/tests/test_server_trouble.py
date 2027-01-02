@@ -648,12 +648,24 @@ async def test_a_check_that_is_not_shown_to_the_coding_agent_is_not_said_to_be_s
     project, (_new, earlier) = _app(tmp_path)
     both = _contract(ContractStore(project), NEW, "greets", "adds")
     lost, wrong = _broke("an empty page", BROKEN), _broke("the wrong greeting")
-    script = {"greets": {1: lost, 2: lost, 3: wrong}, "adds": {1: lost, 2: lost, 3: _held()}}
+    slow = _broke("an empty page", STALL)  # a 500 would be repaired: the next test
+    script = {"greets": {1: lost, 2: lost, 3: wrong}, "adds": {1: slow, 2: slow, 3: _held()}}
     ran = await _run(project, (both, earlier), script)
 
     prompt = ran.prompts[1]
     assert f"1 more check(s) did not pass and are not shown: {ADDS}" in prompt and "Save profile" not in prompt
     assert f"replayed 2 failing checks once: {ADDS} still fails; {GREETS} fails, as shown above." in prompt
+
+
+@pytest.mark.anyio
+async def test_a_server_error_is_sent_to_the_coding_agent_though_the_check_is_in_doubt_after_the_restart(tmp_path: Path) -> None:
+    """The run asked a person about the check, and nobody was asked to repair the 500 (#392)."""
+    project, contracts = _app(tmp_path)
+    lost = _broke("an empty page", BROKEN)
+    ran = await _run(project, contracts, {"greets": {1: lost, 2: lost, 3: _held()}})
+
+    assert len(ran.prompts) == 2, ran.outcome.reason
+    assert BROKEN in ran.prompts[1] and "Save profile" not in ran.prompts[1]
 
 
 @pytest.mark.anyio

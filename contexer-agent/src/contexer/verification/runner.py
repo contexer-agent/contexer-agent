@@ -877,7 +877,7 @@ class CheckRunner:
         Two replays can fail for different reasons (#353). Seen on a real app: the first failed an expectation
         with every request answered; in the second the dev server stalled and a click timed out, and that
         replaced the first, so the coding agent was sent the stall and repaired something else. The result is
-        the replay that got further (``CheckResult.reached``), whichever came first, and the later one when they
+        the replay that got further (``CheckResult.stands_over``), whichever came first, and the later one when they
         got as far. The other is quoted beside it (``CheckResult.beside``). Both failed, so the check failed.
 
         A pass proves nothing when other checks changed the data ``first`` failed on (#366): a list page crashed while
@@ -916,7 +916,7 @@ class CheckRunner:
                 last.flaky, last.flaky_how = True, "failed twice and then passed" if first.failed_twice else ""
                 last.first_failure = first.summary()
                 last.trace = last.trace or first.trace  # the trace of the replay that failed
-            elif first.reached() > last.reached():
+            elif first.stands_over(last):
                 mine = set()
                 first.duration_seconds = last.duration_seconds
                 first.beside(last)

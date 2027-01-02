@@ -1294,7 +1294,7 @@ class CheckResult(BaseModel):
         return any(not answered_late(said) for said in self.server_trouble)
 
     def reached(self) -> tuple[int, bool, bool, int]:
-        """How far a replay that failed got, to compare two of one check: the larger is the result (#353).
+        """How far a replay that failed got, to compare two of one check: the larger is the result (#353, ``stands_over``).
 
         First ``got_to``. Then, at one step, a target that was found and did nothing before a target that was not
         found: the first was seen, the second is no proof of anything. Then a replay whose server answered before one
@@ -1302,6 +1302,24 @@ class CheckResult(BaseModel):
         rule never hides a failure: both replays failed, and the other one is quoted beside the result.
         """
         return self.got_to, not self.failed_step, not self.server_failed(), sum(o.passed for o in self.outcomes)
+
+    def stands_over(self, later: CheckResult, *, met: bool = True) -> bool:
+        """Whether this replay is the result when ``later``, another one of the same check, failed too: when it got further.
+
+        A replay a rule doubts (``in_doubt``) gets no repair. So it never stands over one that failed otherwise while the
+        app's server broke, however far it got: that error is the code's to repair (#392). ``met`` off: not by how many
+        expectations held.
+        """
+        if self.in_doubt() and later._server_broke():
+            return False
+        if later.in_doubt() and self._server_broke():
+            return True
+        mine, other = self.reached(), later.reached()
+        return mine > other if met else mine[:3] > other[:3]
+
+    def _server_broke(self) -> bool:
+        """Whether this failure is the code's to repair and the server answered an error that is not a stall."""
+        return not self.in_doubt() and any(not stalled(line) for line in self.server_trouble)
 
     def failed_on(self) -> tuple[str, tuple[tuple[str, str], ...], str]:
         """What this failure is about, to tell two apart: the step, the expectations that did not hold, the exception."""

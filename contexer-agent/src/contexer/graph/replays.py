@@ -271,7 +271,7 @@ def _data_put_back(ctx: RunContext, label: str) -> bool:
 def _later_failure(was: CriterionResult, now: CriterionResult) -> CriterionResult:
     """Which of two failures of one check stands, when ``now`` was seen later: ``now``, as the app has moved on since.
 
-    ``was`` stands only when it got further (``CheckResult.reached``, without the count of expectations): a replay that
+    ``was`` stands only when it got further (``CheckResult.stands_over``, without the count of expectations): a replay that
     ended at an earlier step, or on a failing server, says less than ``was``. The other one is quoted beside it: seen in
     a review, a list page answered 500 while nothing was stored and showed one row too many afterwards, the coding agent
     was told only of the row, and the run succeeded with the crash in the code. What was only a stall of the server is
@@ -280,7 +280,7 @@ def _later_failure(was: CriterionResult, now: CriterionResult) -> CriterionResul
     before, after = was.check_result, now.check_result
     if before is None or after is None:
         return now
-    if before.reached()[:3] > after.reached()[:3]:
+    if before.stands_over(after, met=False):
         before.beside(after)
         was.evidence = before.summary()
         return was

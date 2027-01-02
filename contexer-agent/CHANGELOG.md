@@ -192,6 +192,9 @@
 - **A repair that could not be checked is not said to have broken a check (#473).** When your app's rate limit, or the end of
   its session, stopped the checks of a repair the review had asked for, or Contexer could not sign in, the run said that
   the repair broke a check. It is still undone, and the run now says that it could not be checked, and why.
+- **A server error is repaired when the other replay of the check is in doubt (#392).** One replay failed on a 500, and the
+  other got further and failed on something only a person can judge. The run ended with a question about the check, and
+  the 500 stood only beside it. Now the coding agent is sent the 500, and is still not told what is in doubt.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

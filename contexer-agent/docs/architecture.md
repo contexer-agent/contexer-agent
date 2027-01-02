@@ -1345,7 +1345,9 @@ into.
   server that answered over one that failed (`server_failed`: a late answer is an answer), since "is
   hidden" holds on an error page too; the number of expectations that held. When they are equal it is
   the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
-  over an expectation that failed. A replay the app limited is
+  over an expectation that failed. One thing comes before all of it (`CheckResult.stands_over`, #392): a
+  replay in doubt (`in_doubt`, below) never stands over one that failed otherwise while the server answered an error that is
+  no stall. A doubted failure gets no repair, and the 500 of the app is due one. A replay the app limited is
   never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
   when it failed on something else, or with the same words and a request that broke ("failed the same
   way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
