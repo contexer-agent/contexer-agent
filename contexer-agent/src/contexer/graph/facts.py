@@ -1066,7 +1066,7 @@ def kept_services_line(attempts: Sequence[Attempt], best: int | None) -> str:
     named = " and ".join(f'"{name}"' for name in stands.kept_services)
     return (
         f"The service{'' if one else 's'} {named} could not be started again for attempt {stands.n}: {'it goes' if one else 'they go'} on "
-        f"when {'its command is' if one else 'their commands are'} stopped, as a container does. So {'it' if one else 'they'} may run "
+        f"when {'its command is' if one else 'their commands are'} stopped, as a container does, or could not be stopped. So {'it' if one else 'they'} may run "
         "code from before the change."
     )
 

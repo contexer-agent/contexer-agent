@@ -1712,17 +1712,54 @@ always stopped on exit.
 - Package manager, from the project's folder, else from the top of a workspace in its git
   repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
-  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
-  install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
-  only when `[app] install` is true.
+  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json` in the
+  project; pnpm with a lockfile gets `--frozen-lockfile`, and so do yarn and bun
+  when the lockfile is at the top of a workspace, with `--immutable` for Yarn 2
+  and later (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
+  `.yarnrc.yml`, else the format of the lockfile); else `<manager> install`. A
+  lockfile in the project is in the run's snapshots, and yarn and bun held to it
+  would refuse a turn that gives `package.json` a new package. `npm ci` and pnpm
+  refuse that in a project of its own. Yarn 2 and later probably do too, since
+  an install runs with `CI=1`, for which they keep the lockfile (not tried).
+  Only when `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing or empty, when the last install here
+- Installs when the packages are not there, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
   `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
   on a port of its own would stay in its buffer.
+- The packages are there (`installs.py: installed`) when the app's
+  `node_modules` holds anything; in a workspace also when the one at its top
+  has every name of the app's `dependencies` and `devDependencies`, since yarn,
+  bun and npm often put them only there (#336). The top alone is not enough:
+  it may hold the tools of the repository, or the package manager may keep each
+  app's packages in the app's folder. For Yarn's Plug'n'Play it is
+  `.pnp.cjs` with `.yarn/install-state.gz`, which Yarn writes at an install and
+  nobody commits. A name says nothing of its version. So packages outside the
+  app's folder are not "there" when the lockfile or the app's `package.json` is
+  newer than the last install: the file the package manager writes last, or
+  `~/.contexer/installs/<project hash>.done`, which Contexer writes after one of
+  its own that worked (a manager with nothing to do may leave its file as it is,
+  and bun has none); with neither, the folder itself.
+- No snapshot of a run reaches above the project folder. So a lockfile at the
+  top of a workspace that changed during an install is put back after it, with
+  its time, however the install ends (`DevServer._put_back`); only a kill of
+  Contexer itself leaves it changed. It is replaced in one step
+  (`installs.py: put_back`), after what it held was copied to
+  `~/.contexer/installs/<hash of the top>.kept/` (for its owner only; the last
+  five that differ stay): a person
+  may have written it. When that copy cannot be made, the file is left and
+  named. A `package.json` or `pnpm-workspace.yaml` there that changed meanwhile
+  is named and never touched, and so is a file that was not there before. While
+  this lasts a note for the top (`installs.py: at_the_top`) makes a Contexer in
+  another app of the workspace wait: it would take the changed lockfile for the
+  person's. Making that note is the test (`installs.py: _take`), so two that
+  begin in the same moment see each other, and each deletes only its own. When a
+  package manager
+  refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
+  is made once more without being held to it (`detect.py: free_of_the_lockfile`).
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1735,7 +1772,8 @@ always stopped on exit.
   it was (`npm ci` that refuses the lockfile; one that stops at a file an
   editor holds has emptied others by then), or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
-  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  `.modules.yaml`, Yarn's `.yarn-integrity`, `.yarn-state.yml` or
+  `install-state.gz`, at the top of the workspace too) is newer than
   the note: a person installed by hand, or only the project's own script
   failed. The time of `node_modules` itself says nothing, since a kill leaves
   it newer than the note. Bun writes no such file: after a cut-off and an
@@ -1775,6 +1813,20 @@ always stopped on exit.
   answers 503 until it has built, a proxy 502 or 504 until its app is up, and
   such an app is waited for up to `ready_timeout`. So is a first start, and an
   app that had moved to another port.
+- One command can start two servers, a front end and an API on a port of its
+  own. When the server is stopped, the ports its tree listens on are noted
+  (`listener.py: ports_of`; at the stop and not at the start, because the API
+  can be up later than the page), without those of the range the system hands
+  out, which are others at the next start. Once the page answers after a
+  restart, each noted port must be open again and not another program's
+  (`DevServer._wait_for_the_others`, #382). That ends after 30 s, or after the
+  time the first start took when that was longer, and never after more than
+  `ready_timeout`; the status line then names the port and the checks start. A
+  port stays noted after a restart on changed files: a server one attempt broke
+  is waited for after the repair. One that was taken away costs that time at
+  each of them, until it stays closed after a restart on the same files too
+  (`DevServer.same_files`). Then it is not waited for again, unless it is open at
+  a later stop. macOS cannot say whose a port is, so nothing is waited for there.
 - An error of a start is `quick` when a process ended or the port was held,
   and not when a wait ran out. Only a quick one is tried again in a run.
 - A held port is an error at a restart too, also when the app itself left
@@ -1881,6 +1933,12 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A service whose own process does not end when it is stopped is treated the
+  same way (#391, `StartedServices.not_ended`): the others are stopped and
+  started, this one is used as it is if it still gets ready, and the status
+  line and the result name it. It was skipped before as one that runs, and the
+  run said nothing. Each later restart tries to stop it again, and once that
+  works it is started as any other.
 - A port is held (`port_taken`, the app's own port too) when a connection is
   taken, and free when it is refused. Windows refuses only after two seconds,
   and a program that is busy is late as well (#432). So when 127.0.0.1 and

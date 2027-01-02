@@ -14,6 +14,7 @@ from __future__ import annotations
 import http.server
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -29,9 +30,10 @@ from contexer.agents import ScriptedAgent
 from contexer.appserver import ServiceStartError, devserver, open_app
 from contexer.appserver.detect import free_port
 from contexer.appserver.devserver import DevServer, DevServerError, port_in_use
-from contexer.appserver.services import StartedServices
+from contexer.appserver.services import Service, StartedServices
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
+from contexer.graph.facts import kept_services_line
 from contexer.verification.checks import CheckResult
 from tests.test_stale_server import NEW, _HttpRunner, _no_page, _project, _run  # noqa: F401  (a fixture and helpers)
 
@@ -253,6 +255,82 @@ def test_a_kept_service_with_a_ready_url_has_to_answer_there(tmp_path: Path, doc
         # A wait that ran out, and not a port nobody can free: it is not tried twice, and a repair may help.
         assert not info.value.quick and "already in use" not in str(info.value) and "left running" in str(info.value)
     assert port_in_use(port)
+
+
+# -- a service that cannot be stopped (#391) ------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stuck(monkeypatch: pytest.MonkeyPatch) -> Iterator[set[str]]:
+    """The names of services whose process does not end when it is stopped, as one that hangs in a driver does."""
+    names: set[str] = set()
+    asked: list[Service] = []
+    stop = Service.stop
+
+    def does_not_end(self: Service) -> None:
+        if self.name in names and self.is_alive():
+            asked.append(self)
+            raise subprocess.TimeoutExpired(self.display, 5)
+        stop(self)
+
+    monkeypatch.setattr(Service, "stop", does_not_end)
+    yield names
+    for service in asked:
+        stop(service)
+
+
+def _not_stopped_said(said: list[str]) -> list[str]:
+    return [m for m in said if '"worker"' in m and "could not be stopped" in m]
+
+
+async def test_a_service_that_cannot_be_stopped_is_not_said_to_run_the_new_code(tmp_path: Path, stuck: set[str]) -> None:
+    project, *contracts = _project(tmp_path)
+    port = _and_a_worker(project)
+    stuck.add("worker")
+    ran = await _run(project, (contracts[0], contracts[1]), [{"greets.txt": "new"}], rounds=0)
+
+    assert httpx.get(f"http://127.0.0.1:{port}/greets").text == "old"
+    assert ran.outcome.attempts[0].kept_services == ["worker"]
+    assert "could not be stopped" in kept_services_line(ran.outcome.attempts, None)  # it is no container
+    [caveat] = ran.outcome.caveats
+    assert '"worker" could not be started again' in caveat and "from before the change" in caveat and caveat in ran.outcome.reason
+    [said, left] = _not_stopped_said(ran.said)
+    assert "was not started again" in said and "from before the change" in said
+    assert left == ran.said[-1] and f"port {port}" in left and "container" not in left
+
+
+def test_a_service_that_ends_at_a_later_restart_is_started_again_and_not_named(tmp_path: Path, stuck: set[str]) -> None:
+    project, *_ = _project(tmp_path)
+    port = _and_a_worker(project)
+    said: list[str] = []
+    with open_app(project, on_status=said.append) as app:
+        stuck.add("worker")
+        (project / "greets.txt").write_text("new", encoding="utf-8")
+        for _time in range(2):
+            app.restart()
+            assert app.kept_services == ["worker"] and httpx.get(f"http://127.0.0.1:{port}/greets").text == "old"
+        assert len(_not_stopped_said(said)) == 1
+
+        stuck.clear()
+        said.clear()
+        app.restart()
+        assert app.kept_services == [] and httpx.get(f"http://127.0.0.1:{port}/greets").text == "new"
+        assert [m for m in said if "worker" in m] == [f'Starting the service "worker" (`"{sys.executable}" server.py {port}`)']
+    assert not port_in_use(port)
+
+
+def test_a_service_that_was_not_stopped_has_to_answer(tmp_path: Path, stuck: set[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop that did not end it may have ended what it does: a check beside it would fail for that."""
+    project, *_ = _project(tmp_path)
+    _and_a_worker(project)
+    with open_app(project) as app:
+        stuck.add("worker")
+        assert app.services is not None
+        [worker] = app.services.services
+        worker.settings = worker.settings.model_copy(update={"ready_timeout": 0.5})
+        monkeypatch.setattr(Service, "_ready", lambda *_a: False)
+        with pytest.raises(ServiceStartError, match='"worker".* did not get ready'):
+            app.restart()
 
 
 # -- a port that is slow to answer is not free (#432) -----------------------------------------------------------------------
