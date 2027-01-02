@@ -4360,6 +4360,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   and a stop marker must name the run's own `stopped` snapshot.
   `contexer runs show RUN` says which of the two a resume would do
   (`graph/resume_point.py`); it reads the checkpoint and changes nothing.
+  `contexer runs` lists a run with a checkpoint and no outcome as `stopped`
+  with that sentence, or as `running` while the run lock is a living
+  process's (#269), and the next run names it (`left_by_a_kill`).
 - **Not built.** The Tester does not explore inside the loop: `test` replays
   approved checks only.
 
@@ -4604,6 +4607,19 @@ OpenCode 1.4.3 is such a client: its `tools/call` carries no `_meta`
 to it while a replay runs, and nothing is shown in its place. A
 listener that raises is ignored: the verdict is the result's, with a
 listener or without.
+
+A failed check is left to a person when the page does not tell which item it
+means, or what still holds a name that should be gone was there before its steps
+(`replay.py: _a_persons`, #398): `verdict` gives its name, the reason and what a
+person can do, and no expected value, actual value or page. These are fewer than
+a run leaves to a person (`CheckResult.in_doubt`): a page that stayed as it was,
+threw, or had a failing server is the agent's, and so is a check the rate limit
+stopped. The hook and the server have no baseline: whether such a check passed
+before the agent's work is not known, so one that the agent just broke can be
+left to a person too. When every
+reason is such a check (`only_for_a_person`), the agent is asked for no change
+and the stop hook lets it stop. The outcome stays as it was, and both say that
+the work is not proven.
 
 The server is something the agent may call. The stop hook is something it
 cannot forget, but it can defeat it: the hook reads files in the project,
@@ -6257,7 +6273,9 @@ sequenceDiagram
   `git diff-index --raw`, refused when a path is under `.github/`, is a
   contract other than the approved one, is a symbolic link or a submodule,
   when the contract in it does not hold the approved checks and approval,
-  when it is over 5 MB or adds a secret; then committed with `commit-tree`
+  when it is over 5 MB or adds a secret; a draft for the reasons `hand_off` has
+  (`_held_back`, one function for both: a change that deletes a file holding
+  secrets by name was a ready pull request here, #393); committed with `commit-tree`
   and pushed by id. No file of the change is written to that job's checkout
   and no hook runs. The changed files CI runs (`runs_in_ci.py`) are named in
   the pull request and in the issue's comment. It pushes with the token the
