@@ -55,6 +55,9 @@ class StartPlan:
     port_hint: str = ""
     # Contexer chose the port, and nobody asked for it: another one is as good when it is taken before the start (#504).
     picked: bool = False
+    # The top of the workspace the app belongs to, whose lockfile pins its packages and where they may all be. None: it is
+    # a project of its own.
+    top: Path | None = None
 
     @property
     def url(self) -> str:
@@ -93,6 +96,7 @@ def plan_start(
     manager, named_in = _manager(project, pkg)
     # Runs when node_modules is missing, or after an agent changes dependencies.
     install = _install_argv(manager, project, named_in) if pkg is not None and settings.install else None
+    top = named_in if named_in != project else None
 
     if settings.start:
         port = settings.port or was_on or free_port()
@@ -110,6 +114,7 @@ def plan_start(
             host=settings.host,
             port_hint=start_port_hint(settings),
             picked=not settings.port,
+            top=top,
         )
 
     named = (pkg or {}).get("scripts")
@@ -144,6 +149,7 @@ def plan_start(
         ready_timeout=settings.ready_timeout,
         host=settings.host,
         picked=pinned is None and not settings.port,
+        top=top,
     )
 
 
@@ -188,6 +194,10 @@ _LOCKFILES = (
     ("package-lock.json", "npm"),
     ("npm-shrinkwrap.json", "npm"),
 )
+
+
+# What an install in a folder of a workspace can change at its top, apart from what it installs.
+WRITTEN_AT_THE_TOP = (*(name for name, _ in _LOCKFILES), "package.json", PNPM_WORKSPACE)
 
 
 def package_manager(project: Path, pkg: dict | None) -> str:
@@ -243,9 +253,22 @@ def _install_argv(manager: str, project: Path, named_in: Path) -> list[str]:
     exe = _resolve(manager)
     if manager == "npm" and (project / "package-lock.json").exists():
         return [exe, "ci"]
-    if manager == "pnpm" and (named_in / "pnpm-lock.yaml").exists():
-        return [exe, "install", "--frozen-lockfile"]
+    if manager != "npm" and any((named_in / name).exists() for name, whose in _LOCKFILES if whose == manager):
+        return [exe, "install", "--immutable" if manager == "yarn" and _is_yarn_2(named_in) else "--frozen-lockfile"]
     return [exe, "install"]
+
+
+def _is_yarn_2(top: Path) -> bool:
+    """Whether the project at ``top`` is for Yarn 2 or later. Yarn 1 passes over ``--immutable``, and would write the lockfile."""
+    declared = re.match(r"yarn@(\d+)", str((_package_json_above(top) or {}).get("packageManager") or ""))
+    if declared:
+        return int(declared[1]) > 1
+    if (top / ".yarnrc.yml").exists():  # Yarn 1 reads `.yarnrc`
+        return True
+    try:
+        return "__metadata:" in (top / "yarn.lock").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 def node_install(project: Path) -> tuple[str, str, Path] | None:

@@ -188,6 +188,13 @@
   stops your `[[app.services]]` and starts them again. One whose process did not end was passed over without a word, so a check
   could be judged on the code from before the change. Now it is used as it is only if it still answers, a status line says so,
   and the result names it, as it does for a container that goes on. The next restart tries to stop it again.
+- **An install in a yarn or bun workspace leaves the lockfile at the top as it is (#336).** Yarn and bun now get the option that
+  keeps an existing lockfile unchanged, in a workspace and elsewhere (`--immutable` for Yarn 2 and later, else
+  `--frozen-lockfile`), as npm and pnpm did. So a lockfile that does not match `package.json` makes the install fail, and the
+  run says that, where yarn 1 and bun could write a new one. Packages that are all at the top of the workspace are found there, and
+  so is a Yarn project without `node_modules`: these were installed again at every start. When an install changes a lockfile
+  or a `package.json` above the project folder all the same, a status line names it. Tried with stand-ins for yarn and bun,
+  not yet with the real ones.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

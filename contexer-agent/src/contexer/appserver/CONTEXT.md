@@ -12,7 +12,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | `startline.py` | `example_start`: the `start` line to show without a plan |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`, `listens_here`: whose a port is, and if it is taken |
-| `installs.py` | `made`, `unfinished`: an unfinished install is made again |
+| `installs.py` | `installed`, `made`, `unfinished`: is an install due, also in a workspace |
 | `services.py` | `[[app.services]]`: `services_of`, `Services`: other processes an app needs |
 | `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put data back before a check |
 | `liveserver.py` | `live_servers`: the servers elsewhere the app would use |

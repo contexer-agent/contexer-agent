@@ -1296,7 +1296,9 @@ next attempt that changes a file makes it again, once if it ends with the same
 error, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
-empty. The services start before that install. When one of them does not
+empty. In a workspace it also looks for the app's packages at the top. A lockfile
+that is there is never rewritten: one that does not match `package.json` makes the
+install fail. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is
 made beside them, and that service is started again; if the install fails, it
 is made once more when all of them run. A database that itself runs from

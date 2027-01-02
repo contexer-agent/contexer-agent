@@ -17,6 +17,8 @@ that did not start) is given the masked text, and none has to remember to.
 from __future__ import annotations
 
 import collections
+import hashlib
+import os
 import re
 import socket
 import subprocess
@@ -28,8 +30,8 @@ from typing import IO
 
 import httpx
 
-from contexer.appserver.detect import StartPlan
-from contexer.appserver.installs import being_made, has_packages, linked_to, made, unfinished
+from contexer.appserver.detect import WRITTEN_AT_THE_TOP, StartPlan
+from contexer.appserver.installs import being_made, has_packages, installed, linked_to, made, unfinished
 from contexer.appserver.listener import listener_in_tree, listens_here
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -205,8 +207,9 @@ class DevServer:
             self._install()
 
     def install_due(self) -> bool:
-        """Whether a start installs first: ``node_modules`` is missing or empty, or what an install that did not finish left."""
-        return bool(self.plan.install_argv) and self._go_by_folder and (not has_packages(self.plan.cwd) or unfinished(self.plan.cwd))
+        """Whether a start installs first: the packages are not there, or are what an install that did not finish left."""
+        where = self.plan.cwd, self.plan.top
+        return bool(self.plan.install_argv) and self._go_by_folder and (not installed(*where) or unfinished(*where))
 
     def skip_install(self, why: str) -> None:
         """Start without the install that is due, and say why."""
@@ -225,7 +228,7 @@ class DevServer:
     def start(self, install: bool = True) -> str:
         """Install dependencies if missing (unless the caller has seen to that), start the server, and wait until it answers."""
         self._open_log()
-        if install and self.install_due() and linked_to(self.plan.cwd) is None:  # through a link it could empty another folder
+        if install and self.install_due() and linked_to(self.plan.cwd, self.plan.top) is None:  # through a link it could empty another folder
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it. At a
         # restart too: what an earlier start left there (a container goes on without its client) has the old code.
@@ -291,17 +294,37 @@ class DevServer:
             self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
 
     def _install(self) -> None:
+        before = self._files_at_the_top()
+        try:
+            self._make_the_install()
+        finally:
+            for path, now in self._files_at_the_top().items():
+                if now != before.get(path):
+                    name = Path(os.path.relpath(path, self.plan.cwd)).as_posix()
+                    self.on_status(f"The install changed {name}, above the project folder. A run does not put that file back: look at it with git")
+
+    def _files_at_the_top(self) -> dict[Path, str]:
+        """What an install may change above the project folder, where no snapshot of a run reaches, each with a digest (#336)."""
+        found: dict[Path, str] = {}
+        for path in [self.plan.top / name for name in WRITTEN_AT_THE_TOP] if self.plan.top is not None else []:
+            try:
+                found[path] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                continue
+        return found
+
+    def _make_the_install(self) -> None:
         assert self.plan.install_argv is not None
         leave_if_stopping()
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
-        again = ": the last install here did not finish" if unfinished(self.plan.cwd) else ""
+        again = ": the last install here did not finish" if unfinished(self.plan.cwd, self.plan.top) else ""
         self.on_status(f"Installing dependencies (`{display}`){again}")
         self._record_command(display)
-        nothing = not has_packages(self.plan.cwd)
+        nothing = not self._has_any_package()
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
             argv, env = self.plan.install_argv, self._env()
-            proc = made(self.plan.cwd, lambda: run_tree(argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping))
+            proc = made(self.plan.cwd, lambda: run_tree(argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping), self.plan.top)
         except subprocess.TimeoutExpired as exc:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
@@ -309,7 +332,7 @@ class DevServer:
             raise DevServerError(
                 f"Dependency install failed: {exc}",
                 self.log_tail(),
-                stops=nothing and has_packages(self.plan.cwd) and self.install_due(),
+                stops=nothing and self._has_any_package() and self.install_due(),
                 printed=self.printed(),
             ) from exc
         except OSError as exc:
@@ -318,12 +341,15 @@ class DevServer:
         for line in lines:
             self._record(line)
         leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
-        self._go_by_folder = proc.returncode == 0 and has_packages(self.plan.cwd)
+        self._go_by_folder = proc.returncode == 0 and installed(self.plan.cwd, self.plan.top)
         if proc.returncode != 0:
             why = install_error_code(lines)
             said = f"`{display}` exited with code {proc.returncode}" + (f": {why}" if why else "")
             said += f"; {self.log_path.name} says why" if self.log_path is not None else ""
             raise DevServerError(said, self.log_tail(), quick=True, printed=self.printed())
+
+    def _has_any_package(self) -> bool:
+        return has_packages(self.plan.cwd) or (self.plan.top is not None and has_packages(self.plan.top))
 
     def _spawn(self) -> None:
         self._record_command(self.plan.display)

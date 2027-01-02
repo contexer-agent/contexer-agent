@@ -113,6 +113,37 @@ def test_a_pnpm_workspace_installs_what_the_lockfile_at_its_top_pins(web: Path) 
 
 
 @pytest.mark.parametrize(
+    "lockfile, holds, top, more, command",
+    [
+        ("yarn.lock", "# yarn lockfile v1\n", {}, (), "yarn install --frozen-lockfile"),
+        ("yarn.lock", "# by yarn\n\n__metadata:\n  version: 8\n", {}, (), "yarn install --immutable"),
+        ("yarn.lock", "", {"packageManager": "yarn@1.22.22"}, (), "yarn install --frozen-lockfile"),
+        ("yarn.lock", "", {"packageManager": "yarn@4.5.0+sha512.ab"}, (), "yarn install --immutable"),
+        ("yarn.lock", "", {"packageManager": "yarn@1.22.22"}, (".yarnrc.yml",), "yarn install --frozen-lockfile"),
+        ("yarn.lock", "", {}, (".yarnrc.yml",), "yarn install --immutable"),
+        ("bun.lock", "", {}, (), "bun install --frozen-lockfile"),
+        ("bun.lockb", "", {}, (), "bun install --frozen-lockfile"),
+    ],
+)
+@pytest.mark.parametrize("below", [True, False], ids=["in a workspace", "a project of its own"])
+def test_yarn_and_bun_leave_the_lockfile_as_it_is(
+    web: Path, lockfile: str, holds: str, top: dict[str, str], more: tuple[str, ...], command: str, below: bool
+) -> None:
+    """`--immutable` is an option of Yarn 2 and later. Yarn 1 passes over one it does not know, and writes the file (#336)."""
+    root = web.parents[1]
+    _workspace(root, lockfile, **top)
+    (root / lockfile).write_text(holds, encoding="utf-8")
+    _write(root, *more)
+    assert (node_install(web if below else root) or ("", "", None))[1] == command
+
+
+@pytest.mark.parametrize("manager", ["yarn@4.5.0", "yarn@1.22.22", "bun@1.3.0"])
+def test_with_no_lockfile_there_is_none_to_leave_as_it_is(web: Path, manager: str) -> None:
+    (web.parents[1] / "package.json").write_text(json.dumps({"packageManager": manager, "workspaces": ["apps/*"]}), encoding="utf-8")
+    assert _install(web) == ["install"]
+
+
+@pytest.mark.parametrize(
     "packages, member",
     [
         (["apps/web"], True), (["./apps/web/"], True), (["apps/*"], True), (["apps/**"], True), (["**"], True), (["*/w*"], True),

@@ -259,7 +259,7 @@ port = 5173                              # default: a free port
 host = "localhost"                       # the name the browser opens the app at; default 127.0.0.1
 ready_path = "/"
 ready_timeout = 120
-install = true                           # npm ci (lockfile) / npm install when node_modules is missing,
+install = true                           # from the lockfile when there is one, when packages are missing,
                                          # and again when an agent changes dependencies
 pass_env = false                         # true: give the app the values of .env, for an app that reads no such file
 allow_hosts = ["staging.acme.dev"]       # servers elsewhere the app may use while checks run; others are asked about

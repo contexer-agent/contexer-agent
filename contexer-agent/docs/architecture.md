@@ -1707,17 +1707,31 @@ always stopped on exit.
 - Package manager, from the project's folder, else from the top of a workspace in its git
   repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
-  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
-  install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
-  only when `[app] install` is true.
+  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`; for
+  the others `<manager> install --frozen-lockfile` with a lockfile of theirs
+  beside what names them, and `--immutable` for Yarn 2 and later
+  (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
+  `.yarnrc.yml`, else the format of the lockfile; Yarn 1 passes over an option
+  it does not know and would write the file); else `<manager> install`. Only
+  when `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing or empty, when the last install here
+- Installs when the packages are not there, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
   `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
   on a port of its own would stay in its buffer.
+- The packages are there (`installs.py: installed`) when the app's
+  `node_modules` holds anything; in a workspace also when the one at its top
+  has every name of the app's `dependencies` and `devDependencies`, since yarn,
+  bun and npm often put them only there (#336). The top alone is not enough:
+  it may hold the tools of the repository, or the package manager may keep each
+  app's packages in the app's folder. For Yarn's Plug'n'Play it is
+  `.pnp.cjs` with `.yarn/install-state.gz`, which Yarn writes at an install and
+  nobody commits. No snapshot of a run reaches above the project folder, so the
+  lockfiles and the `package.json` at the top are compared before and after an
+  install, and a status line names one that changed.
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1730,7 +1744,8 @@ always stopped on exit.
   it was (`npm ci` that refuses the lockfile; one that stops at a file an
   editor holds has emptied others by then), or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
-  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  `.modules.yaml`, Yarn's `.yarn-integrity`, `.yarn-state.yml` or
+  `install-state.gz`, at the top of the workspace too) is newer than
   the note: a person installed by hand, or only the project's own script
   failed. The time of `node_modules` itself says nothing, since a kill leaves
   it newer than the note. Bun writes no such file: after a cut-off and an

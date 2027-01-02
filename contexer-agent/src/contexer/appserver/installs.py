@@ -10,6 +10,9 @@ the person's own, perhaps because Contexer's hangs here.
 
 The note is a small file in Contexer's per-user folder (``CONTEXER_HOME``) and never in the project, where it could
 be committed. One that cannot be written changes nothing: the start then goes by the folder alone.
+
+In a workspace the packages of an app are often all at its top, where the lockfile is (``top``; None for a project of
+its own), and the app's folder has no ``node_modules`` (#336).
 """
 
 from __future__ import annotations
@@ -30,14 +33,18 @@ INSTALLS_DIR = "installs"
 # What npm, pnpm and Yarn (1, and later) write into `node_modules` once the packages are in place. Bun writes nothing:
 # after an install by hand there, Contexer makes one more.
 _FINISHED = (".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml")
+# What Yarn 2 and later writes beside its lockfile once it has installed. It is not committed.
+_YARN_STATE = ".yarn/install-state.gz"
+# A project of Yarn without `node_modules` (Plug'n'Play), installed on this computer. `.pnp.cjs` alone can come with a clone.
+_PNP = ("yarn.lock", ".pnp.cjs", _YARN_STATE)
 # Seconds after which a noted install does not run any more, whatever the note says: more than its limit (devserver.py).
 _LONGEST = 1000
 
 
-def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]]) -> subprocess.CompletedProcess[bytes]:
+def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]], top: Path | None = None) -> subprocess.CompletedProcess[bytes]:
     """Run ``install`` with a note that it runs. One that does not work, or is cut off, leaves a note that it did not finish."""
-    before = _read(project) if unfinished(project) else None
-    whole = _packages(project) if before is None else {}
+    before = _read(project) if unfinished(project, top) else None
+    whole = _packages(project, top) if before is None else {}
     cut_off: dict[str, Any] = {"at": time.time_ns()}
     after: dict[str, Any] | None = cut_off
     try:
@@ -45,7 +52,7 @@ def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]
         ended = install()
         # Over a whole folder, one that is refused at once (`npm ci` and an old lockfile) changes nothing. One that stops at
         # a file another program holds has emptied the rest by then.
-        if ended.returncode == 0 or (whole and whole == _packages(project)):
+        if ended.returncode == 0 or (whole and whole == _packages(project, top)):
             after = None
         return ended
     except OSError:  # the package manager could not be started: nothing was written
@@ -63,26 +70,54 @@ def has_packages(project: Path) -> bool:
         return False
 
 
-def _packages(project: Path) -> dict[str, int]:
+def installed(project: Path, top: Path | None = None) -> bool:
+    """Whether the packages of ``project`` are there: in its own ``node_modules``, or all it asks for at the ``top``.
+
+    At the top there may be the tools of the repository alone, or a package manager that keeps each app's packages in the
+    app's folder: then a start would find nothing, so each name in the app's ``package.json`` is looked for.
+    """
+    if has_packages(project) or all(((top or project) / name).exists() for name in _PNP):
+        return True
+    return top is not None and has_packages(top) and all((top / "node_modules" / name).exists() for name in _asked_for(project))
+
+
+def _asked_for(project: Path) -> list[str]:
+    try:
+        package = json.loads((project / "package.json").read_text(encoding="utf-8"))
+        return [*(package.get("dependencies") or {}), *(package.get("devDependencies") or {})]
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):  # said where the start is planned
+        return []
+
+
+def _packages(project: Path, top: Path | None) -> dict[str, int]:
     """Each package in ``node_modules``, and the file written last, by when it changed. Not what else a tool keeps there."""
-    folder = project / "node_modules"
     found: dict[str, int] = {}
-    for path in [*folder.glob("[!.@]*"), *folder.glob("@*/*"), *(folder / name for name in _FINISHED)]:
-        try:
-            found[str(path)] = path.stat().st_mtime_ns
-        except OSError:
-            continue
+    for at in _folders(project, top):
+        folder = at / "node_modules"
+        for path in [*folder.glob("[!.@]*"), *folder.glob("@*/*"), *_written_last(at)]:
+            try:
+                found[str(path)] = path.stat().st_mtime_ns
+            except OSError:
+                continue
     return found
 
 
-def unfinished(project: Path) -> bool:
+def _folders(project: Path, top: Path | None) -> list[Path]:
+    return [project] if top is None else [project, top]
+
+
+def _written_last(folder: Path) -> list[Path]:
+    return [*(folder / "node_modules" / name for name in _FINISHED), folder / _YARN_STATE]
+
+
+def unfinished(project: Path, top: Path | None = None) -> bool:
     """Whether the last install Contexer made here did not finish, and no package manager has put the packages in place since."""
     note = _read(project)
     if note is None or _runs_elsewhere(note):
         return False
-    for name in _FINISHED:
+    for path in [path for folder in _folders(project, top) for path in _written_last(folder)]:
         try:
-            if (project / "node_modules" / name).stat().st_mtime_ns > note["at"]:
+            if path.stat().st_mtime_ns > note["at"]:
                 _write(project, None)
                 return False
         except OSError:
@@ -96,10 +131,10 @@ def being_made(project: Path) -> bool:
     return note is not None and _runs_elsewhere(note)
 
 
-def linked_to(project: Path) -> Path | None:
+def linked_to(project: Path, top: Path | None = None) -> Path | None:
     """The folder ``node_modules`` is a link to: a symlink, or a junction on Windows. None when it is a folder of its own."""
-    folder = project.resolve() / "node_modules"
-    return folder.resolve() if folder.is_dir() and folder.resolve() != folder else None
+    folders = [at.resolve() / "node_modules" for at in _folders(project, top)]
+    return next((folder.resolve() for folder in folders if folder.is_dir() and folder.resolve() != folder), None)
 
 
 def _runs_elsewhere(note: dict[str, Any]) -> bool:
