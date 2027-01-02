@@ -21,13 +21,14 @@ Replays checks in a browser and holds the check language. Group: Proof
 | `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0007) |
 | `instead.py` | "Edit Car loan" as the "Edit" in that row |
 | `says.py` | What an element says to a person |
-| `readfacts.py` | Reads a page's rows and form fields |
+| `readfacts.py` | A page's rows and fields |
 | `verifier.py` | Runs a goal's criteria |
 | `sight.py` | How far off a press's answer is |
-| `near.py` | What is closest to a target not found |
-| `left_data.py` | What earlier checks may have saved |
-| `pagecut.py` | The masked page around what a failed step names |
-| `shown_name.py` | A control the goal quotes, in other words |
+| `twice.py` | A double click, what it sent |
+| `near.py` | The closest to a target not found |
+| `left_data.py` | What checks before saved |
+| `pagecut.py` | The masked page around a failed step |
+| `shown_name.py` | A control in other words |
 | `access.py` | Signed-in `GET`s asked with no session |
 | `routes.py` | `[checks.routes]`: requests answered from files |
 | `uploads.py` | The file an `upload` step may set |
