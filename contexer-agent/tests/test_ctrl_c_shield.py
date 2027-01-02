@@ -193,6 +193,17 @@ def test_work_in_work_and_work_in_another_thread() -> None:
     assert ended[-1] == "elsewhere"
 
 
+@pytest.mark.usefixtures("python_s_own_handler")
+def test_a_stop_from_outside_waits_too() -> None:
+    before, ended = signal.signal(signal.SIGTERM, signal.default_int_handler), list[bool]()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            procutil.to_the_end(lambda: (signal.raise_signal(signal.SIGTERM), time.sleep(0.05), ended.append(True)))
+        assert ended == [True] and signal.getsignal(signal.SIGTERM) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 _PRESSED = """
 import os, signal, sys, threading, time
 from contexer import procutil
