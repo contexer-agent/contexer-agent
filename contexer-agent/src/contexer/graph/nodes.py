@@ -202,6 +202,7 @@ from contexer.graph.facts import (
 )
 from contexer.graph.found_code import ask_the_found_code
 from contexer.graph.kept_secrets import (
+    changed_inside,
     changed_since_the_start,
     drop_when_as_before,
     keep_before_the_first_turn,
@@ -821,10 +822,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # How long the session this turn continues had waited: what its first call reads from the cache depends on it.
         ended = state.get("turn_ended")
         idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
-        before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project)  # what no snapshot holds (#227)
+        before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project) | ctx.shadow.repositories()  # what no snapshot holds (#227, #466)
         if state.get("note_repair"):  # on a model's word alone: what git ignores is named as well, as an undo does not bring it back
             before_turn[n] |= await asyncio.to_thread(_ignored, ctx)
-        for path in changed_since_the_start(ctx) if begun else ():
+        for path in [*changed_since_the_start(ctx), *changed_inside(ctx)] if begun else ():
             before_turn[n].pop(path, None)  # changed before the stop: it counts as changed in this turn
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
@@ -2012,9 +2013,9 @@ async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, chang
     ignores, for a turn that a model's note had a part in (crew/model_notes.py).
     """
     if before is None:  # the run was stopped between the turn and here: only the copy of the secret files can tell
-        moved = changed_since_the_start(ctx)
+        moved = [*changed_since_the_start(ctx), *changed_inside(ctx)]
     else:
-        after = await asyncio.to_thread(fingerprint, ctx.project)
+        after = await asyncio.to_thread(fingerprint, ctx.project) | ctx.shadow.repositories()
         moved = changed_outside(before, {**after, **(await asyncio.to_thread(_ignored, ctx) if ignored else {})})
         if moved:
             _files_changed(ctx)  # this turn's, not the run's list: an app reads its .env and its packages when it starts

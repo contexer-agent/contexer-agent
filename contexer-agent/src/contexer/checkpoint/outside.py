@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 from contexer.checkpoint.sqlitefile import look, look_behind, same, written_at
@@ -120,6 +120,21 @@ def ignored_files(project: str | Path, ignored: Sequence[str]) -> dict[str, str]
                 stat = (Path(project) / path).lstat()
                 found[path] = f"{stat.st_size}:{stat.st_mtime_ns}"
     return found
+
+
+def files_digest(folder: Path, files: Iterable[str]) -> str:
+    """A digest of the path, size and time of ``files`` in ``folder``, which is a repository of its own (``shadow.py: repositories``).
+
+    Not of what :func:`fingerprint` names by itself (files that hold secrets, databases), nor of what a tool writes.
+    """
+    digest = hashlib.sha1(usedforsecurity=False)
+    for path in sorted(files)[:_MAX_FILES]:
+        if loadable(path.rpartition("/")[2]) or path.lower().endswith(_BY_A_TOOL):
+            continue
+        with contextlib.suppress(OSError):
+            stat = (folder / path).lstat()
+            digest.update(f"{path}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode("utf-8", errors="replace"))
+    return digest.hexdigest()
 
 
 def _by_a_tool(folder: str) -> bool:

@@ -184,6 +184,11 @@
 
 ### Fixed
 
+- **A git repository inside the project stops no run, and a change in it is named (#466).** With one that had no commit yet, the
+  run ended at once in git's own words. With one that had a commit, what the coding agent changed in that folder was in no
+  snapshot, and nothing said so. Now the run starts, says before the coding turn which folders hold a repository of their own,
+  and names one whose files changed: in the result, the report and the pull request, which is a draft then, and in what
+  `contexer restore` says. Contexer writes nothing into such a folder. A submodule is named only when its files changed.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

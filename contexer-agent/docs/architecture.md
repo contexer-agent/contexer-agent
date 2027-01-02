@@ -4426,6 +4426,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the same repository, which it looks for itself. Those the person had are folders of the
   project, as before. A symbolic link is recorded as a link, never what is
   behind it.
+- A repository inside the project that is not the project's own is never
+  written to. git records the commit it is on and none of its files; one
+  without a commit would stop `git add --all`, so that is left out
+  (`_add_all`). The last line of a snapshot's message has a digest of the files
+  in each (`repositories`, by path, size and time; git is asked for the names
+  with an empty index, so no setting of that repository is read).
+  `changed_inside` compares it with now, for a run's result and a restore.
 - The snapshot before a `contexer restore` puts the ignore files back too, so
   what it left out is noted as well (`<run>.undo`), and `--undo` goes by that:
   a rule that lets a file in again would have it deleted. An undo moves both

@@ -25,7 +25,6 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 
 - `graph/`, `cli/`, `crew/`, `agents/`, `github/` and `integrations/` snapshot, diff and restore through it.
 - `appserver/reset.py`, `verification/uploads.py`, `workflow/`: `left_out`, `ignored_by_git`, `TOOL_LEFTOVERS`.
-- The hand-over, the reviewer and the changed-files list read the cut diff.
 - `graph/nodes.py` fingerprints with `outside.py` around each coding turn (#227); `contexer restore` names the
   databases written to since.
 
@@ -33,7 +32,8 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 
 - Never leave a project worse than found: snapshot first, restore exactly. A restore deletes and writes over only
   what a snapshot holds; the rest stays, named. What was ignored when the run began is in none (`begin`).
-- Never touch the user's own `.git`, branches, index or stash. Git runs with hooks, fsmonitor and external diff
+- Never touch the user's own `.git`, branches, index or stash, nor a repository inside the project: no snapshot
+  has its files, a change is named (`repositories`). Git runs with hooks, fsmonitor and external diff
   off: what an agent left in a repository must not run.
 - The agent can write to `shadow.git`, so before each call its config is written again and `info/attributes`
   removed. No filter driver runs, whatever an attributes file says, and git gets no repository token.
@@ -44,11 +44,11 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 - A database with another state of its log is a damaged one: git never reads or writes either (`databases.py`).
 - SQLite opens only copies: opening a database changes it. One behind a link is not read (#373).
 - A home folder or a drive root is no work tree.
-- The lock names the holder by process id and start time; a dead holder's is taken over. A second run's revert
-  would wipe the first one's work.
+- The lock names the holder by process id and start time; a dead holder's is taken over.
 
 ## Tests
 
 `tests/test_checkpoint.py`, `tests/test_going_back.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`,
-`tests/test_diff_order.py`, `tests/test_local_databases.py`, `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`.
+`tests/test_diff_order.py`, `tests/test_local_databases.py`, `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`,
+`tests/test_repository_inside.py`.
 Reference: `docs/architecture.md`, §10.
