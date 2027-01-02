@@ -100,8 +100,9 @@ def _part_of(said: str, text: str) -> int | None:
 
 
 def _said(expectation: Expectation) -> str:
-    """The text that is to be on the page. A text that ``contains`` one says it of a part, as a text that is visible does (#648)."""
-    if expectation.kind == "visible" and expectation.target is not None:
+    """The text that is to be on the page. A text that ``contains`` one says it of a part, as a text that is visible does (#648).
+    So does a count of at least one (#654)."""
+    if (expectation.kind == "visible" or (expectation.kind == "count" and (expectation.min or 0) > 0)) and expectation.target is not None:
         return expectation.target.text or ""
     return (expectation.equals or expectation.contains or "") if expectation.kind == "text" else ""
 
@@ -242,7 +243,7 @@ def cancels_a_number(check: Check, cancel: int, saved: Saved, seen: str | None) 
 
     def unchanged(e: Expectation, text: str) -> int | None:
         """Where ``e`` reads ``text`` of the row as it was, and nothing else of the page can be what it reads; else None."""
-        said, inside = _said(e), e.target is not None and e.target.within is not None
+        said, inside = _said(e), (e.within or (e.target is not None and e.target.within)) is not None
         beside = [other for other in row.texts if other is not text] + ([] if inside else there_too)
         if not said or any(_folded(said) in _folded(other) for other in beside) or _folded(said) not in _folded(text):
             return None

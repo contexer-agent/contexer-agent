@@ -318,6 +318,11 @@
   another check uses for an amount are flagged. And where a check takes money off a balance and the goal says what is shown when
   it is 0, two amounts with cents are asked for that come to all of it: an app that does not round was proven so far. A draft
   that reads the balance with `contains` is read as well: a live one did, and got neither (#648).
+- **A goal that says what clearing a field does is checked (#655).** "Clearing the instructions removes them from the list" was
+  in no check of a live draft, and nobody was told. A form that leaves an empty field out of what it sends keeps the old text
+  and passed. Now a check is asked for that saves a text, empties the field, saves again and expects the text gone.
+- **A count of a text says that it is there (#654).** A check that cancels an edit and expects "at least 1" of the old text was
+  said to be missing.
 - **The end of a run shows the example of a review note (#649).** The note was cut after 160 characters, before it said what goes
   wrong, and "Save payment of $500, response lost; ... balance drops $1,000" was in the report and the pull request only. It stands under each high
   and medium note now.
