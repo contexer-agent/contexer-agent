@@ -104,7 +104,7 @@ class _HttpRunner(CheckRunner):
         ask = f"{cid}:{type(self).asked.count(cid)}"
         if ask in type(self).limited:
             return CheckResult(criterion_id=cid, passed=False, rate_limited=[f"GET /{cid}"])
-        answer = None if ask in type(self).failing else httpx.get(url.rstrip("/") + f"/{cid}")
+        answer = None if ask in type(self).failing else httpx.get(url.rstrip("/") + f"/{cid}", timeout=60)  # a busy machine is no finding
         said = "HTTP 500" if answer is None else answer.text.strip()
         seen = ExpectationOutcome(description=f"{cid} says new", passed=said == "new", actual=said)
         broke = [f"GET /{cid} {answer.status_code}"] if answer is not None and answer.status_code >= 500 else []

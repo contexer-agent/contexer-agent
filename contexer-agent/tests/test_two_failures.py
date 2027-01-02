@@ -26,6 +26,8 @@ from contexer.controller.shared import signatures
 from contexer.crew.checkfacts import suspected
 from contexer.crew.diagnoser import Failure, _seen, fix_prompt
 from contexer.evidence.report import _criterion_row
+from contexer.graph.doubt import doubted_labels, only_doubted
+from contexer.graph.replays import _later_failure
 from contexer.observer.network import MAX_TROUBLE, MAX_WRITES, RequestLog
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
@@ -332,6 +334,47 @@ async def test_what_a_doubted_replay_saw_is_not_handed_to_the_coding_agent_besid
             assert SHOWN in text and OLDER not in text and TWO_LISTS not in text
             assert "Its other replay failed in a way only a person can judge" in text
             assert BOOM in text  # a request that failed is the app's own, whatever the check asks for
+
+
+def _row(result: CheckResult) -> CriterionResult:
+    return CriterionResult(criterion_id=CID, description="d", passed=False, evidence=result.summary(), method="assertion", check_result=result)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["older", "expectation", "step"])
+@pytest.mark.parametrize("doubted_first", [True, False])
+async def test_a_server_error_is_repaired_when_the_replay_that_got_further_is_doubted(kind: str, doubted_first: bool) -> None:
+    """The 500 stood only beside a question about the check, and the run ended for a person with no repair (#392)."""
+    boomed, doubted = _not_found(1, server_trouble=[BOOM]), _doubted(kind)
+    first, second = (doubted, boomed) if doubted_first else (boomed, doubted)
+    in_an_attempt = await _again(first.model_copy(deep=True), second.model_copy(deep=True))
+    after_a_restart = _later_failure(_row(first.model_copy(deep=True)), _row(second.model_copy(deep=True))).check_result
+    for result in (in_an_attempt, after_a_restart):
+        assert result is not None and not result.passed and result.failed_twice
+        whole = run_result({CID: result})
+        assert doubted_labels(whole) == {} and only_doubted(whole) == ""
+        prompt = repair_prompt(whole.contracts[0].contract, whole, repeated=[], reverted_from=None)
+        for text in (prompt, fix_prompt([Failure(title="t", check=CHECK, result=result)]), _seen(result)):
+            assert BOOM in text and OLDER not in text and TWO_LISTS not in text
+            assert "Its other replay failed in a way only a person can judge" in text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "other",
+    [
+        _doubted("older"),
+        _doubted("older", server_trouble=[BOOM]),  # the 500 changed nothing of what the check saw
+        _not_found(1, server_trouble=[STALL]),
+        _not_found(1, server_trouble=[LATE]),
+        _not_found(1),
+    ],
+    ids=["the same doubt", "the same doubt beside a 500", "a stall", "a late answer", "no trouble"],
+)
+async def test_a_doubted_failure_with_no_server_error_in_the_other_replay_gets_no_repair_as_before(other: CheckResult) -> None:
+    for first, second in ((_doubted("older"), other), (other, _doubted("older"))):
+        whole = run_result({CID: await _again(first.model_copy(deep=True), second.model_copy(deep=True))})
+        assert list(doubted_labels(whole)) and only_doubted(whole)
 
 
 @pytest.mark.anyio

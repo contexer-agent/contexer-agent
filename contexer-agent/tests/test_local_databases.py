@@ -704,7 +704,9 @@ def test_a_row_the_app_wrote_to_its_log_does_not_turn_a_lucky_pass_into_a_fix(tm
     ]
     turns[1]["outside_changes"] = moved
     state: Any = {"n": 2, "attempts": turns, "changed": [], "outside_changes": moved}
-    run: Any = SimpleNamespace(settings=RunSettings(), contract=None, others=[], app=None, result={1: failed}.get, event=lambda *_said, **_data: None)
+    run: Any = SimpleNamespace(
+        settings=RunSettings(), contract=failed.contracts[0].contract, others=[], unbuilt=[], app=None, result={1: failed}.get, event=lambda *_said, **_data: None
+    )
 
     _flaky_on_the_same_files(run, state, passed)
 

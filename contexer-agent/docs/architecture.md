@@ -1345,7 +1345,11 @@ into.
   server that answered over one that failed (`server_failed`: a late answer is an answer), since "is
   hidden" holds on an error page too; the number of expectations that held. When they are equal it is
   the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
-  over an expectation that failed. A replay the app limited is
+  over an expectation that failed. One thing comes before all of it (`CheckResult.stands_over`, #392): a
+  replay in doubt (`in_doubt`, below) never stands over one that failed otherwise while the server answered an error that is
+  no stall. A doubted failure gets no repair, and the 500 of the app is due one. Any such error counts, also one that has
+  nothing to do with the check, and with one repair round the run can then end as `failed_checks`, where it asked a person
+  before. A run that stops on the same failure three times quotes the doubt in its reason (`same_failure_line`). A replay the app limited is
   never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
   when it failed on something else, or with the same words and a request that broke ("failed the same
   way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
@@ -1364,8 +1368,8 @@ into.
   app still has. Not when nothing had run before its first replay and the second failed the same way: what the check
   added itself is then not why. It is no part of `summary`, `failure_report`, a reason or a caveat, because those reach a
   coding agent, a pull request or a commit status: a repair that reads "left data may be why" stops looking. The terminal, the
-  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` takes it
-  away, as what is said of such a pass names the reset. What to do about it is said once, at the end of a command
+  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` puts
+  what makes such a pass count there instead, so the check's own line names the reset (#573). What to do about it is said once, at the end of a command
   (`left_data.py: at_the_end`, `cli/gate_cli.py: data_rows`) and in the report, and not where another line names the
   reset; in CI only when a failed check has the hint. Its limits: a check that fails on what an earlier command left has
   only that command's end line, unless its two replays saw different things; in a later attempt of a run a wrong app's check
@@ -2329,7 +2333,11 @@ result (a coding turn that was cut off, a flaky or a stubbed check:
 One such run ends on another attempt. When the repair a review asked for leaves
 an earlier check failing on both codes, and the attempt it was asked on did
 not, the repair is undone as one that broke a check is (`score`): the run
-succeeds on the attempt that passed, with a caveat that names the check.
+succeeds on the attempt that passed, with a caveat that names the check. So is a
+repair of which nothing was seen, because the app stopped its checks (429, signed
+out) or Contexer could not sign in: it is said to be one that could not be checked, and why (`repair_not_checked`,
+#473), and not one that broke a check. Where the sign-in worked on the attempt that passed, that is said too, as the
+repair may be why, with the files of the repair that name the sign-in.
 
 **The next run** finds the check failing before its first turn, so it is
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,
@@ -5764,7 +5772,12 @@ flowchart LR
   a step did not find its target, which is how a page that crashed often looks (its verdict is `unverified`); not
   when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`). A check the app stopped
   in this attempt is asked about once more when it was replayed after the others (`_replay_not_checked`): a 429
-  in between hid the failure. That looks one attempt back, so a 429 for the whole of an attempt still hides it.
+  in between hid the failure. The failure is that of the last attempt in which the check ran, as long as no turn since
+  changed a file (`_same_files`, `_last_ran`): a 429 for the whole of an attempt hid a crash in the one before it (#573).
+  A turn that changed a file ends that, whatever the file: it may be the repair, so the pass counts.
+  What an undone attempt changed and no snapshot holds (`.env`, a package) ends it too: only its files were put back.
+  A correction of the check by a person ends it for what the old one expected, and not for a crash: a server error that is
+  no stall, or an exception of the page, in either replay (`CheckResult.broke`), is in the code still.
   When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
   nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is
