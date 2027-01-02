@@ -237,7 +237,7 @@ async def test_a_sign_in_page_that_was_silent_once_is_opened_again(opened: Calla
     assert asked == ["/login"] * 2
 
 
-@pytest.mark.parametrize(("free", "said"), [(180, "180 MB of memory are free"), (6000, ""), (None, "")])
+@pytest.mark.parametrize(("free", "said"), [(180, "180 MB of memory free"), (6000, ""), (None, "")])
 async def test_a_sign_in_page_that_stays_silent_names_both_causes(
     opened: Callable[..., tuple[str, list[str]]], soon: None, monkeypatch: pytest.MonkeyPatch, free: int | None, said: str
 ) -> None:
@@ -247,8 +247,18 @@ async def test_a_sign_in_page_that_stays_silent_names_both_causes(
         await _ends(CheckRunner().sign_in(url, "/login", SIGNS_IN))
     told = str(refused.value)
     assert refused.value.page_silent and asked == ["/login"] * 2
-    assert "endless loop" in told and "too busy" in told and "a second time" in told
+    assert "endless loop" in told and "too busy" in told and "opened twice" in told
+    assert len(f"Contexer could not sign in (3 tries): {told}") <= 200  # what the last line of a run keeps of it
     assert said in told and ("MB" in told) == bool(said)
+
+
+async def test_a_page_that_goes_silent_when_it_is_loaded_and_before_anything_is_typed_is_opened_again(
+    opened: Callable[..., tuple[str, list[str]]], soon: None
+) -> None:
+    """A page that takes over in the browser after it was loaded: the first step is still looking for its field."""
+    url, asked = opened("document.querySelector('input').disabled = true; addEventListener('load', () => setTimeout(loop, 300))", "")
+    await _ends(CheckRunner().sign_in(url, "/login", Check.model_validate({"steps": [A_MOMENT, FILL, SAVE], "expect": [SAVED]})))
+    assert asked == ["/login"] * 2
 
 
 async def test_a_sign_in_page_that_goes_silent_after_a_step_is_not_opened_again(opened: Callable[..., tuple[str, list[str]]], soon: None) -> None:
@@ -275,6 +285,7 @@ expect = [{ kind = "visible", target = { text = "Editing" } }]
     for told in (session.sign_in_advice, session.sign_in_failure(app)):
         assert "[auth] steps" not in told and "account" not in told and "credentials" not in told and "`host`" not in told
     assert "Close other programs" in session.sign_in_advice
+    assert "take [auth] out of contexer.toml" in session.sign_in_advice  # the page with the loop may be what the goal repairs
 
 
 def test_the_free_memory_is_a_number_or_not_known() -> None:

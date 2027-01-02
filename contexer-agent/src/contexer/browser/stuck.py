@@ -33,18 +33,20 @@ LITTLE_MEMORY = 500
 
 
 class PageStuck(Exception):
-    """The page stopped answering, and its context was closed for it. ``silent``: it was there, and gave no sign of life."""
+    """The page stopped answering, and its context was closed for it. ``silent``: the page was there; both causes that can have."""
 
-    def __init__(self, why: str, silent: bool = False) -> None:
+    def __init__(self, why: str, silent: str = "") -> None:
         super().__init__(why)
         self.silent = silent
 
 
 def why_silent() -> str:
-    """Both causes of a page that is silent from the start. Nothing in the browser tells them apart."""
+    """Both causes of a page that is silent from the start. Nothing in the browser tells them apart.
+
+    Asked before the page is closed, which gives back the memory it held."""
     free = free_memory()
-    little = f"; only {free} MB of memory are free" if free is not None and free < LITTLE_MEMORY else ""
-    return f"a script on it may run in an endless loop, or this computer is too busy to show it{little}"
+    little = f" ({free} MB of memory free)" if free is not None and free < LITTLE_MEMORY else ""
+    return f"a script on it may run in an endless loop, or this computer is too busy{little}"
 
 
 def free_memory() -> int | None:
@@ -95,7 +97,7 @@ class _Watch:
 
     def __init__(self, context: Any) -> None:
         self.why = ""  # why the context was closed
-        self.silent = False  # the page was there and did not answer; not one that did not come
+        self.silent = ""  # of a page that was there and did not answer, not of one that did not come: why_silent
         self._context = context
         self._asked: asyncio.Future[Any] | None = None  # the last question
         self._on_its_way: set[Any] = set()  # the documents that were asked for and have no answer yet
@@ -134,6 +136,6 @@ class _Watch:
                 if now - began > OPENED_WITHIN:
                     return f"the page that was being opened did not come within {OPENED_WITHIN:.0f} s"
             elif now - silent > SILENT_FOR:
-                self.silent = True
+                self.silent = why_silent()
                 return f"the page stopped answering for {SILENT_FOR:.0f} s: a script on it may run in an endless loop"
         return ""

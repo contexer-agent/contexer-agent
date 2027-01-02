@@ -276,7 +276,7 @@ class VerificationSession:
                         self.verifier.runner.sign_in_again = partial(self.sign_in_again, app)
                         return self._signed_in_state
                     except SignInError as exc:
-                        problem, self.sign_in_page_silent = str(exc), exc.page_silent
+                        problem, self.sign_in_page_silent = str(exc), bool(exc.page_silent)
                     except BrowserStartError as exc:
                         self.no_browser = problem = did_not_start(exc)
                         break  # it was started twice, and no patience with the page helps
@@ -344,7 +344,7 @@ class VerificationSession:
         """What a person does about a sign-in that failed before a draft or a run."""
         unset = self.unset_sign_in_values
         if self.sign_in_page_silent:
-            return WAIT_FOR_THE_PAGE
+            return f"{WAIT_FOR_THE_PAGE} {BUILDS_THE_SIGN_IN}"
         fix = f"Set {' and '.join(unset)} in the environment or in the project's .env, then run this again." if unset else FIX_THE_SIGN_IN
         return f"{fix} {BUILDS_THE_SIGN_IN}"
 

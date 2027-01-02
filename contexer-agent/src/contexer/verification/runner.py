@@ -22,7 +22,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from contexer.addresses import credential_values, has_credentials, without_credentials
 from contexer.browser.launch import BrowserStartError, chromium, close_browser
-from contexer.browser.stuck import PageStuck, answering, why_silent
+from contexer.browser.stuck import PageStuck, answering
 from contexer.observer.browser import did_not_start
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
@@ -386,9 +386,10 @@ def _missed_too(result: CheckResult, others: list[CheckResult]) -> bool:
 class SignInError(Exception):
     """The configured login flow did not reach a signed-in state.
 
-    ``page_silent``: its page gave no sign of life twice, before any step was done, so no step and no account is why (#629)."""
+    ``page_silent``: its page gave no sign of life before any step was done, so no step and no account is why (#629), and what
+    can be why instead."""
 
-    def __init__(self, why: str, page_silent: bool = False) -> None:
+    def __init__(self, why: str, page_silent: str = "") -> None:
         super().__init__(why)
         self.page_silent = page_silent
 
@@ -631,9 +632,9 @@ class CheckRunner:
         self.cold = False
         # Set for every sign-in: a click or key that was sent is made, and what the page shows then decides (`_was_sent`, #580).
         self.signs_in = False
-        # Whether a step of the replay under way has begun, and whether its page was silent before one had (#629).
-        self._step_begun = False
-        self._silent_at_first = False
+        # Whether the replay under way did anything on its page, and why that may have been silent before it did (#629).
+        self._did_something = False
+        self._silent_at_first = ""
         self.trace = trace
         # Whether what one check stores is there for the next one (gate/session.py: data_stays, which sets it), and how
         # many replays and data commands may have changed it so far (#366).
@@ -1057,7 +1058,7 @@ class CheckRunner:
         ``first_load`` is how long, in seconds, the pages of the sign-in may take together to load and show
         what a step is about, on a dev server that has not compiled them yet (`_first_page`, #337).
 
-        A page that gives no sign of life before the first step is opened once more: nothing was typed or sent by then, and a
+        A page that gives no sign of life before a step did anything on it is opened once more: nothing was typed or sent, and a
         computer short of memory does that to a right page (#629).
         """
         how = (base_url, path, flow, screenshot, timeout_scale, quiet_first, first_load)
@@ -1071,7 +1072,7 @@ class CheckRunner:
         except SignInError as exc:
             if not exc.page_silent:
                 raise
-            raise SignInError(f"the sign-in page stopped answering while it was opened, also when it was opened a second time: {why_silent()}", page_silent=True) from None
+            raise SignInError(f"the sign-in page was opened twice and did not answer: {exc.page_silent}", exc.page_silent) from None
 
     async def _sign_in_once(
         self, base_url: str, path: str, flow: Check, screenshot: Path | None, timeout_scale: float, quiet_first: bool, first_load: float
@@ -1296,7 +1297,7 @@ class CheckRunner:
         The evidence too: a page can start its loop when everything was seen, and nobody can use it then.
         """
         result, page = CheckResult(criterion_id=criterion_id, passed=False), None
-        self._step_begun = self._silent_at_first = False
+        self._did_something, self._silent_at_first = False, ""
         try:
             async with answering(context):
                 result, page = await self._exercise(context, url, criterion_id, check, **how)
@@ -1304,7 +1305,7 @@ class CheckRunner:
                     await self._capture_evidence(context, page, result, artifacts_dir, tracing)
             return result, page
         except PageStuck as stuck:
-            self._silent_at_first = stuck.silent and not self._step_begun
+            self._silent_at_first = "" if self._did_something else stuck.silent
             with masking(self.secrets), masking(credential_values(url)):
                 return _stopped_answering(result, check, str(stuck)).masked(mask_here()), None
 
@@ -1514,7 +1515,7 @@ class CheckRunner:
             todo = deque(enumerate(check.steps, 1))
             while todo:
                 n, step = todo.popleft()
-                got_to, self._step_begun = n, True
+                got_to = n
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
@@ -1567,6 +1568,7 @@ class CheckRunner:
 
                     told.begin(_has_one_of(credential_secrets(check)))
                 self._begun[page] = False
+                self._did_something |= step.target is None and step.action != "wait"  # the others: `_acts`
                 try:
                     await self.perform(page, step, url, came=came, leaves=leaves, before_instead=read_again)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1906,12 +1908,16 @@ class CheckRunner:
         await self._keep_pressed(page, step.target, found)
         self._read_names(page, control, self.action_timeout * 1000)
         await self._before_acting(page, control)
-        self._begun[page] = True
+        self._acts(page)
         try:
             await _act(control, step.action, "", self.action_timeout * 1000, signs_in=self.signs_in)
         except Exception as exc:
             raise InsteadNotDone(exc, control) from _Log(str(exc))
         return how
+
+    def _acts(self, page: Page) -> None:
+        """The driver is told to act now: what comes after may be done, also when the page never says so."""
+        self._begun[page] = self._did_something = True
 
     async def _keep_pressed(self, page: Page, target: Locator | None, found: InItsRow) -> None:
         """Before the press of ``found`` for ``target``: where an expectation of the same name finds that control again."""
@@ -1986,7 +1992,7 @@ class CheckRunner:
             await self._before_acting(page, file_input)
             await file_input.first.wait_for(state="attached", timeout=timeout)
             named = [file_input.nth(i) for i in range(min(await file_input.count(), _VISIBILITY_SCAN_LIMIT))]
-            self._begun[page] = True
+            self._acts(page)
             await self._upload(page, named, found, timeout)
             return
 
@@ -2008,7 +2014,7 @@ class CheckRunner:
                 may_be = False
                 began += await self._before_acting(page, target)
                 left = max(1.0, timeout - (time.monotonic() - began) * 1000)
-            self._begun[page] = True
+            self._acts(page)
             if step.action in ("check", "uncheck"):
                 return await _tick(target, step.action, left, of=timeout, clicked=self._clicked.pop(page, False))
             await _act(target, step.action, value, left, signs_in=self.signs_in, box=box)
@@ -2044,7 +2050,7 @@ class CheckRunner:
                 elements = (await target.element_handles())[:_VISIBILITY_SCAN_LIMIT]
                 if not elements:
                     raise _Left
-                self._begun[page] = True
+                self._acts(page)
                 if found is not None:
                     await self._upload(page, elements, found, looks.left())
                 elif step.action in ("check", "uncheck"):
