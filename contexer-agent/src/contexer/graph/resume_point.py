@@ -53,13 +53,17 @@ def resume_point(project: Path, run_id: str) -> str:
     checkpoint = path / CHECKPOINT_FILE
     if not checkpoint.is_file():
         return ""
+    try:
+        return _read_point(project, path, run_id)
+    except Exception:  # one that cannot be read, or holds anything else (an agent can write it), says nothing; `run --resume` explains it
+        return ""
+
+
+def _read_point(project: Path, path: Path, run_id: str) -> str:
     from langgraph.checkpoint.sqlite import SqliteSaver
 
-    try:
-        with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
-            snapshot = shape_only(saver).get_state({"configurable": {"thread_id": run_id}})
-    except Exception:  # a checkpoint that cannot be read says nothing; `run --resume` explains it when asked
-        return ""
+    with SqliteSaver.from_conn_string(str(path / CHECKPOINT_FILE)) as saver:
+        snapshot = shape_only(saver).get_state({"configurable": {"thread_id": run_id}})
     values: Mapping[str, Any] = snapshot.values or {}
     if not values or not snapshot.next:
         return ""
@@ -168,16 +172,20 @@ def left_by_a_kill(project: Path, resumed: str = "") -> str:
         return ""
     said = f"Run {run} was ended before it finished."
     changed: list[str] = []
-    shadow = ShadowRepo(project, run)
-    if (found := shadow.resolve(f"{run}/0")) is not None:
-        changed = shadow.changed_paths(found, shadow.snapshot())
-    if changed:
-        files = "1 file is not as it found it" if len(changed) == 1 else f"{len(changed)} files are not as it found them"
-        said += f" {files}: {named(changed)}."
+    try:
+        shadow = ShadowRepo(project, run)
+        if (found := shadow.resolve(f"{run}/0")) is not None:
+            changed = shadow.changed_paths(found, shadow.snapshot())
+    except (OSError, SnapshotError):
+        pass  # a damaged snapshot of that run is no reason to refuse this one
     if resume_point(project, run):
         said += f" To go on with it, stop this run and use `contexer run --resume {run}`."
     if changed:
-        said += f" `contexer restore {run} --attempt 0` puts the project back as it found it."
+        files = "1 file is not as it found it" if len(changed) == 1 else f"{len(changed)} files are not as it found them"
+        said += (
+            f" {files}, any change of your own since then among them: {named(changed)}. `contexer restore {run} --attempt 0` puts "
+            f"the project back as it found it and undoes your own changes too; `contexer restore {run} --undo` brings them back."
+        )
     return said
 
 

@@ -27,8 +27,9 @@ def test_it_names_the_run_its_files_and_both_ways_on(tmp_path: Path) -> None:
     _killed(tmp_path)
     said = resume_point.left_by_a_kill(tmp_path)
     assert f"Run {KILLED} was ended before it finished" in said
-    assert '2 files are not as it found them: "app.js", "new.js"' in said
-    assert f"`contexer run --resume {KILLED}`" in said and f"`contexer restore {KILLED} --attempt 0`" in said
+    assert '2 files are not as it found them' in said and 'among them: "app.js", "new.js".' in said
+    assert said.index(f"`contexer run --resume {KILLED}`") < said.index(f"`contexer restore {KILLED} --attempt 0`") < said.index("--undo`")
+    assert "any change of your own since then among them" in said and "undoes your own changes too" in said
     assert (tmp_path / "app.js").read_text(encoding="utf-8") == "half-made"  # it only says so
 
 
@@ -38,6 +39,17 @@ def test_it_names_no_file_that_is_as_it_was_found(tmp_path: Path) -> None:
     (tmp_path / "new.js").unlink()
     said = resume_point.left_by_a_kill(tmp_path)
     assert f"`contexer run --resume {KILLED}`" in said and "restore" not in said and "as it found" not in said
+
+
+def test_a_damaged_snapshot_refuses_no_run(tmp_path: Path) -> None:
+    _killed(tmp_path)
+    shadow = ShadowRepo(tmp_path)
+    tree = shadow._git("rev-parse", f"refs/contexer/{KILLED}/0^{{tree}}").strip()
+    lost = shadow.git_dir / "objects" / tree[:2] / tree[2:]
+    lost.chmod(0o600)
+    lost.unlink()
+    said = resume_point.left_by_a_kill(tmp_path)
+    assert f"`contexer run --resume {KILLED}`" in said and "restore" not in said
 
 
 @pytest.mark.parametrize("how", ["it finished", "a later run took the files", "it is the one resumed", "no run"])

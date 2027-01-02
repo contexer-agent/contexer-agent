@@ -440,14 +440,26 @@ def _say_how_to_go_on(rows: list[dict[str, Any]], project: Path) -> None:
     left = [row for row in rows if row["outcome"] == STOPPED]
     if not left:
         return
-    name = who_works(project)
-    # A new run takes the lock before it has an id, so its lock has none: it is the newest of them.
-    working = left[0]["run_id"] if name == "" else name
+    working, since = who_works(project) or (None, 0.0)
+    if working == "":
+        # A new run takes the lock before it has an id, so its lock has none: it is the newest of them, once it has a checkpoint.
+        working = left[0]["run_id"] if _checkpoint_time(project, left[0]["run_id"]) >= since else None
     for row in left:
         if row["run_id"] == working:
             row.update(outcome="running", detail="no outcome yet")
         else:
-            row["detail"] = f"did not finish. {_resume_line(project, row['run_id'], None)}".rstrip()
+            # The lock of a run on another computer, in a folder both see, says nothing here.
+            resumes = _resume_line(project, row["run_id"], None)
+            row["detail"] = "no outcome written" + (f". If it is not running: {resumes}" if resumes else "")
+
+
+def _checkpoint_time(project: Path, run: str) -> float:
+    from contexer.graph.build import CHECKPOINT_FILE
+
+    try:
+        return (project / CONTEXER_DIR / RUNS_DIR / run / CHECKPOINT_FILE).stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _proven_of(decision: dict[str, Any]) -> str:

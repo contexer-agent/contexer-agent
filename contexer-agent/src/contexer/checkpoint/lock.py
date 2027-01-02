@@ -40,10 +40,16 @@ def run_lock(project_dir: str | Path, run: str = "") -> Iterator[None]:
             path.unlink()
 
 
-def who_works(project_dir: str | Path) -> str | None:
-    """The name in the project's lock while the process that holds it is alive ('' for a new run), or None. Takes nothing."""
-    holder = _holder(Path(project_dir).resolve() / LOCK_FILE)
-    return str(holder.get("run") or "") if holder is not None and still_running(holder) else None
+def who_works(project_dir: str | Path) -> tuple[str, float] | None:
+    """The name in the project's lock ('' for a new run) and when it was taken, while the process that holds it is alive; or None."""
+    path = Path(project_dir).resolve() / LOCK_FILE
+    holder = _holder(path)
+    if holder is None or not still_running(holder):
+        return None
+    try:
+        return str(holder.get("run") or ""), path.stat().st_mtime
+    except OSError:  # it ended just now
+        return None
 
 
 # A lock file that cannot be read and is younger than this is being written by a run that is starting.

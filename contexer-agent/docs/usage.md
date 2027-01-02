@@ -840,6 +840,7 @@ went off) wrote no outcome. `contexer runs` lists it as `stopped`, with the
 `--resume` command, and one that is working now as `running`. The next
 `contexer run` says so too, names the files that are not as the ended run
 found them, your own changes since among them, and how to put them back.
+That `contexer restore` undoes your changes too; its `--undo` brings them back.
 
 `contexer runs show <run>` says where a stopped run would continue from,
 before you resume it:

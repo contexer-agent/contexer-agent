@@ -186,12 +186,13 @@
 
 - **A run that was killed is in `contexer runs` (#269).** It was missing, and only who knew its id could go on with it. Now it is
   listed as `stopped`, with the step a resume goes on with and the command, and a run that is working as `running`. The next run
-  says that the one before it was ended before it finished, names the files that are not as that run found them, and gives the
-  `--resume` and `restore` commands.
+  says that the one before it was ended before it finished, gives the `--resume` command, names the files that are not as
+  that run found them, your own changes since among them, and says how to put them back and how to undo that.
 - **An agent that asks through MCP or the stop hook is no longer told to fix a check only a person can judge (#398).** When the
-  page may be right and the check unclear, `contexer_verify` and the stop hook now give the check's name and the reason, and say
-  that a person has to decide. With only such checks the agent is asked for no change and may stop. The checks still count as not
-  passed, and the work as not proven.
+  page does not tell which item a check means, or what still holds a name that should be gone was there before, `contexer_verify`
+  and the stop hook now give the check's name and the reason, and say that a person has to decide. With only such checks the agent
+  is asked for no change and may stop. The checks still count as not passed, and the work as not proven. A button that does
+  nothing, a page that throws and a server that fails are still the agent's to fix.
 - **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
   ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
   request names the file.
