@@ -15,8 +15,8 @@ ignored are removed, which is what makes a revert a real revert.
 It deletes and writes over only what a snapshot holds: what else stands in
 the way of a file stays, and is named (``there.py``). What the run's first snapshot
 left out is in no later one, whatever an ignore file says by then (``begin``).
-A git repository inside the project is never written to, and no file of it is in a snapshot: each snapshot
-notes what was in it (``repositories``), so that a change there can be named.
+A snapshot holds no file of a git repository inside the project, and a restore changes no file that is there: each
+snapshot notes what was in it (``repositories``), so that a change there can be named.
 
 The repository is a folder in the project, so the coding agent can write to it.
 Before each git call its settings are put back to Contexer's own, and no
@@ -43,7 +43,7 @@ from pathlib import Path
 from contexer.checkpoint import databases
 from contexer.checkpoint.ignored import among, fold, ignored_now, left_out_now
 from contexer.checkpoint.outside import changed, files_digest, inside, named
-from contexer.checkpoint.there import REPOSITORY, in_the_way, junction
+from contexer.checkpoint.there import REPOSITORY, in_the_way, is_there, junction, junctions_in
 from contexer.procutil import AS_STORED, REPOSITORY_TOKENS, run_to_the_end, to_the_end
 from contexer.secretfiles import is_secret_file, is_template
 
@@ -106,6 +106,8 @@ _FROZEN_FILE = "contexer-frozen"
 _MAX_FROZEN = 5000
 # There once the person's own repository has been asked what it ignores (``_freeze_ignored``).
 _ASKED_FILE = "contexer-asked-repository"
+# Folders that `DEFAULT_EXCLUDES` names as such: not searched for junctions (``ShadowRepo._digest_of``).
+_NOT_LOOKED_INTO = frozenset({".git", *(pattern.strip("/") for pattern in DEFAULT_EXCLUDES if pattern.endswith("/"))})
 # What a run may be called where its snapshots are listed or dropped: one ref-name component, nothing git reads as a pattern.
 _RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _PRUNE_PROGRAM = "gc.recentObjectsHook"
@@ -114,6 +116,8 @@ MEANWHILE = "during-asked"
 
 # The last line of a snapshot's message: what was in each repository inside the project (``ShadowRepo.repositories``).
 _INSIDE = "Repositories inside the project: "
+# Ends the digest of a repository in which git could not read a folder. Two of them alike say nothing of that folder.
+_UNREAD = " could not be read"
 
 _IDENTITY = {
     "GIT_AUTHOR_NAME": "contexer",
@@ -193,9 +197,20 @@ def _named_in(listed: str) -> list[str]:
     return [line for line in listed.split("\n") if line]
 
 
+def _literal(path: str) -> str:
+    """``path`` as an ignore pattern that means it alone."""
+    return re.sub(r"([\\*?\[\]!# ])", r"\\\1", path)
+
+
 def _before_log(name: str) -> str:
-    """``name`` without the end that SQLite gives a log; '' when it has none."""
-    return next((name[: -len(log)] for log in _LOGS if name.endswith(log)), "")
+    """The database whose log ``name`` can be, where that has a name of another kind than ``DATABASES``; '' when none."""
+    name = next((name[: -len(log)] for log in _LOGS if name.endswith(log)), "")
+    return "" if name.lower().endswith(DATABASES) else name
+
+
+def _with_their_wal(logs: set[str], known: Collection[str]) -> set[str]:
+    """``logs`` without each ``-shm`` that has no ``-wal`` beside it, there or in ``known``: SQLite makes none alone."""
+    return {path for path in logs if not path.endswith("-shm") or (wal := f"{path[: -len('-shm')]}-wal") in logs or wal in known}
 
 
 class ShadowRepo:
@@ -216,11 +231,14 @@ class ShadowRepo:
         self.links: dict[str, str] = {}  # the junctions there when the run began (``fold``) -> where they led
         self.made_links: list[str] = []  # those the run made or led elsewhere, as the last snapshot found them
         # Databases with a name of another kind than ``DATABASES``: told by their first bytes, and looked into only where a log is
-        # beside one (``_learn``, ``_entries``). ``_beside_logs``: what has one on the disk, as the last snapshot found it.
+        # beside one (``_learn``, ``_look_into``). ``_logs_by_bytes``: the files beside one that are told to be a log in the same way;
+        # another file there is a file like any other. ``_beside_logs``: what has one on the disk, as the last snapshot found it.
         self._by_bytes: set[str] = set()
         self._beside_logs: set[str] = set()
-        self._is_sqlite: dict[str, bool] = {}  # a blob -> whether it is one
+        self._logs_by_bytes: set[str] = set()
+        self._told: dict[tuple[str, str], bool] = {}  # a blob and the end of its name -> whether it is such a log ("": a database)
         self._inside: set[str] = set()  # the repositories inside the project, as the last snapshot found them: `lib/`
+        self._unread: set[str] = set()  # those of which it is not known whether they changed, as ``changed_inside`` found them
         self.made_meanwhile: set[str] = set()  # files somebody made while the run had put other code in: in no later snapshot, as what is left out
         if run:
             self._read(run)
@@ -251,7 +269,8 @@ class ShadowRepo:
         A snapshot holds the commit one is on, and nothing when it has none. What its own ignore files leave out does not
         count. None of its settings is read: the agent can have written them.
         """
-        return {path: self._digest_of(path) for path in sorted(self._inside) if self._is_there(path)}
+        found = {path: self._digest_of(path) for path in sorted(self._inside) if self._is_there(path)}
+        return {path: digest for path, digest in found.items() if digest}
 
     def unsubmodules(self) -> list[str]:
         """Those of ``repositories`` that the person's own repository does not have as a submodule."""
@@ -271,35 +290,55 @@ class ShadowRepo:
             then = json.loads(last.removeprefix(_INSIDE)) if last.startswith(_INSIDE) else None
         except ValueError:
             then = None
+        self._unread = set()
         if not isinstance(then, dict):
             return []
         before = {str(path): str(digest) for path, digest in then.items()}
-        now = {path: self._digest_of(path) for path in {*before, *self._inside} if self._is_there(path)}
+        now = {path: digest for path in {*before, *self._inside} if self._is_there(path) and (digest := self._digest_of(path))}
+        self._unread = {path for path, digest in now.items() if _UNREAD in digest or _UNREAD in before.get(path, "")}
         return changed(before, now)
+
+    def unread_inside(self) -> list[str]:
+        """Those ``changed_inside`` cannot answer for, as git could not read a folder in them, then or now. Some are in its answer too."""
+        return sorted(self._unread)
 
     def _is_there(self, folder: str) -> bool:
         """Whether ``folder`` is one in the project, and not behind a link the run made."""
         path = self.work_tree / folder
-        return path.is_dir() and not path.is_symlink() and inside(self.work_tree, folder) and folder.rstrip("/") not in self.made_links
+        return is_there(path) and not path.is_file() and not path.is_symlink() and inside(self.work_tree, folder) and folder.rstrip("/") not in self.made_links
 
     def _digest_of(self, folder: str) -> str:
-        """Which files are in the repository ``folder`` is asked of git with an empty index and without that repository."""
-        files: list[str] = []
+        """Which files are in the repository ``folder`` is asked of git with an empty index and without that repository.
+
+        '' when it is gone by now. It never fails: the coding agent can make a folder that git cannot read, and no snapshot or
+        restore may stop for that. The digest says so then (``_UNREAD``). A junction counts as one file: behind it can be the
+        folder it is in, or one outside the project.
+        """
+        root, unread = self.work_tree / folder, ""
+        try:
+            files = junctions_in(root, _NOT_LOOKED_INTO)
+        except OSError:
+            return f"{files_digest(root, [])}{_UNREAD}"
+        links = [*files]
         pending = [""]
         with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
-            without = [f"--exclude={pattern}" for pattern in DEFAULT_EXCLUDES]
             while pending:
                 at = pending.pop()
-                listed = self._git(
-                    "ls-files", "--others", "-z", "--exclude-per-directory=.gitignore", *without,
-                    index=Path(scratch) / "index", tree=self.work_tree / folder / at, errors="surrogateescape",
-                )  # fmt: skip
+                without = [f"--exclude={pattern}" for pattern in (*DEFAULT_EXCLUDES, *(f"/{_literal(link[len(at) :])}" for link in links if link.startswith(at)))]
+                try:
+                    listed = self._git(
+                        "-c", "core.longPaths=true", "ls-files", "--others", "-z", "--exclude-per-directory=.gitignore", *without,
+                        index=Path(scratch) / "index", tree=root / at, errors="surrogateescape",
+                    )  # fmt: skip
+                except SnapshotError:
+                    unread = _UNREAD if is_there(root / at) else unread
+                    continue
                 for path in listed.split("\0"):
                     if path.endswith("/"):  # another one in it
                         pending.append(at + path)
                     elif path:
                         files.append(at + path)
-        return files_digest(self.work_tree / folder, files)
+        return files_digest(root, files) + unread if is_there(root) else ""
 
     def keep(self, ref: str, commit: str) -> None:
         self._git("update-ref", f"refs/contexer/{ref}", commit)
@@ -385,13 +424,29 @@ class ShadowRepo:
         repository inside the project; when that is not as it was, it is said.
         """
         left = self._restore(commit)
-        if self.say is not None and (other := self.changed_inside(commit)):
+        if self.say is not None:
+            self._say_what_is_inside(commit)
+        return left
+
+    def _say_what_is_inside(self, commit: str) -> None:
+        """After a restore: the repositories inside the project that are not as they were, and those made since in a folder of it."""
+        moved = self.changed_inside(commit)
+        unread = self.unread_inside()
+        if other := [path for path in moved if path not in unread]:
             one = len(other) == 1
             self._tell(
                 f"Not put back: {named(other)}, {'a git repository' if one else 'git repositories'} of {'its' if one else 'their'} own inside the "
                 f"project. Files in {'it' if one else 'them'} changed after this snapshot was taken, and no snapshot holds them."
             )
-        return left
+        if unread:
+            self._tell(
+                f"Could not be read: {named(unread)}, {'a git repository of its own' if len(unread) == 1 else 'git repositories of their own'} inside the project. Whether files there changed after this "
+                "snapshot was taken is not known, and no snapshot holds them."
+            )
+        files = [path for path, (mode, _) in self._entries(commit).items() if mode in _FILE_MODES]
+        folders = {path[:at] for path in files for at, char in enumerate(path) if char == "/"}
+        if made := sorted(f"{folder}/.git" for folder in folders if is_there(self.work_tree / folder / ".git")):
+            self._tell(f"Left as it is: {named(made)}. It makes that folder a git repository of its own, and no snapshot holds it. Delete it if you did not make it.")
 
     def _restore(self, commit: str) -> list[str]:
         self._ensure()
@@ -414,7 +469,7 @@ class ShadowRepo:
             wanted = self._without(wanted, sorted(stays))
             then = {path: entry for path, entry in then.items() if path not in stays}
         kept |= self._own_databases(now) - links
-        theirs = [name + end for name in kept for end in ("", *_LOGS)]
+        theirs = [name + end for name in kept for end in ("", *self._logs_of(name))]
         there = {fold(path) for path in (*then, *theirs)}
         gone = [path for path in now if fold(path) not in there]
         if not kept:
@@ -425,11 +480,13 @@ class ShadowRepo:
             try:
                 left = self._check_out(self._without(wanted, theirs), gone)
                 for name in sorted(kept):
-                    if all(now.get(name + end) == then.get(name + end) for end in ("", *databases.LOGS)):
+                    logs = self._logs_of(name)
+                    rows = ("", *(log for log in logs if log in databases.LOGS))
+                    if all(now.get(name + end) == then.get(name + end) for end in rows):
                         continue
-                    new = {end: written / (name + end) for end in ("", *databases.LOGS) if name + end in then}
+                    new = {end: written / (name + end) for end in rows if name + end in then}
                     # Ctrl+C is held until it stands there: a database on its way has no name a person knows.
-                    if not to_the_end(functools.partial(databases.put, self.work_tree / name, new)):
+                    if not to_the_end(functools.partial(databases.put, self.work_tree / name, new, ("", *logs))):
                         left.append(name)
                         continue
                     now.pop(name, None)
@@ -489,24 +546,35 @@ class ShadowRepo:
         # "100644 blob <id>" in a snapshot, "100644 <id> 0" in the index
         found = {path: (about.split()[0], about.split()[2 if commit else 1]) for about, _, path in entries}
         if commit:
-            self._look_into(commit, found, {_before_log(path) for path in found})
+            self._look_into(commit, found)
         return found
 
-    def _look_into(self, commit: str, entries: Mapping[str, tuple[str, str]], names: set[str]) -> None:
-        """Find the databases that are told by their bytes among ``names``, as ``commit`` has them. Never a file that holds secrets."""
-        for name in entries.keys() & names - self._by_bytes:
-            mode, blob = entries[name]
-            if mode not in _FILE_MODES or name.lower().endswith(DATABASES) or is_secret_file(name):
-                continue
-            if blob not in self._is_sqlite:
+    def _look_into(self, commit: str, entries: Mapping[str, tuple[str, str]], names: Collection[str] = ()) -> None:
+        """Find the databases that are told by their bytes, as ``commit`` has them: those with a log beside them, and among
+        ``names``. Never a file that holds secrets."""
+
+        def told(path: str, end: str) -> bool:
+            mode, blob = entries[path]
+            if mode not in _FILE_MODES or is_secret_file(path):
+                return False
+            if (blob, end) not in self._told:
                 with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:  # to a file: it can be larger than the memory
-                    self._is_sqlite[blob] = databases.is_sqlite(self._write_out(commit, [name], Path(scratch)) / name)
-            if self._is_sqlite[blob]:
-                self._by_bytes.add(name)
+                    file = self._write_out(commit, [path], Path(scratch)) / path
+                    self._told[blob, end] = databases.is_log(file, end) if end else databases.is_sqlite(file)
+            return self._told[blob, end]
+
+        beside = {path: name for path in entries if (name := _before_log(path))}
+        logs = _with_their_wal({path for path, name in beside.items() if told(path, path[len(name) :])}, self._logs_by_bytes)
+        self._logs_by_bytes |= logs
+        self._by_bytes |= {name for name in entries.keys() & {*names, *(beside[path] for path in logs)} - self._by_bytes if told(name, "")}
 
     def _learn(self, names: Iterable[str]) -> None:
         """Find the databases that are told by their bytes among the files that have a log beside them, of ``names``."""
-        self._beside_logs = {name for path in names if (name := _before_log(path)) and not name.lower().endswith(DATABASES)}
+        beside = {path: name for path in names if (name := _before_log(path))}
+        found = {path for path, name in beside.items() if databases.is_plain(there := self.work_tree / path) and databases.is_log(there, path[len(name) :])}
+        logs = _with_their_wal(found, ())
+        self._logs_by_bytes |= logs
+        self._beside_logs = {beside[path] for path in logs}
         self._by_bytes |= {name for name in self._beside_logs if databases.is_plain(self.work_tree / name) and databases.is_sqlite(self.work_tree / name)}
 
     def _is_database(self, name: str) -> bool:
@@ -515,8 +583,14 @@ class ShadowRepo:
     def _database_of(self, name: str) -> str:
         """The database whose log ``name`` is, or ``name`` itself."""
         log = _LOG.search(name)
-        database = name[: log.start(1)] if log else _before_log(name)
-        return database if log or database in self._by_bytes else name
+        if log:
+            return name[: log.start(1)]
+        database = _before_log(name)
+        return database if name in self._logs_by_bytes and database in self._by_bytes else name
+
+    def _logs_of(self, name: str) -> tuple[str, ...]:
+        """What a file beside the database ``name`` is called when it is a log of it: what its name ends with."""
+        return tuple(log for log in _LOGS if name not in self._by_bytes or name + log in self._logs_by_bytes)
 
     def _lone_logs(self, names: set[str]) -> list[str]:
         """The logs among ``names`` whose database is not there.
@@ -551,7 +625,7 @@ class ShadowRepo:
                 folder = Path(scratch) / str(number)
                 folder.mkdir()
                 try:
-                    read = databases.read(self.work_tree / name, folder)
+                    read = databases.read(self.work_tree / name, folder, self._logs_of(name))
                 except TimeoutError as exc:
                     raise SnapshotError(f"{name} could not be recorded: a program writes to it without a pause. Stop your app and try again") from exc
                 except OSError as exc:
@@ -560,6 +634,7 @@ class ShadowRepo:
                     gone.append(name)
                     continue
                 found += [(name + end, copied) for end, copied in read.items()]
+                self._logs_by_bytes |= {name + end for end in read if end and name in self._by_bytes}  # one can be new since ``_learn``
             self._forget(gone)
             if found:
                 given = "".join(f"{copied.as_posix()}\n" for _, copied in found)
@@ -647,6 +722,12 @@ class ShadowRepo:
         held = self._databases(a) | self._databases(b)
         return sorted({logs.get(path, path) for path in paths if path not in logs or logs[path] in held})
 
+    def changed_logs(self, a: str, b: str) -> list[str]:
+        """The logs of databases that are told by their bytes which ``b`` has and ``a`` has not, or otherwise. No diff shows one
+        and no commit gets it, so the rows in it are missing there, or whatever else somebody put into it."""
+        before, after = self._entries(self._without_secrets(a)), self._entries(self._without_secrets(b))
+        return sorted(path for path in after.keys() & self._logs_by_bytes if self._database_of(path) != path and after[path] != before.get(path))
+
     def unlike(self, now: str, *others: str) -> set[str]:
         """The files that ``now`` has otherwise than every one of ``others``, or lacks where each has one: by the names on the
         disk, as ``now`` spells them, and a log as its database."""
@@ -663,7 +744,7 @@ class ShadowRepo:
 
     def _no_logs(self) -> list[str]:
         """What keeps the logs of databases out of a diff. Ask it once the snapshots were read (``_without_secrets``)."""
-        return [*_NO_LOGS, *(f":(exclude,literal){name}{log}" for name in sorted(self._by_bytes) for log in _LOGS)]
+        return [*_NO_LOGS, *(f":(exclude,literal){path}" for path in sorted(self._logs_by_bytes) if self._database_of(path) != path)]
 
     def read_file(self, commit: str, path: str, max_bytes: int = 1_000_000) -> str | None:
         """The text of ``path`` as snapshot ``commit`` recorded it; None when it was not a file there, or is larger.
@@ -916,7 +997,7 @@ class ShadowRepo:
         self._learn([*listed, *ignored])
         out = self._left_apart(listed, then)
         held = {name for name in self._own_databases({*listed, *also} - out.keys()) if (self.work_tree / name).is_file()} - set(secret)
-        logs = {name + log for name in held | self._by_bytes for log in _LOGS}
+        logs = {name + log for name in held | self._by_bytes for log in self._logs_of(name)}
         apart = (held | logs) & set(listed)  # git refuses to be told of one it ignores
         self._forget(sorted(logs & known))  # of a database that is told by its bytes: an earlier version recorded it as a file
         self._add_all([*secret, *sorted(apart | {*out.values()})], [path for path in listed if path.endswith("/")])
@@ -927,7 +1008,8 @@ class ShadowRepo:
     def _add_all(self, out: Sequence[str], repositories: Sequence[str]) -> None:
         """`git add --all` without ``out``. ``repositories``: those inside the project that the index does not know.
 
-        git adds nothing at all when one of them has no commit. Those are left out.
+        git adds nothing at all when one of them has no commit, or when it cannot look into one that it knows (a very long path).
+        Those are left out, and one it knows stays in the index as it was.
         """
 
         def add(out: Sequence[str]) -> None:
@@ -936,7 +1018,8 @@ class ShadowRepo:
         try:
             add(out)
         except SnapshotError:
-            empty = [path for path in repositories if path not in out and not self._can_add(path)]
+            known = [path for path, (mode, _) in self._entries().items() if mode == REPOSITORY]
+            empty = [path for path in (*repositories, *known) if path not in out and not self._can_add(path)]
             if not empty:
                 raise
             add([*out, *empty])

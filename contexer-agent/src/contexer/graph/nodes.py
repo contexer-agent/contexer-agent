@@ -945,7 +945,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # A secret file the turn deleted is put back before the checks, and is still named as changed (``_outside_changes``).
         back = put_back_missing(ctx)
         links = [link for link in ctx.shadow.made_links if link not in state.get("outside_changes", [])]
-        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links], snapshot, ignored=bool(state.get("note_repair")))
+        logs = ctx.shadow.changed_logs(state["current"], snapshot)  # of a database in the diff, which has none of the rows in it (#390)
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, [*back, *links, *logs], snapshot, ignored=bool(state.get("note_repair")))
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,

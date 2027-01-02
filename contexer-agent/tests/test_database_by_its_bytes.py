@@ -15,7 +15,9 @@ from pathlib import Path
 import pytest
 
 from contexer.checkpoint import ShadowRepo, databases
-from tests.test_going_back import _began, _first, _restored
+from contexer.checkpoint.sqlitefile import STARTS_WITH
+from tests.loop_helpers import copy_todo
+from tests.test_going_back import _began, _first, _restored, _run, no_page  # noqa: F401  (no_page is a fixture)
 
 NAMES = ["store.db3", "data/store"]
 LOGS = "*-wal\n*-shm\n*-journal\n"
@@ -27,6 +29,7 @@ PROGRAM = (
     "c.close()\n"
 )
 EDITS = "update notes set text = 'new ' || text where rowid % 5 = 0"
+ENDS = ("-wal", "-journal", "-shm")
 MIGRATION = "create table later(x); create index by_text on notes(text)"
 
 
@@ -151,3 +154,103 @@ def test_only_a_file_with_a_log_beside_it_is_looked_into(tmp_path: Path, monkeyp
     monkeypatch.setattr(databases, "is_sqlite", counted)
     ShadowRepo(tmp_path).snapshot()
     assert set(looked) == {"store.db3"}
+
+
+# -- a neighbour is a log by its own bytes --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("end", ENDS)
+def test_a_file_that_is_only_called_like_a_log_is_a_file_like_any_other(tmp_path: Path, end: str) -> None:
+    """`fix` begins as a database does, and what is beside it is a person's text."""
+    (tmp_path / "fix").write_bytes(STARTS_WITH)
+    beside = tmp_path / f"fix{end}"
+    beside.write_bytes(b"mine\n")
+    shadow, run = _began(tmp_path)
+    assert sorted(shadow.paths(_first(shadow, run))) == ["fix", f"fix{end}"]
+    (tmp_path / "fix").write_bytes(STARTS_WITH + b"more")
+    beside.write_bytes(b"changed\n")
+    after = shadow.snapshot(f"{run}/1")
+    assert shadow.changed_paths(_first(shadow, run), after) == ["fix", f"fix{end}"]
+    assert "+changed" in shadow.diff(_first(shadow, run), after)
+
+    _restored(tmp_path, run)
+    assert (tmp_path / "fix").read_bytes() == STARTS_WITH and beside.read_bytes() == b"mine\n"
+
+
+@pytest.mark.parametrize("end", ENDS)
+def test_such_a_file_made_during_a_run_is_in_its_diff(tmp_path: Path, end: str) -> None:
+    (tmp_path / "app.js").write_text("1\n", encoding="utf-8")
+    shadow, run = _began(tmp_path)
+    (tmp_path / "fix").write_bytes(STARTS_WITH)
+    (tmp_path / f"fix{end}").write_bytes(b"made\n")
+    after = shadow.snapshot(f"{run}/1")
+    assert shadow.created_paths(_first(shadow, run), after) == ["fix", f"fix{end}"]
+
+
+def test_a_text_beside_a_database_with_a_real_log_stays_where_it_is(tmp_path: Path) -> None:
+    path = _project(tmp_path, "store.db3")
+    (tmp_path / ".gitignore").write_text("", encoding="utf-8")
+    text = tmp_path / "store.db3-journal"
+    _shadow, run = _began(tmp_path)
+    _sql(path, _rows(5, "new"), end="kill")
+    text.write_bytes(b"mine\n")
+    shadow = ShadowRepo(tmp_path, run)
+    after = shadow.snapshot(f"{run}/1")
+    assert shadow.changed_paths(_first(shadow, run), after) == ["store.db3", "store.db3-journal"]
+    _restored(tmp_path, run)  # made since the snapshot, so it goes as every file does, and comes back
+    assert not text.exists()
+    _restored(tmp_path, run, "--undo")
+    assert text.read_bytes() == b"mine\n"
+    text.unlink()
+    assert _read(path) == (305, 5)
+
+
+def test_an_ignored_text_beside_a_database_is_not_deleted_with_its_log(tmp_path: Path) -> None:
+    path = _project(tmp_path, "store.db3")
+    text = tmp_path / "store.db3-journal"
+    _shadow, run = _began(tmp_path)
+    _sql(path, _rows(5, "new"), end="kill")
+    text.write_bytes(b"mine\n")  # only now: SQLite deletes such a file when it opens the database
+    _restored(tmp_path, run)
+    assert text.read_bytes() == b"mine\n"
+    text.unlink()
+    assert _read(path) == (300, 0)
+
+
+@pytest.mark.parametrize(
+    ("end", "begins", "is_one"),
+    [
+        ("-wal", "377f0682", True),
+        ("-wal", "377f0683", True),
+        ("-wal", "d9d505f920a163d7", False),
+        ("-journal", "d9d505f920a163d7", True),
+        ("-journal", "0000000000000000", True),
+        ("-journal", "00000000", False),
+        ("-journal", "377f0682", False),
+        ("-wal", "", True),
+        ("-journal", "", True),
+    ],
+)
+def test_what_a_log_begins_with(tmp_path: Path, end: str, begins: str, is_one: bool) -> None:
+    (tmp_path / "log").write_bytes(bytes.fromhex(begins))
+    assert databases.is_log(tmp_path / "log", end) is is_one
+
+
+@pytest.mark.anyio
+async def test_a_log_that_no_commit_will_hold_is_named(tmp_path: Path, no_page: None) -> None:  # noqa: F811
+    """The rows are in the log alone. The commit has the database without them, so the pull request is a draft."""
+    project = copy_todo(tmp_path)
+    path = project / "store.db3"
+    _sql(path, f"create table notes(text); {_rows(300, 'old')}")
+    outcome, _model, _events = await _run(project, lambda _root: _sql(path, _rows(5, "new"), end="kill"))
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert outcome.outside_changes == ["store.db3-wal"]
+
+
+@pytest.mark.anyio
+async def test_a_log_that_is_as_it_was_is_not_named(tmp_path: Path, no_page: None) -> None:  # noqa: F811
+    project = copy_todo(tmp_path)
+    path = project / "store.db3"
+    _sql(path, f"create table notes(text); {_rows(300, 'old')}", end="kill")
+    outcome, _model, _events = await _run(project, lambda _root: None)
+    assert outcome.terminal == "succeeded" and outcome.outside_changes == []

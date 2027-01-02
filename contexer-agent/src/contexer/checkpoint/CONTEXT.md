@@ -1,6 +1,6 @@
 # checkpoint/
 
-A snapshot before every attempt, to undo a bad one exactly, and a lock so one run owns the folder.
+A snapshot before every attempt, to undo a bad one, and a lock: one run owns the folder.
 Group: Records (`docs/decisions/0004-where-code-lives.md`).
 
 ## Files
@@ -41,13 +41,13 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
   reach a snapshot, a diff, a prompt or a pull request. A change to one is named by `outside.py`. A missing one
   comes back from `kept.py`, which writes over none unless a person asks: never from a git store, never kept
   under `.contexer/`. An older snapshot that holds one is read through `_without_secrets`.
-- A database with another state of its log is a damaged one: git never reads or writes either (`databases.py`).
-- SQLite opens only copies: opening a database changes it. One behind a link is not read (#373).
+- A database with another state of its log is damaged: git never reads or writes either (`databases.py`).
+- SQLite opens only copies: opening one changes it. One behind a link is not read (#373).
 - The lock names the holder by process id and start time; a dead holder's is taken over.
 
 ## Tests
 
 `tests/test_checkpoint.py`, `tests/test_going_back.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`,
 `tests/test_diff_order.py`, `tests/test_local_databases.py`, `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`,
-`tests/test_repository_inside.py`, `tests/test_database_by_its_bytes.py`.
+`tests/test_repository_inside.py`, `tests/test_database_by_its_bytes.py`, `tests/test_folder_links.py`.
 Reference: `docs/architecture.md`, §10.

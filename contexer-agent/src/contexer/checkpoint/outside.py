@@ -13,10 +13,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 from contexer.checkpoint.sqlitefile import look, look_behind, same, written_at
+from contexer.checkpoint.there import any_length, is_junction_entry
 from contexer.oneline import drawn
 from contexer.secretfiles import is_secret_file, is_template
 
@@ -109,14 +110,25 @@ def ignored_files(project: str | Path, ignored: Sequence[str]) -> dict[str, str]
     """
     found: dict[str, str] = {}
     skipped = _NOT_WALKED.union({"node_modules", _ONLY_SECRETS})
-    pending = [path for path in ignored if not any(part in skipped or _by_a_tool(part) for part in path.split("/")[:-1])]
-    while pending and len(found) < _MAX_IGNORED:
-        path = pending.pop()
-        with contextlib.suppress(OSError):
-            if path.endswith("/"):
-                with os.scandir(Path(project) / path) as entries:
-                    pending += [f"{path}{e.name}{'/' if _is_dir(e) else ''}" for e in entries if not (_is_dir(e) and (e.name in skipped or _by_a_tool(e.name)))]
-            elif not loadable(path.rpartition("/")[2]) and not path.lower().endswith(_BY_A_TOOL):
+
+    def enters(name: str) -> bool:
+        return name not in skipped and not _by_a_tool(name)
+
+    def files(listed: Iterable[str]) -> Iterator[str]:
+        walked: set[str] = set()
+        for path in listed:
+            if not path.endswith("/"):
+                yield path
+                continue
+            for _folder, rel, entries in _walk(Path(project) / path, path, enters, walked):
+                yield from (f"{rel}{entry.name}" for entry in entries if not _is_dir(entry))
+
+    listed = [path for path in ignored if not any(part in skipped or _by_a_tool(part) for part in path.split("/")[:-1])]
+    for path in files(listed):
+        if len(found) >= _MAX_IGNORED:
+            break
+        if not loadable(path.rpartition("/")[2]) and not path.lower().endswith(_BY_A_TOOL):
+            with contextlib.suppress(OSError):
                 stat = (Path(project) / path).lstat()
                 found[path] = f"{stat.st_size}:{stat.st_mtime_ns}"
     return found
@@ -132,7 +144,7 @@ def files_digest(folder: Path, files: Iterable[str]) -> str:
         if loadable(path.rpartition("/")[2]) or path.lower().endswith(_BY_A_TOOL):
             continue
         with contextlib.suppress(OSError):
-            stat = (folder / path).lstat()
+            stat = os.lstat(any_length(folder / path))
             digest.update(f"{path}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode("utf-8", errors="replace"))
     return digest.hexdigest()
 
@@ -184,18 +196,43 @@ def outside_line(paths: Sequence[str]) -> str:
 
 def _folders(root: Path, rel: str) -> Iterator[tuple[Path, str]]:
     """``root`` and every folder under it that is walked, as (folder, its path in the project with a slash)."""
-    yield root, rel
-    try:
-        entries = sorted(os.scandir(root), key=lambda e: e.name)
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name in _NOT_WALKED or entry.name == "node_modules" or not _is_dir(entry):
+    for folder, at, _entries in _walk(root, rel, lambda name: name not in _NOT_WALKED and name != "node_modules"):
+        yield folder, at
+
+
+def _walk(root: Path, rel: str, enters: Callable[[str], bool], walked: set[str] | None = None) -> Iterator[tuple[Path, str, list[os.DirEntry[str]]]]:
+    """``root`` and every folder under it with a name that ``enters``, as (folder, ``rel`` and its path in ``root``, what is in it).
+
+    A Windows junction is entered like a folder, wherever it leads, and no folder twice: one can lead back to a folder it is in.
+    Those come last, so what is in the project is named by its own path. ``walked``: the folders that were entered.
+    """
+    walked = set() if walked is None else walked
+    pending = [(root, rel, os.path.realpath(root))]
+    links: list[tuple[Path, str]] = []
+    while pending or links:
+        if pending:
+            folder, at, real = pending.pop()
+        else:
+            folder, at = links.pop()
+            real = os.path.realpath(folder)
+        if os.path.normcase(real) in walked:
             continue
-        yield from _folders(Path(entry.path), f"{rel}{entry.name}/")
+        walked.add(os.path.normcase(real))
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            entries = []
+        yield folder, at, entries
+        for entry in entries:
+            if not _is_dir(entry) or not enters(entry.name):
+                continue
+            if is_junction_entry(entry):
+                links.append((Path(entry.path), f"{at}{entry.name}/"))
+            else:
+                pending.append((Path(entry.path), f"{at}{entry.name}/", os.path.join(real, entry.name)))
 
 
-def _packages(modules: Path, rel: str) -> Iterator[tuple[str, Path]]:
+def _packages(modules: Path, rel: str, scoped: bool = False) -> Iterator[tuple[str, Path]]:
     """The package folders of one ``node_modules``: ``left-pad``, and ``@scope/name`` one level down."""
     try:
         entries = sorted(os.scandir(modules), key=lambda e: e.name)
@@ -205,24 +242,18 @@ def _packages(modules: Path, rel: str) -> Iterator[tuple[str, Path]]:
         if entry.name.startswith(".") or not entry.is_dir():  # a pnpm package is a link to a folder: followed once
             continue
         if entry.name.startswith("@"):
-            yield from _packages(Path(entry.path), f"{rel}{entry.name}/")
+            if not scoped:  # one in another is no scope, and can be a link back
+                yield from _packages(Path(entry.path), f"{rel}{entry.name}/", scoped=True)
         else:
             yield f"{rel}{entry.name}", Path(entry.path)
 
 
 def _digest(package: Path, budget: list[int]) -> str:
-    """One package folder as a digest of (path, size, time) of its files. Links inside it are not followed."""
+    """One package folder as a digest of (path, size, time) of its files. Symbolic links inside it are not followed."""
     digest = hashlib.sha1(usedforsecurity=False)
-    pending = [(package, "")]
-    while pending:
-        folder, rel = pending.pop()
-        try:
-            entries = sorted(os.scandir(folder), key=lambda e: e.name)
-        except OSError:
-            continue
+    for _folder, rel, entries in _walk(package, "", lambda _name: True):
         for entry in entries:
             if _is_dir(entry):
-                pending.append((Path(entry.path), f"{rel}{entry.name}/"))
                 continue
             if budget[0] <= 0:
                 digest.update(b"(more files than are fingerprinted)")

@@ -192,13 +192,17 @@
   An ignored database is named as before.
 - **A SQLite database with any name goes back with its log (#390).** One named `store.db3` or `data/store` was an ordinary file to
   a snapshot. Where an ignore file named its log, a restore put the older database beside the newer log, and SQLite could not read
-  it any more. Now a file that has a `-wal` or `-journal` beside it and begins as a SQLite database is recorded and put back with it.
-  No other file is looked into.
+  it any more. Now a file that begins as a SQLite database and has such a log beside it is recorded and put back with it. A file that
+  is only called like a log stays a file like any other. A new or changed log is named, and the pull request is a draft: no commit
+  holds the rows in it.
+- **`contexer restore` went round a folder link that leads back to its own folder without end.** With two such Windows junctions in
+  a folder, looking for local databases never came to an end, before and after a coding turn too. Each folder is looked into once now.
 - **A git repository inside the project stops no run, and a change in it is named (#466).** With one that had no commit yet, the
   run ended at once in git's own words. With one that had a commit, what the coding agent changed in that folder was in no
   snapshot, and nothing said so. Now the run starts, says before the coding turn which folders hold a repository of their own,
   and names one whose files changed: in the result, the report and the pull request, which is a draft then, and in what
-  `contexer restore` says. Contexer writes nothing into such a folder. A submodule is named only when its files changed.
+  `contexer restore` says. Contexer changes no file that is there. A submodule is named only when its files changed. Where git cannot
+  read such a folder, the run and the restore go on and say so. A restore also names a `.git` that stays in a folder it put back.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.
