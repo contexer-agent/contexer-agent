@@ -1305,11 +1305,13 @@ error, and so does a resume.
 The first start of a command installs when `node_modules` is missing or
 empty. In a workspace it also looks for the app's packages at the top, and installs
 when the lockfile there or the app's `package.json` is newer than they are. An
-install can write a lockfile inside the project (yarn and bun do when it does not
-match `package.json`; `npm ci` and pnpm fail then). The lockfile, `package.json` and
-`pnpm-workspace.yaml` at the top of a workspace are put back as they were after
-each install, and a status line says so; when the change adds a package, update that
-lockfile yourself before you merge. The services start before that install. When one of them does not
+install can write a lockfile inside the project, as bun does when it does not match
+`package.json`. `npm ci` and pnpm fail then, and so, probably, do Yarn 2 and
+later. A lockfile at the top of a workspace is put back as it was after each install.
+A status line says so and names a copy of what it held, in `~/.contexer/installs`
+(the last five are kept). When the change adds a package, update that lockfile
+yourself before you merge. Another file at the top that changed during the install,
+such as `package.json`, is named and left as it is. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is
 made beside them, and that service is started again; if the install fails, it
 is made once more when all of them run. A database that itself runs from

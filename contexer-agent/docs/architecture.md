@@ -1718,8 +1718,10 @@ always stopped on exit.
   and later (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
   `.yarnrc.yml`, else the format of the lockfile); else `<manager> install`. A
   lockfile in the project is in the run's snapshots, and yarn and bun held to it
-  would refuse a turn that gives `package.json` a new package. Only when
-  `[app] install` is true.
+  would refuse a turn that gives `package.json` a new package. `npm ci` and pnpm
+  refuse that in a project of its own. Yarn 2 and later probably do too, since
+  an install runs with `CI=1`, for which they keep the lockfile (not tried).
+  Only when `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
@@ -1741,14 +1743,20 @@ always stopped on exit.
   `~/.contexer/installs/<project hash>.done`, which Contexer writes after one of
   its own that worked (a manager with nothing to do may leave its file as it is,
   and bun has none); with neither, the folder itself.
-- No snapshot of a run reaches above the project folder. So the lockfiles,
-  `package.json` and `pnpm-workspace.yaml` at the top of a workspace are kept
-  before an install and put back after it, with their times, however it ends
-  (`DevServer._put_back`); only a kill of Contexer itself leaves them changed.
-  One that was not there before stays and is named. When a package manager
+- No snapshot of a run reaches above the project folder. So a lockfile at the
+  top of a workspace that changed during an install is put back after it, with
+  its time, however the install ends (`DevServer._put_back`); only a kill of
+  Contexer itself leaves it changed. It is replaced in one step
+  (`installs.py: put_back`), after what it held was copied to
+  `~/.contexer/installs/<hash of the top>.kept/` (the last five stay): a person
+  may have written it. When that copy cannot be made, the file is left and
+  named. A `package.json` or `pnpm-workspace.yaml` there that changed meanwhile
+  is named and never touched, and so is a file that was not there before. While
+  this lasts a note for the top (`installs.py: at_the_top`) makes a Contexer in
+  another app of the workspace wait: it would take the changed lockfile for the
+  person's. When a package manager
   refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
   is made once more without being held to it (`detect.py: free_of_the_lockfile`).
-  What a person writes into such a file during the install is put back too.
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).

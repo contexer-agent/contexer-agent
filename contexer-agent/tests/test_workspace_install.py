@@ -1,4 +1,4 @@
-"""The install of an app in a workspace (#336): the packages are there, the files at the top stay as they are, and a second start
+"""The install of an app in a workspace (#336): the packages are there, the lockfile at the top stays as it is, and a second start
 makes none.
 
 `yarn`, `bun` and `npm` are small programs of that name on the PATH, with no network. As the real ones do, they find the top
@@ -8,16 +8,19 @@ keep a lockfile that says something else, they refuse.
 
 from __future__ import annotations
 
+import _thread
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 
 from contexer.appserver import devserver as devserver_module
-from contexer.appserver import open_app
+from contexer.appserver import installs, open_app
 from contexer.appserver.app import installs_first
 from contexer.config.project import load_project_config
 from contexer.config.user import contexer_home
@@ -108,6 +111,15 @@ def _at_the_top(web: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in web.parents[1].iterdir() if "lock" in path.name or path.name == "package.json"}
 
 
+def _lockfile(web: Path) -> Path:
+    [path] = [path for path in web.parents[1].iterdir() if "lock" in path.name]  # a temporary file left behind is a second one
+    return path
+
+
+def _kept(web: Path) -> list[bytes]:
+    return [path.read_bytes() for path in sorted((contexer_home() / "installs").glob(f"{project_key(web.parents[1])}.kept/*"))]
+
+
 def _there(web: Path, package: str) -> bool:
     return (web.parents[1] / "node_modules" / package).is_dir()
 
@@ -185,7 +197,7 @@ def test_a_project_of_its_own_gets_the_new_package_and_its_lockfile_says_so(web:
 
 
 @every_manager
-def test_files_at_the_top_are_put_back_after_an_install_that_fails(web: Path) -> None:
+def test_the_lockfile_at_the_top_is_put_back_after_an_install_that_fails(web: Path) -> None:
     before = _at_the_top(web)
     (web.parents[1] / "fails-late.txt").touch()
     _asks_for(web, {**ASKED, "new": "1"})
@@ -194,12 +206,11 @@ def test_files_at_the_top_are_put_back_after_an_install_that_fails(web: Path) ->
     assert _at_the_top(web) == before
 
 
-def test_files_at_the_top_are_put_back_after_an_install_that_is_stopped(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_lockfile_at_the_top_is_put_back_after_an_install_that_is_stopped(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     before = _at_the_top(web)
 
     def stopped(*_args: object, **_more: object) -> None:
-        for name in before:
-            (web.parents[1] / name).write_text("half", encoding="utf-8")
+        _lockfile(web).write_text("half", encoding="utf-8")
         raise KeyboardInterrupt
 
     monkeypatch.setattr(devserver_module, "run_tree", stopped)
@@ -208,22 +219,106 @@ def test_files_at_the_top_are_put_back_after_an_install_that_is_stopped(web: Pat
     assert _at_the_top(web) == before
 
 
-def test_a_manager_that_writes_all_the_same_is_put_right_and_each_file_named(web: Path) -> None:
-    before = _at_the_top(web)
-    (web.parents[1] / "writes-anyway.txt").touch()
-    [said] = [m for m in _opened(web) if "put back" in m]
-    assert all(f"../../{name}" in said for name in before) and _at_the_top(web) == before
+def test_what_a_person_saves_at_the_top_during_the_install_stays_and_is_named(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing says who wrote it. A `package.json` is a person's file: a save during the second install was lost without a copy."""
+    top, before = web.parents[1], _lockfile(web).read_bytes()
+    (top / "pnpm-workspace.yaml").write_text("packages: []\n", encoding="utf-8")
+    run_tree = devserver_module.run_tree
+
+    def and_a_person_saves(*args: object, **more: object) -> object:
+        for name in ("package.json", "pnpm-workspace.yaml"):
+            (top / name).write_text("saved by a person", encoding="utf-8")
+        return run_tree(*args, **more)  # type: ignore[arg-type]
+
+    _asks_for(web, {**ASKED, "new": "1"})
+    monkeypatch.setattr(devserver_module, "run_tree", and_a_person_saves)
+    said = _opened(web)
+    for name in ("package.json", "pnpm-workspace.yaml"):
+        assert (top / name).read_text(encoding="utf-8") == "saved by a person"
+        [line] = [m for m in said if f"../../{name}" in m]
+        assert "changed during the install" in line and "put back" not in line and "git" in line
+    assert _lockfile(web).read_bytes() == before
 
 
-def test_a_file_at_the_top_that_cannot_be_put_back_is_named(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (web.parents[1] / "writes-anyway.txt").touch()
+def test_what_was_in_the_lockfile_is_kept_before_it_is_put_back_and_the_last_few_stay(web: Path) -> None:
+    """A person may have run the package manager at the top in the same minute."""
+    for n in range(7):
+        _asks_for(web, {**ASKED, f"new{n}": "1"})
+        [line] = [m for m in _opened(web) if "put back" in m]
+        assert "changed during the install" in line and f"{project_key(web.parents[1])}.kept" in line
+    assert [json.loads(kept) for kept in _kept(web)] == [{**ASKED, f"new{n}": "1"} for n in range(2, 7)]
 
-    def held(_path: Path, _data: bytes) -> int:
+
+@pytest.mark.parametrize("fails", ["replace", "keep"])
+def test_a_lockfile_that_cannot_be_put_back_is_named_and_whole(web: Path, monkeypatch: pytest.MonkeyPatch, fails: str) -> None:
+    def held(*_args: object) -> None:
         raise PermissionError("another program holds it")
 
-    monkeypatch.setattr(Path, "write_bytes", held)
-    said = [m for m in _opened(web) if "could not be put back" in m]
-    assert len(said) == 2 and "../../package.json" in said[1] and "git" in said[1]
+    if fails == "replace":
+        monkeypatch.setattr(installs.os, "replace", held)
+    else:
+        monkeypatch.setattr(installs, "_keep", held)
+    _asks_for(web, {**ASKED, "new": "1"})
+    [said] = [m for m in _opened(web) if "could not be put back" in m]
+    assert f"../../{_lockfile(web).name}" in said and "git" in said
+    assert json.loads(_lockfile(web).read_bytes()) == {**ASKED, "new": "1"}
+
+
+def test_ctrl_c_while_the_lockfile_is_put_back_leaves_a_whole_one(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen: 20 of 328 bytes."""
+    before, replace = _lockfile(web).read_bytes(), os.replace
+
+    def pressed(temporary: str, path: str) -> None:
+        _thread.interrupt_main()
+        time.sleep(0.3)
+        replace(temporary, path)
+
+    monkeypatch.setattr(installs.os, "replace", pressed)
+    _asks_for(web, {**ASKED, "new": "1"})
+    with pytest.raises(KeyboardInterrupt):
+        open_app(web).__enter__()
+    assert _lockfile(web).read_bytes() == before
+
+
+def test_a_lockfile_that_is_a_link_stays_one(web: Path, tmp_path: Path) -> None:
+    lockfile, real = _lockfile(web), tmp_path / "elsewhere"
+    before = lockfile.read_bytes()
+    lockfile.replace(real)
+    try:
+        lockfile.symlink_to(real)
+    except OSError:
+        pytest.skip("this user may not make a symlink")
+    _asks_for(web, {**ASKED, "new": "1"})
+    _opened(web)
+    assert lockfile.is_symlink() and real.read_bytes() == before
+
+
+# Another Contexer, which installs for another app of the workspace: the lockfile is not the person's until it is done.
+NEIGHBOUR = """
+import pathlib, sys, time
+from contexer.appserver import installs
+lockfile = pathlib.Path(sys.argv[1])
+with installs.at_the_top(lockfile.parent):
+    before = lockfile.read_bytes()
+    lockfile.write_text("of the other app")
+    print("installs", flush=True)
+    time.sleep(3)
+    lockfile.write_bytes(before)
+"""
+
+
+def test_an_install_waits_for_the_one_of_another_app_of_the_workspace(web: Path) -> None:
+    before = _lockfile(web).read_bytes()
+    other = subprocess.Popen([sys.executable, "-c", NEIGHBOUR, str(_lockfile(web))], stdout=subprocess.PIPE)
+    try:
+        assert other.stdout is not None and other.stdout.readline().strip() == b"installs"
+        said = _opened(web)
+        assert any("Another Contexer" in m for m in said) and other.wait(30) == 0
+    finally:
+        other.kill()
+        other.wait()
+    assert _lockfile(web).read_bytes() == before and not any("does not match" in m for m in said)
+    assert not list((contexer_home() / "installs").glob("*.top"))
 
 
 @pytest.mark.parametrize("web", ["yarn"], indirect=True)
@@ -233,7 +328,7 @@ def test_a_first_lockfile_at_the_top_stays_and_is_named(web: Path) -> None:
     (top / "yarn.lock").unlink()
     (top / "package.json").write_text(json.dumps({"workspaces": ["apps/*"], "packageManager": "yarn@4.5.0"}), encoding="utf-8")
     [said] = [m for m in _opened(web) if "yarn.lock" in m]
-    assert "../../yarn.lock" in said and "wrote" in said and (top / "yarn.lock").exists()
+    assert "../../yarn.lock" in said and "where there was none" in said and (top / "yarn.lock").exists()
 
 
 @pytest.mark.parametrize("newer", ["the app's package.json", "the lockfile at the top"])

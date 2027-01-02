@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,8 @@ _YARN_STATE = ".yarn/install-state.gz"
 _PNP = ("yarn.lock", ".pnp.cjs", _YARN_STATE)
 # Seconds after which a noted install does not run any more, whatever the note says: more than its limit (devserver.py).
 _LONGEST = 1000
+# How many lockfiles are kept of a workspace, each as it was before Contexer put the one from before the install back.
+_KEPT = 5
 
 
 def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]], top: Path | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -153,10 +157,55 @@ def unfinished(project: Path, top: Path | None = None) -> bool:
     return True
 
 
-def being_made(project: Path) -> bool:
-    """Whether another Contexer (``contexer verify`` beside a run) is installing here now."""
-    note = _read(project)
-    return note is not None and _runs_elsewhere(note)
+def being_made(project: Path, top: Path | None = None) -> bool:
+    """Whether another Contexer (``contexer verify`` beside a run) is installing here now, or for another app of the workspace."""
+    note, above = _read(project), _read_at(_note_of_the_top(top)) if top is not None else None
+    return (note is not None and _runs_elsewhere(note)) or (above is not None and _runs_elsewhere(above, 2 * _LONGEST))
+
+
+@contextmanager
+def at_the_top(top: Path | None) -> Iterator[None]:
+    """Note that an install for an app of the workspace at ``top`` runs, until its lockfile is put back: what another Contexer
+    found there meanwhile would be no person's. It can take two installs."""
+    if top is None:
+        yield
+        return
+    _write_at(_note_of_the_top(top), {**this_process(), "at": time.time_ns()})
+    try:
+        yield
+    finally:
+        _write_at(_note_of_the_top(top), None)
+
+
+def put_back(lockfile: Path, data: bytes, written: int) -> Path | None:
+    """Give ``lockfile`` the bytes and the time it had. The copy of what was there, which may be a person's; None for no file.
+
+    It is changed in one step, so it is whole at any moment. Raises OSError, and it is then as it was found.
+    """
+    path = lockfile.resolve()  # a link stays one
+    kept = _keep(lockfile.parent, path) if path.exists() else None
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.contexer")
+    try:
+        temporary.write_bytes(data)
+        if kept is not None:
+            shutil.copymode(path, temporary)
+        os.utime(temporary, ns=(written, written))  # else it would look newer than the packages
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return kept
+
+
+def _keep(top: Path, path: Path) -> Path:
+    home_dir()
+    folder = _note(top).with_suffix(".kept")
+    folder.mkdir(parents=True, exist_ok=True)
+    kept = folder / f"{time.time_ns()}-{path.name}"
+    kept.write_bytes(path.read_bytes())
+    for old in sorted(folder.iterdir())[:-_KEPT]:
+        with suppress(OSError):  # a person has it open
+            old.unlink()
+    return kept
 
 
 def linked_to(project: Path, top: Path | None = None) -> Path | None:
@@ -165,13 +214,17 @@ def linked_to(project: Path, top: Path | None = None) -> Path | None:
     return next((folder.resolve() for folder in folders if folder.is_dir() and folder.resolve() != folder), None)
 
 
-def _runs_elsewhere(note: dict[str, Any]) -> bool:
-    young = time.time_ns() - note["at"] < _LONGEST * 10**9
+def _runs_elsewhere(note: dict[str, Any], longest: int = _LONGEST) -> bool:
+    young = time.time_ns() - note["at"] < longest * 10**9
     return note.get("pid") not in (None, os.getpid()) and young and still_running(note)
 
 
 def _note(project: Path) -> Path:
     return contexer_home() / INSTALLS_DIR / project_key(project)
+
+
+def _note_of_the_top(top: Path) -> Path:
+    return _note(top).with_suffix(".top")  # the top can be an app with a note of its own
 
 
 def _worked(project: Path) -> Path:
@@ -180,8 +233,11 @@ def _worked(project: Path) -> Path:
 
 
 def _read(project: Path) -> dict[str, Any] | None:
+    return _read_at(_note(project))
+
+
+def _read_at(path: Path) -> dict[str, Any] | None:
     """The note, or None when there is none. One with nothing readable in it is as old as the file: the power went as it was written."""
-    path = _note(project)
     try:
         written, text = path.stat().st_mtime_ns, path.read_bytes()
     except OSError:

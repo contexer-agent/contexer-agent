@@ -554,7 +554,7 @@ def installs_first(project_dir: str | Path, settings: AppSettings) -> bool:
         return False
     if plan.install_argv is None or linked_to(plan.cwd, plan.top) is not None:
         return False
-    return being_made(plan.cwd) or DevServer(plan).install_due()
+    return being_made(plan.cwd, plan.top) or DevServer(plan).install_due()
 
 
 def _is_web_address(url: str) -> bool:

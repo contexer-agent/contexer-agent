@@ -251,7 +251,8 @@ def _install_argv(manager: str, project: Path, named_in: Path) -> list[str]:
     It runs in ``project``. In a folder its workspace lists, the package manager finds the top itself and installs
     all of it, so what is above the project can change too. ``named_in``: that top, or the project (``_manager``).
     yarn and bun are held to a lockfile at the top alone: one in the project is in the snapshots of a run, and they would
-    refuse a turn that gives `package.json` a new package (#336).
+    refuse a turn that gives `package.json` a new package (#336). `npm ci` and pnpm do refuse that in a project of its own,
+    and so, probably, do Yarn 2 and later: an install runs with ``CI=1``, for which they keep the lockfile.
     """
     exe = _resolve(manager)
     if manager == "npm" and (project / "package-lock.json").exists():

@@ -29,11 +29,20 @@ from typing import IO
 
 import httpx
 
-from contexer.appserver.detect import WRITTEN_AT_THE_TOP, StartPlan, free_of_the_lockfile
-from contexer.appserver.installs import being_made, has_packages, installed, linked_to, made, unfinished
+from contexer.appserver.detect import LOCKFILES, WRITTEN_AT_THE_TOP, StartPlan, free_of_the_lockfile
+from contexer.appserver.installs import (
+    at_the_top,
+    being_made,
+    has_packages,
+    installed,
+    linked_to,
+    made,
+    put_back,
+    unfinished,
+)
 from contexer.appserver.listener import listener_in_tree, listens_here, ports_of
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
+from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree, to_the_end
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0):(\d{2,5})")
@@ -227,11 +236,12 @@ class DevServer:
         self._go_by_folder = False
 
     def wait_for_another_install(self) -> None:
-        """Wait while another Contexer installs in this project: what is there so far is not whole, and a second package
-        manager in the same folder breaks both."""
-        if self.plan.install_argv and being_made(self.plan.cwd):
+        """Wait while another Contexer installs in this project or its workspace: what is there so far is not whole, and a
+        second package manager in the same folder breaks both."""
+        where = self.plan.cwd, self.plan.top
+        if self.plan.install_argv and being_made(*where):
             self.on_status("Another Contexer is installing the dependencies here; waiting until it is done")
-            while being_made(self.plan.cwd):
+            while being_made(*where):
                 leave_if_stopping()
                 time.sleep(0.5)
 
@@ -313,23 +323,30 @@ class DevServer:
             self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
 
     def _install(self) -> None:
-        """Install, and leave the files above the project folder as they were: no snapshot of a run reaches there (#336)."""
+        """Install, and leave a lockfile above the project folder as it was: no snapshot of a run reaches there (#336)."""
         assert self.plan.install_argv is not None
-        before = self._files_at_the_top()
-        try:
+        self.wait_for_another_install()  # one can have begun while the services started
+        with at_the_top(self.plan.top):
+            before = self._files_at_the_top()
             try:
-                self._make_the_install(self.plan.install_argv)
-            except DevServerError as exc:
-                free = free_of_the_lockfile(self.plan.install_argv) if before else None
-                if free is None or not exc.quick or not _LOCKFILE_REFUSED.search(exc.printed):
-                    raise
-                self.on_status(
-                    "The lockfile of the workspace does not match `package.json`. It is left as it is, and the packages are "
-                    "installed without being held to it"
-                )
-                self._make_the_install(free)
-        finally:
-            self._put_back(before)
+                try:
+                    self._make_the_install(self.plan.install_argv)
+                except DevServerError as exc:
+                    free = free_of_the_lockfile(self.plan.install_argv) if before else None
+                    if free is None or not exc.quick or not _LOCKFILE_REFUSED.search(exc.printed):
+                        raise
+                    self.on_status(
+                        "The lockfile of the workspace does not match `package.json`. It is left as it is, and the packages are "
+                        "installed without being held to it"
+                    )
+                    self._make_the_install(free)
+            finally:
+                said: list[str] = []
+                try:
+                    to_the_end(lambda: self._put_back(before, said))
+                finally:
+                    for line in said:
+                        self.on_status(line)
 
     def _files_at_the_top(self) -> dict[Path, tuple[bytes, int]]:
         """What an install may change above the project folder, each with its bytes and when it was written."""
@@ -341,23 +358,23 @@ class DevServer:
                 continue
         return found
 
-    def _put_back(self, before: dict[Path, tuple[bytes, int]]) -> None:
+    def _put_back(self, before: dict[Path, tuple[bytes, int]], said: list[str]) -> None:
+        """Put back each lockfile that changed, and name every other file that did: nothing tells a save of the person's from
+        what the install wrote, and only a lockfile is the package manager's own."""
         now = self._files_at_the_top()
-        back: list[str] = []
-        for path, (data, written) in before.items():
-            if path in now and now[path][0] == data:
-                continue
-            name = Path(os.path.relpath(path, self.plan.cwd)).as_posix()
-            try:
-                path.write_bytes(data)
-                os.utime(path, ns=(written, written))  # else it would look newer than the packages
-                back.append(name)
-            except OSError as exc:
-                self.on_status(f"The install changed {name}, above the project folder, and it could not be put back ({type(exc).__name__}): look at it with git")
-        if back:
-            self.on_status(f"The install changed {', '.join(back)}, above the project folder: put back as it was")
-        for path in now.keys() - before.keys():  # nothing of a person's is lost, and a script may not start without one
-            self.on_status(f"The install wrote {Path(os.path.relpath(path, self.plan.cwd)).as_posix()}, above the project folder, where there was none. It stays")
+        for path in [path for path in {**before, **now} if before.get(path, (None,))[0] != now.get(path, (None,))[0]]:
+            named = f"{Path(os.path.relpath(path, self.plan.cwd)).as_posix()}, above the project folder,"
+            if path not in before:  # a script may not start without a first lockfile
+                said.append(f"{named} was written during the install, where there was none. It stays")
+            elif path.name not in LOCKFILES:
+                said.append(f"{named} changed during the install. A run does not put that file back: look at it with git")
+            else:
+                try:
+                    kept = put_back(path, *before[path])
+                except OSError as exc:
+                    said.append(f"{named} changed during the install and could not be put back ({type(exc).__name__}): look at it with git")
+                else:
+                    said.append(f"{named} changed during the install: put back as it was" + (f". What it held is kept in {kept}" if kept else ""))
 
     def _make_the_install(self, install_argv: list[str]) -> None:
         leave_if_stopping()
