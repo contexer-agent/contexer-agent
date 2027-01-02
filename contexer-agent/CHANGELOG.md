@@ -191,6 +191,10 @@
 - **A field that has only a placeholder is found (#254).** The outline a draft is made from calls such a field by its placeholder,
   and the drafted check looked for a label of that name, which is not there. So it failed at its first step whatever the app
   did. Code now writes `textbox "What needs doing?"` for it, which finds the field by either. A field with a label keeps it.
+- **A draft says when the item it names is in two lists (#577, #400).** With "Atorvastatin 20 mg" under "Today's medicines" and
+  under "Current medicines", a check that pressed a button in that item could act in the wrong one. The flag names both
+  headings, also where one item reads "08:00 Atorvastatin 20 mg", and the drafting model is asked once which list it means. Code
+  does not choose, and `--yes` goes on with the flag.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

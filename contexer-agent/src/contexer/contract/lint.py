@@ -92,7 +92,7 @@ from contexer.contract.owndata import (
     undecided_orders,
 )
 from contexer.contract.plainrow import item_flags
-from contexer.contract.samename import several_flags
+from contexer.contract.samename import several_flags, two_lists_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
 from contexer.pagefacts import rows_in, was_cut
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
@@ -157,7 +157,7 @@ def check_flags(
     # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py), and one inside an item
     # that the page does not have, when the work leaves its rows as they are (plainrow.py).
     absent = _steps_not_seen(check.steps, seen, goal) + list(_names_in_another(check, others).values()) + hidden_item_flags(check, goal)
-    absent += item_flags(check, seen) + several_flags(check, seen, goal)
+    absent += item_flags(check, seen) + several_flags(check, seen, goal) + two_lists_flags(check, seen, goal)
     absent += itself_flags(check) + never_changes_flags(check, f"{goal}\n{description}")
     absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)]  # owndata.py
     absent += order_already_flags(check, goal, beside) + [flag for _e, flag, _ask in undecided_orders(check, goal)]

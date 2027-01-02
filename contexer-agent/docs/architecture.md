@@ -3219,6 +3219,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
   Of an item named `under` a heading, those under it in the page's outline count (#611), up to the first line that is in none of
   its items (`gone.py: under_heading`): that may be the title of the next list, and a check that is right would be sent back.
+  Where the name is once in each of several lists, the flag names their headings and asks for `under` instead (#577), and only that is
+  taken from the answer. A time, a number or a mark beside the name is let pass ("08:00 Atorvastatin 20 mg"), any other word is
+  another name. Not seen: a list that `under` could not find either, such as one with a line of description below its heading, and an item whose first
+  words are not its name.
 - **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
   place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which any number meets (#610). Only the second goes back,
   once, and only `"max": 0` or `hidden` is taken in its place: "at most 99" would take the flag away and say as little. Two lines against
