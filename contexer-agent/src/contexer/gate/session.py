@@ -72,6 +72,8 @@ DEV_SERVER_LOAD_TIMEOUT = 60.0
 # What to do about a sign-in that fails before anything is drafted, in every command that drafts. A goal that
 # builds the sign-in has steps that cannot work yet, and is drafted and built without them.
 FIX_THE_SIGN_IN = "Fix the [auth] steps or the test account, then run this again."
+# The same for a sign-in page that gave no sign of life when it was opened: no step was done, so nothing in [auth] is why.
+WAIT_FOR_THE_PAGE = "Close other programs or wait until the computer is less busy, then run this again. If the page is silent again, look for a script on it that does not end."
 BUILDS_THE_SIGN_IN = "If the goal is to build or repair the sign-in itself, take [auth] out of contexer.toml until it works."
 
 # Who watches a replay: told the contract's id with each thing the runner reports.
@@ -215,6 +217,7 @@ class VerificationSession:
         # The line that comes before what `load` read when that is not the page a check starts at; '' when it is.
         self.page_said = ""
         self.sign_in_error: str | None = None
+        self.sign_in_page_silent = False  # the last try ended before its first step, as the page did not answer (#629)
         # Why the data was not put back before the page of a draft was read; '' when it was, and without a reset.
         self.data_left = ""
         # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
@@ -255,7 +258,7 @@ class VerificationSession:
                     again = attempt > 1
                     if again:
                         await asyncio.sleep(SIGN_IN_RETRY_PAUSE)
-                    self.sign_in_tried = attempt
+                    self.sign_in_tried, self.sign_in_page_silent = attempt, False
                     try:
                         self._signed_in_state = await self.verifier.runner.sign_in(
                             app.url,
@@ -273,7 +276,7 @@ class VerificationSession:
                         self.verifier.runner.sign_in_again = partial(self.sign_in_again, app)
                         return self._signed_in_state
                     except SignInError as exc:
-                        problem = str(exc)
+                        problem, self.sign_in_page_silent = str(exc), bool(exc.page_silent)
                     except BrowserStartError as exc:
                         self.no_browser = problem = did_not_start(exc)
                         break  # it was started twice, and no patience with the page helps
@@ -340,6 +343,8 @@ class VerificationSession:
     def sign_in_advice(self) -> str:
         """What a person does about a sign-in that failed before a draft or a run."""
         unset = self.unset_sign_in_values
+        if self.sign_in_page_silent:
+            return f"{WAIT_FOR_THE_PAGE} {BUILDS_THE_SIGN_IN}"
         fix = f"Set {' and '.join(unset)} in the environment or in the project's .env, then run this again." if unset else FIX_THE_SIGN_IN
         return f"{fix} {BUILDS_THE_SIGN_IN}"
 
@@ -347,7 +352,8 @@ class VerificationSession:
         """The failed sign-in as a person is told of it: what was tried, why it failed, and where the app was opened."""
         tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
         said = f"Could not sign in with the [auth] flow in contexer.toml{tried}: {self.sign_in_error}. "
-        if self.unset_sign_in_values:  # nothing was opened or typed, so nothing else can be what is wrong
+        # Nothing was opened or typed, so nothing else can be what is wrong; or no step was done on a page that did not answer.
+        if self.unset_sign_in_values or self.sign_in_page_silent:
             return said.rstrip()
         said += "Check the test credentials and the [auth] steps"
         if self.auth is not None and (differ := where_values_differ(self.auth.as_check().secrets())):
