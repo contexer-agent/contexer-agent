@@ -9,7 +9,8 @@ before anything is spent:
   does not ignore, or one anywhere that is committed already. An ``.npmrc`` also
   holds settings that are meant to be committed, so it is read, and is a risk
   only for a credential written out in it (#332);
-* a secret in a committed file.
+* a secret in a committed file, or one named like a saved session or credentials
+  (``auth.json``, ``cookies.txt``; ``secretfiles.named_like_a_session``, #272).
 
 The scan reports; it never blocks a run and never prints a secret. It needs
 git: a folder that is not a repository has nothing that can be committed.
@@ -25,9 +26,10 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from contexer.crew.reviewer import secret_kind
-from contexer.secretfiles import is_secret_file
+from contexer.secretfiles import is_secret_file, named_like_a_session
 
 MAX_RISKS = 20
+_SESSIONS_NAMED = 3
 _MAX_FILES = 3000
 _MAX_BYTES = 200_000
 _SKIP_SUFFIXES = (".lock", ".min.js", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".pdf")
@@ -35,7 +37,7 @@ _SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"}
 
 
 class Risk(BaseModel):
-    kind: str  # env-not-ignored | env-committed | secret-committed
+    kind: str  # env-not-ignored | env-committed | secret-committed | session-committed
     path: str
     line: int = 0
     message: str
@@ -48,6 +50,24 @@ def _committed(path: str) -> Risk:
         message=f"{path} is committed. A file of this name holds secrets, and what it holds is in the repository's "
         f"history: move the values out, add {path} to .gitignore, and change any that are real.",
     )
+
+
+def _sessions(paths: list[str]) -> list[Risk]:
+    """One risk for all files that are only named like a saved session: many such files hold none, so they stay one line."""
+    if not paths:
+        return []
+    more = len(paths) - _SESSIONS_NAMED
+    named = ", ".join(paths[:_SESSIONS_NAMED]) + (f" and {more} more" if more > 0 else "")
+    one = len(paths) == 1
+    return [
+        Risk(
+            kind="session-committed",
+            path=paths[0],
+            message=f"{named} {'is' if one else 'are'} committed, and a file of such a name often holds a saved session or credentials. "
+            f"If {'this one' if one else 'one of them'} does, they are in the repository's history: take it out of git, add it to "
+            ".gitignore, and change or end what is real.",
+        )
+    ]
 
 
 # npm's settings that are a credential, by the last part of their name: `_authToken`, `//host/:_authToken`.
@@ -195,7 +215,9 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
                     )
                 )
                 break  # one line per file is enough to send a person there
-    return risks[:MAX_RISKS]
+    # Names alone come last and do not count toward the limit: they must not push out a secret that was found.
+    found_in = {risk.path for risk in risks}
+    return risks[:MAX_RISKS] + _sessions([path for path in tracked if path not in found_in and named_like_a_session(path) and not is_secret_file(path)])
 
 
 def _git(cwd: Path, *args: str) -> str | None:

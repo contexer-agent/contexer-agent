@@ -18,6 +18,7 @@ from contexer.controller.models import RunOutcome
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
     HandoffError,
+    _deletes,
     left_open_checks,
     make_patch,
     patch_problems,
@@ -124,6 +125,52 @@ def test_a_check_an_earlier_run_left_to_a_person_makes_the_pull_request_a_draft(
 
     assert handoff.is_pull_request and fake.pulls[0]["draft"] is handoff.draft is bool(since)
     assert (f"run {since} left home/greets to a person, and nobody has settled it" in fake.pulls[0]["body"]) is bool(since)
+
+
+@pytest.mark.parametrize("terminal", ["succeeded", "failed_checks"])
+@pytest.mark.parametrize(("name", "holds_secrets"), [(".env", True), ("old.txt", False)])
+def test_a_patch_that_deletes_a_secret_file_makes_a_draft_that_names_it(repos: Repos, name: str, holds_secrets: bool, terminal: str) -> None:
+    """``hand_off`` holds such a run back, and this job asked about everything but this (#393)."""
+    built = repos.clone("built")
+    (built / name).write_text("KEY=a-value\n", encoding="utf-8")
+    git(built, "add", "--force", "--", name)
+    if git(built, "status", "--porcelain", "--untracked-files=no"):
+        git(built, "commit", "--quiet", "-m", "a file in git")
+        git(built, "push", "--quiet", "origin", "HEAD:main")
+    plan = plan_handoff(built)
+    (built / "app.js").write_text("count = open only\n", encoding="utf-8")
+    git(built, "rm", "--quiet", "--", name)
+    git(built, "commit", "--quiet", "-m", "the agent removes it")  # one it left uncommitted is not in the patch
+    ContractStore(built).save(_approved())
+    patch = make_patch(plan, _outcome("app.js"), _approved())
+    assert patch and b"deleted file mode 100644" in patch
+
+    fake = FakeGitHub()
+    outcome = _outcome().model_copy(update={"terminal": terminal, "reason": "said by the other job"})
+    handoff = publish_patch(plan_handoff(repos.clone("fresh")), patch, outcome, _contract(), approved_by="alice", client_factory=fake.client)
+
+    assert handoff.is_pull_request and name not in git(repos.remote, "ls-tree", "--name-only", handoff.branch).splitlines()
+    assert fake.pulls[0]["draft"] is handoff.draft is (holds_secrets or terminal != "succeeded")
+    assert (f"**Opened as a draft:** this branch deletes `{name}`" in fake.pulls[0]["body"]) is holds_secrets
+    assert (f"Opened as a draft: the branch deletes {name}, which holds secrets by its name." in handoff.note) is holds_secrets
+
+
+def test_a_deleted_secret_file_cannot_write_into_the_issue_comment(repos: Repos) -> None:
+    """The note is the footer of a comment, in markdown. Whoever put the file into the repository chose its name."""
+    assert _deletes(["a\n\n# Done\n.pem", "b" * 500 + ".pem"]) == f"the branch deletes a # Done .pem, {'b' * 200}, which hold secrets by their names. "
+    name = "@alice [x](y).pem"
+    built = repos.clone("built")
+    (built / name).write_text("a key\n", encoding="utf-8")
+    git(built, "add", "--force", "--", name)
+    git(built, "commit", "--quiet", "-m", "a key in git")
+    git(built, "push", "--quiet", "origin", "HEAD:main")
+    git(built, "rm", "--quiet", "--", name)
+    fake = FakeGitHub()
+    handoff = publish_patch(
+        plan_handoff(repos.clone("fresh")), _staged(built), _outcome(), _contract(), approved_by="alice", client_factory=fake.client
+    )
+    assert handoff.draft and "the branch deletes" in handoff.note
+    assert "@alice" not in handoff.note and "](" not in handoff.note
 
 
 def test_a_check_of_a_contract_that_never_passed_whole_is_left_open_too() -> None:
