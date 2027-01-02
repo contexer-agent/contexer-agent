@@ -188,17 +188,20 @@
   stops your `[[app.services]]` and starts them again. One whose process did not end was passed over without a word, so a check
   could be judged on the code from before the change. Now it is used as it is only if it still answers, a status line says so,
   and the result names it, as it does for a container that goes on. The next restart tries to stop it again.
-- **An install in a yarn or bun workspace leaves the lockfile at the top as it is (#336).** Yarn and bun now get the option that
-  keeps an existing lockfile unchanged, in a workspace and elsewhere (`--immutable` for Yarn 2 and later, else
-  `--frozen-lockfile`), as npm and pnpm did. So a lockfile that does not match `package.json` makes the install fail, and the
-  run says that, where yarn 1 and bun could write a new one. Packages that are all at the top of the workspace are found there, and
-  so is a Yarn project without `node_modules`: these were installed again at every start. When an install changes a lockfile
-  or a `package.json` above the project folder all the same, a status line names it. Tried with stand-ins for yarn and bun,
-  not yet with the real ones.
+- **An install in a workspace leaves the files at its top as they were (#336).** The lockfile there is above the project folder,
+  where no snapshot of a run reaches. Yarn and bun are now asked to keep it first, as pnpm was. When they refuse, because a turn
+  gave `package.json` a new package, the packages are installed all the same, and then the lockfile, `package.json` and
+  `pnpm-workspace.yaml` at the top are put back byte for byte, also after an install that fails or is stopped. A status line says
+  so. An npm workspace with its only lockfile at the top gets the same. A project with a lockfile of its own installs as before.
+  Packages that are all at the top are found there, and so is a Yarn project without `node_modules`: these were installed again
+  at every start. They are installed once more when the lockfile or the app's `package.json` is newer. Tried with bun 1.3.1,
+  and with stand-ins for yarn and npm.
+- **Claude Code may run `yarn install`, `bun add` and `bun install` in a run**, as it may `npm install` and `pnpm add`.
 - **After a restart the checks wait for the app's second server too (#382).** Where one command starts a front end and an API on
   a port of its own, the checks began as soon as the page answered. The API was still starting, so a right app failed a check,
-  which then counted as flaky. Now a restart also waits for the ports the command had open before, for 30 s or as long as
-  the first start took, and says so when one stays closed. An app with one server waits for nothing. On macOS Contexer
+  which then counted as flaky. Now a restart also waits for the ports the command had open before. When one stays closed, that
+  takes 30 s, or as long as the first start took if that was longer, at each restart on changed files, and a status line says
+  so; after one on the same files it is not waited for again. An app with one server waits for nothing. On macOS Contexer
   cannot see which ports are the app's, and a restart is as before. So is a port from the range the system hands out.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the

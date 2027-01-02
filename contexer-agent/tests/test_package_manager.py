@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from contexer.appserver.detect import node_install, package_manager, plan_start
+from contexer.appserver.detect import free_of_the_lockfile, node_install, package_manager, plan_start
 
 
 @pytest.fixture
@@ -125,16 +125,35 @@ def test_a_pnpm_workspace_installs_what_the_lockfile_at_its_top_pins(web: Path) 
         ("bun.lockb", "", {}, (), "bun install --frozen-lockfile"),
     ],
 )
-@pytest.mark.parametrize("below", [True, False], ids=["in a workspace", "a project of its own"])
-def test_yarn_and_bun_leave_the_lockfile_as_it_is(
-    web: Path, lockfile: str, holds: str, top: dict[str, str], more: tuple[str, ...], command: str, below: bool
+def test_yarn_and_bun_hold_to_the_lockfile_of_a_workspace_and_not_to_a_project_s_own(
+    web: Path, lockfile: str, holds: str, top: dict[str, str], more: tuple[str, ...], command: str
 ) -> None:
-    """`--immutable` is an option of Yarn 2 and later. Yarn 1 passes over one it does not know, and writes the file (#336)."""
+    """`--immutable` is an option of Yarn 2 and later; Yarn 1 passes over one it does not know (#336).
+
+    A project's own lockfile is in the snapshots of a run: a turn that changes `package.json` alone gets its packages.
+    """
     root = web.parents[1]
     _workspace(root, lockfile, **top)
     (root / lockfile).write_text(holds, encoding="utf-8")
     _write(root, *more)
-    assert (node_install(web if below else root) or ("", "", None))[1] == command
+    assert (node_install(web) or ("", "", None))[1] == command
+    assert (node_install(root) or ("", "", None))[1] == f"{lockfile[:3].replace('yar', 'yarn')} install"
+
+
+@pytest.mark.parametrize(
+    "held, free",
+    [
+        (["C:/x/yarn.cmd", "install", "--immutable"], ["C:/x/yarn.cmd", "install", "--no-immutable"]),
+        (["/x/yarn", "install", "--frozen-lockfile"], ["/x/yarn", "install"]),
+        (["/x/bun", "install", "--frozen-lockfile"], ["/x/bun", "install"]),
+        (["/x/pnpm", "install", "--frozen-lockfile"], ["/x/pnpm", "install", "--no-frozen-lockfile"]),
+        (["/x/npm", "install"], None),
+        (["/x/npm", "ci"], None),
+    ],
+)
+def test_an_install_that_may_write_the_lockfile_says_so_where_ci_means_it_may_not(held: list[str], free: list[str] | None) -> None:
+    """An install runs with `CI=1`, for which pnpm and Yarn 2 and later keep the lockfile unless they are told otherwise."""
+    assert free_of_the_lockfile(held) == free
 
 
 @pytest.mark.parametrize("manager", ["yarn@4.5.0", "yarn@1.22.22", "bun@1.3.0"])

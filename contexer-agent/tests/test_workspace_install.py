@@ -1,18 +1,22 @@
-"""The install of an app in a yarn or bun workspace (#336): the lockfile at the top stays as it is, and a second start makes none.
+"""The install of an app in a workspace (#336): the packages are there, the files at the top stay as they are, and a second start
+makes none.
 
-`yarn` and `bun` are small programs of that name on the PATH, with no network. As the real ones do, they find the top of
-the workspace from the folder they run in, put the packages there, and write the lockfile unless they are told not to.
+`yarn`, `bun` and `npm` are small programs of that name on the PATH, with no network. As the real ones do, they find the top
+of the workspace from the folder they run in, put the packages there, and write into the lockfile what the app asks for. Told to
+keep a lockfile that says something else, they refuse.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import httpx
 import pytest
 
+from contexer.appserver import devserver as devserver_module
 from contexer.appserver import open_app
 from contexer.appserver.app import installs_first
 from contexer.config.project import load_project_config
@@ -23,13 +27,23 @@ MANAGER = """
 import json, pathlib, sys
 name, *args = sys.argv[1:]
 app = pathlib.Path.cwd()
-top = app.parents[1]
-with open(top.parent / "installs.log", "a") as f:
+locks = {"yarn": "yarn.lock", "bun": "bun.lock", "npm": "package-lock.json"}
+top = app if (app / locks[name]).exists() else app.parents[1]
+with open(app.parents[2] / "installs.log", "a") as f:
     f.write(" ".join([name, *args]) + "\\n")
 if (top / "refused.txt").exists():
-    sys.exit("error Your lockfile needs to be updated")
-if "--frozen-lockfile" not in args and "--immutable" not in args or (top / "writes-anyway.txt").exists():
-    (top / {"yarn": "yarn.lock", "bun": "bun.lock"}[name]).write_text("written by the install")
+    sys.exit("error the registry does not answer")
+lockfile, asked = top / locks[name], json.dumps(json.loads((app / "package.json").read_text())["dependencies"])
+frozen = "--frozen-lockfile" in args or "--immutable" in args
+if frozen and lockfile.exists() and lockfile.read_text() != asked:
+    sys.exit("error: lockfile had changes, but lockfile is frozen")
+if not frozen:
+    lockfile.write_text(asked)
+if (top / "writes-anyway.txt").exists():
+    lockfile.write_text("written by the install")
+    (top / "package.json").write_text("{}")
+if (top / "fails-late.txt").exists():
+    sys.exit("error the registry does not answer")
 if (top / "pnp.txt").exists():
     (top / ".pnp.cjs").write_text("")
     (top / ".yarn").mkdir(exist_ok=True)
@@ -40,7 +54,9 @@ else:
     if name == "yarn":
         (top / "node_modules" / ".yarn-integrity").write_text("{}")
 """
-LOCKS = {"yarn": ("yarn.lock", "# yarn lockfile v1\n"), "bun": ("bun.lock", "{}\n")}
+LOCKS = {"yarn": "yarn.lock", "bun": "bun.lock", "npm": "package-lock.json"}
+ASKED = {"a": "1", "@b/c": "1"}
+every_manager = pytest.mark.parametrize("web", ["yarn", "bun", "npm"], indirect=True)
 
 
 @pytest.fixture(params=["yarn", "bun"])
@@ -61,12 +77,15 @@ def web(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Monk
     web.mkdir(parents=True)
     (top / ".git").mkdir()
     (top / "package.json").write_text(json.dumps({"workspaces": ["apps/*"]}), encoding="utf-8")
-    lockfile, holds = LOCKS[manager]
-    (top / lockfile).write_text(holds, encoding="utf-8")
-    (web / "package.json").write_text(json.dumps({"dependencies": {"a": "1", "@b/c": "1"}}), encoding="utf-8")
+    (top / LOCKS[manager]).write_text(json.dumps(ASKED), encoding="utf-8")
+    _asks_for(web, ASKED)
     start = f"[app]\nstart = '\"{sys.executable}\" -m http.server {{port}} --bind 127.0.0.1'\nready_timeout = 60\n"
     (web / "contexer.toml").write_text(start, encoding="utf-8")
     return web
+
+
+def _asks_for(web: Path, packages: dict[str, str]) -> None:
+    (web / "package.json").write_text(json.dumps({"dependencies": packages}), encoding="utf-8")
 
 
 def _installs(web: Path) -> list[str]:
@@ -85,15 +104,19 @@ def _opened(web: Path) -> list[str]:
     return said
 
 
-def _lockfiles(web: Path) -> dict[str, bytes]:
-    return {path.name: path.read_bytes() for path in web.parents[1].iterdir() if ".lock" in path.name}
+def _at_the_top(web: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in web.parents[1].iterdir() if "lock" in path.name or path.name == "package.json"}
+
+
+def _there(web: Path, package: str) -> bool:
+    return (web.parents[1] / "node_modules" / package).is_dir()
 
 
 def test_the_lockfile_at_the_top_stays_as_it_is_and_the_second_start_installs_nothing(web: Path) -> None:
-    before = _lockfiles(web)
+    before = _at_the_top(web)
     assert _is_due(web)
     said = _opened(web)
-    assert len(_installs(web)) == 1 and _lockfiles(web) == before and not [m for m in said if "changed" in m]
+    assert len(_installs(web)) == 1 and _at_the_top(web) == before and not [m for m in said if "changed" in m]
     assert not _is_due(web)
     assert not [m for m in _opened(web) if "nstall" in m] and len(_installs(web)) == 1
 
@@ -117,11 +140,132 @@ def test_a_package_that_is_not_at_the_top_is_installed(web: Path) -> None:
     assert _is_due(web)
 
 
-def test_an_install_that_changes_a_file_at_the_top_all_the_same_names_it(web: Path) -> None:
+@every_manager
+def test_a_turn_that_adds_a_package_gets_it_and_the_files_at_the_top_stay_as_they_were(web: Path) -> None:
+    before, said = _at_the_top(web), []
+    with open_app(web, on_status=said.append) as app:
+        _asks_for(web, {**ASKED, "new": "1"})
+        app.files_changed = app.needs_install = True
+        app.restart()
+        assert httpx.get(app.url).status_code == 200 and app.install_problem == ""
+    assert _there(web, "new") and _at_the_top(web) == before
+    [back] = [m for m in said if "put back" in m]
+    assert "../../" in back and "lock" in back and str(web.parents[1]) not in back
+    frozen = any("--frozen-lockfile" in line for line in _installs(web))
+    assert frozen == any("does not match `package.json`" in m for m in said)
+    assert not _is_due(web)  # the put back lockfile is no newer than the packages
+
+
+@every_manager
+def test_going_back_after_such_a_turn_installs_what_was_asked_for_before(web: Path) -> None:
+    before = _at_the_top(web)
+    with open_app(web) as app:
+        for packages in ({**ASKED, "new": "1"}, ASKED):
+            _asks_for(web, packages)
+            app.files_changed = app.needs_install = True
+            app.restart()
+            assert app.install_problem == "" and _at_the_top(web) == before
+    with open_app(web, needs_install=True) as app:
+        assert app.install_problem == ""
+
+
+@pytest.mark.parametrize("web", ["yarn", "bun"], indirect=True)
+def test_a_project_of_its_own_gets_the_new_package_and_its_lockfile_says_so(web: Path) -> None:
+    """Its lockfile is in the project, where a snapshot of the run holds it: nothing is put back, and nothing refused."""
+    [lockfile] = [path for path in web.parents[1].iterdir() if "lock" in path.name]
+    own = lockfile.replace(web / lockfile.name)
+    with open_app(web) as app:
+        for packages in ({**ASKED, "new": "1"}, ASKED):
+            _asks_for(web, packages)
+            app.files_changed = app.needs_install = True
+            app.restart()
+            assert app.install_problem == "" and json.loads(own.read_bytes()) == packages
+        assert (web / "node_modules" / "new").is_dir()
+    assert not any("frozen" in line for line in _installs(web))
+
+
+@every_manager
+def test_files_at_the_top_are_put_back_after_an_install_that_fails(web: Path) -> None:
+    before = _at_the_top(web)
+    (web.parents[1] / "fails-late.txt").touch()
+    _asks_for(web, {**ASKED, "new": "1"})
+    with open_app(web) as app:
+        assert "install failed" in app.install_problem
+    assert _at_the_top(web) == before
+
+
+def test_files_at_the_top_are_put_back_after_an_install_that_is_stopped(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _at_the_top(web)
+
+    def stopped(*_args: object, **_more: object) -> None:
+        for name in before:
+            (web.parents[1] / name).write_text("half", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(devserver_module, "run_tree", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        open_app(web).__enter__()
+    assert _at_the_top(web) == before
+
+
+def test_a_manager_that_writes_all_the_same_is_put_right_and_each_file_named(web: Path) -> None:
+    before = _at_the_top(web)
     (web.parents[1] / "writes-anyway.txt").touch()
-    [said] = [m for m in _opened(web) if "changed" in m]
-    [lockfile] = _lockfiles(web)
-    assert f"../../{lockfile}" in said and "package.json" not in said and str(web.parents[1]) not in said
+    [said] = [m for m in _opened(web) if "put back" in m]
+    assert all(f"../../{name}" in said for name in before) and _at_the_top(web) == before
+
+
+def test_a_file_at_the_top_that_cannot_be_put_back_is_named(web: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (web.parents[1] / "writes-anyway.txt").touch()
+
+    def held(_path: Path, _data: bytes) -> int:
+        raise PermissionError("another program holds it")
+
+    monkeypatch.setattr(Path, "write_bytes", held)
+    said = [m for m in _opened(web) if "could not be put back" in m]
+    assert len(said) == 2 and "../../package.json" in said[1] and "git" in said[1]
+
+
+@pytest.mark.parametrize("web", ["yarn"], indirect=True)
+def test_a_first_lockfile_at_the_top_stays_and_is_named(web: Path) -> None:
+    """Nothing of a person's is lost by it, and a package manager may start no script without one."""
+    top = web.parents[1]
+    (top / "yarn.lock").unlink()
+    (top / "package.json").write_text(json.dumps({"workspaces": ["apps/*"], "packageManager": "yarn@4.5.0"}), encoding="utf-8")
+    [said] = [m for m in _opened(web) if "yarn.lock" in m]
+    assert "../../yarn.lock" in said and "wrote" in said and (top / "yarn.lock").exists()
+
+
+@pytest.mark.parametrize("newer", ["the app's package.json", "the lockfile at the top"])
+def test_packages_at_the_top_that_are_older_than_what_is_asked_for_are_installed_once(web: Path, newer: str) -> None:
+    """React 18 at the top with ^19 asked for: each name is there, and the app would run on the old one."""
+    top = web.parents[1]
+    for package in ASKED:
+        (top / "node_modules" / package).mkdir(parents=True)
+    if (top / "yarn.lock").exists():
+        (top / "node_modules" / ".yarn-integrity").write_text("{}", encoding="utf-8")
+    asks = [web / "package.json", *(path for path in top.iterdir() if "lock" in path.name)]
+    for path in asks:
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+    assert not _is_due(web)
+    written_last = [top / "node_modules", *(top / "node_modules").glob(".yarn*")]
+    for path in written_last:
+        os.utime(path, (1_200_000_000, 1_200_000_000))
+    os.utime(asks[newer != "the app's package.json"], (1_300_000_000, 1_300_000_000))
+    assert _is_due(web)
+    _opened(web)
+    assert len(_installs(web)) == 1 and not _is_due(web)
+
+
+@pytest.mark.parametrize("web", ["yarn"], indirect=True)
+def test_packages_of_plug_n_play_that_are_older_than_the_lockfile_are_installed_once(web: Path) -> None:
+    top = web.parents[1]
+    (top / "pnp.txt").touch()
+    _opened(web)
+    assert not _is_due(web)
+    later = (top / ".yarn" / "install-state.gz").stat().st_mtime + 60
+    os.utime(top / "yarn.lock", (later, later))
+    assert _is_due(web)
 
 
 def test_an_install_that_is_refused_over_whole_packages_at_the_top_is_not_made_at_every_start(web: Path) -> None:

@@ -17,7 +17,6 @@ that did not start) is given the masked text, and none has to remember to.
 from __future__ import annotations
 
 import collections
-import hashlib
 import os
 import re
 import socket
@@ -30,7 +29,7 @@ from typing import IO
 
 import httpx
 
-from contexer.appserver.detect import WRITTEN_AT_THE_TOP, StartPlan
+from contexer.appserver.detect import WRITTEN_AT_THE_TOP, StartPlan, free_of_the_lockfile
 from contexer.appserver.installs import being_made, has_packages, installed, linked_to, made, unfinished
 from contexer.appserver.listener import listener_in_tree, listens_here, ports_of
 from contexer.crew.transcript import Masker
@@ -106,6 +105,10 @@ def install_error_code(lines: Iterable[str]) -> str:
             return next(code for code in found.groups() if code)
     return ""
 
+
+# How pnpm, Yarn and Bun say that the lockfile does not match `package.json`. A script of a package may say the word too: that
+# costs one more install.
+_LOCKFILE_REFUSED = re.compile(r"lock-?file|YN0028", re.IGNORECASE)
 
 # How long a silent port is asked once more where the system cannot say who listens there (macOS).
 _LONGER = 3.0
@@ -194,6 +197,7 @@ class DevServer:
         # The ports the command had open when it was stopped, such as its API's, and how long its first start took.
         self._had_open: set[int] = set()
         self._took = 0.0
+        self.same_files = False  # whether the restart that is made is on the files the last start was on; its caller says so
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
         self._printed: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)  # by the command that was started last
@@ -262,9 +266,11 @@ class DevServer:
 
     def stop(self) -> None:
         if self._proc is not None:
-            if self.url is not None:  # now and not at the start: a second server can be up later than the page
-                self._had_open |= ports_of(self._proc)
-            self._proc.kill()
+            try:
+                if self.url is not None:  # now and not at the start: a second server can be up later than the page
+                    self._had_open |= ports_of(self._proc)
+            finally:  # Ctrl+C while the system is asked
+                self._proc.kill()
         if self._reader is not None:
             self._reader.join(timeout=5)
             self._reader = None
@@ -307,37 +313,63 @@ class DevServer:
             self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
 
     def _install(self) -> None:
+        """Install, and leave the files above the project folder as they were: no snapshot of a run reaches there (#336)."""
+        assert self.plan.install_argv is not None
         before = self._files_at_the_top()
         try:
-            self._make_the_install()
+            try:
+                self._make_the_install(self.plan.install_argv)
+            except DevServerError as exc:
+                free = free_of_the_lockfile(self.plan.install_argv) if before else None
+                if free is None or not exc.quick or not _LOCKFILE_REFUSED.search(exc.printed):
+                    raise
+                self.on_status(
+                    "The lockfile of the workspace does not match `package.json`. It is left as it is, and the packages are "
+                    "installed without being held to it"
+                )
+                self._make_the_install(free)
         finally:
-            for path, now in self._files_at_the_top().items():
-                if now != before.get(path):
-                    name = Path(os.path.relpath(path, self.plan.cwd)).as_posix()
-                    self.on_status(f"The install changed {name}, above the project folder. A run does not put that file back: look at it with git")
+            self._put_back(before)
 
-    def _files_at_the_top(self) -> dict[Path, str]:
-        """What an install may change above the project folder, where no snapshot of a run reaches, each with a digest (#336)."""
-        found: dict[Path, str] = {}
+    def _files_at_the_top(self) -> dict[Path, tuple[bytes, int]]:
+        """What an install may change above the project folder, each with its bytes and when it was written."""
+        found: dict[Path, tuple[bytes, int]] = {}
         for path in [self.plan.top / name for name in WRITTEN_AT_THE_TOP] if self.plan.top is not None else []:
             try:
-                found[path] = hashlib.sha256(path.read_bytes()).hexdigest()
+                found[path] = path.read_bytes(), path.stat().st_mtime_ns
             except OSError:
                 continue
         return found
 
-    def _make_the_install(self) -> None:
-        assert self.plan.install_argv is not None
+    def _put_back(self, before: dict[Path, tuple[bytes, int]]) -> None:
+        now = self._files_at_the_top()
+        back: list[str] = []
+        for path, (data, written) in before.items():
+            if path in now and now[path][0] == data:
+                continue
+            name = Path(os.path.relpath(path, self.plan.cwd)).as_posix()
+            try:
+                path.write_bytes(data)
+                os.utime(path, ns=(written, written))  # else it would look newer than the packages
+                back.append(name)
+            except OSError as exc:
+                self.on_status(f"The install changed {name}, above the project folder, and it could not be put back ({type(exc).__name__}): look at it with git")
+        if back:
+            self.on_status(f"The install changed {', '.join(back)}, above the project folder: put back as it was")
+        for path in now.keys() - before.keys():  # nothing of a person's is lost, and a script may not start without one
+            self.on_status(f"The install wrote {Path(os.path.relpath(path, self.plan.cwd)).as_posix()}, above the project folder, where there was none. It stays")
+
+    def _make_the_install(self, install_argv: list[str]) -> None:
         leave_if_stopping()
-        display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
+        display = " ".join([Path(install_argv[0]).stem, *install_argv[1:]])
         again = ": the last install here did not finish" if unfinished(self.plan.cwd, self.plan.top) else ""
         self.on_status(f"Installing dependencies (`{display}`){again}")
         self._record_command(display)
         nothing = not self._has_any_package()
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
-            argv, env = self.plan.install_argv, self._env()
-            proc = made(self.plan.cwd, lambda: run_tree(argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping), self.plan.top)
+            env = self._env()
+            proc = made(self.plan.cwd, lambda: run_tree(install_argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping), self.plan.top)
         except subprocess.TimeoutExpired as exc:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
@@ -489,6 +521,8 @@ class DevServer:
             if not self.is_alive():
                 return  # the next use of the app says so
             if time.monotonic() >= until:
+                if self.same_files:  # not a change that a repair may undo: it is gone, or comes too late each time
+                    self._had_open -= set(closed)
                 named = f"port{'s' if len(closed) > 1 else ''} {', '.join(map(str, closed))}"
                 self.on_status(f"`{self.plan.display}` had {named} open before the restart and has not now: the checks start without it")
                 return

@@ -25,6 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from contexer.appserver.detect import LOCKFILES
 from contexer.checkpoint.lock import still_running, this_process
 from contexer.config.user import contexer_home, home_dir
 from contexer.contract.runrecord import project_key
@@ -52,6 +53,8 @@ def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]
         ended = install()
         # Over a whole folder, one that is refused at once (`npm ci` and an old lockfile) changes nothing. One that stops at
         # a file another program holds has emptied the rest by then.
+        if ended.returncode == 0 and not has_packages(project):
+            _write_at(_worked(project), {"at": time.time_ns()})
         if ended.returncode == 0 or (whole and whole == _packages(project, top)):
             after = None
         return ended
@@ -74,11 +77,36 @@ def installed(project: Path, top: Path | None = None) -> bool:
     """Whether the packages of ``project`` are there: in its own ``node_modules``, or all it asks for at the ``top``.
 
     At the top there may be the tools of the repository alone, or a package manager that keeps each app's packages in the
-    app's folder: then a start would find nothing, so each name in the app's ``package.json`` is looked for.
+    app's folder: then a start would find nothing, so each name in the app's ``package.json`` is looked for. A name says
+    nothing of its version, so what is not in the app's folder must also be no older than what asks for it.
     """
-    if has_packages(project) or all(((top or project) / name).exists() for name in _PNP):
+    if has_packages(project):
         return True
-    return top is not None and has_packages(top) and all((top / "node_modules" / name).exists() for name in _asked_for(project))
+    there = all(((top or project) / name).exists() for name in _PNP) or (
+        top is not None and has_packages(top) and all((top / "node_modules" / name).exists() for name in _asked_for(project))
+    )
+    return there and not _older_than_asked(project, top or project)
+
+
+def _older_than_asked(project: Path, top: Path) -> bool:
+    """Whether the lockfile at the ``top`` or the app's ``package.json`` changed after the last install, by hand or by Contexer.
+
+    A package manager with nothing to do may leave its own file as it is, and Bun has none: so an install of Contexer that
+    worked is noted, and with neither it is the folder that says when.
+    """
+    installs = _times([*_written_last(top), _worked(project)]) or _times([top / "node_modules"])
+    asked = _times([project / "package.json", *(top / name for name in LOCKFILES)])
+    return bool(installs and asked) and max(asked) > max(installs)
+
+
+def _times(paths: list[Path]) -> list[int]:
+    found: list[int] = []
+    for path in paths:
+        try:
+            found.append(path.stat().st_mtime_ns)
+        except OSError:
+            continue
+    return found
 
 
 def _asked_for(project: Path) -> list[str]:
@@ -146,6 +174,11 @@ def _note(project: Path) -> Path:
     return contexer_home() / INSTALLS_DIR / project_key(project)
 
 
+def _worked(project: Path) -> Path:
+    """Written when an install of Contexer worked and left the packages outside the app's folder."""
+    return _note(project).with_suffix(".done")
+
+
 def _read(project: Path) -> dict[str, Any] | None:
     """The note, or None when there is none. One with nothing readable in it is as old as the file: the power went as it was written."""
     path = _note(project)
@@ -161,12 +194,16 @@ def _read(project: Path) -> dict[str, Any] | None:
 
 
 def _write(project: Path, note: dict[str, Any] | None) -> None:
+    _write_at(_note(project), note)
+
+
+def _write_at(path: Path, note: dict[str, Any] | None) -> None:
     try:
         if note is None:
-            _note(project).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             return
         home_dir()
-        _note(project).parent.mkdir(exist_ok=True)
-        _note(project).write_text(json.dumps(note), encoding="utf-8")
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(note), encoding="utf-8")
     except OSError:
         pass

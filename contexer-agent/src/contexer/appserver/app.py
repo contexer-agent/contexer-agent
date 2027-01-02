@@ -238,6 +238,8 @@ class RunningApp:
         the other way round: with the services stopped if any ran, and then, if one did not, once all run. Raises
         what a start raises, and ``files_changed`` is then set: a service may be back and the app not.
         """
+        if self.server is not None:
+            self.server.same_files = not self.files_changed
         self.files_changed = True
         try:
             self._decide_again()

@@ -1296,9 +1296,13 @@ next attempt that changes a file makes it again, once if it ends with the same
 error, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
-empty. In a workspace it also looks for the app's packages at the top. A lockfile
-that is there is never rewritten: one that does not match `package.json` makes the
-install fail. The services start before that install. When one of them does not
+empty. In a workspace it also looks for the app's packages at the top, and installs
+when the lockfile there or the app's `package.json` is newer than they are. An
+install can write a lockfile inside the project (yarn and bun do when it does not
+match `package.json`; `npm ci` and pnpm fail then). The lockfile, `package.json` and
+`pnpm-workspace.yaml` at the top of a workspace are put back as they were after
+each install, and a status line says so; when the change adds a package, update that
+lockfile yourself before you merge. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is
 made beside them, and that service is started again; if the install fails, it
 is made once more when all of them run. A database that itself runs from
@@ -1827,8 +1831,7 @@ git repository (`--repo-root PATH` puts it elsewhere), with
 - With a `package.json` it sets up Node and makes pnpm, yarn or bun available
   when the lockfile or `packageManager` names it. In a folder that a workspace
   above it lists (`workspaces` in `package.json`, `packages` in
-  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
-  change files above the project folder. Contexer installs the
+  `pnpm-workspace.yaml`), the workspace's own is used. Contexer installs the
   packages itself, unless `[app] install = false`: then the job has a step
   for it.
 - For each `${NAME}` that `[auth]` types it writes an `env:` line that reads

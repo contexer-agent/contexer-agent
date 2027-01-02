@@ -196,8 +196,9 @@ _LOCKFILES = (
 )
 
 
+LOCKFILES = tuple(name for name, _ in _LOCKFILES)
 # What an install in a folder of a workspace can change at its top, apart from what it installs.
-WRITTEN_AT_THE_TOP = (*(name for name, _ in _LOCKFILES), "package.json", PNPM_WORKSPACE)
+WRITTEN_AT_THE_TOP = (*LOCKFILES, "package.json", PNPM_WORKSPACE)
 
 
 def package_manager(project: Path, pkg: dict | None) -> str:
@@ -245,17 +246,31 @@ def _run_script_argv(manager: str, script: str, extra: list[str]) -> list[str]:
 
 
 def _install_argv(manager: str, project: Path, named_in: Path) -> list[str]:
-    """Install exactly what the lockfile pins, as CI does, and never rewrite it.
+    """Install what the lockfile pins, as CI does.
 
     It runs in ``project``. In a folder its workspace lists, the package manager finds the top itself and installs
     all of it, so what is above the project can change too. ``named_in``: that top, or the project (``_manager``).
+    yarn and bun are held to a lockfile at the top alone: one in the project is in the snapshots of a run, and they would
+    refuse a turn that gives `package.json` a new package (#336).
     """
     exe = _resolve(manager)
     if manager == "npm" and (project / "package-lock.json").exists():
         return [exe, "ci"]
-    if manager != "npm" and any((named_in / name).exists() for name, whose in _LOCKFILES if whose == manager):
+    held = manager == "pnpm" or (manager != "npm" and named_in != project)
+    if held and any((named_in / name).exists() for name, whose in _LOCKFILES if whose == manager):
         return [exe, "install", "--immutable" if manager == "yarn" and _is_yarn_2(named_in) else "--frozen-lockfile"]
     return [exe, "install"]
+
+
+def free_of_the_lockfile(install_argv: list[str]) -> list[str] | None:
+    """The same install, free to write the lockfile; None when it is already. It runs with ``CI=1``, for which pnpm and Yarn 2
+    and later keep the lockfile unless they are told otherwise."""
+    *command, last = install_argv
+    if last == "--immutable":
+        return [*command, "--no-immutable"]
+    if last == "--frozen-lockfile":
+        return [*command, "--no-frozen-lockfile"] if Path(command[0]).stem == "pnpm" else command
+    return None
 
 
 def _is_yarn_2(top: Path) -> bool:

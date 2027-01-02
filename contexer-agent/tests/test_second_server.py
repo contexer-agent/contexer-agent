@@ -135,6 +135,41 @@ def test_a_second_server_that_does_not_come_back_is_said_and_the_checks_start(tm
 
 
 @can_ask
+def test_a_second_server_that_is_gone_on_the_same_files_too_is_not_waited_for_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(devserver_module, "_OTHERS_WITHIN", 1.0)
+    project, api, _ = _two_servers(tmp_path)
+    said: list[str] = []
+    with open_app(project, on_status=said.append) as app:
+        assert app.server is not None
+        app.server._took = 0.0
+        (project / "alone.txt").touch()
+        waited = []
+        for changed in (True, True, False, False, True):  # a repair may bring it back: waited for until the same files say no
+            said.clear()
+            app.files_changed = changed
+            app.restart()
+            waited.append(any(str(api) in m and "before the restart" in m for m in said))
+    assert waited == [True, True, True, False, False]
+
+
+def test_a_stop_ends_the_app_also_when_it_is_interrupted_while_its_ports_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(_tree: object) -> set[int]:
+        raise KeyboardInterrupt
+
+    server = DevServer(StartPlan([sys.executable, "-c", "import time; time.sleep(60)"], "one", free_port(), tmp_path))
+    server._spawn()
+    tree, server.url = server._proc, "http://127.0.0.1:1"
+    assert tree is not None
+    monkeypatch.setattr(devserver_module, "ports_of", interrupted)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            server.stop()
+        assert tree.poll() is not None
+    finally:
+        tree.kill()
+
+
+@can_ask
 def test_an_app_with_one_server_waits_for_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Also not for a port the system gave it, as a test runner or a file watcher asks for: the next start gets another."""
     (tmp_path / "one.py").write_text(

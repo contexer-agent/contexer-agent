@@ -1707,13 +1707,14 @@ always stopped on exit.
 - Package manager, from the project's folder, else from the top of a workspace in its git
   repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
-  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`; for
-  the others `<manager> install --frozen-lockfile` with a lockfile of theirs
-  beside what names them, and `--immutable` for Yarn 2 and later
-  (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
-  `.yarnrc.yml`, else the format of the lockfile; Yarn 1 passes over an option
-  it does not know and would write the file); else `<manager> install`. Only
-  when `[app] install` is true.
+  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json` in the
+  project; pnpm with a lockfile gets `--frozen-lockfile`, and so do yarn and bun
+  when the lockfile is at the top of a workspace, with `--immutable` for Yarn 2
+  and later (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
+  `.yarnrc.yml`, else the format of the lockfile); else `<manager> install`. A
+  lockfile in the project is in the run's snapshots, and yarn and bun held to it
+  would refuse a turn that gives `package.json` a new package. Only when
+  `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
@@ -1729,9 +1730,20 @@ always stopped on exit.
   it may hold the tools of the repository, or the package manager may keep each
   app's packages in the app's folder. For Yarn's Plug'n'Play it is
   `.pnp.cjs` with `.yarn/install-state.gz`, which Yarn writes at an install and
-  nobody commits. No snapshot of a run reaches above the project folder, so the
-  lockfiles and the `package.json` at the top are compared before and after an
-  install, and a status line names one that changed.
+  nobody commits. A name says nothing of its version. So packages outside the
+  app's folder are not "there" when the lockfile or the app's `package.json` is
+  newer than the last install: the file the package manager writes last, or
+  `~/.contexer/installs/<project hash>.done`, which Contexer writes after one of
+  its own that worked (a manager with nothing to do may leave its file as it is,
+  and bun has none); with neither, the folder itself.
+- No snapshot of a run reaches above the project folder. So the lockfiles,
+  `package.json` and `pnpm-workspace.yaml` at the top of a workspace are kept
+  before an install and put back after it, with their times, however it ends
+  (`DevServer._put_back`); only a kill of Contexer itself leaves them changed.
+  One that was not there before stays and is named. When a package manager
+  refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
+  is made once more without being held to it (`detect.py: free_of_the_lockfile`).
+  What a person writes into such a file during the install is put back too.
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1794,9 +1806,11 @@ always stopped on exit.
   (`DevServer._wait_for_the_others`, #382). That ends after 30 s, or after the
   time the first start took when that was longer, and never after more than
   `ready_timeout`; the status line then names the port and the checks start. A
-  port stays noted: a server one attempt broke is waited for after the repair,
-  and one that was taken away for good costs that time at each restart. macOS
-  cannot say whose a port is, so nothing is waited for there.
+  port stays noted after a restart on changed files: a server one attempt broke
+  is waited for after the repair. One that was taken away costs that time at
+  each of them, until it stays closed after a restart on the same files too
+  (`DevServer.same_files`). Then it is not waited for again, unless it is open at
+  a later stop. macOS cannot say whose a port is, so nothing is waited for there.
 - An error of a start is `quick` when a process ended or the port was held,
   and not when a wait ran out. Only a quick one is tried again in a run.
 - A held port is an error at a restart too, also when the app itself left
