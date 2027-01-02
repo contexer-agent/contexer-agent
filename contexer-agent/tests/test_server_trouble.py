@@ -528,6 +528,45 @@ async def test_a_check_a_person_changed_is_not_said_to_rest_on_what_the_old_one_
     assert bool(_rests_on_what_was_left(ran)) is said
 
 
+def _threw() -> CheckResult:
+    result = _broke("an empty page")
+    result.page_errors = ["TypeError: rows[0] is undefined"]
+    return result
+
+
+CRASHED, WRONG = _broke("an empty page", BROKEN), _broke("the old greeting")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("first", "then", "crashed"),
+    [
+        (CRASHED, CRASHED, True),
+        (_threw(), _threw(), True),
+        (CRASHED, WRONG, True),  # the later replay is the result, and the crash stands beside it
+        (WRONG, WRONG, False),
+        (_broke("an empty page", STALL), _broke("an empty page", STALL), False),
+    ],
+    ids=["a server error", "an error of the page", "a server error in one replay", "only what the old check expected", "a stall"],
+)
+async def test_a_corrected_check_answers_for_a_crash_of_its_page_and_not_for_the_old_expectation(
+    tmp_path: Path, first: CheckResult, then: CheckResult, crashed: bool
+) -> None:
+    """A person corrected a word of the check, no file changed, and it passes on what another check had saved."""
+    project, contracts = _app(tmp_path, extra="")
+    check = {"steps": [], "expect": [{"kind": "text", "target": {"role": "heading", "name": "greets"}, "equals": "hello"}]}
+    model = AgentScript(intent=[submit(behaviours=["The app greets"], checks=[{**_saved("greets"), "check": check}])])
+    script = {"greets": {1: first, 2: then, **({3: then} if then.server_trouble else {})}}  # only then it is replayed in attempt 1 again
+    turns: list[dict[str, str | None]] = [{"greets.txt": "one"}, {}]
+    ran = await _run(project, contracts, script, turns=turns, model=model, correction="Not so.", stores={"keeps"})
+
+    assert ran.outcome.corrections == ["Not so."] and not ran.outcome.attempts[1].changed_files
+    second = _check(_result(ran.outcome, 2), GREETS)
+    assert (ran.outcome.terminal == "succeeded") is not crashed, ran.outcome.reason
+    assert (second.passed, second.flaky, second.passed_on_left_data) == (not crashed, False, crashed)
+    assert ("set [app] reset in contexer.toml" in ran.outcome.reason) is crashed
+
+
 @pytest.mark.anyio
 async def test_a_failure_the_other_replay_ended_with_is_not_lost_when_the_check_still_fails(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)
@@ -648,12 +687,40 @@ async def test_a_check_that_is_not_shown_to_the_coding_agent_is_not_said_to_be_s
     project, (_new, earlier) = _app(tmp_path)
     both = _contract(ContractStore(project), NEW, "greets", "adds")
     lost, wrong = _broke("an empty page", BROKEN), _broke("the wrong greeting")
-    script = {"greets": {1: lost, 2: lost, 3: wrong}, "adds": {1: lost, 2: lost, 3: _held()}}
+    slow = _broke("an empty page", STALL)  # a 500 would be repaired: the next test
+    script = {"greets": {1: lost, 2: lost, 3: wrong}, "adds": {1: slow, 2: slow, 3: _held()}}
     ran = await _run(project, (both, earlier), script)
 
     prompt = ran.prompts[1]
     assert f"1 more check(s) did not pass and are not shown: {ADDS}" in prompt and "Save profile" not in prompt
     assert f"replayed 2 failing checks once: {ADDS} still fails; {GREETS} fails, as shown above." in prompt
+
+
+@pytest.mark.anyio
+async def test_a_server_error_is_sent_to_the_coding_agent_though_the_check_is_in_doubt_after_the_restart(tmp_path: Path) -> None:
+    """The run asked a person about the check, and nobody was asked to repair the 500 (#392)."""
+    project, contracts = _app(tmp_path)
+    lost = _broke("an empty page", BROKEN)
+    ran = await _run(project, contracts, {"greets": {1: lost, 2: lost, 3: _held()}})
+
+    assert len(ran.prompts) == 2, ran.outcome.reason
+    assert BROKEN in ran.prompts[1] and "Save profile" not in ran.prompts[1]
+    cured = f"{GREETS} did not show that server error again after the restart, and fails in a way only a person can judge"
+    assert cured in ran.prompts[1] and "as shown above" not in ran.prompts[1]
+    assert [m for m in ran.said if cured in m]
+
+
+@pytest.mark.anyio
+async def test_a_server_error_that_repairs_do_not_end_leaves_the_question_about_the_check_to_the_person(tmp_path: Path) -> None:
+    """Each attempt sees the 500 in one replay and the doubt in the other. The run that gives up still says what is in doubt."""
+    project, contracts = _app(tmp_path)
+    lost = _broke("an empty page", BROKEN)
+    script = {"greets": {1: lost, 2: _held(), 3: _held(), 4: lost, 5: _held(), 6: lost, 7: _held()}}
+    turns: list[dict[str, str | None]] = [{"greets.txt": said} for said in ("one", "two", "three", "four")]
+    ran = await _run(project, contracts, script, turns=turns, rounds=3)
+
+    assert ran.outcome.terminal == "needs_human" and "the same failure three times" in ran.outcome.reason, ran.outcome.reason
+    assert "Its other replay failed in a way only a person can judge: what still holds a name" in ran.outcome.reason
 
 
 @pytest.mark.anyio

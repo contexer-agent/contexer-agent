@@ -17,6 +17,7 @@ that did not start) is given the masked text, and none has to remember to.
 from __future__ import annotations
 
 import collections
+import os
 import re
 import socket
 import subprocess
@@ -28,11 +29,20 @@ from typing import IO
 
 import httpx
 
-from contexer.appserver.detect import StartPlan
-from contexer.appserver.installs import being_made, has_packages, linked_to, made, unfinished
-from contexer.appserver.listener import listener_in_tree, listens_here
+from contexer.appserver.detect import LOCKFILES, WRITTEN_AT_THE_TOP, StartPlan, free_of_the_lockfile
+from contexer.appserver.installs import (
+    at_the_top,
+    being_made,
+    has_packages,
+    installed,
+    linked_to,
+    made,
+    put_back,
+    unfinished,
+)
+from contexer.appserver.listener import listener_in_tree, listens_here, ports_of
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
+from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree, to_the_end
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0):(\d{2,5})")
@@ -63,6 +73,9 @@ _NOT_YET_STATUSES = {502, 503, 504}
 # A change can break the page that says the app is ready: the checks say what is wrong with it, and a longer wait does
 # not (#341).
 _ERROR_IS_AN_ANSWER = 15.0
+# How long after a restart the app's other ports are waited for once its page answers, if its first start took no longer
+# (#382). A change can take such a server away or break it: the checks say what is wrong, and a longer wait does not.
+_OTHERS_WITHIN = 30.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
@@ -101,6 +114,10 @@ def install_error_code(lines: Iterable[str]) -> str:
             return next(code for code in found.groups() if code)
     return ""
 
+
+# How pnpm, Yarn and Bun say that the lockfile does not match `package.json`. A script of a package may say the word too: that
+# costs one more install.
+_LOCKFILE_REFUSED = re.compile(r"lock-?file|YN0028", re.IGNORECASE)
 
 # How long a silent port is asked once more where the system cannot say who listens there (macOS).
 _LONGER = 3.0
@@ -186,6 +203,10 @@ class DevServer:
         self.url: str | None = None
         # When the app was found on another port than the given one: that port, and what the given one said then.
         self._found: tuple[int, str] | None = None
+        # The ports the command had open when it was stopped, such as its API's, and how long its first start took.
+        self._had_open: set[int] = set()
+        self._took = 0.0
+        self.same_files = False  # whether the restart that is made is on the files the last start was on; its caller says so
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
         self._printed: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)  # by the command that was started last
@@ -205,8 +226,9 @@ class DevServer:
             self._install()
 
     def install_due(self) -> bool:
-        """Whether a start installs first: ``node_modules`` is missing or empty, or what an install that did not finish left."""
-        return bool(self.plan.install_argv) and self._go_by_folder and (not has_packages(self.plan.cwd) or unfinished(self.plan.cwd))
+        """Whether a start installs first: the packages are not there, or are what an install that did not finish left."""
+        where = self.plan.cwd, self.plan.top
+        return bool(self.plan.install_argv) and self._go_by_folder and (not installed(*where) or unfinished(*where))
 
     def skip_install(self, why: str) -> None:
         """Start without the install that is due, and say why."""
@@ -214,18 +236,19 @@ class DevServer:
         self._go_by_folder = False
 
     def wait_for_another_install(self) -> None:
-        """Wait while another Contexer installs in this project: what is there so far is not whole, and a second package
-        manager in the same folder breaks both."""
-        if self.plan.install_argv and being_made(self.plan.cwd):
+        """Wait while another Contexer installs in this project or its workspace: what is there so far is not whole, and a
+        second package manager in the same folder breaks both."""
+        where = self.plan.cwd, self.plan.top
+        if self.plan.install_argv and being_made(*where):
             self.on_status("Another Contexer is installing the dependencies here; waiting until it is done")
-            while being_made(self.plan.cwd):
+            while being_made(*where):
                 leave_if_stopping()
                 time.sleep(0.5)
 
     def start(self, install: bool = True) -> str:
         """Install dependencies if missing (unless the caller has seen to that), start the server, and wait until it answers."""
         self._open_log()
-        if install and self.install_due() and linked_to(self.plan.cwd) is None:  # through a link it could empty another folder
+        if install and self.install_due() and linked_to(self.plan.cwd, self.plan.top) is None:  # through a link it could empty another folder
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it. At a
         # restart too: what an earlier start left there (a container goes on without its client) has the old code.
@@ -242,13 +265,22 @@ class DevServer:
                 taken=True,
             )
         self.on_status(f"Starting `{self.plan.display}` on port {self.plan.port}")
+        began, again = time.monotonic(), self.url is not None
         self._spawn()
         self.url = self._wait_until_ready()
+        if again:
+            self._wait_for_the_others(httpx.URL(self.url).port)
+        else:
+            self._took = time.monotonic() - began
         return self.url
 
     def stop(self) -> None:
         if self._proc is not None:
-            self._proc.kill()
+            try:
+                if self.url is not None:  # now and not at the start: a second server can be up later than the page
+                    self._had_open |= ports_of(self._proc)
+            finally:  # Ctrl+C while the system is asked
+                self._proc.kill()
         if self._reader is not None:
             self._reader.join(timeout=5)
             self._reader = None
@@ -291,17 +323,70 @@ class DevServer:
             self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
 
     def _install(self) -> None:
+        """Install, and leave a lockfile above the project folder as it was: no snapshot of a run reaches there (#336)."""
         assert self.plan.install_argv is not None
+        self.wait_for_another_install()  # one can have begun while the services started
+        with at_the_top(self.plan.top, self.wait_for_another_install):
+            before = self._files_at_the_top()
+            try:
+                try:
+                    self._make_the_install(self.plan.install_argv)
+                except DevServerError as exc:
+                    free = free_of_the_lockfile(self.plan.install_argv) if before else None
+                    if free is None or not exc.quick or not _LOCKFILE_REFUSED.search(exc.printed):
+                        raise
+                    self.on_status(
+                        "The lockfile of the workspace does not match `package.json`. It is left as it is, and the packages are "
+                        "installed without being held to it"
+                    )
+                    self._make_the_install(free)
+            finally:
+                said: list[str] = []
+                try:
+                    to_the_end(lambda: self._put_back(before, said))
+                finally:
+                    for line in said:
+                        self.on_status(line)
+
+    def _files_at_the_top(self) -> dict[Path, tuple[bytes, int]]:
+        """What an install may change above the project folder, each with its bytes and when it was written."""
+        found: dict[Path, tuple[bytes, int]] = {}
+        for path in [self.plan.top / name for name in WRITTEN_AT_THE_TOP] if self.plan.top is not None else []:
+            try:
+                found[path] = path.read_bytes(), path.stat().st_mtime_ns
+            except OSError:
+                continue
+        return found
+
+    def _put_back(self, before: dict[Path, tuple[bytes, int]], said: list[str]) -> None:
+        """Put back each lockfile that changed, and name every other file that did: nothing tells a save of the person's from
+        what the install wrote, and only a lockfile is the package manager's own."""
+        now = self._files_at_the_top()
+        for path in [path for path in {**before, **now} if before.get(path, (None,))[0] != now.get(path, (None,))[0]]:
+            named = f"{Path(os.path.relpath(path, self.plan.cwd)).as_posix()}, above the project folder,"
+            if path not in before:  # a script may not start without a first lockfile
+                said.append(f"{named} was written during the install, where there was none. It stays")
+            elif path.name not in LOCKFILES:
+                said.append(f"{named} changed during the install. A run does not put that file back: look at it with git")
+            else:
+                try:
+                    kept = put_back(path, *before[path])
+                except OSError as exc:
+                    said.append(f"{named} changed during the install and could not be put back ({type(exc).__name__}): look at it with git")
+                else:
+                    said.append(f"{named} changed during the install: put back as it was" + (f". What it held is kept in {kept}" if kept else ""))
+
+    def _make_the_install(self, install_argv: list[str]) -> None:
         leave_if_stopping()
-        display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
-        again = ": the last install here did not finish" if unfinished(self.plan.cwd) else ""
+        display = " ".join([Path(install_argv[0]).stem, *install_argv[1:]])
+        again = ": the last install here did not finish" if unfinished(self.plan.cwd, self.plan.top) else ""
         self.on_status(f"Installing dependencies (`{display}`){again}")
         self._record_command(display)
-        nothing = not has_packages(self.plan.cwd)
+        nothing = not self._has_any_package()
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
-            argv, env = self.plan.install_argv, self._env()
-            proc = made(self.plan.cwd, lambda: run_tree(argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping))
+            env = self._env()
+            proc = made(self.plan.cwd, lambda: run_tree(install_argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping), self.plan.top)
         except subprocess.TimeoutExpired as exc:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
@@ -309,7 +394,7 @@ class DevServer:
             raise DevServerError(
                 f"Dependency install failed: {exc}",
                 self.log_tail(),
-                stops=nothing and has_packages(self.plan.cwd) and self.install_due(),
+                stops=nothing and self._has_any_package() and self.install_due(),
                 printed=self.printed(),
             ) from exc
         except OSError as exc:
@@ -318,12 +403,15 @@ class DevServer:
         for line in lines:
             self._record(line)
         leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
-        self._go_by_folder = proc.returncode == 0 and has_packages(self.plan.cwd)
+        self._go_by_folder = proc.returncode == 0 and installed(self.plan.cwd, self.plan.top)
         if proc.returncode != 0:
             why = install_error_code(lines)
             said = f"`{display}` exited with code {proc.returncode}" + (f": {why}" if why else "")
             said += f"; {self.log_path.name} says why" if self.log_path is not None else ""
             raise DevServerError(said, self.log_tail(), quick=True, printed=self.printed())
+
+    def _has_any_package(self) -> bool:
+        return has_packages(self.plan.cwd) or (self.plan.top is not None and has_packages(self.plan.top))
 
     def _spawn(self) -> None:
         self._record_command(self.plan.display)
@@ -436,6 +524,26 @@ class DevServer:
             self.log_tail(),
             printed=self.printed(),
         )
+
+    def _wait_for_the_others(self, app: int | None) -> None:
+        """Wait until the ports the command had open before this restart, beside the ``app``'s, are open again (#382).
+
+        One command can start a front end and an API. The page answers first, and a check that began then failed on a right
+        app. Where the system does not say which ports are the command's (macOS), there are none to wait for.
+        """
+        until = time.monotonic() + min(max(_OTHERS_WITHIN, self._took), self.plan.ready_timeout)
+        closed = sorted(self._had_open - {app, self.plan.port})
+        while closed := [port for port in closed if not port_in_use(port) or self._ours(port) is False]:
+            leave_if_stopping()
+            if not self.is_alive():
+                return  # the next use of the app says so
+            if time.monotonic() >= until:
+                if self.same_files:  # not a change that a repair may undo: it is gone, or comes too late each time
+                    self._had_open -= set(closed)
+                named = f"port{'s' if len(closed) > 1 else ''} {', '.join(map(str, closed))}"
+                self.on_status(f"`{self.plan.display}` had {named} open before the restart and has not now: the checks start without it")
+                return
+            time.sleep(0.25)
 
     def _says_its_port_is_taken(self) -> bool:
         """Whether the log of this start says that the port it was given is in use. Not when it names another port: the app

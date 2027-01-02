@@ -858,6 +858,13 @@ passed, and says so. `contexer contract remove ID` drops it. `contexer verify`
 replays every approved contract, this one too, so remove or build it before
 you commit it.
 
+A run that was ended with its process (a closed terminal, a computer that
+went off) wrote no outcome. `contexer runs` lists it as `stopped`, with the
+`--resume` command, and one that is working now as `running`. The next
+`contexer run` says so too, names the files that are not as the ended run
+found them, your own changes since among them, and how to put them back.
+That `contexer restore` undoes your changes too; its `--undo` brings them back.
+
 `contexer runs show <run>` says where a stopped run would continue from,
 before you resume it:
 
@@ -959,7 +966,8 @@ What real projects ran into:
   onboarding, accepted the terms or paid is sent to that step from every page,
   and the checks would be about that step. A warning says so, `contexer run` asks
   a second time, and `contexer run --yes` and `contexer verify "GOAL"` end with
-  exit code 2. Finish the step for the test account, for example in the command
+  exit code 2. The same goes when the steps of `[auth]` themselves end on such a
+  step. Finish the step for the test account, for example in the command
   of `[app] reset`, and draft again; if the other page is the one you mean, name
   it in the goal. Any other redirect is only said, with a warning when a page the
   goal names was not seen, as one that is still to be built. That goes for a step
@@ -975,7 +983,13 @@ What real projects ran into:
   the values of a test account in `.env`, and run the command again. An app may
   send every address it does not know to its sign-in, so a goal for a new public
   page can be stopped too: `--signed-out` drafts it for somebody who is not
-  signed in. A goal about signing in is not stopped. When the app sends the
+  signed in. A goal about signing in is not stopped. Nor is one about
+  registering or a forgotten password, in some wordings only: "Users can
+  register", "Visitors can create an account", "register with an email and a
+  password", "Add a forgot password link", "People can reset their password".
+  Such words can also be about a record behind the sign-in, so a warning says
+  that the checks were made from the sign-in page. For any other wording add
+  `--signed-out`, or name the page (`/login`) in the goal. When the app sends the
   browser on only after the page was read, the draft is made, and `contract
   draft` says that every check ended on the sign-in page.
 - **The first sign-in on a dev server is slow.** The first visit compiles each
@@ -1086,6 +1100,19 @@ Some apps drop an item with an empty quantity, so without a reset that puts the
 data back nothing is cleared, and you are not told how the app takes it. When the
 reset fails after that, the result says so: run it by hand.
 
+Another one that needs the reset: one check that types into a form and saves it is
+replayed with a double click on its button. When the page sends the same form twice
+and your server answers both with success, the check is replayed again with one click,
+and what the page shows after each is compared. Where it differs, and a second replay
+with one click shows that it does not change by itself, a payment or an order counted
+twice: the coding agent is asked once to ignore the second press, and
+one more replay says whether that worked. If not, it is a note to read: the run has
+passed, with exit code 0. Where the page shows the same, as when a form only sets a
+value, or cannot be compared, you get the note and no coding turn is spent. A form that
+puts a new time or random number into each request, one that the browser sends by
+itself, and one that saves to another host are not recognised.
+`[review] double_click = false` turns it off.
+
 ## Flaky checks
 
 A check that fails is run once more, in a fresh browser, after `[app] reset`
@@ -1142,7 +1169,7 @@ A pass on the second run does not count when other checks changed the data in
 between. With no `[app] reset`, what one check saves is there for the next, and a
 list page that crashes while nothing is stored passes once a row is there. Such a
 check stays failed and says "passed when replayed on the data the other checks
-left", and the result says to set `[app] reset`. This does not hold for a check of
+left", and a line under it says to set `[app] reset`. This does not hold for a check of
 a static site, of a project with a reset, or with `data` of its own: a pass on the
 second run is flaky there. What counts as saving is the request: a POST,
 PUT, PATCH or DELETE, to your server or to a hosted database, also one that only
@@ -1181,7 +1208,9 @@ than one whose server failed. The other failure is said beside it: "Its other
 replay failed differently: ...", in the terminal, `report.html`, the
 evidence in `--json` and the repair prompt. Both failed, so the check failed.
 When the other replay failed in a way that may be the check's own fault, the
-line says that only a person can judge it, and not what the page showed.
+line says that only a person can judge it, and not what the page showed. Such a
+replay is never the result when your app's server answered an error in the other
+one: the error is repaired first.
 
 A failed check also says what the app's own server did meanwhile, as method,
 path and status, never the query: a 5xx, a request with no answer or one
@@ -1274,7 +1303,9 @@ hid the failure may still be there, so the run says in its reason that the
 pass may rest on it. It says nothing of a check you corrected or removed since.
 The same holds for a check that passes after a turn that changed no file: when
 other checks have saved something since it failed, it stays failed and is not
-called flaky. When nothing else still fails, the run ends there: the coding agent
+called flaky, also when your app answered the check with `429` in the attempts
+between. If you corrected the check since, only a crash of the page (a server
+error, or an exception in the browser) is still held against it. When nothing else still fails, the run ends there: the coding agent
 found nothing to change, and the last line names the check and `[app] reset`. And
 a run that succeeds after a repair says so when its checks began with
 what the checks of earlier attempts had saved: only a reset can tell then
@@ -1319,7 +1350,15 @@ next attempt that changes a file makes it again, once if it ends with the same
 error, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
-empty. The services start before that install. When one of them does not
+empty. In a workspace it also looks for the app's packages at the top, and installs
+when the lockfile there or the app's `package.json` is newer than they are. An
+install can write a lockfile inside the project, as bun does when it does not match
+`package.json`. `npm ci` and pnpm fail then, and so, probably, do Yarn 2 and
+later. A lockfile at the top of a workspace is put back as it was after each install.
+A status line says so and names a copy of what it held, in `~/.contexer/installs`
+(the last five that differ are kept). When the change adds a package, update that lockfile
+yourself before you merge. Another file at the top that changed during the install,
+such as `package.json`, is named and left as it is. The services start before that install. When one of them does not
 start, because it runs from the packages, the others stay up, the install is
 made beside them, and that service is started again; if the install fails, it
 is made once more when all of them run. A database that itself runs from
@@ -1341,7 +1380,8 @@ from before the change. For a database that is what you want. For a worker
 that runs your code it is not: start it with a command that ends what it
 started. When the run is over it names what still runs and on which port.
 Stop it before the next run (`docker compose stop db`), which is refused a
-port that is taken when it starts.
+port that is taken when it starts. A service whose process cannot be ended is
+named in the same way.
 
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
@@ -1847,8 +1887,7 @@ git repository (`--repo-root PATH` puts it elsewhere), with
 - With a `package.json` it sets up Node and makes pnpm, yarn or bun available
   when the lockfile or `packageManager` names it. In a folder that a workspace
   above it lists (`workspaces` in `package.json`, `packages` in
-  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
-  change files above the project folder. Contexer installs the
+  `pnpm-workspace.yaml`), the workspace's own is used. Contexer installs the
   packages itself, unless `[app] install = false`: then the job has a step
   for it.
 - For each `${NAME}` that `[auth]` types it writes an `env:` line that reads

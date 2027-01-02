@@ -80,7 +80,7 @@ The same groups as `contexer --help`:
 | `contexer contract draft "GOAL"` / `list` / `show ID` | Create and review contracts |
 | `contexer contract approve ID` | Lock a contract at its current content (sha256). Any later edit needs re-approval |
 | `contexer contract remove ID` | Delete a contract of the project. A draft is removed at once; one that was approved is asked about first (`--yes` does not ask) |
-| `contexer runs` | Recent runs with outcome, check counts and report paths, and what the last screen of a run said in place of "Succeeded". `--stats` adds up how the agent runs ended and what they cost, the coding agent's tokens by what they are paid as (sent fresh, read from a cache, written, and in how many model calls), and the tokens Contexer's own agents used with the share of the input a provider read from its cache; `--stats --by model` adds a row per model Contexer's own agents called, counted from each run's `trace.jsonl`, with the same share; `--json` prints the list or the numbers as JSON |
+| `contexer runs` | Recent runs with outcome (`stopped`: it was ended before it finished, with the command that goes on with it), check counts and report paths, and what the last screen of a run said in place of "Succeeded". `--stats` adds up how the agent runs ended and what they cost, the coding agent's tokens by what they are paid as (sent fresh, read from a cache, written, and in how many model calls), and the tokens Contexer's own agents used with the share of the input a provider read from its cache; `--stats --by model` adds a row per model Contexer's own agents called, counted from each run's `trace.jsonl`, with the same share; `--json` prints the list or the numbers as JSON |
 | `contexer runs show RUN` | The attempts of one agent run, each with the tokens its coding turn used, and for a stopped run where `--resume` would continue from. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
 | `contexer runs row RUN` / `runs compare BEFORE AFTER` | One agent run as a row: checks proven, attempts, and the model calls, fresh and cached input, output and largest call of the coding agent and of each of Contexer's agents (`--rows FILE` adds it to a file, as `contexer bench --suite repair --rows` writes its runs). `compare` sets two such files side by side with the difference, and exits 1 when a case proved fewer checks: that is never called a saving |
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
@@ -259,7 +259,7 @@ port = 5173                              # default: a free port
 host = "localhost"                       # the name the browser opens the app at; default 127.0.0.1
 ready_path = "/"
 ready_timeout = 120
-install = true                           # npm ci (lockfile) / npm install when node_modules is missing,
+install = true                           # from the lockfile when there is one, when packages are missing,
                                          # and again when an agent changes dependencies
 pass_env = false                         # true: give the app the values of .env, for an app that reads no such file
 allow_hosts = ["staging.acme.dev"]       # servers elsewhere the app may use while checks run; others are asked about
@@ -321,6 +321,8 @@ prove_notes = true                       # a model writes a unit test for a revi
                                          # test script; only a test that fails lets the note ask for a repair.
                                          # Also: one browser check drafted from one note, replayed once
 repair_notes = true                      # the coding agent is asked once about a note no program confirmed
+double_click = true                      # one check that saves a form is replayed with a double click on its button
+                                         # (only with an `[app] reset`); a save that counts twice asks for a repair
 
 [look]                                   # how the pages look: measured in the browser, never a pass or a fail
 mode = "repair"                          # one coding turn may fix what is broken or looks generated; "report" only
@@ -334,7 +336,8 @@ Set one to `false` to turn it off: with `dependency_lookup = false` no
 registry is asked, with `prove_notes = false` the review's notes are
 not backed by a test, no test a model wrote is run in the project, and no
 browser check is drafted from a note. With `repair_notes = false` a note that
-only a model stands behind is reported and no coding turn is spent on it.
+only a model stands behind is reported and no coding turn is spent on it. With
+`double_click = false` no save button is pressed twice.
 
 ### Apps behind a login
 

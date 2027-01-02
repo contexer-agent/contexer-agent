@@ -36,7 +36,17 @@ from urllib.parse import urljoin, urlsplit
 from contexer.addresses import credential_values, with_credentials_of
 from contexer.appserver import RunningApp
 from contexer.gate.behind_sign_in import SignInPage
-from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
+from contexer.gate.landing import (
+    SIGN_IN,
+    about,
+    below,
+    made_from_the_sign_in,
+    may_be_behind,
+    place,
+    same_page,
+    same_site,
+    step,
+)
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import site
@@ -52,8 +62,9 @@ _MAX_NAMES = 10
 _MAX_NAME_WORDS = 8
 GOAL_ALONE = "Drafted from the goal alone: no page of the app was read, so the names in these checks are guesses."
 
-# Not the end of a tag (</form>), an import (@/components), a home folder (~/x) or a route's pattern (/users/[id]/edit).
-_PAGE_IN_GOAL = re.compile(r"(?<![\w:/.<@~\])}>])/[a-z][\w.-]*(?:/[\w.-]+)*(?![\w-]|/[\[{:<$])", re.IGNORECASE)
+# Not the end of a tag (</form>), an import (@/components), a home folder (~/x) or a route's pattern (/users/[id]/edit),
+# of which no part is taken for a page either: the `*+` give nothing back (#380).
+_PAGE_IN_GOAL = re.compile(r"(?<![\w:/.<@~\])}>])/[a-z][\w.-]*+(?:/[\w.-]+)*+(?!/[\[{:<$])", re.IGNORECASE)
 # What is written like a page and is none: a file of the project, an endpoint.
 _NO_PAGE = re.compile(r"/api(/.*)?|.*\.([cm]?[jt]sx?|py|rb|go|rs|java|cs|vue|svelte|css|scss|json|ya?ml|toml|md|sql|sh)", re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9]+")
@@ -333,13 +344,15 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
     page it does not have yet, too, so that alone holds nothing.
     """
     given = pages_in_goal(goal)
-    if same_page(asked, landed) or any(same_page(app_url.rstrip("/") + path, landed) for path in given):
+    base = app_url.rstrip("/")  # an app can be under a path, and a goal names its pages without it
+    if same_page(asked, landed) or any(same_page(base + path, landed) for path in given):
         return "", False, False  # also when the goal names the page it ended on
+    named = urlsplit(asked).path in given or any(same_page(base + path, asked) for path in given)
     found = step(asked, landed)
     # Whoever is signed in and is sent to the sign-in is not where the goal is, whatever it says of signing in or out.
     unfinished = bool(found) and ((found == SIGN_IN and signed_in) or not about(goal, found, landed))
-    if not unfinished and (urlsplit(asked).path not in given or below(asked, landed)):
-        return "", False, False
+    if not unfinished and (not named or below(asked, landed)):
+        return made_from_the_sign_in(to) if found == SIGN_IN and may_be_behind(goal, landed) else "", False, False
     held = unfinished and (found != SIGN_IN or signed_in or not app_seen or not same_site(asked, landed))
     said = f"These checks were not made from {name}: the app sent the browser to {to}"
     if held:
@@ -351,7 +364,9 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
         said += f". That is expected when {name} is not there yet, or when the goal is about being sent there."
     if found == SIGN_IN and not signed_in:
         said += " For a page behind a sign-in, set up [auth] in contexer.toml."
-    return said + (f" If {to} is the page you mean, name it in the goal." if pages_in_goal(to) == [to] else ""), held, unfinished and found == SIGN_IN and not signed_in
+    under = urlsplit(base).path
+    page = to.removeprefix(under) if under and f"{to}/".startswith(f"{under}/") else to  # as a goal names it; "" for the base
+    return said + (f" If {page} is the page you mean, name it in the goal." if pages_in_goal(page) == [page] else ""), held, unfinished and found == SIGN_IN and not signed_in
 
 
 async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: str, *, first_only: bool = False) -> Grounding:
@@ -411,6 +426,8 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         notes += [f"the app sent the browser to {to}"] if not same_page(asked, landed) else []
         notes += ["it was still loading"] if loading else []
         pages.append(f"{name} ({'; '.join(notes)})" if notes else name)
+        if n == 0 and len(read) == 1 and state is not None and same_page(asked, landed) and step(app.url, landed) not in ("", SIGN_IN):
+            asked, name = app.url, place(app.url, app.url, mask)  # the sign-in itself ended on a step: no redirect shows it (#380)
         if n > 0 or len(read) == 1 or urlsplit(began).path in given:  # else the first page is only where the browser started
             said, held, behind = _missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home))
             missed.append((said, held))

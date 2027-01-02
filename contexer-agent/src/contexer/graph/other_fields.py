@@ -179,15 +179,15 @@ def cleared_note(tried: Tried, mask: Callable[[str], str] = str) -> ReviewNote |
     )
 
 
-def not_put_back_note(problem: str, mask: Callable[[str], str] = str) -> ReviewNote:
-    """The app's data is what the save with the empty field made of it, as the ``[app] reset`` after it failed. ``problem`` has its command."""
+def not_put_back_note(problem: str, mask: Callable[[str], str] = str, did: str = "A program cleared a number in the form and saved") -> ReviewNote:
+    """The app's data is what ``did`` made of it, as the ``[app] reset`` after it failed. ``problem`` has its command."""
     return ReviewNote(
         severity="medium",
         category="other",
         source="form",
         backed=True,
         for_person=True,
-        explanation=f"A program cleared a number in the form and saved, and the app's data was not put back after it: {mask(problem)}. Run the reset yourself.",
+        explanation=f"{did}, and the app's data was not put back after it: {mask(problem)}. Run the reset yourself.",
     )
 
 

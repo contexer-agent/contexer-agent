@@ -75,7 +75,6 @@ from contexer.cli.run_resources import (
     EscalationRefused,
     _estimate,
     _limits_line,
-    _run_budget_note,
     agent_hint,
     agent_line,
     agent_not_installed,
@@ -496,6 +495,7 @@ def prepare(
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
         repair_notes=config.review.repair_notes,
+        double_click=config.review.double_click,
         look=config.look.mode,
         judged_policy=config.gate.judged,
         flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
@@ -1069,7 +1069,7 @@ def execute_graph(
                 f"{escape(agent.name)} writes the code [dim]·[/] Contexer guides it and checks the result, and never edits "
                 "your code [dim]·[/] Chromium replays the checks",
             ),
-            ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
+            ("Limits", _limits_line(agent, settings, budget, model is not None)),
             ("Lean", lean_row(agent.lean)),  # what the coding agent goes without for this run; no row when it is not lean
             (
                 "Estimate",

@@ -370,10 +370,10 @@ def test_which_failures_data_can_explain(result: CheckResult, can: bool) -> None
     assert can_be_why(result) is can
 
 
-def test_a_result_that_names_the_reset_already_has_no_hint_beside_it() -> None:
+def test_a_pass_that_was_not_counted_says_what_to_set_in_place_of_the_hint() -> None:
     held = _failed(left_data=ONE_BEFORE)
     held.not_counted()
-    assert held.passed_on_left_data and held.left_data == ""
+    assert held.passed_on_left_data and ONE_BEFORE not in held.left_data and "set [app] reset in contexer.toml" in held.left_data
 
 
 # -- what a terminal shows -------------------------------------------------------------------------------------------------

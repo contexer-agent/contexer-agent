@@ -15,7 +15,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.gate.landing import SIGN_IN, about, step
+from contexer.gate.landing import SIGN_IN, about, may_be_behind, step
 from contexer.gate.session import SignInFailed
 from contexer.verification.checks import MASK, CheckResult
 
@@ -86,8 +86,11 @@ class SignInNeeded(SignInFailed):
         self.example = page.example
 
 
-def ended_on_the_sign_in(results: Sequence[CheckResult], goal: str) -> SignInPage | None:
+def ended_on_the_sign_in(results: Sequence[CheckResult], goal: str, *, in_doubt: bool = False) -> SignInPage | None:
     """The sign-in page every one of a draft's checks ended on when it was tried, or None.
+
+    None too for a goal about signing in. ``in_doubt``: asked of a goal that only may be about that page ("Users can
+    register"), for which a draft is not stopped and the page is only said.
 
     ``CheckResult.redirect_advice`` is there only when nobody was signed in because there is no ``[auth]``, and
     ``redirect`` only when the app moved the browser before the check did anything.
@@ -98,7 +101,8 @@ def ended_on_the_sign_in(results: Sequence[CheckResult], goal: str) -> SignInPag
         if result.passed or not result.redirect_advice or moved is None:
             return None
         asked, landed = moved.groups()
-        if step(f"http://app{asked}", f"http://app{landed}") != SIGN_IN or about(goal, SIGN_IN, f"http://app{landed}"):
+        at = f"http://app{landed}"
+        if step(f"http://app{asked}", at) != SIGN_IN or (not may_be_behind(goal, at) if in_doubt else about(goal, SIGN_IN, at)):
             return None
         pages.append(SignInPage(asked, landed, result.ui_at_failure))
     return pages[0] if pages else None

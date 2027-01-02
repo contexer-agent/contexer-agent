@@ -1345,7 +1345,11 @@ into.
   server that answered over one that failed (`server_failed`: a late answer is an answer), since "is
   hidden" holds on an error page too; the number of expectations that held. When they are equal it is
   the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
-  over an expectation that failed. A replay the app limited is
+  over an expectation that failed. One thing comes before all of it (`CheckResult.stands_over`, #392): a
+  replay in doubt (`in_doubt`, below) never stands over one that failed otherwise while the server answered an error that is
+  no stall. A doubted failure gets no repair, and the 500 of the app is due one. Any such error counts, also one that has
+  nothing to do with the check, and with one repair round the run can then end as `failed_checks`, where it asked a person
+  before. A run that stops on the same failure three times quotes the doubt in its reason (`same_failure_line`). A replay the app limited is
   never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
   when it failed on something else, or with the same words and a request that broke ("failed the same
   way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
@@ -1364,8 +1368,8 @@ into.
   app still has. Not when nothing had run before its first replay and the second failed the same way: what the check
   added itself is then not why. It is no part of `summary`, `failure_report`, a reason or a caveat, because those reach a
   coding agent, a pull request or a commit status: a repair that reads "left data may be why" stops looking. The terminal, the
-  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` takes it
-  away, as what is said of such a pass names the reset. What to do about it is said once, at the end of a command
+  report and the JSON have it, and an agent that runs `contexer verify` itself can read it there. `not_counted` puts
+  what makes such a pass count there instead, so the check's own line names the reset (#573). What to do about it is said once, at the end of a command
   (`left_data.py: at_the_end`, `cli/gate_cli.py: data_rows`) and in the report, and not where another line names the
   reset; in CI only when a failed check has the hint. Its limits: a check that fails on what an earlier command left has
   only that command's end line, unless its two replays saw different things; in a later attempt of a run a wrong app's check
@@ -1712,17 +1716,54 @@ always stopped on exit.
 - Package manager, from the project's folder, else from the top of a workspace in its git
   repository that lists the project (`workflow/workspaces.py`; a list with patterns it cannot
   read is no list): the `packageManager` field, else the lockfile (`pnpm`,
-  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
-  install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
-  only when `[app] install` is true.
+  `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json` in the
+  project; pnpm with a lockfile gets `--frozen-lockfile`, and so do yarn and bun
+  when the lockfile is at the top of a workspace, with `--immutable` for Yarn 2
+  and later (`detect.py: _is_yarn_2`: the version in `packageManager`, else a
+  `.yarnrc.yml`, else the format of the lockfile); else `<manager> install`. A
+  lockfile in the project is in the run's snapshots, and yarn and bun held to it
+  would refuse a turn that gives `package.json` a new package. `npm ci` and pnpm
+  refuse that in a project of its own. Yarn 2 and later probably do too, since
+  an install runs with `CI=1`, for which they keep the lockfile (not tried).
+  Only when `[app] install` is true.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing or empty, when the last install here
+- Installs when the packages are not there, when the last install here
   did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`,
   `CI=1` and `PYTHONUNBUFFERED=1`: the address of a Python server that listens
   on a port of its own would stay in its buffer.
+- The packages are there (`installs.py: installed`) when the app's
+  `node_modules` holds anything; in a workspace also when the one at its top
+  has every name of the app's `dependencies` and `devDependencies`, since yarn,
+  bun and npm often put them only there (#336). The top alone is not enough:
+  it may hold the tools of the repository, or the package manager may keep each
+  app's packages in the app's folder. For Yarn's Plug'n'Play it is
+  `.pnp.cjs` with `.yarn/install-state.gz`, which Yarn writes at an install and
+  nobody commits. A name says nothing of its version. So packages outside the
+  app's folder are not "there" when the lockfile or the app's `package.json` is
+  newer than the last install: the file the package manager writes last, or
+  `~/.contexer/installs/<project hash>.done`, which Contexer writes after one of
+  its own that worked (a manager with nothing to do may leave its file as it is,
+  and bun has none); with neither, the folder itself.
+- No snapshot of a run reaches above the project folder. So a lockfile at the
+  top of a workspace that changed during an install is put back after it, with
+  its time, however the install ends (`DevServer._put_back`); only a kill of
+  Contexer itself leaves it changed. It is replaced in one step
+  (`installs.py: put_back`), after what it held was copied to
+  `~/.contexer/installs/<hash of the top>.kept/` (for its owner only; the last
+  five that differ stay): a person
+  may have written it. When that copy cannot be made, the file is left and
+  named. A `package.json` or `pnpm-workspace.yaml` there that changed meanwhile
+  is named and never touched, and so is a file that was not there before. While
+  this lasts a note for the top (`installs.py: at_the_top`) makes a Contexer in
+  another app of the workspace wait: it would take the changed lockfile for the
+  person's. Making that note is the test (`installs.py: _take`), so two that
+  begin in the same moment see each other, and each deletes only its own. When a
+  package manager
+  refuses because the lockfile does not match (`_LOCKFILE_REFUSED`), the install
+  is made once more without being held to it (`detect.py: free_of_the_lockfile`).
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
@@ -1735,7 +1776,8 @@ always stopped on exit.
   it was (`npm ci` that refuses the lockfile; one that stops at a file an
   editor holds has emptied others by then), or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
-  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  `.modules.yaml`, Yarn's `.yarn-integrity`, `.yarn-state.yml` or
+  `install-state.gz`, at the top of the workspace too) is newer than
   the note: a person installed by hand, or only the project's own script
   failed. The time of `node_modules` itself says nothing, since a kill leaves
   it newer than the note. Bun writes no such file: after a cut-off and an
@@ -1775,6 +1817,20 @@ always stopped on exit.
   answers 503 until it has built, a proxy 502 or 504 until its app is up, and
   such an app is waited for up to `ready_timeout`. So is a first start, and an
   app that had moved to another port.
+- One command can start two servers, a front end and an API on a port of its
+  own. When the server is stopped, the ports its tree listens on are noted
+  (`listener.py: ports_of`; at the stop and not at the start, because the API
+  can be up later than the page), without those of the range the system hands
+  out, which are others at the next start. Once the page answers after a
+  restart, each noted port must be open again and not another program's
+  (`DevServer._wait_for_the_others`, #382). That ends after 30 s, or after the
+  time the first start took when that was longer, and never after more than
+  `ready_timeout`; the status line then names the port and the checks start. A
+  port stays noted after a restart on changed files: a server one attempt broke
+  is waited for after the repair. One that was taken away costs that time at
+  each of them, until it stays closed after a restart on the same files too
+  (`DevServer.same_files`). Then it is not waited for again, unless it is open at
+  a later stop. macOS cannot say whose a port is, so nothing is waited for there.
 - An error of a start is `quick` when a process ended or the port was held,
   and not when a wait ran out. Only a quick one is tried again in a run.
 - A held port is an error at a restart too, also when the app itself left
@@ -1881,6 +1937,12 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A service whose own process does not end when it is stopped is treated the
+  same way (#391, `StartedServices.not_ended`): the others are stopped and
+  started, this one is used as it is if it still gets ready, and the status
+  line and the result name it. It was skipped before as one that runs, and the
+  run said nothing. Each later restart tries to stop it again, and once that
+  works it is started as any other.
 - A port is held (`port_taken`, the app's own port too) when a connection is
   taken, and free when it is refused. Windows refuses only after two seconds,
   and a program that is busy is late as well (#432). So when 127.0.0.1 and
@@ -2271,7 +2333,11 @@ result (a coding turn that was cut off, a flaky or a stubbed check:
 One such run ends on another attempt. When the repair a review asked for leaves
 an earlier check failing on both codes, and the attempt it was asked on did
 not, the repair is undone as one that broke a check is (`score`): the run
-succeeds on the attempt that passed, with a caveat that names the check.
+succeeds on the attempt that passed, with a caveat that names the check. So is a
+repair of which nothing was seen, because the app stopped its checks (429, signed
+out) or Contexer could not sign in: it is said to be one that could not be checked, and why (`repair_not_checked`,
+#473), and not one that broke a check. Where the sign-in worked on the attempt that passed, that is said too, as the
+repair may be why, with the files of the repair that name the sign-in.
 
 **The next run** finds the check failing before its first turn, so it is
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,
@@ -2791,7 +2857,9 @@ prompts; `tests/test_controller.py` pins what those produce.
   test` and `contexer issue build` refuse a dollar limit they could not
   keep before anything is spent (`budget.unenforceable`): a model with no
   known price, or a coding agent that reports no cost (Codex, OpenCode)
-  under `max_usd`. `contexer test` and `contexer issue build` read the
+  under `max_usd`. The header of a run says in one sentence what bounds its
+  spending, or that nothing does (`cli/run_resources.py: _spending`).
+  `contexer test` and `contexer issue build` read the
   same `[agents] max_usd` and rates (an issue build has no `--max-usd`
   flag, and says the refusal on the issue). Cached input: the
   Anthropic model marks the tools and the system prompt for caching, and
@@ -2935,7 +3003,13 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   that was asked for is gone from the path. With `[auth]`, being sent to the
   sign-in holds unless the goal names that address. Without it the sign-in is
   where a page that is still to be built leads too, so it holds nothing unless
-  the app's first page is that sign-in, or it is another site's.
+  the app's first page is that sign-in, or it is another site's. A goal asks
+  for the sign-in also when it is about registering or a forgotten password
+  (#380), in the forms listed in `landing.py: _BESIDE_SIGN_IN` only ("register a
+  loan" is about another page). For those words alone the draft goes on with a
+  warning that it was made from the sign-in page (`made_from_the_sign_in`).
+  When the steps of `[auth]` end on a step that is not the sign-in, no redirect
+  is seen, and the app's address is what that page is compared with.
   `Grounding.warning`:
   a page the goal names was not seen. No query, fragment or segment that may
   be a token is said (`observer/network.py: without_tokens`).
@@ -3087,7 +3161,11 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   left.` What is still flagged is printed as before, and a person may
   approve it. `--yes` stops at one kind of flag (next entry).
 - **`--yes` does not approve a check no correct app can pass** (#317,
-  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: two
+  `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: a check
+  that only opens a page and expects a style to have changed
+  (#607, `itself.py`), as long as it does not wait and neither it nor the goal speaks of something that
+  goes on by itself (a clock, an animation, "every 5 seconds"). Of a text or a value it is only a flag, as that may come from a
+  server later. A saved contract that only `--yes` approved and that holds such a check is drafted again; two
   checks that cannot both pass, and two that expect the opposite, where the
   steps they share are the same as they are written (each check's own id
   taken out) and the element is what these steps made: it has a role, and its
@@ -3211,17 +3289,40 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   the page did not have: what is said then may stand in the list. The check goes back once, when nothing else about
   it does. The expectation may then be left out, as long as something still says
   what stays, or come back as the heading by its role (`still_there`, above).
+- **A label that is only a placeholder is looked for as a text box** (`contract/drafted.py: as_named_fields`, #254). The outline calls a
+  field by its placeholder when it has nothing else, and `get_by_label` never finds one. Written anew only where the page has a field of
+  exactly that name and no other whose name holds it, a placeholder that says the same, and no text beside it that does: a field with
+  a real label keeps its `label`, and the outline says beside the placeholder when a label or an `aria-label` says it too
+  (`observer/playwright.py`, with the mark `(=)`). And only where the check types into the field and expects something that is not about it and that
+  the page does not show yet: where all it expects is about the field, a name for it may be what has to be built, and by its placeholder the
+  app as it is would pass. Left alone too where the goal, a correction or the check's description is about labels or a screen reader (the
+  label is then what has to be built) or about something to choose from, and where the check selects in that field. A `<label>` that is not tied to its field, above a placeholder with the same words, is not told from a real one and stays too.
 - **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
   the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
   `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
   Of an item named `under` a heading, those under it in the page's outline count (#611), up to the first line that is in none of
   its items (`gone.py: under_heading`): that may be the title of the next list, and a check that is right would be sent back.
+  Where the name is once in each of several lists, the flag names their headings and asks for `under` instead (#577), and that is
+  taken from the answer whatever else it changes, so a second fault of the same check can be put right with it. A time, a number or a mark beside the name is let pass ("08:00 Atorvastatin 20 mg"), any other word is
+  another name. Not seen: a list that `under` could not find either, such as one with a line of description below its heading, and an item whose first
+  words are not its name.
+- **What is typed into one item and expected in each is flagged** (`contract/everyitem.py`, #343): a count `within` something holds only
+  when it holds in every element that matches. It is for the person only. It does not go back: the goal may want it in all, and a count in the
+  one item would pass an app that shows it nowhere else. Not said after a filter, where two items are acted in, where a press or the goal is about all of them ("shows on all
+  cards", "the discount is global", "the others too"), or where
+  the page was read whole and has no second item. Of a test id or a selector it is said when the page has two, or when its name
+  says that it is one of many ("loan-item"). What a check presses and does not type is not looked at.
 - **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
   place and cannot both hold (#609), or a count has a `min` of 0 and no `max`, which any number meets (#610). Only the second goes back,
   once, and only `"max": 0` or `hidden` is taken in its place: "at most 99" would take the flag away and say as little. Two lines against
   each other are left to the person: a model can keep the wrong one, and then a right app fails and nothing is flagged. `--yes` goes on with such a
   check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
+  So is one that only opens a page and expects that something changed (#607): `changed` compares with what the page said before the first
+  step that acts on it. It goes back once, and only the value itself is taken in its place: the same kind of the same element, with the
+  same steps. A pattern or a part that one of ten ordinary values meets (`itself.py: _ORDINARY`) is not taken, nor a text the page shows already or that cannot be looked up
+  because the page was not read whole. Not asked where the goal or the check names a control or an action: the check forgot its step, and a
+  value would prove less. Not seen: a value the page has now, such as `"400"` for letters that should be bold, or a pattern that only an unlisted value of the page meets. Of a style it stops `--yes` (above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
@@ -3370,11 +3471,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   users, `saved per user`). `private` counts after "is" or "keep it", or
   before something a user writes or keeps (a note, a list, an order), and
   not in a private room, lesson or key, a badge or filter, or words a page
-  prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
+  prints. Nor does it count of a secret of the app (a key, a token, the server's
+  address, #379): a second user would not show that. Not `my` alone, nor `add my own tags`, a name in quotes, or
   `orders per user` as a number. A claim is shown by a check that signs
   in, saves something, signs out, signs in under another name and expects
   it gone, with nothing deleted in between and a text long enough to be
-  that text. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
+  that text. It shows it for what it saved and for nothing else (#379): the noun
+  the sentence says it of has to be the noun in the name of the field that was
+  filled, or of the button that saved it when the field has none ("Title"). A
+  file that is uploaded counts by its name. A sentence that names two things
+  needs both, and where the thing cannot be told ("it is private") the sentence
+  stays on the list. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
   one more line under "Stated in the goal, checked by nothing"
   (`Contract.unchecked_lines`): at approval, in `contexer contract
   approve`, the issue comment and the pull request, and by name in the
@@ -3383,6 +3490,24 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   changes. It is not sent back to the drafting model, which has no second
   account to write the check with. `KINDS` holds one entry for each sort
   of claim: its words, what check shows it, and why the others do not.
+  The second entry is what is kept on the server (#318): "tasks are saved in a
+  database", "see it on another device". A
+  check that opens the page again does so in the browser that saved the task, so
+  an app that writes to `localStorage` passes it. Only a check that types a text,
+  saves it, asks the app with a `request` step (`GET`) and expects that text in
+  the `body` takes the sentence off the list; an address that holds the text does
+  not count, nor does `status`. The sentence has to be in one of a few plain forms:
+  what is saved, the verb and then the place, or something seen on another device.
+  "Show an error when it could not be saved to the server", a
+  "not", and "the page looks good on all devices" are none. The drafting model is
+  not told of `request`, as it would have to guess the address, so the sentence is
+  not sent back to it. There is no step that opens the app in a fresh session yet.
+  The third entry is what other people see of what somebody wrote ("other users can
+  see my comment"). A `request` carries the cookies of the check's own session, so
+  it shows this only when a second user signed in before it. "Everyone sees the same
+  prices" is no claim: after "the same" there has to be a thing that users keep.
+  What is typed into a search or a filter counts as saved for none of them. Each
+  line ends with what a person can do to see for themselves.
 - **A list item the page does not have is flagged** (#501, `contract/plainrow.py`). A
   page lists two loans as plain blocks, a program reads their rows and the draft is told
   of them, and 14 of 15 checks of a live draft typed into
@@ -3943,6 +4068,70 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     runner's `before_step`). An app that shows a changing text after
     each save (a tip, "2 seconds ago") therefore gets no note.
 
+  - **a save button pressed twice** (`graph/double_press.py`,
+    `verification/twice.py`, #630). Seen live: ten of ten checks were
+    proven, and a double click on "Save payment" with 10 took 20 off the
+    balance, as a check presses once. So code takes one check of the run
+    (`to_press`): a value is typed, the last press is a click on a button,
+    and in its own replay that press made the page send exactly one `POST`
+    (`CheckResult.press_sent`), answered with a 2xx. One that sees its value
+    saved comes first. One that types a `${NAME}` secret, that a stub
+    answers, or whose address says sign-in, search, preview or analytics is
+    not taken. It is replayed once, up to that press, which is a double
+    click then, and the answers are waited for as before a page is opened
+    again. The requests of the page's script are held until the second press
+    is made, for 3 seconds at most: a server on the same machine answers
+    sooner than any on a network, and a form that closes once it has saved
+    would look guarded. Two requests are the same form (`sent_again`) when
+    address and body are equal, both got a 2xx, and a typed value is in the
+    body. Not when a key such as `Idempotency-Key` is the same on both or a
+    field of that kind is in the body, and not when both answers are one
+    record with the same id, at the top of the answer or in the one object
+    it consists of: the server knew the second one. An id that the address
+    or the body has too is of what the form belongs to and does not count.
+    **Did the second one count?** A `POST` that only sets a value does no
+    harm twice, and the requests do not tell. So after a pair the same check
+    is replayed once more with one press (`TwoPresses(once=True)`), and the
+    page with the form and the page the press ended on are opened again in
+    both replays and compared (`Reopened`, `compared`), without the time of
+    day, "2 minutes ago" and the order of the lines. Each is read twice, and
+    one that says something else the second time, or never stops asking its
+    server, tells nothing. Where the pages differ, one more replay with one
+    press is the control: when the two with one press differ as well, as
+    with a reference made anew each time, nothing is told. Else the note may
+    start the one repair turn. Where the pages are the same, or nothing is
+    told, it is a note for a person and starts none. So three replays at
+    most, and one after a repair. Only with an `[app] reset`, run before each
+    replay and once after the last, and not with less than three minutes or
+    no budget left (one minute after a repair, whatever is left of the
+    budget). A replay that could not be done
+    says nothing. The note is `backed` and `medium`, source `press`, and
+    names the button and both requests, without the values or any text of
+    the page. One replay after the turn says whether it is gone: only when
+    the form was sent exactly once. Sent twice still, or not to be told (two
+    that differ, a second that failed), it is a note for a person and the
+    run is `succeeded` all the same: unlike a lost field it never ends a run
+    `needs_human`. A form sent twice after a turn is that turn's fault only
+    when the look before it saw the form sent once. Like the looks it is no
+    verdict, so a turn made for it has the bounds of one for a model's note
+    (below: no file added or deleted, no test, dependency, configuration or
+    table), and is undone when it fails a check or breaks a command that
+    passed. Beside a note on the looks it may change any page or style file
+    that is there, and nothing else more. Beside a command that fails or a
+    lost field, which may need any file, none of these bounds hold. `[review] double_click = false` turns it off. Not seen: a body
+    that differs each time (a time, a random id), a form the browser sends
+    by itself and that is answered with a redirect, a save to another host
+    (a hosted database), one sent with Enter, a typed value the body has in
+    another form, and two rows for which the server gives one and the same
+    answer with an id that the request does not have. Only for a person: a
+    row that is added on a page that is neither of the two, and a page that
+    polls, or shows something made anew in each replay, such as a new
+    record's id where the reset does not start the ids again. What still
+    makes a right page differ, and so starts a repair it does not need: a
+    version or a count of saves beside a value that is only set, and what
+    differs by chance after the two presses and not between the two single
+    ones, as a random order within a line.
+
   - **the values the form has no field for** (`contract/leftout.py`,
     #509). Seen live: "Edit" was to open the values of a loan in a form,
     a loan has five, the form that was built had two, and the run ended
@@ -4044,7 +4233,8 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     not measured**, and a message can stand much farther off there.
 
   A note from the first two is `backed`: code saw it. So is one about a
-  lost field, and one about a message out of sight, which is always
+  lost field, one about a form that a double click sends twice, and one
+  about a message out of sight, which is always
   for a person and asks for no turn. A note from the
   model is advice and is never `backed`. When there is a backed note of
   medium or high severity, and a repair round, budget and time are left,
@@ -4328,6 +4518,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   and a stop marker must name the run's own `stopped` snapshot.
   `contexer runs show RUN` says which of the two a resume would do
   (`graph/resume_point.py`); it reads the checkpoint and changes nothing.
+  `contexer runs` lists a run with a checkpoint and no outcome as `stopped`
+  with that sentence, or as `running` while the run lock is a living
+  process's (#269), and the next run names it (`left_by_a_kill`).
 - **Not built.** The Tester does not explore inside the loop: `test` replays
   approved checks only.
 
@@ -4572,6 +4765,19 @@ OpenCode 1.4.3 is such a client: its `tools/call` carries no `_meta`
 to it while a replay runs, and nothing is shown in its place. A
 listener that raises is ignored: the verdict is the result's, with a
 listener or without.
+
+A failed check is left to a person when the page does not tell which item it
+means, or what still holds a name that should be gone was there before its steps
+(`replay.py: _a_persons`, #398): `verdict` gives its name, the reason and what a
+person can do, and no expected value, actual value or page. These are fewer than
+a run leaves to a person (`CheckResult.in_doubt`): a page that stayed as it was,
+threw, or had a failing server is the agent's, and so is a check the rate limit
+stopped. The hook and the server have no baseline: whether such a check passed
+before the agent's work is not known, so one that the agent just broke can be
+left to a person too. When every
+reason is such a check (`only_for_a_person`), the agent is asked for no change
+and the stop hook lets it stop. The outcome stays as it was, and both say that
+the work is not proven.
 
 The server is something the agent may call. The stop hook is something it
 cannot forget, but it can defeat it: the hook reads files in the project,
@@ -5031,7 +5237,8 @@ models built from the same catalog:
   or `assumed` (nobody says: the agents' expectation, or "not known" for
   the window and the prices). `model_capabilities(provider, model)` builds
   it with one read of the model list and no model request. `contexer
-  doctor` prints every row with its source, `contexer setup` prints it
+  doctor` prints every row with its source (an assumed one without the mark of
+  a check that passed), `contexer setup` prints it
   after saving, and `build_model` keeps it so `capabilities_of(model)`
   returns it for the chat model an agent runs on. `crew/base.py` reads two
   facts from it: native tool calling (whether a call returned as text is
@@ -5556,7 +5763,12 @@ flowchart LR
   a step did not find its target, which is how a page that crashed often looks (its verdict is `unverified`); not
   when the app stopped it or it met no app (`_failed_there`, `CheckResult.met_no_app`). A check the app stopped
   in this attempt is asked about once more when it was replayed after the others (`_replay_not_checked`): a 429
-  in between hid the failure. That looks one attempt back, so a 429 for the whole of an attempt still hides it.
+  in between hid the failure. The failure is that of the last attempt in which the check ran, as long as no turn since
+  changed a file (`_same_files`, `_last_ran`): a 429 for the whole of an attempt hid a crash in the one before it (#573).
+  A turn that changed a file ends that, whatever the file: it may be the repair, so the pass counts.
+  What an undone attempt changed and no snapshot holds (`.env`, a package) ends it too: only its files were put back.
+  A correction of the check by a person ends it for what the old one expected, and not for a crash: a server error that is
+  no stall, or an exception of the page, in either replay (`CheckResult.broke`), is in the code still.
   When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
   nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is
@@ -6224,7 +6436,9 @@ sequenceDiagram
   `git diff-index --raw`, refused when a path is under `.github/`, is a
   contract other than the approved one, is a symbolic link or a submodule,
   when the contract in it does not hold the approved checks and approval,
-  when it is over 5 MB or adds a secret; then committed with `commit-tree`
+  when it is over 5 MB or adds a secret; a draft for the reasons `hand_off` has
+  (`_held_back`, one function for both: a change that deletes a file holding
+  secrets by name was a ready pull request here, #393); committed with `commit-tree`
   and pushed by id. No file of the change is written to that job's checkout
   and no hook runs. The changed files CI runs (`runs_in_ci.py`) are named in
   the pull request and in the issue's comment. It pushes with the token the
@@ -6573,6 +6787,7 @@ provider's bare error.
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
 | `[review] repair_notes` | `true` | Whether a medium or high note of the model's that no program confirmed may start the one repair turn of a run that passed, or join it (`crew/model_notes.py`). `false`: such a note is only reported |
+| `[review] double_click` | `true` | Whether one check of a passing run that saves a form is replayed with a double click on its button, which needs an `[app] reset` (`graph/double_press.py`). `false`: it is not |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[look] mode` | `repair` | How the pages look, measured in a run: `repair` tells a person and lets what is broken or looks generated start the one repair turn a review may start, `report` only tells, `off` measures nothing. Never changes a verdict or an exit code |
 | `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |
@@ -6674,7 +6889,7 @@ not taken. What is not taken for these reasons is said on stderr too, with the n
 | The app posts its own passing status | The app a pull request brings runs as the same user as Contexer, and on Linux can read the environment of the process that started it (`/proc/<pid>/environ`), though its own holds no token. Up to 0.11.0 that process held a token with `statuses: write`. In the workflow `contexer init --ci` writes, the job that runs the app has `contents: read` only; a second job with `statuses: write` checks out nothing, installs nothing and posts what the first said (`status/action.yml`, `status/post.py`). In a workflow with one job the replay step has no token (the three names Contexer reads are set empty, so one set for the whole job is not inherited) and a later step posts, after what the app wrote to `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_OUTPUT` is dropped. That is less than two jobs: the checkout stores the job's token unless `persist-credentials: false`, a process the app leaves running can read the later step's environment, a file it changed (the Python interpreter, `post.py`) runs in that step, and with `sudo`, which GitHub's own runners allow, it can read the runner's memory. Two jobs are apart only on separate machines: GitHub-hosted or ephemeral runners, not a self-hosted one that keeps its processes and files between jobs. The read token stays within the app's reach and reads the whole repository, other branches included. A job with `id-token: write` gives every step a way to ask for an identity token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`), which the action does not take away: do not give that permission to the job that runs the app. The `outcome` output is `error` when it would say pass and the replay step did not succeed, so an app that writes `outcome=pass` and ends the step's shell gains nothing from a `continue-on-error`. Not covered by either: the verdict is made on the machine the app ran on, so code written to deceive the gate can change Contexer or its result there and have a pass posted for its own commit. Two jobs keep the token away (no status on another commit or under another name), not the verdict honest. Someone who can push a branch can also change the workflow file. The gate finds broken behaviour; it does not replace reading a change from someone you do not trust |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |
 | Ctrl+C leaves an agent running | The agent's tree is killed (or its OpenCode session aborted) and the project restored |
-| A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, and about a secret in a committed file; `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
+| A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, about a secret in a committed file, and about committed files named like a saved session (`auth.json`, `cookies.txt`; one line for all of them, outside the limit of 20); `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
 | Text the app printed steers the coding agent | The failures, page errors and server log in a repair prompt are inside `<untrusted>` under a line that says they are evidence, not instructions. `tests/test_security.py` puts twelve hostile strings through every channel to every agent |
 | Snapshotting the wrong folder | A home folder or drive root is refused |
 | The PyPI package leaks local files | The sdist respects `.gitignore`; `.env` is never included |

@@ -1083,6 +1083,10 @@ SAME_AT_FIRST = "the page the check came from said the same before the steps"
 # And that of an `order` with `before`, on a board that can be read in two ways (before.py, #579).
 NO_FIRST = "the screen does not tell which of them comes first"
 UNTOLD = (NOTHING_BEFORE, SAME_SINCE, SAME_AT_FIRST, NO_FIRST)
+# The doubts about which item a check means (``CheckResult.in_doubt``).
+SEVERAL_BEFORE = "the page had several items of the name it acts in before this change"
+WHICH_ITEM = "the page does not tell which item the check means"
+THERE_BEFORE = "what still holds a name it expects to be gone was there before its steps"
 
 
 # How much of a text the page said is shown in a line about where it stands.
@@ -1133,6 +1137,10 @@ class OutOfSight(BaseModel):
 # nothing is stored passes once a row is there (#364, #366). What a person does about it is not said to a coding agent.
 LEFT_BY_OTHERS = "passed when replayed on the data the other checks left"
 PUT_IT_BACK = "Such a pass counts only when the app's data is put back first: set [app] reset in contexer.toml."
+
+
+# How a replay a rule doubts failed (`CheckResult.in_doubt`), where it is said beside another one.
+FOR_A_PERSON = "a way only a person can judge"
 
 
 class CheckResult(BaseModel):
@@ -1267,6 +1275,9 @@ class CheckResult(BaseModel):
     # that passed too. Evidence only: neither fails a check, and neither is in what two attempts are compared by.
     server_trouble: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
+    # Those of them that its last press made the page send, until the next step: which check a run tries with a double
+    # click is read from it (graph/double_press.py, #630).
+    press_sent: list[str] = Field(default_factory=list)
     # The requests that got no answer while the server answered others, as "GET /api/loans not answered after 14 s,
     # while the server answered others (normal for a long poll)", or why the check failed. Told, and nothing is
     # decided by it.
@@ -1278,6 +1289,8 @@ class CheckResult(BaseModel):
     other_replay: str = ""
     failed_twice: bool = False
     other_stalled: bool = False
+    # Whether the app broke in another replay of it (`broke`): that stands beside the result only.
+    other_broke: bool = False
     # Whether a replay of this check sent something that can have changed what is stored, to whatever server
     # (observer/network.py: may_store), or its page did not say whether it did. `writes` lists what the app's own
     # server was sent, for a reader.
@@ -1285,7 +1298,8 @@ class CheckResult(BaseModel):
     # A failed check only: a later replay of it passed, on data other checks had left and nobody had put back (#366).
     passed_on_left_data: bool = False
     # A failed check only: how many checks that ran earlier may have saved something the app still has, where that can be why
-    # (verification/left_data.py, #537). For a person: not in `summary` or `failure_report`, which a coding agent is given.
+    # (verification/left_data.py, #537); or what makes a pass count that did not (`not_counted`, #573). For a person: not in
+    # `summary` or `failure_report`, which a coding agent is given.
     left_data: str = ""
 
     def server_failed(self) -> bool:
@@ -1293,7 +1307,7 @@ class CheckResult(BaseModel):
         return any(not answered_late(said) for said in self.server_trouble)
 
     def reached(self) -> tuple[int, bool, bool, int]:
-        """How far a replay that failed got, to compare two of one check: the larger is the result (#353).
+        """How far a replay that failed got, to compare two of one check: the larger is the result (#353, ``stands_over``).
 
         First ``got_to``. Then, at one step, a target that was found and did nothing before a target that was not
         found: the first was seen, the second is no proof of anything. Then a replay whose server answered before one
@@ -1301,6 +1315,29 @@ class CheckResult(BaseModel):
         rule never hides a failure: both replays failed, and the other one is quoted beside the result.
         """
         return self.got_to, not self.failed_step, not self.server_failed(), sum(o.passed for o in self.outcomes)
+
+    def stands_over(self, later: CheckResult, *, met: bool = True) -> bool:
+        """Whether this replay is the result when ``later``, another one of the same check, failed too: when it got further.
+
+        A replay a rule doubts (``in_doubt``) gets no repair. So it never stands over one that failed otherwise while the
+        app's server broke, however far it got: that error is the code's to repair (#392). ``met`` off: not by how many
+        expectations held.
+        """
+        if self.in_doubt() and later.server_broke():
+            return False
+        if later.in_doubt() and self.server_broke():
+            return True
+        mine, other = self.reached(), later.reached()
+        return mine > other if met else mine[:3] > other[:3]
+
+    def server_broke(self) -> bool:
+        """Whether this failure is the code's to repair and the server answered an error that is not a stall."""
+        return not self.in_doubt() and any(not stalled(line) for line in self.server_trouble)
+
+    def broke(self) -> bool:
+        """Whether the app broke in a replay of this check, whatever was expected: a server error that is no stall, or an exception
+        of the page. A person who corrects the check has not mended that (``graph/replays.py: _last_ran``)."""
+        return self.other_broke or bool(self.page_errors) or any(not stalled(line) for line in self.server_trouble)
 
     def failed_on(self) -> tuple[str, tuple[tuple[str, str], ...], str]:
         """What this failure is about, to tell two apart: the step, the expectations that did not hold, the exception."""
@@ -1321,15 +1358,15 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         if self.several_as_found:
-            return "the page had several items of the name it acts in before this change"
+            return SEVERAL_BEFORE
         failed = [o for o in self.outcomes if not o.passed]
         whys = [next((why for why in UNTOLD if o.actual.endswith(why)), "") for o in failed if o.not_told]
         if self.not_told or "" in whys:
-            return "the page does not tell which item the check means"
+            return WHICH_ITEM
         if whys and len(whys) == len(failed):  # one that plainly fails is the code's to repair
             return whys[0]
         if failed and not self.failed_step and all(o.held_before for o in failed):
-            return "what still holds a name it expects to be gone was there before its steps"
+            return THERE_BEFORE
         if failed and not self.failed_step and self.page_said_as_found:
             return "the page said the same before the change, in a row none of its steps touches"
         return ""
@@ -1358,6 +1395,7 @@ class CheckResult(BaseModel):
         if self.passed or other.passed or other.limited:
             return
         self.failed_twice = True
+        self.other_broke = self.other_broke or other.broke()
         if other.failed_on() == self.failed_on():
             mine = self.request_lines()
             broke = [line for line in other.server_trouble if not stalled(line) and line not in mine]
@@ -1370,13 +1408,13 @@ class CheckResult(BaseModel):
         said = said if len(said) <= _MAX_OTHER_CHARS else said[:_MAX_OTHER_CHARS].rstrip() + "..."
         requests = [*other.server_trouble, *other.unanswered][:2]
         self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
-        how = f"failed in a way only a person can judge: {doubt}" if doubt else f"failed differently: {said}"
+        how = f"failed in {FOR_A_PERSON}: {doubt}" if doubt else f"failed differently: {said}"
         self.quote(how + (f" ({', '.join(requests)})" if requests else ""))
 
     def not_counted(self) -> None:
         """Stay failed though a later replay passed, because other checks may have stored something in between."""
         self.passed_on_left_data = True
-        self.left_data = ""  # what is said of such a pass names the reset (PUT_IT_BACK)
+        self.left_data = PUT_IT_BACK
         self.quote(LEFT_BY_OTHERS)
 
     def takes_over(self, was: CheckResult) -> None:
@@ -1388,6 +1426,7 @@ class CheckResult(BaseModel):
         """
         held = "" if was.other_stalled else was.other_replay
         self.failed_twice = True
+        self.other_broke = self.other_broke or was.broke()
         if not was.only_stalled():
             self.beside(was)
         if held:
@@ -1573,6 +1612,7 @@ class CheckResult(BaseModel):
                 "second_replay_stopped": mask(self.second_replay_stopped),
                 "server_trouble": [mask(r) for r in self.server_trouble],
                 "writes": [mask(w) for w in self.writes],
+                "press_sent": [mask(w) for w in self.press_sent],
                 "unanswered": [mask(r) for r in self.unanswered],
                 "left_unanswered": [mask(r) for r in self.left_unanswered],
                 "not_done": mask(self.not_done),

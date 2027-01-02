@@ -12,7 +12,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
 | `found_code.py` | Asks the code as found: a failing check, a page |
-| `saved_meanwhile.py` | What was saved in that time |
+| `saved_meanwhile.py` | What was saved then |
 | `look.py`, `look_record.py` | How pages look: no verdict |
 | `restyle.py` | Is what was approved to go gone? (0008) |
 | `untouched_rows.py` | The page before turn one |
@@ -22,12 +22,13 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `state.py` | `LoopState`: plain data in the checkpoint |
 | `context.py` | `RunContext`: live objects, in no checkpoint |
 | `turn_events.py` | A turn as events |
-| `cut_off.py` | A cut-off turn: `turn.json`, continuing it |
-| `kept_secrets.py` | Copies of secret files |
+| `cut_off.py` | A cut-off turn: `turn.json` |
+| `kept_secrets.py` | Secret files' copies |
 | `baseline_reuse.py` | What earlier runs say of a check |
-| `resume_point.py` | Where a resume continues; a kill on found code |
-| `doubt.py` | A doubted check gets no repair; the agent's doubt is shown |
+| `resume_point.py` | Where a resume continues; what a kill left |
+| `doubt.py` | A doubted check gets no repair |
 | `other_fields.py` | Form fields no check changes |
+| `double_press.py` | A save button pressed twice |
 | `out_of_sight.py` | Messages outside the window |
 
 ## Inputs

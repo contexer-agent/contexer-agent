@@ -58,6 +58,8 @@ class RunSettings(BaseModel):
     # Ask the coding agent about a medium or high note only a model stands behind, in the one repair a review may start
     # ([review] repair_notes; crew/model_notes.py).
     repair_notes: bool = True
+    # Replay one check that saves a form with its last press as a double click ([review] double_click; graph/double_press.py).
+    double_click: bool = True
     # Seconds each of the project's own commands (test, lint, typecheck) may take in that review
     # ([review] command_timeout). One that takes longer is stopped and said: it proves nothing.
     command_timeout: float = DEFAULT_COMMAND_TIMEOUT

@@ -27,6 +27,13 @@
   code; a fault that a browser then sees ends the run for a person (exit 2), unless the same check passes on the code from before
   the turn: then the turn is undone. A high note
   whose code was changed keeps the pull request a draft. Off with `[review] repair_notes = false`.
+- **A double click on a save button that sends the form twice is found (#630).** In a live run all ten checks were proven,
+  and a double click on "Save payment" with 10 took 20 off the balance. Once every check has passed, one check that saves a
+  form is replayed with a double click on its button. When the page sends the same form twice and the server answers both with
+  success, the check is replayed again with one click. Where the page then shows something else, and a second
+  replay with one click shows that it does not do so by itself, the coding agent is asked once to ignore the second press. Where it shows the same, as for a form that only sets a value, or the two cannot be compared, it is a
+  note to read. So is one still there after the repair. It never changes the exit code. Only with an `[app] reset`, which puts the data back. Off with
+  `[review] double_click = false`.
 - **A check can say that one item stands before another (#579):** `{"kind": "order", "target": A, "before": B}`. Until now
   it could only say that a list is sorted, so for "pinned entries are listed before the others" the drafted checks went
   by the alphabet, and in 8 of 8 tries they failed an app that was right. The drafting model is now told to add three
@@ -203,11 +210,104 @@
   terminal asked for an approval without printing the checks, and a `y` approved them. Nothing is asked there now: the
   run ends not approved and says to run without `--json`, or to add `--yes`. And a `y` that was typed or pasted before
   the second question, for checks drafted without seeing the app, is no answer to it any more.
+- **A rate limit no longer hides a crash in a run (#573).** A page crashed while nothing was stored, your app answered the
+  check with 429 all through the next attempt, and in the one after it the check passed on what other checks had saved: the
+  run could end as succeeded. Now the last attempt in which the check really ran is what counts, unless a turn since
+  changed a file. If you corrected the check, what the old one expected is forgotten and a crash of the page is not. And the line of a check whose pass was not counted says what settles it:
+  `[app] reset`.
+- **A repair that could not be checked is not said to have broken a check (#473).** When your app's rate limit, or the end of
+  its session, stopped the checks of a repair the review had asked for, or Contexer could not sign in, the run said that
+  the repair broke a check. It is still undone, and the run now says that it could not be checked, and why, and when the
+  sign-in had worked on the attempt before, that the repair may be the reason.
+- **A name added to `.env` by an attempt that was undone can be what fixed the app.** Only its files are put back, and a
+  check that passed after it stayed failed on a right app.
+- **A server error is repaired when the other replay of the check is in doubt (#392).** One replay failed on a 500, and the
+  other got further and failed on something only a person can judge. The run ended with a question about the check, and
+  the 500 stood only beside it. Now the coding agent is sent the 500, and is still not told what is in doubt. That
+  holds for any server error that is not a stall, so a run can spend a repair turn, or end as failed, where it asked you.
 - **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
   sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
   time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
   memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
   that is not opened again.
+- **A goal that says data is kept on the server no longer ends as wholly checked when no check looked there (#318).** For "Tasks
+  are kept on the server" the drafted check opens the page again in the same browser, so an app that keeps the tasks only in that
+  browser passed and the run said nothing. Such a part of the goal is now listed as checked by nothing, at approval and at the
+  end of the run. So is one about a database, another device or what other people see. The checks and their verdicts are as
+  before, and the line says how to see for yourself. A check of your own that saves a text and finds it with a `request` step
+  takes the line away; for what other people see, a second user has to sign in before the request.
+- **A check clears only the "private" sentence it is about (#379).** For "I can keep a private note on each deal. My uploaded
+  documents are private to me." one check of the note, made as a second user, took both sentences off the list of what is not
+  checked. Now the documents stay on it until a check saves a document. Where code cannot tell what a sentence is about, it
+  stays. "The API key must stay private" is no longer listed: that is a secret of the app, and no second user would show it.
+- **`contexer doctor` no longer ticks what it only assumes (#272).** "Vision no (assumed)" or a price that is not known has the
+  mark of a remark and not the green check of something that was looked up or measured.
+- **Committed files that are named like a saved session are warned about (#272).** `contexer doctor`, and `contexer run` before it
+  starts, name files that git tracks and that are called `auth.json`, `cookies.txt`, `credentials.json`, `storageState.json` and the
+  like: the first three, and how many more. Nothing of what is in them is shown. Files of translations (`locales/en/auth.json`) are left out.
+- **The header of a run says what bounds its spending, and when nothing does (#263).** With no budget, which is the default, it said
+  nothing of money. Now it says "no spending limit (set one with --max-usd)", with OpenCode and Codex that they do not report what
+  they cost, and with `--budget` whether Contexer's own agents have a limit too.
+- **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
+  for one that needs `[auth]` first, and nothing was drafted. Now some wordings of a goal about registering or a forgotten password are
+  drafted from that page, with a warning that says so. "Users can register a new loan" still stops, because it is about a page
+  behind it. For any other wording, `--signed-out` or `/login` in the goal does it.
+- **A sign-in that ends on an unfinished step is said (#380).** When the steps of `[auth]` end on `/onboarding` and the goal is
+  about another page, the checks were made from the onboarding form without a word. Now `contexer run --yes` and
+  `contexer verify "GOAL"` end with exit code 2, as they do when the app redirects there.
+- **A redirect in an app under a base path is warned about, and `/orders/items/[id]` in a goal is no longer read as `/orders` (#380).**
+- **A run that was killed is in `contexer runs` (#269).** It was missing, and only who knew its id could go on with it. Now it is
+  listed as `stopped`, with the step a resume goes on with and the command, and a run that is working as `running`. The next run
+  says that the one before it was ended before it finished, gives the `--resume` command, names the files that are not as
+  that run found them, your own changes since among them, and says how to put them back and how to undo that.
+- **An agent that asks through MCP or the stop hook is no longer told to fix a check only a person can judge (#398).** When the
+  page does not tell which item a check means, or what still holds a name that should be gone was there before, `contexer_verify`
+  and the stop hook now give the check's name and the reason, and say that a person has to decide. With only such checks the agent
+  is asked for no change and may stop. The checks still count as not passed, and the work as not proven. A button that does
+  nothing, a page that throws and a server that fails are still the agent's to fix.
+- **The two-job issue workflow opens a draft for a change that deletes a secret file (#393).** `contexer issue publish` opened a
+  ready pull request where `run --pr` and `issue build` open a draft. Both now ask one function, and the text of the pull
+  request names the file.
+- **A service that cannot be stopped is no longer counted as restarted (#391).** Before each attempt on changed files a run
+  stops your `[[app.services]]` and starts them again. One whose process did not end was passed over without a word, so a check
+  could be judged on the code from before the change. Now it is used as it is only if it still answers, a status line says so,
+  and the result names it, as it does for a container that goes on. The next restart tries to stop it again.
+- **An install in a workspace leaves the lockfile at its top as it was (#336).** The lockfile there is above the project folder,
+  where no snapshot of a run reaches. Yarn and bun are now asked to keep it first, as pnpm was. When they refuse, because a turn
+  gave `package.json` a new package, the packages are installed all the same, and then the lockfile at the top is put back byte
+  for byte, also after an install that fails or is stopped. What it held is kept in `~/.contexer/installs`, the last five of a
+  workspace that differ, and a status line names the copy. A `package.json` or `pnpm-workspace.yaml` at the top that changed meanwhile is
+  named and not touched, since a person may have saved it. Two runs in two apps of one workspace install one after the other. An npm workspace with its only lockfile at the top gets the same. A project with a lockfile of its own installs as before.
+  Packages that are all at the top are found there, and so is a Yarn project without `node_modules`: these were installed again
+  at every start. They are installed once more when the lockfile or the app's `package.json` is newer. Tried with bun 1.3.1,
+  and with stand-ins for yarn and npm.
+- **Claude Code may run `yarn install`, `bun add` and `bun install` in a run**, as it may `npm install` and `pnpm add`.
+- **After a restart the checks wait for the app's second server too (#382).** Where one command starts a front end and an API on
+  a port of its own, the checks began as soon as the page answered. The API was still starting, so a right app failed a check,
+  which then counted as flaky. Now a restart also waits for the ports the command had open before. When one stays closed, that
+  takes 30 s, or as long as the first start took if that was longer, at each restart on changed files, and a status line says
+  so; after one on the same files it is not waited for again. An app with one server waits for nothing. On macOS Contexer
+  cannot see which ports are the app's, and a restart is as before. So is a port from the range the system hands out.
+- **A check that expects a change where nothing is done is sent back (#607).** "The address is in bold letters" was drafted as
+  "open the page, its font weight changes". Nothing changes on a page that is only opened, so a right app failed three of four
+  checks and the run used up its attempts. The drafting model is now asked once for the value itself, and only a value that says
+  something is taken: not a pattern that common values meet, nor a text the page shows already. When it keeps a check of a style, `--yes`
+  stops before the coding agent starts. A text or a value may come from a server after the page was opened, so there `--yes` goes
+  on with the flag. Where the goal names a button or an action the model is not asked, and nothing is said where it speaks of a
+  clock, an animation or the like.
+- **A field that has only a placeholder is found (#254).** The outline a draft is made from calls such a field by its placeholder,
+  and the drafted check looked for a label of that name, which is not there. So it failed at its first step whatever the app
+  did. Code now writes `textbox "What needs doing?"` for it, which finds the field by either. A field with a label keeps it,
+  and so does one that the check is about: only a field that is used on the way to another result is looked for anew. Nothing is
+  changed either where the work is about labels or a list to choose from, or where two fields have that name.
+- **A draft says when the item it names is in two lists (#577, #400).** With "Atorvastatin 20 mg" under "Today's medicines" and
+  under "Current medicines", a check that pressed a button in that item could act in the wrong one. The flag names both
+  headings, also where one item reads "08:00 Atorvastatin 20 mg", and the drafting model is asked once which list it means. Code
+  does not choose, and `--yes` goes on with the flag.
+- **A check that changes one item and expects that in every item is flagged (#343).** "Set the tablets left of one card to 12" was
+  followed by "12 left in each card", which a right app fails as soon as it has two cards. The flag is for the person: the
+  drafting model is not asked and `--yes` goes on, because the goal may want it in all of them, and a check that reads the one
+  card would pass an app that shows it nowhere else.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

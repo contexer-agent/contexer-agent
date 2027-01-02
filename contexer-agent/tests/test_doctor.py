@@ -210,7 +210,7 @@ def test_doctor_warns_when_the_saved_provider_does_not_answer(tmp_path: Path, mo
     assert "could not reach Ollama (local) at http://localhost:11434/v1" in provider.detail
     assert "contexer setup" in provider.fix and "contexer run" in provider.fix
     assert asked == ["http://localhost:11434/v1/models"]  # one request, and the model's record did not ask again
-    assert findings["Tool calling"].status == "ok"  # what is not known stays assumed, as before
+    assert findings["Tool calling"].status == "assumed"  # what is not known stays assumed, as before
     assert doctor_cli.PROVIDER_TIMEOUT <= 10  # doctor stays quick when nothing answers
 
 

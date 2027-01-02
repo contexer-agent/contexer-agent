@@ -33,10 +33,10 @@ if TYPE_CHECKING:
     from contexer.config.project import AuthSettings, ProjectConfig, ServiceSettings
     from contexer.llm.chat import ModelChoice
 
-Status = Literal["ok", "warn", "fail"]
+Status = Literal["ok", "warn", "fail", "assumed"]  # assumed: nobody checked it, so it did not pass (#272)
 # Seconds doctor waits for the provider's model list: a provider that is not there must not make doctor slow.
 PROVIDER_TIMEOUT = 8.0
-_MARK = {"ok": "pass", "warn": "warn", "fail": "fail"}
+_MARK = {"ok": "pass", "warn": "warn", "fail": "fail", "assumed": "info"}
 
 
 @dataclass
@@ -186,6 +186,7 @@ def environment_findings() -> list[Finding]:
 
 def project_findings(project: Path) -> list[Finding]:
     from contexer.appserver.detect import StartPlanError, plan_start
+    from contexer.appserver.installs import installed
     from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
     from contexer.contract import ContractError, ContractStore
     from contexer.workflow.inspector import RepositoryInspector
@@ -217,7 +218,7 @@ def project_findings(project: Path) -> list[Finding]:
         try:
             plan = plan_start(project, settings.app, more=context.more_than_files)
             install = ""
-            if plan.install_argv and not (project / "node_modules").is_dir():
+            if plan.install_argv and not installed(project, plan.top):
                 install = f" (after `{' '.join([Path(plan.install_argv[0]).stem, *plan.install_argv[1:]])}`)"
             findings.append(Finding("App", "ok", f"{project.name}: starts with `{plan.display}`{install}"))
             if plan.port_hint and re.search(r"(?<![\w.-])\d{4,5}(?![\w.])", settings.app.start or ""):
@@ -504,7 +505,8 @@ def _model_findings(provider: str, model: str) -> list[Finding]:
             )
         record = model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url, models=listed)
     rows = record.rows()[1:]  # tool calling has its own line: it is the one that can stop the agents
-    return [*reached, _tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
+    facts = [Finding(name, "assumed" if origin.startswith("assumed") else "ok", f"{value} ({origin})") for name, value, origin in rows]
+    return [*reached, _tool_calling_finding(record), *facts]
 
 
 def _tool_calling_finding(record: ModelCapabilities) -> Finding:
@@ -513,7 +515,7 @@ def _tool_calling_finding(record: ModelCapabilities) -> Finding:
     if tools.source == "assumed":
         return Finding(
             "Tool calling",
-            "ok",
+            "assumed",
             f"{model} is assumed to call tools: {record.provider or 'the provider'} does not say, and it was not "
             "measured. `contexer setup` measures it with one tool call",
         )
