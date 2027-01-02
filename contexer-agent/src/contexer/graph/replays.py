@@ -578,6 +578,7 @@ def _same_files(state: LoopState) -> list[tuple[int, list[str]]]:
     attempt before it, or of the one they were put back to; with no file changed those are the files it replayed. A turn that
     changed only what no snapshot holds (a name in ``.env``, a package) changed what the app runs, and so did one that was undone
     since: only its files were put back. A local database is not a sign of that: the running app writes it by itself, also while the coding agent works.
+    One that changed in an undone attempt is not named either: what it stored is what may hide the crash.
     """
     every = _attempts(state)
     attempts = checked(every)
@@ -587,7 +588,8 @@ def _same_files(state: LoopState) -> list[tuple[int, list[str]]]:
     while at > 0:
         now, before = attempts[at], attempts[at - 1]
         n = before.reverted_to if before.reverted_to is not None else before.n
-        outside |= {name for attempt in every if n < attempt.n <= now.n for name in attempt.outside_changes}
+        since = [attempt for attempt in every if n < attempt.n <= now.n]
+        outside |= {name for attempt in since for name in attempt.outside_changes if attempt.reverted_to is None or not is_database(name)}
         if now.changed_files or not all(map(is_database, outside)):
             break
         found.append((n, sorted(outside)))

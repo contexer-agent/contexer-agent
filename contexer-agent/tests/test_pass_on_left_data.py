@@ -623,15 +623,17 @@ async def test_what_was_stored_in_an_attempt_that_was_undone_is_there_as_well(tm
 
 
 @pytest.mark.parametrize("changed", [".env", "dev.db"])
-async def test_what_an_undone_attempt_changed_and_no_snapshot_holds_may_have_mended_it(tmp_path: Path, changed: str) -> None:
-    """Its files were put back, and a name in ``.env`` or a migrated database was not: a right app stayed failed."""
+async def test_a_name_an_undone_attempt_added_may_have_mended_it_and_rows_it_stored_may_not(tmp_path: Path, changed: str) -> None:
+    """Its files were put back, and a name in ``.env`` was not: a right app stayed failed. Rows are what hides a crash on empty data."""
     turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {"greets.txt": "wrong", "keeps.txt": "old", changed: "NAME=1"}, {}]
     ran = await _go(tmp_path, turns, stores={"adds:2"}, failing=FAILS_FIRST, rounds=2, ignored=f"{changed}\n")
 
     assert ran.outcome.attempts[1].reverted_to == 1 and ran.outcome.attempts[1].outside_changes == [changed]
-    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     third = _check(_result(ran.outcome, 3), GREETS)
-    assert third.passed and third.flaky is (changed == "dev.db")  # the person is told of a database: the app writes it by itself too
+    if changed == ".env":
+        assert ran.outcome.terminal == "succeeded" and third.passed and not third.flaky, ran.outcome.reason
+    else:
+        assert ran.outcome.terminal != "succeeded" and not third.passed and third.passed_on_left_data
 
 
 async def test_a_check_the_app_had_stopped_is_not_put_back_as_failed(tmp_path: Path) -> None:

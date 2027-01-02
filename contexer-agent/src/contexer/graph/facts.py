@@ -922,16 +922,17 @@ def repair_not_checked(result: RunResult, asked_on: RunResult | None, n: int, to
     out now passed, the repair may be why, and that is said. ``touched``: the files of the repair that name the sign-in
     (``sign_in_files``), not those of the whole change.
     """
-    worked = f"; it worked on attempt {n}, so the repair may be why"
+    why = f"on attempt {n}, so the repair may be why"
     if result.sign_in_failed:
-        before = worked if asked_on is not None and asked_on.sign_in_tries and not asked_on.sign_in_failed else ""
+        worked = asked_on is not None and asked_on.sign_in_tries and not asked_on.sign_in_failed and not asked_on.sign_in_doubt
+        before = f"; it worked {why}" if worked else ""
         named = f"; the repair touched what names the sign-in: {', '.join(touched[:5])}" if touched else ""
         return f"could not be checked: Contexer could not sign in ({result.sign_in_failed}){before}{named}"
     if not only_not_checked(result):
         return ""
     signed_out = {label for label, r in result.not_checked() if r.check_result is not None and r.check_result.signed_out}
     stayed = asked_on is not None and bool(signed_out & _passed(asked_on))
-    return f"could not be checked: {_stopped_by(result.not_checked())}{worked if stayed else ''}"
+    return f"could not be checked: {_stopped_by(result.not_checked())}{f'; the check passed {why}' if stayed else ''}"
 
 
 def only_not_checked(result: RunResult, earlier: Mapping[int, RunResult] | None = None, *, replayed: str = "") -> str:

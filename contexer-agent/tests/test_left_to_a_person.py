@@ -349,8 +349,13 @@ async def test_a_repair_a_review_asked_for_that_the_app_did_not_let_be_checked_b
     for said in (note, ran.outcome.reason):
         assert f"could not be checked: {why} ({KEEPS})" in said and "broke" not in said, said
         # It stayed signed in on the attempt that passed. A rate limit says nothing of the repair.
-        assert ("it worked on attempt 1, so the repair may be why" in said) is (base is _SignsOut), said
+        assert ("the check passed on attempt 1, so the repair may be why" in said) is (base is _SignsOut), said
     assert "went back to attempt 1" in note and note in ran.said
+
+    # A sign-in Contexer itself doubts is none that worked.
+    failed, signed_in = (_result(ran.outcome, n).model_copy(update=u) for n, u in ((2, {"sign_in_failed": "no"}), (1, {"sign_in_tries": 1})))
+    assert "it worked on attempt 1, so the repair may be why" in facts.repair_not_checked(failed, signed_in, 1)
+    assert "worked" not in facts.repair_not_checked(failed, signed_in.model_copy(update={"sign_in_doubt": "It may not have worked."}), 1)
 
 
 @pytest.mark.anyio
