@@ -2115,13 +2115,20 @@ _LOST = (
 )
 
 
+# How many source files that are not part of the change a turn may touch: a fault may sit in a helper the change calls.
+MAX_OUTSIDE = 2
+# What a turn is undone for, said before it (crew/model_notes.py: out_of_bounds).
+BOUNDS = (
+    f"change up to {MAX_OUTSIDE} source files that are there already. Add no file and no dependency, and change no test, "
+    "no configuration and nothing that says what the database's tables are. A program looks at that, and a turn that does it is undone."
+)
 _TWICE = (
     "A double click on a button that saves a form sends the form twice. A program did that in the browser: the second press came "
     "while the first was being saved, and the server answered both with success. Ignore a second press while the first is being "
     "saved, with a guard that works at once, such as a flag or a ref that is set before the request is sent: state that only "
     "changes on the next render can be too late. Keep the button disabled while it saves too, and let both go when the request "
-    "has ended, also after an error. Make it a small change, and add no table, no column and no dependency. The button and "
-    "both requests, as the page has them:"
+    "has ended, also after an error. Make it a small change, and add no table and no column. Beside the files of your "
+    f"change, you may for this {BOUNDS} The button and both requests, as the page has them:"
 )
 
 

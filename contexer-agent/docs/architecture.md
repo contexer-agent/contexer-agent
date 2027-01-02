@@ -3964,13 +3964,17 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     is replayed once more with one press (`TwoPresses(once=True)`), and the
     page with the form and the page the press ended on are opened again in
     both replays and compared (`Reopened`, `compared`), without the time of
-    day. Each is read twice, and one that says something else the second
-    time, or never stops asking its server, tells nothing. Where the pages
-    differ the note may start the one repair turn. Where they are the same,
-    or nothing is told, it is a note for a person and starts none. Only with
-    an `[app] reset`, run before each replay and once after the last, and
-    not with less than two minutes or no budget left (one minute after a
-    repair, whatever is left of the budget). A replay that could not be done
+    day, "2 minutes ago" and the order of the lines. Each is read twice, and
+    one that says something else the second time, or never stops asking its
+    server, tells nothing. Where the pages differ, one more replay with one
+    press is the control: when the two with one press differ as well, as
+    with a reference made anew each time, nothing is told. Else the note may
+    start the one repair turn. Where the pages are the same, or nothing is
+    told, it is a note for a person and starts none. So three replays at
+    most, and one after a repair. Only with an `[app] reset`, run before each
+    replay and once after the last, and not with less than three minutes or
+    no budget left (one minute after a repair, whatever is left of the
+    budget). A replay that could not be done
     says nothing. The note is `backed` and `medium`, source `press`, and
     names the button and both requests, without the values or any text of
     the page. One replay after the turn says whether it is gone: only when
@@ -3980,16 +3984,23 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
     `needs_human`. A form sent twice after a turn is that turn's fault only
     when the look before it saw the form sent once. Like the looks it is no
     verdict, so a turn made for it has the bounds of one for a model's note
-    (below), and is undone when it fails a check or breaks a command that
-    passed. `[review] double_click = false` turns it off. Not seen: a body
+    (below: no file added or deleted, no test, dependency, configuration or
+    table), and is undone when it fails a check or breaks a command that
+    passed. Beside a note on the looks it may change any page or style file
+    that is there, and nothing else more. Beside a command that fails, which
+    may need any file, the rules about files do not hold. `[review] double_click = false` turns it off. Not seen: a body
     that differs each time (a time, a random id), a form the browser sends
     by itself and that is answered with a redirect, a save to another host
     (a hosted database), one sent with Enter, a typed value the body has in
     another form, and two rows for which the server gives one and the same
     answer with an id that the request does not have. Only for a person: a
     row that is added on a page that is neither of the two, and a page that
-    polls. A page that shows a version or a count of saves differs after two
-    presses also where the value is only set.
+    polls, or shows something made anew in each replay, such as a new
+    record's id where the reset does not start the ids again. What still
+    makes a right page differ, and so starts a repair it does not need: a
+    version or a count of saves beside a value that is only set, and what
+    differs by chance after the two presses and not between the two single
+    ones, as a random order within a line.
 
   - **the values the form has no field for** (`contract/leftout.py`,
     #509). Seen live: "Edit" was to open the values of a loan in a form,

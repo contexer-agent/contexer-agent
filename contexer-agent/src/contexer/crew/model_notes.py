@@ -23,6 +23,8 @@ from contexer.crew.reviewer import (
     _CODE_PATH,
     _LOCK_FILES,
     _MANIFEST_LOCKS,
+    BOUNDS,
+    MAX_OUTSIDE,
     CommandRun,
     ReviewNote,
     _FileDiff,
@@ -40,8 +42,8 @@ from contexer.verification.checks import masked_first
 _MAX_NAMED = 3
 _MAX_LISTED = 40
 _MAX_WHY = 160
-# How many source files that are not part of the change a turn may touch: a fault may sit in a helper the change calls.
-MAX_OUTSIDE = 2
+# What a page is made of: what a note on the looks may need beside the files of the change.
+_PAGE_OR_STYLE = re.compile(r"\.(?:css|scss|sass|less|styl|html?|jsx|tsx|vue|svelte|astro|erb|ejs|hbs|jinja2?|twig|blade\.php)$", re.IGNORECASE)
 # What a program reads as settings, wherever it stands: a dot file or folder (CI, hooks), a tool's configuration, a migration.
 _SETTINGS = re.compile(
     r"(?:^|/)\.|(?:^|/)(?:ci|migrations?|configs?|settings)/|(?:^|/)(?:config|settings)\.\w+$|\.conf(?:ig)?\.|"
@@ -143,8 +145,7 @@ _RULES = (
     "with the smallest change. Where a request must not be sent twice, not sending it again is enough: add no table, no "
     "column and no key for it.\n\n"
     "For these notes, change the files of your change that the block lists. Where the fault is in code that your change calls, "
-    f"you may also change up to {MAX_OUTSIDE} source files that are there already. Add no file and no dependency, and change no test, "
-    "no configuration and nothing that says what the database's tables are. A program looks at that, and a turn that does it is undone."
+    f"you may also {BOUNDS}"
 )
 _REPLY = "When you are done, reply with one line for each note: changed and how, or not there and why."
 
@@ -190,16 +191,24 @@ def needs_a_free_hand(backed: Sequence[ReviewNote]) -> bool:
     return any(note.source != "press" and (note.source != "scan" or not note.file) for note in backed)
 
 
+def _is_on_the_looks(note: ReviewNote) -> bool:
+    return note.source == "browser" or (note.source == "scan" and note.category == "look")
+
+
 def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], backed: Sequence[ReviewNote] = ()) -> str:
     """Why the turn is undone before anything is replayed, or ''. ``diff`` and ``changed`` are that turn's alone.
 
     ``diff`` holds the files whole: a column may be added far below the line that makes the table. ``files`` are those of
     the change before it, and up to ``MAX_OUTSIDE`` plain source files that were there may be changed beside them. ``backed`` are the program's notes the turn was asked to mend as well:
-    a file one of them names may be changed for it, and where one needs a free hand the rules about which files go.
+    a file one of them names may be changed for it, and where one needs a free hand the rules about which files go. Beside a form
+    that a double click sends twice, a note on the looks lifts less: any page or style file that is there may be changed for it (#630).
     """
     parsed, changed = _parse(diff), [path for path in changed if not is_database(path)]  # the running app writes one by itself
-    if not needs_a_free_hand(backed):
-        named = {note.file for note in backed}
+    looks = [note for note in backed if _is_on_the_looks(note)]
+    others = [note for note in backed if note not in looks]
+    pages = bool(looks) and any(note.source == "press" for note in backed) and not needs_a_free_hand(others)
+    if pages or not needs_a_free_hand(backed):
+        named = {note.file for note in (others if pages else backed)}
         rest = [path for path in changed if path not in named]
         if manifests := [path for path in rest if _is_manifest(path)]:
             return f"it changed the project's dependencies ({_listed(manifests)})"
@@ -207,6 +216,8 @@ def out_of_bounds(diff: str, changed: Sequence[str], files: Collection[str], bac
             return f"it changed a test ({_listed(tests)})"
         outside = [path for path in rest if path not in files]
         there = {file.path for file in parsed if file.was == file.path and not file.deleted}
+        if pages:
+            outside = [path for path in outside if path not in there or not _PAGE_OR_STYLE.search(path) or _SETTINGS.search(path) or _TABLES_OR_TESTS.search(path)]
         if barred := [path for path in outside if path not in there or not _CODE_PATH.search(path) or _SETTINGS.search(path) or _TABLES_OR_TESTS.search(path)]:
             return f"it changed a file that is not part of the change, and no source file that was there ({_listed(barred)})"
         if len(outside) > MAX_OUTSIDE:

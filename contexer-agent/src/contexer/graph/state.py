@@ -198,8 +198,7 @@ class LoopState(_Always, total=False):
     compared_on: int
     # Those of them that lost what was typed into them: the look after the repair has to say what became of each.
     lost_fields: list[str]
-    # What the double click on a save button sent (graph/double_press.py): `check`, `button`, whether `twice`, and what the
-    # page then `shows`. Empty: nothing known.
+    # What the double click on a save button sent (graph/double_press.py): `check`, `button`, and whether `twice`. Empty: nothing known.
     double_press: dict[str, Any]
     # The attempt whose pass stands when a later one was undone.
     accepted: int | None

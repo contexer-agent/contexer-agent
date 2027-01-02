@@ -2436,7 +2436,7 @@ def _one_more_turn(ctx: RunContext, state: LoopState, prompt: str) -> dict[str, 
 def _past_its_bounds(ctx: RunContext, state: LoopState, snapshot: str, changed: list[str]) -> str:
     """Why the turn that a model's notes had a part in is undone before anything of it is run, or '' (crew/model_notes.py).
 
-    One for a double click that sends twice has the same bounds, alone or beside the looks (#630).
+    One for a double click that sends twice has the same bounds, but that one beside the looks may change any page or style file (#630).
     """
     accepted, snapshots = state.get("review_passed"), state.get("snapshots", {})
     backed = blocking_notes([ReviewNote.model_validate(note) for note in state.get("review", [])])
@@ -2598,8 +2598,9 @@ async def _data_put_back(ctx: RunContext) -> str | None:
 async def _double_press(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
     """Replay one check that saves a form with its last press as a double click (``double_press.py``).
 
-    When that sends the form twice, the same check is replayed with one press, and what the page shows after each is compared: only
-    where it differs the note asks for the one repair of the review. After that repair the same check is taken, and a form still sent
+    When that sends the form twice, the same check is replayed with one press, and what the page shows after each is compared. Where it
+    differs, one more replay with one press shows whether the page differs by itself: only when it does not, the note asks for the one
+    repair of the review. After that repair the same check is taken, and a form still sent
     twice is a note for a person: no second turn is made, and a pass is none the less one. Without an ``[app] reset`` nothing is tried.
     """
     if not (ctx.settings.double_click and double_click(ctx.project)):
@@ -2616,7 +2617,7 @@ async def _double_press(ctx: RunContext, state: LoopState, contract: Contract, f
     def time_for(replays: int) -> bool:
         return ctx.settings.wall_clock - ctx.elapsed() >= replays * LEAST_SECONDS
 
-    if picked is None or no_money or config is None or not config.app.reset or not time_for(1 if again else 2):
+    if picked is None or no_money or config is None or not config.app.reset or not time_for(1 if again else 3):
         if before.get("twice"):
             found.notes = [not_known_note(before.get("button", ""), _page_mask(ctx)), *found.notes]
         return {"double_press": {}}
@@ -2630,22 +2631,30 @@ async def _double_press(ctx: RunContext, state: LoopState, contract: Contract, f
         )
         return sent_again(presses.posts, picked.typed) if ran is not None and ran.passed and presses.told and not ran.stubbed else None
 
+    async def press_once(say: str) -> Reopened | None:
+        """What the page shows after one press; None when that did not save the form once."""
+        seen = Reopened(picked.at)
+        sent = await press(TwoPresses(picked.at, once=True), seen, say)
+        return seen if sent is not None and sent.sent == sent.saved == 1 else None
+
     twice = TwoPresses(picked.at)
     shows: Shows = "unknown"
     double = Reopened(picked.at, lambda: not again and sent_again(twice.posts, picked.typed).pair is not None)
     try:
         sent = await press(twice, double, "Replaying a check with a double click on its last button")
-        if sent is not None and sent.pair is not None and not again and time_for(1):
-            single = Reopened(picked.at)
-            one = await press(TwoPresses(picked.at, once=True), single, "Replaying it with one click, to compare what the page shows")
-            if one is not None and one.sent == one.saved == 1:
-                shows = compared(double, single)
+        if sent is not None and sent.pair is not None and not again and time_for(2):
+            single = await press_once("Replaying it with one click, to compare what the page shows")
+            shows = compared(double, single) if single is not None else "unknown"
+            if single is not None and shows in ("more", "other"):  # does the page say something else each time, whatever was saved?
+                control = await press_once("Replaying it with one click again, as what the page shows differs") if time_for(1) else None
+                if control is None or compared(single, control) != "same":
+                    shows = "unknown"
     finally:
         if problem := await _data_put_back(ctx):
             did = "A program saved a form with a double click" if twice.posts else "A program replayed a check for a double click"
             notes.append(not_put_back_note(problem, mask, did))
     if sent is not None and sent.pair is not None:
-        notes.append(twice_note(picked.button, sent.pair, picked.typed, mask, again=again, shows=before.get("shows", "unknown") if again else shows))
+        notes.append(twice_note(picked.button, sent.pair, picked.typed, mask, again=again, shows=shows))
     elif before.get("twice") and (sent is None or sent.sent != 1):
         notes.append(not_known_note(before.get("button", ""), mask))
     elif before.get("twice"):
@@ -2653,8 +2662,7 @@ async def _double_press(ctx: RunContext, state: LoopState, contract: Contract, f
     found.notes = [*notes, *found.notes]
     if sent is None or (sent.pair is None and sent.sent != 1):  # two that are not the same, or one that failed: nothing is known
         return {"double_press": {}}
-    known = {"check": picked.check_id, "button": shown_button(picked, mask), "twice": sent.pair is not None}
-    return {"double_press": {**known, "shows": shows} if sent.pair is not None else known}
+    return {"double_press": {"check": picked.check_id, "button": shown_button(picked, mask), "twice": sent.pair is not None}}
 
 
 async def _other_fields(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:

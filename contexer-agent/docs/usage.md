@@ -1066,8 +1066,9 @@ reset fails after that, the result says so: run it by hand.
 Another one that needs the reset: one check that types into a form and saves it is
 replayed with a double click on its button. When the page sends the same form twice
 and your server answers both with success, the check is replayed again with one click,
-and what the page shows after each is compared. Where it differs, a payment or an
-order counted twice: the coding agent is asked once to ignore the second press, and
+and what the page shows after each is compared. Where it differs, and a second replay
+with one click shows that it does not change by itself, a payment or an order counted
+twice: the coding agent is asked once to ignore the second press, and
 one more replay says whether that worked. If not, it is a note to read: the run has
 passed, with exit code 0. Where the page shows the same, as when a form only sets a
 value, or cannot be compared, you get the note and no coding turn is spent. A form that

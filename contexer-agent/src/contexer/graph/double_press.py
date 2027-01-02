@@ -7,6 +7,7 @@ with success (:func:`sent_again`) are a fact a program saw. No model has a part 
 
 Whether the second one counted, the requests do not say: one that only sets a value does no harm twice. So the same check is
 replayed once more with one press, and what the page shows when it is opened again is compared (:class:`Reopened`, :func:`compared`).
+Where it differs, a second replay with one press shows whether the page says something else each time by itself.
 
 When that differs it asks for the one repair a review has, else it is a note for a person. It is no verdict: a run whose checks passed has passed with it as well. Still there
 after the repair, it is a note for a person. What a page sends with a click can be much else than a form, so a request counts
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
     from playwright.async_api import Page
 
 FOLDER = "double-press"
-# For one replay with its resets, and as long again for what follows it: with less than this left for each one nothing is tried.
+# For one replay with its resets and the pages it opens again: with less than this left for each that may be needed, none is made.
 LEAST_SECONDS = 60.0
 # What the page shows after the two presses, beside what it shows after one: "more" lines, something "other", or the "same".
 Shows = Literal["more", "other", "same", "unknown"]
@@ -60,8 +61,9 @@ _BOUNDARY = re.compile(r"boundary=\"?([^\";]+)")
 _A_NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?!\w)")
 _IN_THOUSANDS = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?![\w,])")
 _NEARLY = Decimal("0.000001")  # 19.99 * 100 is 1998.9999999999998 in a browser
-# The time of day on a page is another one in each replay, whatever was saved.
+# The time of day on a page, and how long ago something was, is another one in each replay, whatever was saved.
 _TIME_OF_DAY = re.compile(r"\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:\s?[AaPp]\.?[Mm]\b\.?)?Z?")
+_AGO = re.compile(r"\bjust now\b|\b(?:\d+|an?|one|a few)\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\s+ago\b", re.IGNORECASE)
 _OPENS_SECONDS, _IDLE_SECONDS, _STILL_SECONDS, _RESTS_SECONDS = 10.0, 4.0, 0.7, 4.0
 
 
@@ -224,21 +226,26 @@ async def _shows(page: Page, url: str) -> tuple[str, ...] | None:
 
 
 async def _at_rest(page: Page) -> tuple[str, ...]:
-    """Its lines once they stay as they are for a moment, without the time of day; none when they go on changing."""
+    """Its lines once they stay as they are for a moment; none when they go on changing."""
     ends, since, last = time.monotonic() + _RESTS_SECONDS, time.monotonic(), ""
     while time.monotonic() < ends:
         text = await page.locator("body").inner_text(timeout=2000)
         if text != last:
             since, last = time.monotonic(), text
         elif time.monotonic() - since >= _STILL_SECONDS:
-            lines = (" ".join(_TIME_OF_DAY.sub(" ", line).split()) for line in text.splitlines())
-            return tuple(line for line in lines if line)
+            return _lines(text)
         await asyncio.sleep(0.1)
     return ()
 
 
+def _lines(text: str) -> tuple[str, ...]:
+    """The lines of a page, without times and in an order of their own: where a line stands says nothing of how often it was saved."""
+    lines = (" ".join(_AGO.sub(" ", _TIME_OF_DAY.sub(" ", line)).split()) for line in text.splitlines())
+    return tuple(sorted(line for line in lines if line))
+
+
 def compared(double: Reopened, single: Reopened) -> Shows:
-    """What the pages show after the double click, beside what the same pages show after one press."""
+    """What the pages show in the first replay, beside what the same pages show in the second."""
     both = [(after, once) for url, after in double.shown.items() if after is not None and (once := single.shown.get(url)) is not None]
     if any(len(after) > len(once) for after, once in both):
         return "more"
@@ -258,14 +265,14 @@ _SHOWS: dict[str, str] = {
 def twice_note(button: str, pair: tuple[Post, Post], typed: Sequence[str], mask: Callable[[str], str] = str, *, again: bool = False, shows: Shows = "other") -> ReviewNote:
     """What the double click sent, as a note code stands behind.
 
-    It is for a person after the repair (``again``), and when the page does not show that the second press counted (``shows``).
+    It is for a person after the repair (``again``), when nothing was compared, and when the page does not show that the second press counted (``shows``).
     """
     name = _short(button, typed, mask)
     first, second = (_short(_request("POST", post.url, mask), typed, mask) for post in pair)
     double = f'double click on "{name}" sends the same form twice.'
     return _note(
         f"{'After the repair a' if again else 'A'} {double} A program pressed it twice in a row in the browser: the page sent {first} two times with the same "
-        f"content, and the server answered {pair[0].status} and {pair[1].status}. {_SHOWS[shows] if not again or shows == 'same' else 'What it saves may be there twice.'}",
+        f"content, and the server answered {pair[0].status} and {pair[1].status}. {'What it saves may be there twice.' if again else _SHOWS[shows]}",
         f'"{name}", first press: {first} {pair[0].status}\n"{name}", second press: {second} {pair[1].status}, with the same content',
         for_person=again or shows in ("same", "unknown"),
     )

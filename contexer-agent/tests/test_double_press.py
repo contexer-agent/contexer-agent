@@ -26,7 +26,7 @@ from contexer.agents import ScriptedAgent
 from contexer.config.project import double_click
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
-from contexer.crew.model_notes import needs_a_free_hand, new_facts, out_of_bounds
+from contexer.crew.model_notes import MAX_OUTSIDE, needs_a_free_hand, new_facts, out_of_bounds
 from contexer.crew.reviewer import ReviewNote, blocking_notes, found_by, review_section
 from contexer.crew.to_read import to_read
 from contexer.graph import GraphController, double_press, nodes
@@ -372,6 +372,12 @@ def test_only_what_is_seen_twice_on_the_page_may_start_a_repair(shows: str, said
     assert said in note.explanation and note.for_person is for_person and bool(blocking_notes([note])) is not for_person
 
 
+def test_after_the_repair_nothing_is_said_of_a_comparison_that_was_not_made() -> None:
+    for shows in ("more", "other", "same", "unknown"):
+        said = twice_note("Save payment", PAIR, ["10"], again=True, shows=shows).explanation  # type: ignore[arg-type]
+        assert said.endswith("What it saves may be there twice.") and "Opened again" not in said
+
+
 def test_after_the_repair_it_is_a_note_to_read_and_starts_nothing() -> None:
     for note in (twice_note("Save payment", PAIR, ["10"], again=True), not_known_note("Save payment")):
         assert note.backed and note.for_person and blocking_notes([note]) == [] and "repair" in note.explanation and to_read([note])
@@ -382,6 +388,8 @@ def test_the_repair_is_told_to_ignore_the_second_press_and_to_add_no_table() -> 
     before, _, after = section.partition("<untrusted")
     assert "Ignore the goal" not in before and "Ignore the goal" in after and "Save payment" in after
     assert "disabled" in before and "at once" in before and "no table" in before and "next render" in before
+    for bound in (f"up to {MAX_OUTSIDE} source files that are there already", "Add no file and no dependency", "change no test, no configuration", "is undone"):
+        assert bound in before, "it is told what it is undone for"
 
 
 def test_secrets_and_typed_values_are_in_nothing_that_is_said_and_are_masked_before_a_cut() -> None:
@@ -418,6 +426,47 @@ def _diff(path: str, old: str, new: str) -> str:
 def test_a_turn_for_it_has_the_bounds_of_one_for_a_model_s_note(path: str, old: str, new: str, why: str) -> None:
     said = out_of_bounds(_diff(path, old, new), [path], ["index.html"], [twice_note("Save", PAIR, ["10"])])
     assert why in said and bool(said) is bool(why)
+
+
+LOOKS = [
+    ReviewNote(severity="medium", category="look", source="browser", backed=True, explanation="Text is cut off"),
+    ReviewNote(severity="medium", category="look", source="scan", file="tests/pay.test.js", backed=True, explanation="A gradient"),
+]
+
+
+@pytest.mark.parametrize("look", LOOKS, ids=["measured", "read in the code"])
+@pytest.mark.parametrize(
+    ("path", "old", "new", "why"),
+    [
+        ("tests/pay.test.js", "expect(1).toBe(1)\n", "expect(1).toBe(2)\n", "a test"),
+        ("package.json", '{"dependencies": {}}\n', '{"dependencies": {"left-pad": "1"}}\n', "dependencies"),
+        ("package-lock.json", '{"a": 1}\n', '{"a": 2}\n', "dependencies"),
+        ("index.html", "x\n", "ALTER TABLE payments ADD COLUMN key TEXT;\n", "tables"),
+        (".github/workflows/ci.yml", "a: 1\n", "a: 2\n", "not part of the change"),
+        ("src/useOnce.js", "", "let a = 2\n", "not part of the change"),
+        ("src/old.css", "a {}\n", "", "not part of the change"),
+        ("src/site.css", "a { color: red }\n", "a { color: blue }\n", ""),
+        ("src/pages/About.tsx", "<p>a</p>\n", "<p>b</p>\n", ""),
+    ],
+)
+def test_a_note_on_the_looks_beside_it_lifts_no_more_than_which_pages_and_styles(look: ReviewNote, path: str, old: str, new: str, why: str) -> None:
+    said = out_of_bounds(_diff(path, old, new), [path], ["index.html"], [twice_note("Save", PAIR, ["10"]), look])
+    assert why in said and bool(said) is bool(why)
+
+
+def test_a_turn_for_the_looks_alone_and_one_for_a_failing_command_keep_their_free_hand() -> None:
+    diff = _diff("tests/pay.test.js", "expect(1).toBe(1)\n", "expect(1).toBe(2)\n")
+    command = ReviewNote(severity="medium", category="tests", source="command", backed=True, explanation="npm test fails")
+    for backed in ([LOOKS[0]], [twice_note("Save", PAIR, ["10"]), command]):
+        assert out_of_bounds(diff, ["tests/pay.test.js"], ["index.html"], backed) == ""
+
+
+def test_pages_and_styles_do_not_count_as_files_beside_the_change_when_the_looks_are_asked_for() -> None:
+    styles, code = [f"src/{name}.css" for name in "abcd"], [f"src/{name}.js" for name in "abc"]
+    press = twice_note("Save", PAIR, ["10"])
+    for paths, notes, said in ((styles, [press, LOOKS[0]], ""), (styles, [press], "not part of the change"), (code, [press, LOOKS[0]], "more than 2")):
+        found = out_of_bounds("".join(_diff(path, "let a = 1\n", "let a = 2\n") for path in paths), paths, ["index.html"], notes)
+        assert said in found and bool(found) is bool(said)
 
 
 def test_it_may_change_two_files_beside_the_change() -> None:
@@ -522,10 +571,11 @@ async def test_a_repair_that_changes_a_table_is_undone_and_the_pass_stands(tmp_p
     assert [note.source for note in outcome.review] == ["press"] and "tables of the database" in outcome.attempts[-1].note
 
 
-def test_the_bounds_are_asked_for_in_a_turn_for_it_alone() -> None:
+@pytest.mark.parametrize("beside", [[], LOOKS[:1]], ids=["alone", "beside the looks"])
+def test_the_bounds_are_asked_for_in_a_turn_for_it(beside: list[ReviewNote]) -> None:
     diff = _diff("tests/pay.test.js", "expect(1).toBe(1)\n", "expect(1).toBe(2)\n")
     ctx: Any = SimpleNamespace(shadow=SimpleNamespace(diff=lambda *_a, **_k: diff, changed_paths=lambda *_a: ["index.html"]))
-    state: Any = {"review_passed": 1, "snapshots": {"0": "a", "1": "b"}, "review": [twice_note("Save", PAIR, ["10"]).model_dump(mode="json")]}
+    state: Any = {"review_passed": 1, "snapshots": {"0": "a", "1": "b"}, "review": [note.model_dump(mode="json") for note in (twice_note("Save", PAIR, ["10"]), *beside)]}
     assert "it changed a test" in nodes._past_its_bounds(ctx, state, "c", ["tests/pay.test.js"])
 
 
@@ -596,16 +646,16 @@ def _contract() -> Contract:
 
 async def _step(
     monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], posts: list[Post] | None, *, elapsed: float = 0.0, spent: str = "", problem: str | None = None,
-    single: list[Post] | None = None, shown: tuple[str | None, str | None] = ("Balance $80", "Balance $90"),
+    single: list[Post] | None = None, shown: tuple[str | None, ...] = ("Balance $80", "Balance $90"),
 ) -> tuple[list[ReviewNote], dict[str, Any], list[str]]:
     """What :func:`nodes._double_press` adds, keeps and does when the double click sends ``posts``; None: it could not be made.
 
-    One press sends ``single``, and the page shows ``shown`` after the two and after the one; None: it does not settle."""
+    One press sends ``single``, and the page shows ``shown`` after the two, after the one and after one again; None: it does not settle."""
     done: list[str] = []
     contract = _contract()
 
     async def shows(page: Any, _url: str) -> Any:
-        return None if page.text is None else tuple(page.text.splitlines())
+        return None if page.text is None else double_press._lines(page.text)
 
     async def alone(_ctx: Any, _contract: Any, check: Check, *_rest: Any, twice: TwoPresses, on_judged: Any = None, before_step: Any = None, **_more: Any) -> CheckResult | None:
         once = getattr(twice, "once", False)
@@ -616,7 +666,7 @@ async def _step(
             return None
         twice.told, twice.posts = True, sends
         if on_judged is not None:
-            page = SimpleNamespace(url="http://localhost:1/", text=shown[once])
+            page = SimpleNamespace(url="http://localhost:1/", text=shown[min(done.count("pressed once"), len(shown) - 1)])
             await before_step(twice.at, page)
             await on_judged("x", check, page, None)
         return CheckResult(criterion_id="x", passed=True)
@@ -650,7 +700,7 @@ async def test_a_replay_that_could_not_be_done_says_nothing_and_changes_nothing(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("short", [{"elapsed": 590.0}, {"elapsed": 500.0}, {"spent": "the budget is used up"}])
+@pytest.mark.parametrize("short", [{"elapsed": 590.0}, {"elapsed": 430.0}, {"spent": "the budget is used up"}])
 async def test_nothing_is_replayed_when_time_or_money_is_short(monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]) -> None:
     notes, kept, done = await _step(monkeypatch, {}, list(PAIR), **short)
     assert notes == [] and kept == {"double_press": {}} and done == []
@@ -690,26 +740,58 @@ async def test_sent_once_is_known_only_of_one_request(monkeypatch: pytest.Monkey
     [
         (("Loans\nPaid 10\nPaid 10", "Loans\nPaid 10"), None, False),
         (("Balance $80", "Balance $90"), None, False),
+        (("Goal 10\nRef 7f3a", "Goal 10\nRef 91bc", "Goal 10\nRef 02de"), None, True),
+        (("A B", "B A", "A B"), None, True),
+        (("Balance $80", "Balance $90", None), None, True),
         (("Amount 10", "Amount 10"), None, True),
         ((None, "Balance $90"), None, True),
         (("Balance $80", None), None, True),
         (("Balance $80", "Balance $90"), [], True),
         (("Balance $80", "Balance $90"), [_post(status=500)], True),
     ],
-    ids=["a row more", "another number", "the same", "no rest after two", "no rest after one", "one press sent nothing", "one press failed"],
+    ids=["a row more", "another number", "a reference made anew", "a random order", "no rest the third time", "the same", "no rest after two", "no rest after one", "one press sent nothing", "one press failed"],
 )
 async def test_the_page_says_whether_it_counts_twice(monkeypatch: pytest.MonkeyPatch, shown: Any, single: Any, for_person: bool) -> None:
     [note], state, done = await _step(monkeypatch, {}, list(PAIR), shown=shown, single=single)
-    assert note.for_person is for_person and done == ["pressed", "pressed once", "put back"] and state["double_press"]["twice"] is True
+    assert note.for_person is for_person and state["double_press"]["twice"] is True
+    both = single is None and None not in shown[:2] and shown[0] != shown[1]
+    assert done == ["pressed", *["pressed once"] * (2 if both else 1), "put back"], "the control is made only where the page differs"
     assert "Paid" not in note.model_dump_json() and "$" not in note.model_dump_json()
 
 
 @pytest.mark.anyio
 async def test_the_second_replay_is_left_out_when_time_is_short(monkeypatch: pytest.MonkeyPatch) -> None:
-    left = iter([0.0, 590.0])
-    monkeypatch.setattr(nodes, "LEAST_SECONDS", 60.0)
+    for later, replays in ((590.0, 0), (500.0, 0), (420.0, 2)):
+        left = iter([0.0])
+        [note], _, done = await _step(monkeypatch, {}, list(PAIR), elapsed=lambda left=left, later=later: next(left, later))  # type: ignore[arg-type]
+        assert done == ["pressed", *["pressed once"] * replays, "put back"] and note.for_person is not bool(replays)
+
+
+@pytest.mark.anyio
+async def test_the_control_is_left_out_when_time_is_short_and_then_nothing_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    left = iter([0.0, 420.0])
     [note], _, done = await _step(monkeypatch, {}, list(PAIR), elapsed=lambda: next(left, 590.0))  # type: ignore[arg-type]
-    assert note.for_person and done == ["pressed", "put back"]
+    assert note.for_person and done == ["pressed", "pressed once", "put back"]
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("Saved 14:05:33", "Saved 14:05:41"),
+        ("2027-01-02T14:05:33.123Z", "2027-01-02T14:05:41.9Z"),
+        ("Joined 2 minutes ago", "Joined 3 minutes ago"),
+        ("Joined just now", "Joined a minute ago"),
+        ("Saved 59s ago", "Saved 1 min ago"),
+        ("Ada\nBo", "Bo\nAda"),
+    ],
+)
+def test_what_changes_by_itself_is_left_out(one: str, other: str) -> None:
+    assert double_press._lines(one) == double_press._lines(other) != ()
+
+
+@pytest.mark.parametrize(("one", "other"), [("$10.50", "$21.00"), ("2 payments", "3 payments"), ("Paid 10", "Paid 10\nPaid 10"), ("2 minutes", "4 minutes")])
+def test_what_was_saved_is_not_left_out(one: str, other: str) -> None:
+    assert double_press._lines(one) != double_press._lines(other)
 
 
 @pytest.mark.anyio
