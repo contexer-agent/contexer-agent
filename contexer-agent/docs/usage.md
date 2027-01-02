@@ -1254,7 +1254,8 @@ pass may rest on it. It says nothing of a check you corrected or removed since.
 The same holds for a check that passes after a turn that changed no file: when
 other checks have saved something since it failed, it stays failed and is not
 called flaky, also when your app answered the check with `429` in the attempts
-between. When nothing else still fails, the run ends there: the coding agent
+between. If you corrected the check since, only a crash of the page (a server
+error, or an exception in the browser) is still held against it. When nothing else still fails, the run ends there: the coding agent
 found nothing to change, and the last line names the check and `[app] reset`. And
 a run that succeeds after a repair says so when its checks began with
 what the checks of earlier attempts had saved: only a reset can tell then

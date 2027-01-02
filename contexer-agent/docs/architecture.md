@@ -1347,7 +1347,9 @@ into.
   the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
   over an expectation that failed. One thing comes before all of it (`CheckResult.stands_over`, #392): a
   replay in doubt (`in_doubt`, below) never stands over one that failed otherwise while the server answered an error that is
-  no stall. A doubted failure gets no repair, and the 500 of the app is due one. A replay the app limited is
+  no stall. A doubted failure gets no repair, and the 500 of the app is due one. Any such error counts, also one that has
+  nothing to do with the check, and with one repair round the run can then end as `failed_checks`, where it asked a person
+  before. A run that stops on the same failure three times quotes the doubt in its reason (`same_failure_line`). A replay the app limited is
   never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
   when it failed on something else, or with the same words and a request that broke ("failed the same
   way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
@@ -2276,7 +2278,8 @@ not, the repair is undone as one that broke a check is (`score`): the run
 succeeds on the attempt that passed, with a caveat that names the check. So is a
 repair of which nothing was seen, because the app stopped its checks (429, signed
 out) or Contexer could not sign in: it is said to be one that could not be checked, and why (`repair_not_checked`,
-#473), and not one that broke a check.
+#473), and not one that broke a check. Where the sign-in worked on the attempt that passed, that is said too, as the
+repair may be why, with the files of the repair that name the sign-in.
 
 **The next run** finds the check failing before its first turn, so it is
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,
@@ -5564,7 +5567,9 @@ flowchart LR
   in between hid the failure. The failure is that of the last attempt in which the check ran, as long as no turn since
   changed a file (`_same_files`, `_last_ran`): a 429 for the whole of an attempt hid a crash in the one before it (#573).
   A turn that changed a file ends that, whatever the file: it may be the repair, so the pass counts.
-  So does a correction of the check by a person: the old one's failure is not held against the new one.
+  What an undone attempt changed and no snapshot holds (`.env`, a package) ends it too: only its files were put back.
+  A correction of the check by a person ends it for what the old one expected, and not for a crash: a server error that is
+  no stall, or an exception of the page, in either replay (`CheckResult.broke`), is in the code still.
   When all that still fails after such a turn are checks of this kind, `score` ends the run as `needs_human`
   (`only_such_passes`) and names them and `[app] reset`: every round that was left was paid for with
   nothing to repair. A second coding model that was set has its turn first, when a round is left: the crash is

@@ -1190,7 +1190,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # cannot take a pass away.
             _go_back(ctx, snapshots[str(accepted)])
             attempt.reverted_to = accepted
-            unseen = repair_not_checked(result)
+            unseen = repair_not_checked(result, asked_on, accepted, _sign_in_changed(ctx, snapshots[str(accepted)], snapshots[str(n)]))
             broke = "could not be checked" if result.no_browser else unseen if unseen else f"left {', '.join(to_judge)} failing, on the code as it was found too" if to_judge and result.decision.outcome == "pass" else "broke a check"
             attempt.note = f"The repair the review asked for {broke}; went back to attempt {accepted}, which passed."
             ctx.event("revert", attempt.note)
@@ -2309,6 +2309,14 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
         f"nothing was spent on the coding agent. {session.sign_in_advice}"
     )
     return said + (" What the browser showed: sign-in.jpg in the run folder." if session.sign_in_screenshot is not None else "")
+
+
+def _sign_in_changed(ctx: RunContext, before: str, now: str) -> list[str]:
+    """The files that differ between two snapshots and name the sign-in (``facts.py: sign_in_files``); none without an ``[auth]``."""
+    config = ctx.config()
+    if config is None or config.auth is None:
+        return []
+    return sign_in_files(ctx.shadow.changed_paths(before, now), ctx.shadow.diff(before, now), config.auth)
 
 
 def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: AuthSettings) -> None:

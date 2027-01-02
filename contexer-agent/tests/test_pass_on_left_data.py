@@ -622,6 +622,18 @@ async def test_what_was_stored_in_an_attempt_that_was_undone_is_there_as_well(tm
     assert ran.outcome.terminal != "succeeded" and not third.passed and third.passed_on_left_data
 
 
+@pytest.mark.parametrize("changed", [".env", "dev.db"])
+async def test_what_an_undone_attempt_changed_and_no_snapshot_holds_may_have_mended_it(tmp_path: Path, changed: str) -> None:
+    """Its files were put back, and a name in ``.env`` or a migrated database was not: a right app stayed failed."""
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {"greets.txt": "wrong", "keeps.txt": "old", changed: "NAME=1"}, {}]
+    ran = await _go(tmp_path, turns, stores={"adds:2"}, failing=FAILS_FIRST, rounds=2, ignored=f"{changed}\n")
+
+    assert ran.outcome.attempts[1].reverted_to == 1 and ran.outcome.attempts[1].outside_changes == [changed]
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    third = _check(_result(ran.outcome, 3), GREETS)
+    assert third.passed and third.flaky is (changed == "dev.db")  # the person is told of a database: the app writes it by itself too
+
+
 async def test_a_check_the_app_had_stopped_is_not_put_back_as_failed(tmp_path: Path) -> None:
     """A 429 in attempt 1 says nothing of the check, so its pass in attempt 2 is the first there is."""
     ran = await _go(tmp_path, NOTHING_CHANGED, stores={"adds"}, limited={"greets:1"}, failing={"adds:1", "adds:2"})
@@ -833,20 +845,33 @@ def _ran(contract: Contract, passed: bool) -> RunResult:
     return RunResult(run_id="r", project_dir=".", started_at="", decision=GateDecision(outcome="pass" if passed else "fail"), contracts=[ran])
 
 
-@pytest.mark.parametrize(("corrected", "last"), [(False, (1, [])), (True, None)], ids=["the same check", "a person corrected it"])
-def test_a_check_that_was_corrected_does_not_answer_for_what_the_old_one_failed_on(tmp_path: Path, corrected: bool, last: Any) -> None:
-    """The app stopped the check in attempt 2, and attempt 3 changed no file. What the old check asked for is not asked any more."""
+@pytest.mark.parametrize(
+    ("corrected", "trouble", "second", "last"),
+    [
+        (False, [], "stopped", (1, [])),
+        (True, [], "stopped", None),
+        (True, ["GET /greets 500"], "stopped", (1, [])),
+        (True, ["GET /greets 500"], "failed", (1, [])),
+        (True, ["GET /greets 503 after 20.9 s"], "failed", None),
+    ],
+    ids=["the same check", "corrected", "corrected after a crash", "a crash, and then only the old expectation", "a stall"],
+)
+def test_a_check_that_was_corrected_answers_only_for_a_crash_the_old_one_met(
+    tmp_path: Path, corrected: bool, trouble: list[str], second: str, last: Any
+) -> None:
+    """The app stopped the old check in attempt 2, or it failed there, and attempt 3 changed no file."""
     old = _contract(ContractStore(tmp_path), NEW, "greets")
     now = old.model_copy(deep=True)
     if corrected:
         assert now.criteria[0].check is not None
         now.criteria[0].check.expect[0].equals = "newer"
-    stopped = _ran(old, False)
-    seen = stopped.contracts[0].verification.criteria_results[0].check_result  # type: ignore[union-attr]
-    assert seen is not None
-    seen.rate_limited = ["GET /greets"]
+    crashed, stopped = _ran(old, False), _ran(old, False)
+    seen = [ran.contracts[0].verification.criteria_results[0].check_result for ran in (crashed, stopped)]  # type: ignore[union-attr]
+    assert seen[0] is not None and seen[1] is not None
+    seen[0].server_trouble = trouble
+    seen[1].rate_limited = ["GET /greets"] if second == "stopped" else []
     # As a run that goes on in another process reads them.
-    results = {n: RunResult.model_validate_json(ran.model_dump_json()) for n, ran in {1: _ran(old, False), 2: stopped}.items()}
+    results = {n: RunResult.model_validate_json(ran.model_dump_json()) for n, ran in {1: crashed, 2: stopped}.items()}
     ctx: Any = SimpleNamespace(contract=now, others=[], unbuilt=[], result=results.get)
     turn = AgentTurn(status="completed")
     attempts = [Attempt(n=n, kind="repair", fresh_session=False, agent=turn, snapshot="", outcome="fail", score=0) for n in (1, 2, 3)]

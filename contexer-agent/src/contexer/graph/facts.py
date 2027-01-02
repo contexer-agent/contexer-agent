@@ -28,7 +28,7 @@ from contexer.graph.context import RunContext
 from contexer.graph.state import LoopState
 from contexer.intent.store import SavedCheck
 from contexer.observer.network import without_seconds
-from contexer.verification.checks import PAUSE_ADVICE, SIGNED_OUT_ADVICE
+from contexer.verification.checks import FOR_A_PERSON, PAUSE_ADVICE, SIGNED_OUT_ADVICE
 from contexer.verification.models import AcceptanceCriterion, CriterionResult
 from contexer.verification.near import NOT_VISIBLE
 from contexer.verification.ownnames import without_tags
@@ -832,10 +832,13 @@ def same_failure_line(attempts: Sequence[Attempt], result: RunResult, *, doubted
     limit = DOUBTED_CHECK_LIMIT if doubted else SAME_FAILURE_LIMIT
     if same_failure_run(attempts) < limit:
         return ""
-    named = _named(_failures(result)) or ", ".join(sorted({sig_label(s) for s in attempts[-1].signatures}))
+    failures = _failures(result)
+    named = _named(failures) or ", ".join(sorted({sig_label(s) for s in attempts[-1].signatures}))
+    # A server error is repaired before a doubt is asked about (#392). When no repair ends it, the person still has that question.
+    asked = next((f" {f.result.other_line()}." for f in failures if FOR_A_PERSON in f.result.other_replay), "")
     if doubted:
-        return f"the same failure twice, after the Diagnoser said the check may be wrong. {named}."
-    return f"the same failure three times: the check may be one no page can pass, or the cause is outside the code. {named}."
+        return f"the same failure twice, after the Diagnoser said the check may be wrong. {named}.{asked}"
+    return f"the same failure three times: the check may be one no page can pass, or the cause is outside the code. {named}.{asked}"
 
 
 def doubted_check(state: LoopState, after: int | None = None) -> str:
@@ -911,15 +914,24 @@ def _stopped_by(rows: Sequence[tuple[str, CriterionResult]]) -> str:
     return f"{'; '.join(why)} ({', '.join(label for label, _r in rows)})"
 
 
-def repair_not_checked(result: RunResult) -> str:
+def repair_not_checked(result: RunResult, asked_on: RunResult | None, n: int, touched: Sequence[str] = ()) -> str:
     """For a repair a review asked for of which nothing was seen: what stopped its checks; '' when one of them failed (#473).
 
     A sign-in of Contexer's own that failed is said as that, also after a change to the sign-in: no check ran, so none broke.
+    ``asked_on`` is the result of attempt ``n``, the one that passed: where the sign-in worked there, or a check that is signed
+    out now passed, the repair may be why, and that is said. ``touched``: the files of the repair that name the sign-in
+    (``sign_in_files``), not those of the whole change.
     """
+    worked = f"; it worked on attempt {n}, so the repair may be why"
     if result.sign_in_failed:
-        touched = f"; the change touched what names the sign-in: {', '.join(result.sign_in_touched[:5])}" if result.sign_in_touched else ""
-        return f"could not be checked: Contexer could not sign in ({result.sign_in_failed}){touched}"
-    return f"could not be checked: {_stopped_by(result.not_checked())}" if only_not_checked(result) else ""
+        before = worked if asked_on is not None and asked_on.sign_in_tries and not asked_on.sign_in_failed else ""
+        named = f"; the repair touched what names the sign-in: {', '.join(touched[:5])}" if touched else ""
+        return f"could not be checked: Contexer could not sign in ({result.sign_in_failed}){before}{named}"
+    if not only_not_checked(result):
+        return ""
+    signed_out = {label for label, r in result.not_checked() if r.check_result is not None and r.check_result.signed_out}
+    stayed = asked_on is not None and bool(signed_out & _passed(asked_on))
+    return f"could not be checked: {_stopped_by(result.not_checked())}{worked if stayed else ''}"
 
 
 def only_not_checked(result: RunResult, earlier: Mapping[int, RunResult] | None = None, *, replayed: str = "") -> str:

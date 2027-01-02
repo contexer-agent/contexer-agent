@@ -47,7 +47,14 @@ from contexer.graph.facts import (
 )
 from contexer.graph.state import LoopState
 from contexer.observer.network import without_seconds
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, LEFT_BY_OTHERS, PUT_IT_BACK, RATE_LIMIT_WAIT, Check
+from contexer.verification.checks import (
+    DEV_SERVER_TIMEOUT_SCALE,
+    FOR_A_PERSON,
+    LEFT_BY_OTHERS,
+    PUT_IT_BACK,
+    RATE_LIMIT_WAIT,
+    Check,
+)
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier, put_verdicts
@@ -237,6 +244,8 @@ async def _replay_only(ctx: RunContext, n: int, labels: set[str], *, twice: bool
 
 # What one of them came to, in the words the run's log and the coding agent are told.
 _SAME, _OTHER = "still fails", "fails, as shown above"
+# It failed on a server error, which stays the result (`CheckResult.stands_over`), and was in doubt with no such error now (#392).
+_DOUBTED = f"did not show that server error again{{}}, and fails in {FOR_A_PERSON}"
 _OTHERWISE = "fails otherwise on the data the other checks left, as shown above"  # and the failure before it is quoted
 _PASSED = "passed, alone and with every check again"
 _MIXED = "passed alone and failed again with the other checks"
@@ -473,6 +482,7 @@ async def _replay_failing(
     count = f"{len(failed)} failing check{'' if len(failed) == 1 else 's'}"
     ctx.event("phase-quiet", f"{why}: replaying {count} alone{after}", actor="chromium")
 
+    cured = _DOUBTED.format(" after the restart" if restart else "")
     came: dict[str, str] = {}
     on_left: set[str] = set()  # they fail otherwise now, on data another check may have changed
     rows: dict[str, CriterionResult] = {}
@@ -491,6 +501,9 @@ async def _replay_failing(
             quoted = now.check_result is not None and bool(now.check_result.other_replay)
             rests = stands is now and label in changed
             came[label] = _SAME if same else _OTHERWISE if rests and quoted else _OTHER
+            if stands is was and was.check_result is not None and now.check_result is not None and now.check_result.in_doubt():
+                if was.check_result.server_broke() and not now.check_result.broke():
+                    came[label] = cured
             # Quoted or not: a stall is not told to the agent, and the person still hears what a later pass may rest on.
             # One that fails the same way quotes what went away: the page says the same, and its 500 is gone.
             if rests and (quoted or not same):
@@ -547,7 +560,7 @@ async def _replay_failing(
     to_agent = {label: _SAME if label in unseen and how in (_OTHER, _OTHERWISE) else how for label, how in came.items()}
     told = {"restart": restart, "failed": sorted(failed), "came": to_agent}
     # One that passed on the data that was left would only do so again: the same failure in the next attempt is known.
-    known = {label for label, how in came.items() if how in (_SAME, _OTHER, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
+    known = {label for label, how in came.items() if how in (_SAME, _OTHER, cured, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
     return {
         "n": n,
         "said": f"{so_far['said']} {_told(told)}".strip(),
@@ -562,8 +575,9 @@ def _same_files(state: LoopState) -> list[tuple[int, list[str]]]:
     """The attempts whose files this one replayed again, the latest first, each with the local databases that changed since.
 
     Empty when this turn changed what runs, and nothing from before a turn that did. A turn began from the files of the
-    attempt before it, or of the one they were put back to; with no file changed those are the files it replayed. A turn that changed only what no snapshot holds (a name in ``.env``, a package) changed what
-    the app runs. A local database is not a sign of that: the running app writes it by itself, also while the coding agent works.
+    attempt before it, or of the one they were put back to; with no file changed those are the files it replayed. A turn that
+    changed only what no snapshot holds (a name in ``.env``, a package) changed what the app runs, and so did one that was undone
+    since: only its files were put back. A local database is not a sign of that: the running app writes it by itself, also while the coding agent works.
     """
     every = _attempts(state)
     attempts = checked(every)
@@ -572,10 +586,10 @@ def _same_files(state: LoopState) -> list[tuple[int, list[str]]]:
     at = 0 if state.get("changed") else len(attempts) - 1
     while at > 0:
         now, before = attempts[at], attempts[at - 1]
-        outside |= {name for attempt in every if before.n < attempt.n <= now.n for name in attempt.outside_changes}
+        n = before.reverted_to if before.reverted_to is not None else before.n
+        outside |= {name for attempt in every if n < attempt.n <= now.n for name in attempt.outside_changes}
         if now.changed_files or not all(map(is_database, outside)):
             break
-        n = before.reverted_to if before.reverted_to is not None else before.n
         found.append((n, sorted(outside)))
         at = next((i for i, attempt in enumerate(attempts) if attempt.n == n), 0)
     return found
@@ -590,18 +604,21 @@ def _last_ran(ctx: RunContext, state: LoopState, label: str) -> tuple[int, list[
     """The one of ``_same_files`` in which ``label`` last passed or failed on what the app showed; the latest when it did in none.
 
     An attempt in which the app answered it with 429 throughout says nothing of it, and hid a crash in the one before (#573).
-    None too where a person has corrected the check since: what the old one failed on is nothing this one has to answer for.
+    Where a person has corrected the check since, what the old one expected is nothing this one has to answer for, and None when
+    that is all there is. That the app broke on the page (``CheckResult.broke``) is in the code still, whatever was expected.
     """
     same = _same_files(state)
+    corrected = False
     for n, outside in same:
         earlier = ctx.result(n)
         was = _check_of([outcome.contract for outcome in earlier.contracts], label) if earlier is not None else None
-        if was is not None and was != _check_of(_contracts(ctx), label):
-            return None
+        corrected = corrected or (was is not None and was != _check_of(_contracts(ctx), label))
         row = _verdicts(earlier).get(label) if earlier is not None else None
-        if _failed_there(row) or (row is not None and row.verdict == "verified"):
+        if row is not None and row.verdict == "verified":
             return n, outside
-    return same[0] if same else None
+        if _failed_there(row) and (not corrected or (row is not None and row.check_result is not None and row.check_result.broke())):
+            return n, outside
+    return same[0] if same and not corrected else None
 
 
 def _stored(rows: Mapping[str, CriterionResult], label: str, *, after: bool) -> bool:

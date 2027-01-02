@@ -348,22 +348,21 @@ async def test_a_repair_a_review_asked_for_that_the_app_did_not_let_be_checked_b
     note = ran.outcome.attempts[1].note
     for said in (note, ran.outcome.reason):
         assert f"could not be checked: {why} ({KEEPS})" in said and "broke" not in said, said
+        # It stayed signed in on the attempt that passed. A rate limit says nothing of the repair.
+        assert ("it worked on attempt 1, so the repair may be why" in said) is (base is _SignsOut), said
     assert "went back to attempt 1" in note and note in ran.said
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("touched", [[], ["login.js"]], ids=["the sign-in untouched", "the sign-in touched"])
-async def test_a_repair_a_review_asked_for_after_which_contexer_cannot_sign_in_broke_no_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, touched: list[str]
-) -> None:
-    """No check ran, so none is said to be broken (#473). That the change touched the sign-in is said beside it."""
+async def test_a_repair_a_review_asked_for_after_which_contexer_cannot_sign_in_broke_no_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No check ran, so none is said to be broken (#473). With a real sign-in: ``test_sign_in_after_turn.py``."""
     real = nodes.measured
 
     async def measured(ctx: Any, n: int, *args: Any) -> RunResult:
         result = await real(ctx, n, *args)
         if n == 2:
             decision = GateDecision(outcome="error", reasons=["the sign-in failed"])
-            return result.model_copy(update={"contracts": [], "decision": decision, "sign_in_failed": "no button", "sign_in_touched": touched})
+            return result.model_copy(update={"contracts": [], "decision": decision, "sign_in_failed": "no button"})
         return result
 
     monkeypatch.setattr(nodes, "measured", measured)
@@ -374,7 +373,6 @@ async def test_a_repair_a_review_asked_for_after_which_contexer_cannot_sign_in_b
     assert ran.outcome.terminal == "succeeded" and ran.outcome.attempts[1].reverted_to == 1, ran.outcome.reason
     for said in (ran.outcome.attempts[1].note, ran.outcome.reason):
         assert "could not be checked: Contexer could not sign in (no button)" in said and "broke" not in said, said
-        assert ("login.js" in said) is bool(touched)
 
 
 @pytest.mark.anyio
