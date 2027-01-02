@@ -455,6 +455,7 @@ class ReviewSettings(BaseModel):
     command_timeout = 1200      # seconds each of the project's own commands may take; default 600
     prove_notes = false         # do not ask a model for unit tests for the review's notes, and run none
     repair_notes = false        # do not spend the repair turn of a passing run on a note only a model stands behind
+    double_click = false        # do not replay a check that saves a form with its last press as a double click
     ```
 
     The lookup sends each added package's name to a public registry. A name that is misspelt here is
@@ -476,6 +477,8 @@ class ReviewSettings(BaseModel):
     # A medium or high note of the model's that no program confirmed may start the one repair turn too
     # (crew/model_notes.py). Off: such a note is only reported.
     repair_notes: bool = True
+    # One check of a passing run is replayed with a double click on its save button (graph/double_press.py). Off: it is not.
+    double_click: bool = True
 
     @field_validator("command_timeout", mode="before")
     @classmethod
@@ -1450,6 +1453,14 @@ def repair_notes(project_dir: str | Path) -> bool:
     """Whether a note only a model stands behind may start a repair. Off when the file cannot be read: no turn is spent on a guess."""
     try:
         return load_project_config(project_dir).review.repair_notes
+    except ProjectConfigError:
+        return False
+
+
+def double_click(project_dir: str | Path) -> bool:
+    """Whether a passed check may be replayed with a double click on its save button. Off when the file cannot be read."""
+    try:
+        return load_project_config(project_dir).review.double_click
     except ProjectConfigError:
         return False
 

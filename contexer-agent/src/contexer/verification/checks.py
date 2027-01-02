@@ -1271,6 +1271,9 @@ class CheckResult(BaseModel):
     # that passed too. Evidence only: neither fails a check, and neither is in what two attempts are compared by.
     server_trouble: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
+    # Those of them that its last press made the page send, until the next step: which check a run tries with a double
+    # click is read from it (graph/double_press.py, #630).
+    press_sent: list[str] = Field(default_factory=list)
     # The requests that got no answer while the server answered others, as "GET /api/loans not answered after 14 s,
     # while the server answered others (normal for a long poll)", or why the check failed. Told, and nothing is
     # decided by it.
@@ -1577,6 +1580,7 @@ class CheckResult(BaseModel):
                 "second_replay_stopped": mask(self.second_replay_stopped),
                 "server_trouble": [mask(r) for r in self.server_trouble],
                 "writes": [mask(w) for w in self.writes],
+                "press_sent": [mask(w) for w in self.press_sent],
                 "unanswered": [mask(r) for r in self.unanswered],
                 "left_unanswered": [mask(r) for r in self.left_unanswered],
                 "not_done": mask(self.not_done),
