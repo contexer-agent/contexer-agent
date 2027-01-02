@@ -33,6 +33,7 @@ from contexer.appserver.devserver import DevServer, DevServerError, port_in_use
 from contexer.appserver.services import Service, StartedServices
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
+from contexer.graph.facts import kept_services_line
 from contexer.verification.checks import CheckResult
 from tests.test_stale_server import NEW, _HttpRunner, _no_page, _project, _run  # noqa: F401  (a fixture and helpers)
 
@@ -290,6 +291,7 @@ async def test_a_service_that_cannot_be_stopped_is_not_said_to_run_the_new_code(
 
     assert httpx.get(f"http://127.0.0.1:{port}/greets").text == "old"
     assert ran.outcome.attempts[0].kept_services == ["worker"]
+    assert "could not be stopped" in kept_services_line(ran.outcome.attempts, None)  # it is no container
     [caveat] = ran.outcome.caveats
     assert '"worker" could not be started again' in caveat and "from before the change" in caveat and caveat in ran.outcome.reason
     [said, left] = _not_stopped_said(ran.said)
