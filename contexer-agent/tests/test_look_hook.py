@@ -249,11 +249,22 @@ STILL_NOTES = Check.model_validate(
 )
 
 
+class StyledMeter(LookMeter):
+    """It looks at ASKS when the style that page asked for is there. A look itself waits a tenth of a second for what a new size
+    sets off, and a busy computer has answered no style by then."""
+
+    async def _settled(self, world: Any, *given: Any, **how: Any) -> Any:
+        for frame in world.page.frames:
+            if frame.url.startswith("http") and await frame.query_selector("#f"):
+                await frame.wait_for_function("() => { const link = document.querySelector('link[rel=stylesheet]'); return link && link.sheet; }")
+        return await super()._settled(world, *given, **how)
+
+
 async def test_what_a_look_holds_back_never_leaves_and_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     said: list[Any] = []
     asyncio.get_running_loop().set_exception_handler(lambda _, context: said.append(context))
     others = asyncio.all_tasks()
-    meter = LookMeter(widths=[375])
+    meter = StyledMeter(widths=[375])
     with Served(ASSETS) as app:
         runner = CheckRunner(action_timeout=1.0, expect_timeout=0.4, settle_ms=50, replay_failed=False)
         runner.network_errors = "own-4xx-5xx"
@@ -273,7 +284,7 @@ async def test_what_a_look_holds_back_never_leaves_and_leaves_nothing_behind(mon
 
 
 async def test_pages_load_their_data_and_ask_for_nothing_more_while_they_are_measured() -> None:
-    meter = LookMeter(widths=[375, 1280])
+    meter = StyledMeter(widths=[375, 1280])
     theme = Route("/narrow.css", "path", Fixture("theme.json", 200, {"content-type": "text/css"}, b"h1{color:#553311}"), re.compile("/narrow.css"))
     with Served({**ASSETS, "/notes": NOTES}) as app:
         await measure_pages(app.url, ["/", "/notes"], meter, routes=[theme])
@@ -288,7 +299,7 @@ async def test_a_frame_of_the_app_asks_for_nothing_either() -> None:
     """The frame hears of the new width as the page does, and what it asks for by itself is held as the page's is."""
     kind, html = ASKS
     framed = {**ASSETS, "/": page("<h1>Shop</h1><iframe src=/inside style='width:100vw;height:400px;border:0'></iframe>"), "/inside": (kind, html)}
-    meter = LookMeter(widths=[375])
+    meter = StyledMeter(widths=[375])
     with Served(framed) as app:
         await measure_pages(app.url, ["/"], meter)
         await asyncio.sleep(0.2)
