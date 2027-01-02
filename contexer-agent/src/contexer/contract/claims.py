@@ -17,6 +17,12 @@ check of a note. The thing is the noun the sentence says it of, and the noun in 
 into, or of the button that saved it. Where either does not say it ("it is private", a field "Title" beside "Save"),
 the sentence stays on the list: a line too many costs less than a part of the goal that nobody looked at.
 
+"Tasks are kept on the server" is the second kind (#318): a check that opens the page again does so in the browser that
+saved the task, so an app that writes to ``localStorage`` passes it. Only a ``request`` step reads past that browser. What
+such a sentence says is read from a short list of plain forms it has to be in, not from exceptions to a loose one: what
+is saved (or "the server" that saves it), the verb, and the place right after it; something seen on another device; or
+what other people see of what somebody wrote. A condition ("when it is saved on the server, show...") and a "not" make no claim.
+
 Words are read strictly, because a warning on a goal that does not need it teaches people to skip it. "my
 list" is how people talk about any list. "my own" counts where it is seen, listed or kept, not where it is
 chosen or added ("add my own tags"). "Private" counts of what a user writes or keeps, not of a room or a key, and
@@ -31,9 +37,10 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from urllib.parse import unquote_plus
 
 from contexer.contract.gaps import plain
-from contexer.verification.checks import Check, Expectation, Step, whole_words
+from contexer.verification.checks import Check, Expectation, Step, request_parts, whole_words
 
 _MAX_PART = 160
 
@@ -184,8 +191,13 @@ def _said_private(clause: str, found: re.Match[str]) -> Said | None:
         if named and all(map(_of_the_app, named)):
             return None
         return Said(found, tuple(map(_thing, named)))
+    return Said(found, _kept_things(clause))
+
+
+def _kept_things(clause: str) -> tuple[str, ...]:
+    """The things ``clause`` names that a user writes or keeps, or else what it says is "my" or "their"."""
     kept = _KEPT_THING.findall(clause) or [whose for whose in _WHOSE.findall(clause) if whose.lower() not in _NO_NOUN]
-    return Said(found, tuple(dict.fromkeys(_thing(_nouns(one)) for one in kept)))
+    return tuple(dict.fromkeys(_thing(_nouns(one)) for one in kept))
 
 
 def _says_private(clause: str) -> Said | None:
@@ -292,8 +304,101 @@ def _a_second_user_misses(check: Check) -> set[str]:
     return {thing for value, thing in _what_was_saved(since) if value and thing and any(_says(text, value) for text in gone)}
 
 
+# -- kept on the server, for other devices or other people --------------------------------------------------------
+
+_DATABASE = r"(?:databases?|db|sqlite3?|postgres(?:ql)?|mysql|mariadb|mongo(?:db)?|supabase|firebase|firestore|redis|dynamodb)"
+_SERVER = rf"(?:servers?|back-?end|cloud|{_DATABASE})"
+_WHICH = r"(?:(?:the|a|an|our|my|your|its|one|some|shared|central|real|remote|same|sql|relational|app['’]s|project['’]s|existing|sqlite|postgres(?:ql)?|mysql|supabase|firebase)\s+){0,4}"
+# The place ends the thought there. "On the server log" and "the database page" are about something else.
+_ENDS = r"(?=\s*(?:$|[,.()!?–—-]|(?:and|so|not|or|with|when|for|as|after|instead|rather|that|which|while|too|until|per|by|using|through|under|immediately|automatically)\b))"
+_NOT_WORD = r"(?!(?:no|not|never|nothing|without|or|but)\b)"
+_A_FEW = rf"(?:{_NOT_WORD}[\w'’/-]+,?\s+){{0,7}}?"
+_KEPT = r"(?:kept|saved|stored|persisted|held|written|recorded|remembered|synced|synchroni[sz]ed)"
+_KEEPS = r"(?:saves?|stores?|persists?|syncs?|synchroni[sz]es?)"
+_MAY_BE = r"(?:(?:also|all|always|now|then|both|instead|automatically|safely|permanently)\s+)?"
+_ON_IT = rf"(?:(?:on|in|into|to|by|with)\s+{_WHICH}{_SERVER}{_ENDS}|server-?side\b)"
+# Who does it, or what begins the order to do it: the start of the clause, a comma, or one of these words.
+_BEGINS_AN_ORDER = (
+    r"(?:^(?:[-*+•#]\s+|\d{1,3}[.)]\s+)?(?:please\s+)?|,\s+|\b(?:and|but|then|must|should|will|can|lets?\s+(?:me|us|users?|people|them)|i|users?|people|please|app)\s+"
+    r"|\bmakes?\s+(?:the|my|our|a|an)\s+(?:[\w'’-]+\s+){1,3}?|\b(?:button|form|want|wants|need|needs|has|have|me|able|way)\s+to\s+)" + _MAY_BE
+)
+_KEPT_ON_A_SERVER = re.compile(
+    rf"\b(?:is|are|be|been|gets?|stays?|with(?:\s+[\w'’-]+){{1,3}}?)\s+{_MAY_BE}{_KEPT}\s+{_A_FEW}{_ON_IT}"
+    rf"|{_BEGINS_AN_ORDER}(?:(?:save|store|persist|sync|synchroni[sz]e)\s+(?P<order>{_A_FEW}){_ON_IT}|keep\s+(?P<keep>{_A_FEW})(?:on|in)\s+{_WHICH}{_SERVER}{_ENDS})"
+    rf"|\b(?:stores|saves|persists|syncs|writes)\s+(?P<does>{_A_FEW}){_ON_IT}"
+    rf"|\b(?:server|back-?end|database)\s+(?:(?:must|should|will|also|always)\s+){{0,2}}(?:keeps?|remembers?|holds?|{_KEEPS})\s+(?P<holds>(?:{_NOT_WORD}[\w'’-]+\s*){{1,3}})"
+    rf"|\b(?:use|using|with|backed\s+by|in)\s+{_WHICH}{_DATABASE}\s+to\s+(?:keep|save|store|persist)\s+(?P<use>(?:{_NOT_WORD}[\w'’-]+\s*){{1,3}})"
+    rf"|\b(?:with|backed\s+by)\s+{_WHICH}{_DATABASE}(?=\s*(?:$|[,.]))",
+    re.IGNORECASE,
+)
+_DEVICE = r"(?:devices?|computers?|browsers?|phones?|laptops?|tablets?|machines?|pcs?)"
+_THERE = r"(?:see|sees|find|finds|read|continue|there|available|appears?|have|get|gets)"
+_ELSEWHERE = re.compile(
+    rf"\b{_THERE}\s+{_A_FEW}(?:on|from|in)\s+(?:my\s+other|another|a\s+(?:second|different)|any\s+other|other)\s+{_DEVICE}\b"
+    rf"|\b(?:on|from)\s+(?:my\s+other|another|a\s+(?:second|different)|any\s+other)\s+{_DEVICE}(?:\s+(?:and|too)|\s*,)\s+(?:[\w'’-]+,?\s+){{0,5}}?{_THERE}\b"
+    rf"|\b(?:sync\w*|synchroni[sz]\w*|saved|kept|stored|shared|the\s+same)\s+{_A_FEW}(?:across|between|on|to|with|from)\s+(?:(?:all|my|other|their|both|every|any|multiple|different|several|your)\s+){{0,2}}{_DEVICE}\b"
+    rf"|\b{_THERE}\s+(?:my|their|his|her|our)\s+{_A_FEW}(?:on|from|across)\s+(?:any|all|every|both)\s+(?:(?:my|their|our|of|other)\s+){{0,2}}{_DEVICE}\b"
+    rf"|\b{_THERE}\s+{_A_FEW}on\s+(?:my|the|a)\s+{_DEVICE}\s+and\s+(?:on\s+)?(?:(?:my|the|a)\s+)?{_DEVICE}\b"
+    rf"|\b(?:my|their|our)\s+(?:[\w'’-]+\s+){{1,2}}(?:is|are)\s+(?:available|there|synced)\s+(?:on|from|across)\s+(?:any|all|every|both)\s+(?:(?:my|their|our|of)\s+){{0,2}}{_DEVICE}\b",
+    re.IGNORECASE,
+)
+_PERSONS = r"(?:people|persons?|users?|visitors?|members?|customers?|players?|teammates?|colleagues?|accounts?)"
+_ANYBODY = rf"(?:(?:another|other|all\s+(?:the\s+)?other|every\s+other)\s+{_PERSONS}|every(?:one|body)(?:\s+else)?|(?:my|the)\s+(?:whole\s+|entire\s+)?(?:team|family|class|teammates|colleagues|friends))"
+# What they see is what somebody wrote, not what the app shows everybody: "my comment", "the notes I add", "the same list".
+_WRITTEN = r"(?:my|what\s+I|it|them|each\s+other['’]s|the\s+(?:same|new)\s+\w+|(?:the|any|every)\s+\w+\s+(?:that\s+)?I)\b"
+_FOR_OTHERS = re.compile(
+    rf"\b{_ANYBODY}\s+(?:(?:can|will|should|must|may|also|then|immediately)\s+){{0,3}}(?:see|sees|read|reads|find|finds|view|views|get|gets)\s+{_WRITTEN}"
+    rf"|\b(?:visible|shown|available)\s+(?:to|for)\s+(?:another|other|all\s+(?:the\s+)?other)\s+{_PERSONS}\b"
+    rf"|\b(?:{_KEPT}\s+for|shared\s+(?:with|between|among|by))\s+(?:{_ANYBODY}|(?:all|the)\s+{_PERSONS})\b",
+    re.IGNORECASE,
+)
+# Of what comes before the claim, in the same sentence part: a "not", or a word that makes it a condition of something else.
+_STARTS_AGAIN = re.compile(r"[,()–—]|\b(?:but|so|and|then|where)\b", re.IGNORECASE)
+_NEGATES = re.compile(r"\b(?:no|not|never|nothing|none|nobody|without|cannot|avoid|instead\s+of|stop|fail(?:s|ed)?|unable)\b|n['’]t\b", re.IGNORECASE)
+_ON_CONDITION = re.compile(r"\b(?:when|if|once|until|after|before|while|unless|whether)\s+(?:(?:it|they|this|that)|(?!.*\b(?:it|they|this|that)\s*$)(?:[\w'’-]+\s+){0,3}[\w'’-]*)\s*$", re.IGNORECASE)
+
+
+def _says_kept_on_a_server(clause: str) -> Said | None:
+    for form in (_KEPT_ON_A_SERVER, _ELSEWHERE, _FOR_OTHERS):
+        at = 0
+        while (found := form.search(clause, at)) is not None:
+            at = found.start() + 1  # one inside it may hold: "when I save a note, store it on the server"
+            before = clause[max(0, found.start() - 4 * _NEAR) : found.start()]
+            # A claim that begins at a comma or a "but" is not under what stands before it: "not in the browser but ...".
+            part = "" if found.group().lower().startswith((",", "but ")) else _STARTS_AGAIN.split(before)[-1]
+            if _NEGATES.search(part) or _NEGATES.search(found.group()) or (form is not _ELSEWHERE and _ON_CONDITION.search(part)):
+                continue
+            about = next(filter(None, found.groupdict().values()), "") if form is _KEPT_ON_A_SERVER else ""
+            if not about and form is _KEPT_ON_A_SERVER:
+                with_it = re.match(r"with\s+(.+?)\s+" + _KEPT, found.group(), re.IGNORECASE)
+                about = with_it.group(1) if with_it else next((one for one in reversed(_BEGINS.split(before)) if _nouns(one)), "")
+            if about:
+                return Said(found, tuple(filter(None, (_thing(_nouns(one)) for one in _JOINED.split(about)))))
+            return Said(found, _kept_things(clause))
+    return None
+
+
+def _read_past_the_browser(check: Check) -> set[str]:
+    """What ``check`` saves on a page and then finds in the answer to a GET: the things, by name. The answer came from the app's server.
+
+    The text has to be one the check typed and saved before it asked, and not one it sent in the address, which an
+    answer may repeat. ``status`` says only that the app answered.
+    """
+    asked = next((at for at in range(len(check.steps) - 1, -1, -1) if check.steps[at].action == "request"), None)
+    if asked is None:
+        return set()
+    method, path = request_parts(check.steps[asked].value or "")
+    if method != "GET":
+        return set()
+    sent = _folded(unquote_plus(path))
+    texts = [_folded(text) for e in check.expect if e.kind == "body" for text in (e.equals, e.contains) if text]
+    saved = _what_was_saved(check.steps[:asked])
+    return {thing for value, thing in saved if value and thing and value not in sent and any(_says(text, value) for text in texts)}
+
+
 KINDS = (
     Kind(_says_private, _a_second_user_misses, "every check runs as one user, so none shows what another user of the app can see"),
+    Kind(_says_kept_on_a_server, _read_past_the_browser, "no check reads it outside the browser that saved it, so an app that keeps it only in that browser passes too"),
 )
 
 # -- the parts of a goal -------------------------------------------------------------------------------------------
@@ -320,21 +425,23 @@ def _part(clause: str, found: re.Match[str]) -> str:
 def unshown_claims(goal: str, checks: Iterable[Check | None]) -> list[Claim]:
     """Each part of ``goal`` that claims something of ``KINDS`` no check of ``checks`` shows, in order, each once.
 
-    A part is shown when it says of what it claims that, and the checks show it of each of those things.
+    A part is shown when it says of what it claims that, and the checks show it of each of those things. One that
+    claims two things is one line with both reasons.
     """
     held: Sequence[Check] = [check for check in checks if check is not None]
-    found: list[Claim] = []
-    for kind in KINDS:
-        shown: set[str] = set().union(*(kind.shows(check) for check in held))
-        for clause in _CLAUSE_ENDS.split(plain(goal).replace("\r\n", "\n")):
-            clause = " ".join(clause.split()).rstrip(".!?;:, ")
-            # A name in quotes is a label the page shows. Blanked, not cut, so a match keeps its place. The word "private"
-            # alone in quotes is read as the word: what stands around it says whether it is a label.
-            bare = _QUOTED_PRIVATE.sub(lambda quoted: f"{quoted.group(1)}  ", clause)
-            said = kind.said(_IN_QUOTES.sub(lambda quoted: " " * len(quoted.group()), bare))
-            if said is None or (said.things and shown.issuperset(said.things)):
-                continue
-            claim = Claim(_part(clause, said.at), kind.why)
-            if claim not in found:
-                found.append(claim)
-    return found
+    shown = [{thing for check in held for thing in kind.shows(check)} for kind in KINDS]
+    found: dict[str, Claim] = {}
+    for clause in _CLAUSE_ENDS.split(plain(goal).replace("\r\n", "\n")):
+        clause = " ".join(clause.split()).rstrip(".!?;:, ")
+        # A name in quotes is a label the page shows. Blanked, not cut, so a match keeps its place. The word "private"
+        # alone in quotes is read as the word: what stands around it says whether it is a label.
+        bare = _QUOTED_PRIVATE.sub(lambda quoted: f"{quoted.group(1)}  ", clause)
+        bare = _IN_QUOTES.sub(lambda quoted: " " * len(quoted.group()), bare)
+        open_still: list[tuple[Said, str]] = []
+        for kind, things in zip(KINDS, shown):
+            said = kind.said(bare)
+            if said is not None and not (said.things and things.issuperset(said.things)):
+                open_still.append((said, kind.why))
+        if open_still:
+            found.setdefault(clause, Claim(_part(clause, open_still[0][0].at), "; ".join(why for _said, why in open_still)))
+    return list(found.values())

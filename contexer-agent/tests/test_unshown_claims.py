@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRAFTED = ROOT / "tests" / "fixtures" / "drafted_contracts"
 PART = "On the opportunities page let me keep a private note on each opportunity"
 ONE_USER = "every check runs as one user"
+ONE_BROWSER = "no check reads it outside the browser that saved it"
 
 
 def _parts(goal: str, *checks: dict[str, Any]) -> list[str]:
@@ -101,7 +102,6 @@ def test_a_goal_that_says_who_may_see_it_is_a_claim(goal: str) -> None:
         "People can keep their own pace",
         "Signed-in members see a dashboard that welcomes them by name",
         "Notes are still there after a reload",
-        "Tasks are kept on the server, so a task is still there after a reload",  # another claim (#318), not this one
     ],
 )
 def test_ordinary_words_are_not_a_claim(goal: str) -> None:
@@ -117,9 +117,9 @@ def test_only_the_part_that_claims_it_is_named_and_each_part_once() -> None:
 
 
 @pytest.mark.parametrize("folder", ["bench/fixtures/*/app/.contexer/contracts", "tests/fixtures/drafted_contracts"])
-def test_of_the_stored_goals_only_the_two_that_say_private_are_claims(folder: str) -> None:
+def test_of_the_stored_goals_only_those_that_say_private_or_on_the_server_are_claims(folder: str) -> None:
     found = {path.name for path in ROOT.glob(f"{folder}/*.json") if _live(str(path)).unchecked_lines()}
-    assert found == ({"private-notes.json", "notes.json"} if "drafted" in folder else set())
+    assert found == ({"private-notes.json", "notes.json", "pin.json", "pin-own-name.json"} if "drafted" in folder else {"guestbook-basics.json"})
 
 
 # -- the check that would show it ---------------------------------------------------------------------------------
@@ -347,6 +347,150 @@ def test_what_a_user_has_is_still_a_claim(goal: str) -> None:
     assert _parts(goal) == [goal]
 
 
+# -- kept on the server, or for other devices and people (#318) --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Build a todo app where tasks are saved in a database",
+        "Tasks are kept on the server, so a task is still there after the page is reloaded",
+        "When I add a comment it gets stored in the database",
+        "Save the contact form entries to our Postgres database",
+        "I want to add a note on my phone and see it on my laptop, so sync notes across devices",
+        "Other users can see my comment after I post it",
+        "The app should store the recipes on the server, not in localStorage",
+        "Add a guestbook with entries stored in SQLite",
+        "Everyone sees the same shopping list",
+        "Votes must be persisted on the backend",
+        "If I log in on another computer, I can see my bookmarks there",
+        "Let me save my budget to the cloud",
+        "Build a small recipe app. Recipes should be saved to the database",
+        "Make the kanban board save its cards on the server",
+        "Use SQLite to store the expenses",
+        "I want to see my workouts on my phone and my laptop",
+        "The server should remember which articles I have read",
+        "Add reviews to the product page, and store them in our database with the date",
+        "My teammates can see the tasks I add",
+        "Replace localStorage with a real backend so notes are stored in the database",
+        "Messages are visible to other users right after they are sent",
+        "Keep the reading list in the cloud so I can get it from any computer",
+        "The new message form writes to the database",
+        "I need a habit tracker that stores my habits in MongoDB",
+        "Scores are saved to the server after every game",
+        "Create a booking form. Bookings must be stored in the database.",
+        "My favourites should follow me: they are kept on the server and I see them on every device",
+        "Persist the user's cart to the database",
+        "Add likes to posts and save the like count in the database",
+        "When someone adds an event, everyone else sees the new event",
+        "Let users upload a photo and store it on the server",
+        "Add a settings page. The settings are synced between my devices",
+        "The notes should be there when I open the app on a different computer",
+        "When I save a note, store it on the server",
+        "Do not save it in the browser but store it on the server",
+    ],
+)
+def test_a_goal_that_says_it_is_kept_outside_the_browser_is_a_claim(goal: str) -> None:
+    [claim] = unshown_claims(goal, [])
+    assert ONE_BROWSER in claim.why
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Tasks are still there after the page is reloaded",
+        "Show an error message when the note could not be saved to the server",
+        "Remember the theme in localStorage, no account and no database",
+        "The page should look good on all devices",
+        "Add a status page that shows if the server is up",
+        "Show a cookie banner that is visible to all users",
+        "Never store card numbers in our database",
+        "Add a button that saves the chart as a PNG",
+        "Explain on the about page what a database is",
+        "Show a spinner while the order is being saved on the server",
+        "The nav menu works the same in every browser",
+        "Keep the draft in the browser until I press Send",
+        "List how many users are in the database",
+        "Add a search box that filters the products",
+        "When the order has been saved to the database, show a green tick",
+        "Show the time of the server in the footer",
+        "If the server cannot be reached, show a retry button",
+        "Everyone can see the prices without signing in",
+        "Keep my place in the list after I go back",
+        "Save the filter in the address so I can share the link",
+        "The date picker must work on phones and in other browsers",
+        "Remove the database link from the menu",
+        "Notes are only stored in this browser, not on a server",
+        "Show who else is online",
+        "Add dark mode and remember my choice",
+        "Show a warning if the connection to the database is lost",
+        "Show a badge next to every task that is not saved on the server yet",
+        "Write a paragraph about how we store data in the cloud",
+        "Add a link to the server documentation",
+        "Save button is disabled while the form is empty",
+        "The tasks stay after a refresh",
+        "Let me export my notes as a file and open it in another app",
+        "The table looks the same in Chrome, Firefox and other browsers",
+        "Once the files are uploaded to the cloud, hide the progress bar",
+        "Show the same footer on every page for all visitors",
+        "Keep the connection to the server open",
+        "Other users cannot see the draft",
+    ],
+)
+def test_ordinary_words_about_servers_devices_and_people_are_no_claim(goal: str) -> None:
+    assert [claim.part for claim in unshown_claims(goal, []) if ONE_BROWSER in claim.why] == []
+
+
+ON_THE_SERVER = "Tasks are kept on the server, so a task is still there after the page is reloaded"
+ADDS = [_fill("New task", "q7k3v milk"), _click("Add")]
+
+
+def _asks(address: str, *expect: dict[str, Any], after: list[dict[str, Any]] = ADDS) -> dict[str, Any]:
+    return {"steps": [*after, {"action": "request", "value": address}], "expect": list(expect)}
+
+
+HAS_IT = {"kind": "body", "contains": "q7k3v milk"}
+
+
+def test_a_check_that_finds_what_it_saved_in_an_answer_of_the_server_shows_it() -> None:
+    assert _parts(ON_THE_SERVER, _asks("GET /api/tasks", HAS_IT)) == []
+    assert _parts("Comments are saved in the database. " + ON_THE_SERVER, _asks("GET /api/tasks", HAS_IT)) == ["Comments are saved in the database"]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"steps": [*ADDS, {"action": "goto", "value": "/"}], "expect": [{"kind": "visible", "target": {"text": "q7k3v milk"}}]},  # the same browser
+        _asks("GET /api/tasks", {"kind": "status", "equals": "200"}),
+        _asks("GET /api/tasks", {"kind": "body", "contains": "title"}),
+        _asks("GET /api/echo?said=q7k3v+milk", HAS_IT),  # the answer may repeat the address
+        _asks("POST /api/tasks", HAS_IT),
+        _asks("GET /api/tasks", HAS_IT, after=ADDS[:1]),  # typed, never saved
+        {"steps": [{"action": "request", "value": "GET /api/tasks"}, *ADDS], "expect": [HAS_IT]},  # asked before
+    ],
+)
+def test_a_check_that_reads_less_does_not_show_it(check: dict[str, Any]) -> None:
+    assert len(_parts(ON_THE_SERVER, check)) == 1
+
+
+def test_a_sentence_that_claims_both_is_one_line_with_both_reasons() -> None:
+    [claim] = unshown_claims("Notes are saved in the database and are private", [])
+    assert ONE_USER in claim.why and ONE_BROWSER in claim.why
+
+
+def test_what_the_guide_for_drafts_leaves_out_of_the_check_language_is_left_out_on_purpose() -> None:
+    """``request`` needs an address, which a draft would have to guess: a person writes such a check."""
+    from typing import get_args
+
+    from contexer.verification.checks import ExpectKind, StepAction
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    written = [('"action": ', get_args(StepAction)), ('"kind": ', get_args(ExpectKind))]
+    told = CHECK_DSL_GUIDE.replace('"click" | "hover" | "check" | "uncheck"', '"click" "action": "hover" "action": "check" "action": "uncheck"')
+    left_out = [word for key, words in written for word in words if f'{key}"{word}"' not in told]
+    assert left_out == ["request", "status", "body"]
+
+
 # -- said wherever the checks are read ------------------------------------------------------------------------------
 
 
@@ -371,12 +515,11 @@ def test_contract_approve_names_it(tmp_path: Path) -> None:
     assert ONE_USER in out and out.index(ONE_USER) < out.index("Approved")
 
 
-PRIVATE_GOAL = f"{TODO_GOAL}. The list is private"
-
-
-def test_a_run_whose_drafter_ignores_private_names_it_at_approval_and_at_the_end_and_tells_the_reviewer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("sentence", "why"), [("The list is private", ONE_USER), ("The tasks are kept on the server", ONE_BROWSER)])
+def test_a_run_whose_drafter_ignores_a_claim_names_it_at_approval_and_at_the_end_and_tells_the_reviewer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sentence: str, why: str
 ) -> None:
+    """The app that is built keeps its tasks in the page, so the second sentence is false of it, and every check passes (#318)."""
     monkeypatch.delenv("CONTEXER_ENGINE", raising=False)
     monkeypatch.setattr("contexer.cli.run_cli.compiler_llm", lambda *_a, **_k: None)
     project = copy_todo(tmp_path)
@@ -387,20 +530,20 @@ def test_a_run_whose_drafter_ignores_private_names_it_at_approval_and_at_the_end
     model = AgentScript(intent=[submit(behaviours=["Tasks can be added"], checks=contract_checks())])
     monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: model)
 
-    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "scripted", PRIVATE_GOAL, "--model", str(turns), "--yes"])
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "scripted", f"{TODO_GOAL}. {sentence}", "--model", str(turns), "--yes"])
     out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
 
     assert result.exit_code == 0, result.output
-    assert "Stated in the goal, checked by nothing:" in out and out.index('"The list is private"') < out.index("Approved")
+    assert "Stated in the goal, checked by nothing:" in out and out.index(f'"{sentence}"') < out.index("Approved")
     [folder] = [p for p in (project / ".contexer" / "runs").iterdir() if (p / "run.json").is_file()]
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    assert run["terminal"] == "succeeded" and run["unchecked"] == ["The list is private"]
-    assert '"The list is private"' in run["reason"] and ONE_USER in run["reason"]
-    assert out.count('"The list is private"') >= 2  # at approval, and again in the last lines
+    assert run["terminal"] == "succeeded" and run["unchecked"] == [sentence]
+    assert f'"{sentence}"' in run["reason"] and why in run["reason"]
+    assert out.count(f'"{sentence}"') >= 2  # at approval, and again in the last lines
     assert len(model.seen["intent"]) == 1  # no check can show it, so no round is spent on asking
     [asked] = model.seen["reviewer"]
     told = next(m for m in asked if isinstance(m, HumanMessage)).text
-    assert "The list is private" in told.split("## What the checks do not cover")[1].split("## The diff")[0]
+    assert sentence in told.split("## What the checks do not cover")[1].split("## The diff")[0]
 
 
 # -- the Reviewer ------------------------------------------------------------------------------------------------------
