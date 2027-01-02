@@ -1028,8 +1028,8 @@ def _deleted_secrets(entries: list[tuple[str, str]], prefix: Path) -> list[str]:
 
 
 def _deletes(deleted: Sequence[str]) -> str:
-    """Why a branch that deletes them is a draft. It is read in an issue's comment too, and an agent can choose a file's name."""
-    return f"the branch deletes {_plain(_listed(deleted))}, which {'holds secrets by its name' if len(deleted) == 1 else 'hold secrets by their names'}. "
+    """Why a branch that deletes them is a draft. It is read in an issue's comment too, and a name in a repository can hold anything."""
+    return f"the branch deletes {_plain(_listed([_code(path)[:200] for path in deleted]))}, which {'holds secrets by its name' if len(deleted) == 1 else 'hold secrets by their names'}. "
 
 
 def _held_back(outcome: RunOutcome, contract: Contract, deleted: Sequence[str], withheld: Sequence[str]) -> bool:

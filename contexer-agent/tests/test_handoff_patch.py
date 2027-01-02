@@ -18,6 +18,7 @@ from contexer.controller.models import RunOutcome
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
     HandoffError,
+    _deletes,
     left_open_checks,
     make_patch,
     patch_problems,
@@ -155,7 +156,8 @@ def test_a_patch_that_deletes_a_secret_file_makes_a_draft_that_names_it(repos: R
 
 
 def test_a_deleted_secret_file_cannot_write_into_the_issue_comment(repos: Repos) -> None:
-    """The note is the footer of a comment, in markdown, and the coding agent can choose a file's name."""
+    """The note is the footer of a comment, in markdown. Whoever put the file into the repository chose its name."""
+    assert _deletes(["a\n\n# Done\n.pem", "b" * 500 + ".pem"]) == f"the branch deletes a # Done .pem, {'b' * 200}, which hold secrets by their names. "
     name = "@alice [x](y).pem"
     built = repos.clone("built")
     (built / name).write_text("a key\n", encoding="utf-8")
