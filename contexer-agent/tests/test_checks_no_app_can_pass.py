@@ -2,8 +2,8 @@
 
 Two kinds of finding were one: "no correct app passes this" and "this may prove too little" were both a flag, and
 ``--yes`` read neither. The first kind now stops ``--yes`` before any coding turn: two checks that say the opposite of
-the same steps. What a rule says of one check is not of that kind, because an app that is right was stopped by each of
-them, and neither are two checks that time can make true one after the other: only what the steps made themselves, an
+the same steps, or one that expects a change and does nothing (#607, ``test_changed_where_nothing_is_done.py``). What any other
+rule says of one check is not of that kind, because an app that is right was stopped by each of them, and neither are two checks that time can make true one after the other: only what the steps made themselves, an
 element with the name that was typed, is there or it is not.
 """
 
