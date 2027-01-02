@@ -57,7 +57,8 @@ def _contract(check: Check, goal: str = GOAL) -> Contract:
 def test_a_change_that_nothing_makes_is_flagged(expectation: dict[str, Any], steps: list[dict[str, Any]]) -> None:
     check = _check(*steps, expect=[expectation])
     assert _flagged(check)
-    assert bool(cannot_pass(_contract(check))) == (WAIT not in steps)  # what it waits for may come by itself
+    # A text may come from a server later, and what a check waits for by itself.
+    assert bool(cannot_pass(_contract(check))) == (expectation["kind"] == "css" and WAIT not in steps)
 
 
 RIGHT = {
@@ -99,6 +100,13 @@ def test_it_is_counted_once_and_named_alone() -> None:
     assert none_can_pass(found.cannot_pass) == "no correct app can pass [bold] as it is written, as far as code can tell"
 
 
+PROVE_NOTHING: list[dict[str, Any]] = [
+    *({"matches": said} for said in (".*", ".+", r"\d+", r"^\d", "^[a-z]+$", "rgb", "px$", "^[4-9]00$")),
+    *({"contains": said} for said in ("0", "7", " ", "px", "00")),
+    {"equals": ""},
+]
+
+
 def test_it_goes_back_once_and_only_the_value_itself_is_taken() -> None:
     drafts = [("bold", "The address is bold", BOLD)]
     [note] = [note for note in notes(GOAL, drafts) if NEVER_CHANGES in note.flag]
@@ -113,12 +121,69 @@ def test_it_goes_back_once_and_only_the_value_itself_is_taken() -> None:
     for wrong in (
         answer(SEEN),  # left out
         answer({**WEIGHT, "equals": "700"}),  # and the other one lost
-        answer({**WEIGHT, "matches": ".*"}, SEEN),
+        *(answer({**WEIGHT, **value}, SEEN) for value in PROVE_NOTHING),
         answer({**WEIGHT, "property": "color", "equals": "red"}, SEEN),
         answer({**WEIGHT, "target": {"text": "Home"}, "equals": "700"}, SEEN),
         answer({**WEIGHT, "equals": "700"}, SEEN, steps=(OPEN, PRESS)),
     ):
         assert settle(GOAL, drafts, [("bold", "", wrong)]) == drafts
+
+
+PAGE = """- main:
+  - heading "Stock" [level=1]
+  - paragraph: 12 left
+  - textbox "Name": Jo Miller"""
+STOCK = {"kind": "text", "target": {"test_id": "left"}}
+
+
+def test_a_text_the_page_shows_already_is_not_taken() -> None:
+    goal = "The stock page says how many are on order"
+    drafts = [("order", "It says how many are on order", _check(OPEN, expect=[{**STOCK, "changed": True}]))]
+    assert [note for note in notes(goal, drafts, PAGE) if NEVER_CHANGES in note.flag]
+
+    def taken(value: dict[str, Any], seen: str | None = PAGE) -> bool:
+        return settle(goal, drafts, [("order", "", _check(OPEN, expect=[{**STOCK, **value}]))], seen) != drafts
+
+    assert taken({"contains": "5 on order"}) and taken({"equals": "12 left, 5 on order"}) and taken({"matches": r"\d+ on order"})
+    for shown in ({"equals": "12 left"}, {"contains": "left"}, {"equals": "Stock"}, {"contains": "jo miller"}, {"matches": "^12 left$"}, {"matches": "[Ll]eft"}):
+        assert not taken(shown), shown
+    for unknown in (None, "", PAGE + "\n- ... (truncated)"):  # nobody can tell whether it is there already
+        assert not taken({"contains": "5 on order"}, unknown)
+
+
+@pytest.mark.parametrize(
+    "goal",
+    ["Pressing Dark mode turns the page dark", "A button makes the address bold", "On hover the address gets bold", "The menu is bold when it is open", "Typing a name greets the user"],
+)
+def test_a_check_that_forgot_its_step_is_not_asked_for_a_value(goal: str) -> None:
+    """With "the background is white" in place of "it changes" an app whose button does nothing would pass."""
+    drafts = [("dark", "It changes", BOLD)]
+    assert _flagged(BOLD, goal) and cannot_pass(_contract(BOLD, goal))
+    assert not [note for note in notes(goal, drafts) if NEVER_CHANGES in note.flag]
+    value = _check(OPEN, expect=[{**WEIGHT, "equals": "700"}, SEEN])
+    assert settle(goal, drafts, [("dark", "", value)]) == drafts
+
+
+def test_an_answer_to_another_question_changes_no_such_line() -> None:
+    goal = "Pressing Bold makes the address bold"
+    none = {"kind": "count", "target": {"text": "Draft"}}
+    drafts = [("bold", "It is bold", _check(OPEN, expect=[{**WEIGHT, "changed": True}, {**none, "min": 0}]))]
+    value = _check(OPEN, expect=[{**WEIGHT, "equals": "700"}, {**none, "max": 0}])
+    assert settle(goal, drafts, [("bold", "", value)]) == drafts
+
+
+LATER = {
+    "a rate from a server": "The page shows the exchange rate of the day",
+    "a stock count": "The product page says how many are left",
+    "a banner that goes": "The welcome banner goes away",
+    "a typing effect": "The headline is written letter by letter",
+}
+
+
+@pytest.mark.parametrize("name", LATER)
+def test_yes_goes_on_where_a_text_may_come_after_the_page_was_opened(name: str) -> None:
+    found = in_short(_contract(_check(OPEN, expect=[{**STOCK, "changed": True}]), LATER[name]))
+    assert not found.cannot_pass and found.others == 1
 
 
 def test_yes_stops_before_the_coding_turn_when_the_model_keeps_it(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

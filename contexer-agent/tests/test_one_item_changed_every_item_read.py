@@ -10,7 +10,7 @@ from contexer.contract import Contract
 from contexer.contract.everyitem import EVERY_ITEM
 from contexer.contract.kinds import cannot_pass
 from contexer.contract.lint import check_flags
-from contexer.contract.sendback import ask_text, notes, settle
+from contexer.contract.sendback import notes, settle
 from contexer.verification.checks import Check
 
 GOAL = "Each medicine keeps how many tablets are left"
@@ -103,21 +103,40 @@ def test_a_right_check_has_no_such_flag(name: str) -> None:
     assert not _flagged(check, None, goal) and not _flagged(check, TWO, goal)
 
 
-def test_it_goes_back_once_and_only_the_item_by_name_is_taken() -> None:
-    for draft, seen in ((_tablets(ARTICLE, ARTICLE), None), (_tablets(CARD, ARTICLE), TWO)):
-        drafts = [("left", "The number is kept", draft)]
-        [note] = [note for note in notes(GOAL, drafts, seen) if EVERY_ITEM in note.flag]
-        assert "every element that matches" in ask_text([note], drafts, str)
-        assert settle(GOAL, drafts, [("left", "", _tablets(CARD, CARD))], seen)[0][2] == _tablets(CARD, CARD)
-        for wrong in (draft, _check([_fill("Tablets left", "12", CARD), _click("Save", CARD)], {"kind": "visible", "target": {"text": "12 left"}}), _tablets({**CARD, "name": "12"}, {**CARD, "name": "12"})):
-            assert settle(GOAL, drafts, [("left", "", wrong)], seen) == drafts
-    other = {**CARD, "name": "Metformin"}
+ALL_OF_THEM = [
+    "A discount saved on one card shows on all cards",
+    "The discount is global",
+    "A discount set on one product appears on every product",
+    "A discount on one card goes to the other cards",
+    "The whole shop has one discount",
+    "All cards share the discount",
+    "When one card gets a discount, the rest get it too",
+    "Every product shows the same discount",
+    "The discount shows on each card",
+]
+
+
+@pytest.mark.parametrize("goal", ALL_OF_THEM)
+def test_a_goal_that_wants_it_in_all_has_no_flag(goal: str) -> None:
+    lamp = {"role": "article", "name": "Lamp"}
+    check = _check([_fill("Discount", "15", lamp), _click("Save", lamp)], _each("15% off", ARTICLE))
+    assert _flagged(check) and not _flagged(check, None, goal)
+
+
+def test_it_is_for_the_person_and_no_answer_reads_less() -> None:
+    """Counted in the one card, the check passes an app that shows the discount nowhere else."""
     drafts = [("left", "The number is kept", _tablets(CARD, ARTICLE))]
-    for wrong in (_tablets(CARD, other), _tablets(other, other)):  # not the one that was changed
-        assert settle(GOAL, drafts, [("left", "", wrong)], TWO) == drafts
-    nowhere = {**CARD, "name": "Ibuprofen"}
-    drafts = [("left", "The number is kept", _tablets(ARTICLE, ARTICLE))]
-    assert settle(GOAL, drafts, [("left", "", _tablets(nowhere, nowhere))], TWO) == drafts
-    loans = [("amount", "The amount is kept", _loan(LOAN, LOAN))]
-    car = {"role": "listitem", "name": "Car loan"}
-    assert settle(GOAL, loans, [("amount", "", _loan(car, car))])[0][2] == _loan(car, car)
+    assert not [note for note in notes(GOAL, drafts, TWO) if EVERY_ITEM in note.flag]
+    assert settle(GOAL, drafts, [("left", "", _tablets(CARD, CARD))], TWO) == drafts
+
+
+SAVES = 'Each medicine has an "Edit" button that opens its values in a form with "Save". Save updates that medicine.'
+
+
+def test_a_new_check_that_closes_a_gap_is_kept_with_the_flag() -> None:
+    edit = _click("Edit", CARD)
+    opens = _check([{"action": "goto", "value": "/"}, edit], {"kind": "visible", "target": SAVE})
+    saves = _check([{"action": "goto", "value": "/"}, edit, _fill("Tablets left", "12"), _click("Save")], _each("12 left", ARTICLE), {"kind": "hidden", "target": {"text": "30 left", "within": CARD}})
+    assert _flagged(saves, TWO, SAVES)
+    kept = settle(SAVES, [("opens", "Edit opens the form", opens)], [("saves", "Saving keeps the number", saves)], TWO)
+    assert [check_id for check_id, _said, _check in kept] == ["opens", "saves"]

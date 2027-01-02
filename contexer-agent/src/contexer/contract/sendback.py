@@ -49,11 +49,11 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
 - A check that acts in an item the page has several times (``samename.py``, #604) needs other steps, as above: it adds its own.
 
 - A check that acts in an item whose name is in two lists (``samename.py``, #577) may come back with the heading of the one it means, and
-  that is the one thing taken. Not asked after a person's correction. A new check with that fault is kept with its flag.
-- What a check typed into one item and expects in each (``everyitem.py``, #343) may come back counted in that item, by its name, and
-  that is the one thing taken.
+  that is taken whatever else the answer changes, which is then compared as above. Not asked after a person's correction. A new check
+  with that fault is kept with its flag.
 - That something has changed, in a check that only opens a page (``itself.py``, #607), may come back as the value that it has to have:
-  the same kind, of the same element, and none that an empty text meets.
+  the same kind, of the same element, and none that any page meets or that a text of the page meets now. Not asked where the goal or the
+  check names a control or an action: then a step was forgotten, and a value would prove less than was meant.
 
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
@@ -71,7 +71,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from contexer.contract.amounts import LETTERS, with_a_number
-from contexer.contract.everyitem import SAY_WHICH_ITEM, every_item_flags, with_the_item
+from contexer.contract.everyitem import EVERY_ITEM
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags, is_gone
 from contexer.contract.gaps import coverage_gaps, letters_in_amounts, open_gaps, proves_a_cancel
 from contexer.contract.gone import (
@@ -89,6 +89,7 @@ from contexer.contract.itself import (
     SAY_NONE,
     SAY_THE_VALUE,
     itself_flags,
+    names_an_action,
     never_changes,
     never_changes_flags,
     says_gone_instead,
@@ -201,8 +202,6 @@ class Note:
     placed: bool = False
     # The item it looks inside is in two lists. The flag quotes their headings.
     which_list: bool = False
-    # It changes one item and expects that of every item.
-    every_item: bool = False
     # A line of it says nothing (itself.py).
     itself: bool = False
     # It expects that something changed, and does nothing.
@@ -238,8 +237,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None, *, corr
         found += [Note(check_id, flag, SAY_EXACTLY, against_the_page=True) for _expectation, flag in _which_one(check, seen, goal)]
         found += [Note(check_id, flag, READ_THE_FIELDS, in_a_field=True) for flag in field_flags(goal, check, seen)]
         found += [Note(check_id, flag, SAY_NONE, itself=True) for flag in itself_flags(check) if flag.endswith(EVERY_PAGE)]
-        found += [Note(check_id, flag, SAY_WHICH_ITEM, every_item=True) for flag in every_item_flags(check, seen, goal)]
-        found += [Note(check_id, flag, SAY_THE_VALUE, unmoved=True) for flag in never_changes_flags(check, f"{goal}\n{description}")]
+        found += [Note(check_id, flag, SAY_THE_VALUE, unmoved=True) for flag in never_changes_flags(check, f"{goal}\n{description}") if not names_an_action(f"{goal}\n{description}")]
         found += [Note(check_id, flag, ask, undecided=True) for _e, flag, ask in undecided_orders(check, goal)]
         rewrites = [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         rewrites += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
@@ -291,11 +289,11 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
 def _faults(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[str]:
     """The flags of ``check`` that count against an answer. That the page has no such item does not: the goal may ask for one, and
     a new check that says what the row reads then was thrown away for it. The person has that flag. Nor does that its item is in two lists
-    (#577), for which there is no second round. Nor does an order the items
+    (#577), for which there is no second round, nor that what it types is expected in every item (#343), which the goal may want. Nor does an order the items
     may have already (#367): a third item settles it (#579), but a check with two proves the order in one of the two kinds of
     list, and the person has the flag, which says what is missing."""
     found = check_flags(check, description, seen=seen, goal=goal, others=others)
-    return [flag for flag in found if not flag.endswith((NOT_AN_ITEM, TWO_LISTS)) and ORDER_ALREADY not in flag]
+    return [flag for flag in found if not flag.endswith((NOT_AN_ITEM, TWO_LISTS, EVERY_ITEM)) and ORDER_ALREADY not in flag]
 
 
 def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, fields: Sequence[UnusedField]) -> bool:
@@ -396,7 +394,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
     asked = notes(goal, drafts, seen, corrected=corrected)
     placed = {note.check_id for note in asked if note.placed}
     in_two = {note.check_id for note in asked if note.which_list}
-    in_each = {note.check_id for note in asked if note.every_item}
+    of_a_change = {note.check_id for note in asked if note.unmoved}
     said_of = {note.check_id for note in asked if note.check_id}
     rewritable = {note.check_id for note in asked if note.rewrite}
     known = {check_id for check_id, _d, _c in drafts}
@@ -415,9 +413,6 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         if check_id in in_two and (right := with_its_list(old, check, seen, goal)) != old:
             old = right
             kept[position] = (check_id, description, old)
-        if check_id in in_each and (right := with_the_item(old, check, seen, goal)) != old:
-            old = right
-            kept[position] = (check_id, description, old)
         could_not_fail = [e for e, _flag in _says_nothing(old, description, seen, goal, others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
@@ -425,7 +420,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         in_empty_lists = [e for e, flag in empty_lists(old, goal, seen) if (check_id, flag) in {(note.check_id, note.flag) for note in asked}]
         undecided = may_leave_out(old, check, goal) if _read(check) else []
         exchanged = [e for e, turned in turned_round(old, goal) if turned in check.expect]
-        unmoved = [e for e in never_changes(old, f"{goal}\n{description}") if says_the_value(e, old, check)]
+        unmoved = [e for e in never_changes(old, f"{goal}\n{description}") if check_id in of_a_change and says_the_value(e, old, check, seen)]
         nothing_lost = read_from_fields(in_fields, check, seen) and all(
             e in check.expect or right in check.expect or says_gone_instead(e, old, check)
             for e, right in zip(old.expect, as_the_page_says, strict=True)
@@ -480,7 +475,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
     """
     checks = {check_id: check for check_id, _d, check in drafts}
     parts: list[str] = []
-    of_checks = [n for n in asked if n.check_id and not (n.rewrite or n.against_the_page or n.in_a_field or n.one_more or n.placed or n.undecided or n.itself or n.unmoved or n.which_list or n.every_item)]
+    of_checks = [n for n in asked if n.check_id and not (n.rewrite or n.against_the_page or n.in_a_field or n.one_more or n.placed or n.undecided or n.itself or n.unmoved or n.which_list)]
     if of_checks:
         parts += ["Expectations that cannot fail. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in of_checks:
@@ -497,12 +492,6 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
         parts += ["Checks that look inside an item whose name is in two lists of the page. Return each of these checks whole, with the same id, and change only this and what another line asks for. This change is right also where another line says to keep the steps:", ""]
         for note in in_two:
             parts += [f"- {note.check_id}:", as_data(note.flag), f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
-        parts.append("")
-    in_each = [note for note in asked if note.every_item]
-    if in_each:
-        parts += ["Checks that change one item and expect the change in every item. Return each of these checks whole, with the same id, and change only where it looks, as its line says:", ""]
-        for note in in_each:
-            parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
     against = [note for note in asked if note.against_the_page]
     if against:
@@ -554,7 +543,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
         parts.append("")
     parts.append(
         "A program compares what you return with the draft. It keeps a changed check only when its steps are the same, or as they stand after an "
-        "arrow or with the heading or the item that a line above asks for, and nothing that could fail was taken out, a check no correct app can pass only when its new steps leave it unflagged and "
+        "arrow or with the heading that a line above asks for, and nothing that could fail was taken out, a check no correct app can pass only when its new steps leave it unflagged and "
         "it reads no less, and a new check only when it closes one of the lines above. Return only the "
         "checks you change or add; where the goal gives no way to do what a line asks, return nothing for it."
     )

@@ -26,7 +26,6 @@ WITHOUT = {
     "a text area": f'<textarea placeholder="Note title" {SAYS}></textarea>',
     "a search box": f'<input type="search" placeholder="Note title" {SAYS}>',
     "a number": f'<input type="number" placeholder="Note title" {SAYS}>',
-    "a longer one beside it": f'<input placeholder="Note title" {SAYS}><input placeholder="Old note title">',
     "a heading that says it": f'<h2>Note title</h2><input placeholder="Note title" {SAYS}>',
 }
 WITH = {
@@ -35,6 +34,9 @@ WITH = {
     "and a placeholder that says the same": f'<label for="t">Note title</label><input id="t" placeholder="Note title" {SAYS}>',
     "an aria-label": f'<input aria-label="Note title" placeholder="e.g. Milk" {SAYS}>',
     "an aria-label alone": f'<input aria-label="Note title" {SAYS}>',
+    "an aria-label that says the same": f'<input aria-label="Note title" placeholder="Note title" {SAYS}>',
+    "two, and one has the label": f'<input aria-label="Note title" placeholder="Note title" {SAYS}><input placeholder="Note title">',
+    "a longer label beside a placeholder": f'<input aria-label="Old note title" {SAYS}><input placeholder="Note title">',
     "by its id": f'<span id="l">Note title</span><input aria-labelledby="l" {SAYS}>',
     "with a mark": f'<label for="t">Note title *</label><input id="t" {SAYS}>',
     "in a form of two": f'<form><label>Note title <input {SAYS}></label><label>Body <textarea></textarea></label></form>',
@@ -55,8 +57,8 @@ def _drafted(label: str = "Note title") -> Check:
     )
 
 
-def _made(check: Check, seen: str | None) -> Check:
-    [[(_id, _said, made)]] = mended(GOAL, [("saves", "It is saved", check)], seen)
+def _made(check: Check, seen: str | None, goal: str = GOAL, said: str = "It is saved", correction: str = "") -> Check:
+    [[(_id, _said, made)]] = mended(goal, [("saves", said, check)], seen, correction=correction)
     return made
 
 
@@ -117,7 +119,7 @@ async def test_a_label_that_is_there_stays_as_it_was_drafted(tmp_path: Path) -> 
         "",
         '- main:\n  - button "Add"',  # the work may bring the field
         '- main:\n  - textbox "Old note title"',
-        '- main:\n  - combobox "Note title"',
+        '- main:\n  - combobox "Note title"\n- placeholder="Note title"',  # a field with a list, which is no text box
         '- main:\n  - checkbox "Note title"\n- placeholder="Note title"',
         '- main:\n  - textbox "Note title"',  # nothing says that it is a placeholder
     ],
@@ -131,3 +133,41 @@ def test_where_it_is_looked_for_is_kept() -> None:
     check = Check.model_validate({"steps": [step], "expect": [{"kind": "no_errors"}]})
     target = _made(check, '- main:\n  - textbox "Note title"\n- placeholder="Note title"').steps[0].target
     assert target is not None and target.describe() == 'textbox "note title" in article "Milk"'
+
+
+FIELD = '- main:\n  - textbox "Category"\n- placeholder="Category"'
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Give the Category field a real label for screen readers",
+        "Make the form accessible",
+        "Every input gets an aria-label",
+        "Fix the a11y of the note form",
+        "Turn Category into a dropdown",
+        "Category is a choice of three",
+        "Typing in Category shows suggestions",
+        "Category gets an autocomplete",
+        "The user selects a category",
+    ],
+)
+def test_a_label_the_work_is_about_stays(words: str) -> None:
+    """The label is what has to be built, or the field becomes a list: the role would pass the app as it is, or fail the right one."""
+    check = Check.model_validate({"steps": [{"action": "goto", "value": "/"}], "expect": [{"kind": "visible", "target": {"label": "Category"}}]})
+    assert _made(check, FIELD) != check  # with no such word
+    assert _made(check, FIELD, goal=words) == _made(check, FIELD, said=words) == _made(check, FIELD, correction=words) == check
+
+
+def test_a_check_that_selects_keeps_its_label() -> None:
+    target = {"label": "Category"}
+    steps = [{"action": "select", "target": target, "value": "Work"}]
+    check = Check.model_validate({"steps": steps, "expect": [{"kind": "value", "target": target, "equals": "work"}]})
+    assert _made(check, FIELD) == check
+
+
+def test_a_name_two_fields_have_stays() -> None:
+    for more in ('  - textbox "Category"\n', '  - combobox "Category filter"\n'):
+        seen = FIELD.replace("- placeholder", f"{more}- placeholder")
+        assert _made(_drafted("Category"), seen) == _drafted("Category"), more
+    assert _made(_drafted("Category"), FIELD + '\n- placeholder="Category"') == _drafted("Category")

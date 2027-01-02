@@ -4,7 +4,7 @@ Both were a flag beside the check, and ``--yes`` read neither: a run was approve
 had said that two of its checks cannot both pass. Now the first kind stops ``--yes`` before any coding turn. A person at
 the prompt is told of both, each in its own words, and decides.
 
-Three findings are of the first kind. One is about one check alone: it expects something to have changed and only opens a page
+Three findings are of the first kind. One is about one check alone: it expects a style to have changed and only opens a page
 (``itself.py: never_changes``, #607). Two are about two checks that start with the same steps (``filters.py``): one expects gone
 what the other's next step acts on (``contradictions``), or one expects the opposite of the other (``opposites``). And only about
 what these steps made: an element with the name that they typed. Anything else can be there for a moment, and an app that is right

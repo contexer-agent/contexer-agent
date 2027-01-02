@@ -17,10 +17,17 @@ from contexer.verification.models import AcceptanceCriterion
 # The goal says that it is a field for numbers, and not only what is typed there.
 _ASKS_FOR_NUMBERS = re.compile(r"(?<!\w )\bnumber\s+(?:input|field|box)(?:e?s)?\b|\b(?:an?|the|as|is) number\s+(?:input|field|box)(?:e?s)?\b|\bnumeric(?:al)?\s+(?:input|field|box)(?:e?s)?\b|\bspin\s?(?:button|box)|type=.?number", re.IGNORECASE)
 
-# A field one types into, as an outline writes it, the line for a field's placeholder (observer/playwright.py), and a text beside a field.
-_FIELD_LINE = re.compile(r"""^\s*- '?(?:textbox|searchbox|spinbutton) "((?:[^"\\]|\\.)*)["]""", re.MULTILINE)
+_TYPED_INTO = ("textbox", "searchbox", "spinbutton")  # what the role textbox finds
+# What a label can be of, as an outline writes it, the line for a field's placeholder (observer/playwright.py), and a text beside a field.
+_FIELD_LINE = re.compile(r"""^\s*- '?(textbox|searchbox|spinbutton|combobox|listbox|checkbox|radio|switch|slider) "((?:[^"\\]|\\.)*)["]""", re.MULTILINE)
 _PLACEHOLDER_LINE = re.compile(r'^- placeholder="(.*)"$', re.MULTILINE)
 _TEXT_LINE = re.compile(r"^\s*- '?text: (.*)$", re.MULTILINE)
+
+_ABOUT_LABELS = re.compile(r"\blabel|accessib|\ba11y\b|\bscreen[- ]?reader|\baria\b|\bassistive|\bwcag\b|\bvoice ?over\b|\baccessible name", re.IGNORECASE)
+_ABOUT_A_CHOICE = re.compile(
+    r"\bdrop[- ]?down|\bselect|\bchoice|\bchoos|\boptions?\b|\bsuggest|\bauto[- ]?complet|\btype[- ]?ahead|\bcombo ?box|\bdata ?list|\bpick|\blist of\b|\bpredefined\b",
+    re.IGNORECASE,
+)
 
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None, *, correction: str = "") -> list[list[Drafted]]:
@@ -31,27 +38,37 @@ def mended(goal: str, drafts: Sequence[Drafted], seen: str | None, *, correction
 
     ``correction`` is what a person said of the draft: who asks for a list item there gets one. ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
-    made = [(name, said, as_items(as_text_boxes(goal, as_named_fields(check, seen), seen), seen, f"{goal}\n{correction}")) for name, said, check in drafts]
+    made = [(name, said, as_items(as_text_boxes(goal, as_named_fields(check, seen, f"{goal}\n{correction}\n{said}"), seen), seen, f"{goal}\n{correction}")) for name, said, check in drafts]
     apart = apart_from_the_form(goal, made, seen)
     beside = iter(closed_before_a_reload([draft for parts in apart for draft in parts], goal, seen))
     return [[made for _draft in parts for made in next(beside)] for parts in apart]
 
 
-def as_named_fields(check: Check, seen: str | None) -> Check:
+def as_named_fields(check: Check, seen: str | None, said: str) -> Check:
     """``check`` with ``textbox "Note title"`` for ``label "Note title"``, where the only name ``seen`` has for that field is its placeholder (#254).
 
     An outline calls a field by its placeholder when it has nothing else, and a model takes that for a label, which no such field
     has. The role finds it by either, also once it is a field for numbers or a search box. A field with a real label stays
-    as it was drafted, also when its placeholder says the same: a label that a person sees has a line of its own in the outline. The
-    label finds such a field also when the work makes a list to choose from of it, and the role does not.
+    as it was drafted, also when its placeholder says the same: the line of the placeholder tells of one, and so does a text beside it.
+
+    Left alone is what a wrong app could pass then, or a right one fail: where ``said`` (the goal, a person's correction and what the check
+    is said to prove) is about labels or a screen reader, the label is what has to be built. Where it is about something to choose from, or
+    the check selects, the field may become a list, which the label finds and the role does not. And with a second field whose name holds
+    that one, the label may be the other's.
     """
-    fields = {_folded(name.replace('\\"', '"')) for name in _FIELD_LINE.findall(seen or "")}
-    fields &= {_folded(name) for name in _PLACEHOLDER_LINE.findall(seen or "")}
+    if _ABOUT_LABELS.search(said) or _ABOUT_A_CHOICE.search(said):
+        return check
+    fields = [(role, _folded(name.replace('\\"', '"'))) for role, name in _FIELD_LINE.findall(seen or "")]
+    placeholders = [_folded(name) for name in _PLACEHOLDER_LINE.findall(seen or "")]
+    chosen = {_folded(step.target.label) for step in check.steps if step.action == "select" and step.target is not None and step.target.label}
     texts = _TEXT_LINE.findall(seen or "")
 
     def named(target: Locator | None) -> Locator | None:
         label = target.label if target is not None else None
-        if target is None or not label or _folded(label) not in fields or any(whole_words(label).search(text) for text in texts):
+        if target is None or not label or _folded(label) in chosen or placeholders.count(_folded(label)) != 1:
+            return target
+        holding = [(role, name) for role, name in fields if _folded(label) in name]
+        if len(holding) != 1 or holding[0][0] not in _TYPED_INTO or holding[0][1] != _folded(label) or any(whole_words(label).search(text) for text in texts):
             return target
         return target.model_copy(update={"label": None, "role": "textbox", "name": label})
 

@@ -11,8 +11,13 @@ was meant, code cannot tell of an answer: one that keeps the wrong line fails a 
 The third expects a style, a text or a value to have changed in a check that only opens a page (#607). ``changed`` compares with what
 the page says before the first step that acts on it. There is none, so the start page with its new bold letters was compared with
 itself, and a run sent code that was right back until its attempts were used up. It goes back to the model, which has to say the value
-itself, and when it is still there ``--yes`` stops (``kinds.py``). Some pages do change by themselves: a clock, an animation, what is
-still loading. So nothing is said where the goal or the check speaks of such a thing, and ``--yes`` goes on where the check waits.
+itself. Some pages do change by themselves: a clock, an animation, what is still loading. So nothing is said where the goal or the check
+speaks of such a thing. A text or a value can also come from a server after the page was opened, with no word of it in the goal, and then
+such a check passes. So only for a style ``--yes`` stops when it is still there (``kinds.py``), and not where the check waits.
+
+What comes back must not prove less. A value that ordinary pages meet ("0", ".+") is not taken, nor a text that the page shows already or
+that code cannot look up. And nothing is asked where the goal or the check names a control or an action: the check forgot its step.
+What code cannot tell is a value the page has now: "400" for letters that should be bold.
 """
 
 from __future__ import annotations
@@ -20,7 +25,8 @@ from __future__ import annotations
 import re
 from itertools import combinations
 
-from contexer.verification.checks import Check, Expectation, Locator
+from contexer.contract.gone import was_read_whole
+from contexer.verification.checks import Check, Expectation, Locator, whole_words
 
 BOTH = "are expected by this one check, and cannot both be so unless it is there only for a moment"
 EVERY_PAGE = "is met by any number of them, none or many, so it does not say whether there is one"
@@ -28,14 +34,15 @@ SAY_NONE = 'When it has to be gone, give "max": 0 in place of "min": 0. Otherwis
 
 NEVER_CHANGES = (
     "compares with what the page says before the first step that acts on it, and no step of this check clicks, types or presses anything, "
-    "so it cannot pass unless the page changes by itself"
+    "so it passes only when the page changes by itself or shows this later"
 )
 SAY_THE_VALUE = (
     'Say the value itself in place of "changed", with the same kind and target. For a style, what the browser computes: '
     '{"kind": "css", "target": {"text": "<the text>"}, "property": "font-size", "equals": "72px"}, or "matches" where more than one value is '
-    'right, as "^([6-9]00|bold)$" for bold. For a text or a field, what it has to say, with "equals" or "contains"'
+    'right, as "^([6-9]00|bold)$" for bold. For a text or a field, what it has to say that the page does not say yet, with "equals" or "contains". A value that any page has proves nothing'
 )
 _COMPARED = ("css", "text", "value")
+_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # What goes on without a step: the goal or the check says so in one of these words.
 _BY_ITSELF = re.compile(
     r"\b(?:clocks?|stopwatch(?:es)?|timers?|count(?:s|ing)?[- ]?(?:down|up)|countdowns?|tick(?:s|ing)?|seconds?|milliseconds?|ms|minutes?|live|real[- ]?time"
@@ -44,6 +51,19 @@ _BY_ITSELF = re.compile(
     r"|typewriter|periodic\w*|continuous\w*)\b",
     re.IGNORECASE,
 )
+
+# What a person does, and what it is done with: a check that only opens the page forgot it.
+_ACTS = re.compile(
+    r"\b(?:click|press|tap(?:s|ped|ping)?\b|hover|focus|toggl|switch|button|typ(?:e|es|ed|ing)\b|enter(?:s|ed|ing)?\b|select|choos|pick|check(?:s|ed|ing)?\b|checkbox|drag"
+    r"|submit|keyboard|shortcut|links?\b|menu|slider|dropdown|expand|collaps|clos(?:e|es|ed|ing)\b|sav(?:e|es|ed|ing)\b|delet|remov)",
+    re.IGNORECASE,
+)
+# Values of ordinary pages. What one of them meets says nothing of this one.
+_ORDINARY = ("a", "0", "400", "normal", "rgb(0, 0, 0)", "0px")
+
+
+def names_an_action(said: str) -> bool:
+    return _ACTS.search(said) is not None
 
 
 def never_changes(check: Check, said: str) -> list[Expectation]:
@@ -58,17 +78,33 @@ def never_changes_flags(check: Check, said: str) -> list[str]:
 
 
 def surely_never_changes(check: Check, said: str) -> list[str]:
-    """Those flags where ``--yes`` stops: a check that waits may wait for what changes by itself."""
-    return [] if any(step.action == "wait" for step in check.steps) else never_changes_flags(check, said)
+    """Those flags where ``--yes`` stops: of a style. A text may come later, and a check that waits may wait for what changes by itself."""
+    styles = check.model_copy(update={"expect": [e for e in check.expect if e.kind == "css"]})
+    return [] if any(step.action == "wait" for step in check.steps) else never_changes_flags(styles, said)
 
 
-def says_the_value(line: Expectation, old: Check, new: Check) -> bool:
-    """Whether ``new`` says what the element of ``line`` has to read where ``old`` said that it changes, and not something any value meets."""
+def says_the_value(line: Expectation, old: Check, new: Check, seen: str | None) -> bool:
+    """Whether ``new`` says what the element of ``line`` has to read where ``old`` said that it changes: a value that says something."""
 
     def about(e: Expectation) -> tuple[object, ...]:
         return e.kind, e.target, e.css_property
 
-    return any(about(e) == about(line) and e.changed is None and not e.compare("") for e in new.expect if e not in old.expect)
+    return any(about(e) == about(line) and e.changed is None and _says_something(e, seen) for e in new.expect if e not in old.expect)
+
+
+def _says_something(expectation: Expectation, seen: str | None) -> bool:
+    """Whether the value is none that an empty text, an ordinary one or, for a text and a field, the page in ``seen`` meets. No, where the page is not known."""
+    if expectation.compare("") or (expectation.contains is not None and len(expectation.contains.strip()) < 2):
+        return False
+    if expectation.equals is None and any(expectation.compare(value) for value in _ORDINARY):
+        return False
+    if expectation.kind == "css":
+        return True
+    if not was_read_whole(seen):
+        return False
+    shown = [part for line in (seen or "").splitlines() for part in (line.strip(), line.partition(": ")[2].strip(), *_QUOTED.findall(line))]
+    wanted = expectation.equals or expectation.contains
+    return not any(expectation.compare(part) or (wanted and whole_words(wanted).search(part)) for part in shown)
 
 
 def opposed_lines(check: Check) -> list[tuple[Expectation, Expectation]]:

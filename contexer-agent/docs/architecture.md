@@ -3083,9 +3083,10 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   approve it. `--yes` stops at one kind of flag (next entry).
 - **`--yes` does not approve a check no correct app can pass** (#317,
   `contract/kinds.py`). A flag is of one of two kinds. *Cannot pass*: a check
-  that only opens a page and expects a style, a text or a value to have changed
+  that only opens a page and expects a style to have changed
   (#607, `itself.py`), as long as it does not wait and neither it nor the goal speaks of something that
-  goes on by itself (a clock, an animation, "every 5 seconds"); two
+  goes on by itself (a clock, an animation, "every 5 seconds"). Of a text or a value it is only a flag, as that may come from a
+  server later. A saved contract that only `--yes` approved and that holds such a check is drafted again; two
   checks that cannot both pass, and two that expect the opposite, where the
   steps they share are the same as they are written (each check's own id
   taken out) and the element is what these steps made: it has a role, and its
@@ -3211,21 +3212,24 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   what stays, or come back as the heading by its role (`still_there`, above).
 - **A label that is only a placeholder is looked for as a text box** (`contract/drafted.py: as_named_fields`, #254). The outline calls a
   field by its placeholder when it has nothing else, and `get_by_label` never finds one. Written anew only where the page has a field of
-  exactly that name, a placeholder that says the same, and no text beside it that does: a field with a real label keeps its
-  `label`. A `<label>` that is not tied to its field, above a placeholder with the same words, is not told from a real one and stays too.
+  exactly that name and no other whose name holds it, a placeholder that says the same, and no text beside it that does: a field with
+  a real label keeps its `label`, and the outline says beside the placeholder when a label or an `aria-label` says it too
+  (`observer/playwright.py`). Left alone where the goal, a correction or the check's description is about labels or a screen reader (the
+  label is then what has to be built) or about something to choose from, and where the check selects in that field. A `<label>` that is not tied to its field, above a placeholder with the same words, is not told from a real one and stays too.
 - **An item that is on the page several times is flagged** (`samename.py`, #604): a step inside it has to be told which one. The
   flag goes back once, and an answer is taken only when it adds an item of its own and is the same check on that one. In a run
   the check is doubted when the page it was drafted from had the item several times too (`CheckResult.several_as_found`,
   `graph/untouched_rows.py`). Where the change drew it twice, it is repaired.
   Of an item named `under` a heading, those under it in the page's outline count (#611), up to the first line that is in none of
   its items (`gone.py: under_heading`): that may be the title of the next list, and a check that is right would be sent back.
-  Where the name is once in each of several lists, the flag names their headings and asks for `under` instead (#577), and only that is
-  taken from the answer. A time, a number or a mark beside the name is let pass ("08:00 Atorvastatin 20 mg"), any other word is
+  Where the name is once in each of several lists, the flag names their headings and asks for `under` instead (#577), and that is
+  taken from the answer whatever else it changes, so a second fault of the same check can be put right with it. A time, a number or a mark beside the name is let pass ("08:00 Atorvastatin 20 mg"), any other word is
   another name. Not seen: a list that `under` could not find either, such as one with a line of description below its heading, and an item whose first
   words are not its name.
 - **What is typed into one item and expected in each is flagged** (`contract/everyitem.py`, #343): a count `within` something holds only
-  when it holds in every element that matches. It goes back once, and only the item by its role and name is taken, the one that the steps
-  name when they name one. Not said after a filter, where two items are acted in, where a press or the goal is about all of them, or where
+  when it holds in every element that matches. It is for the person only. It does not go back: the goal may want it in all, and a count in the
+  one item would pass an app that shows it nowhere else. Not said after a filter, where two items are acted in, where a press or the goal is about all of them ("shows on all
+  cards", "the discount is global", "the others too"), or where
   the page was read whole and has no second item. Of a test id or a selector it is said when the page has two, or when its name
   says that it is one of many ("loan-item"). What a check presses and does not type is not looked at.
 - **A check that is wrong by its own lines is flagged** (`contract/itself.py`): two of its expectations are about one element in one
@@ -3235,7 +3239,9 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   check: expectations are looked at one after the other, so both can hold of something that is there for a moment.
   So is one that only opens a page and expects that something changed (#607): `changed` compares with what the page said before the first
   step that acts on it. It goes back once, and only the value itself is taken in its place: the same kind of the same element, with the
-  same steps. This one stops `--yes` (above).
+  same steps. A value that ordinary pages meet (`".+"`, "0") is not taken, nor a text the page shows already or that cannot be looked up
+  because the page was not read whole. Not asked where the goal or the check names a control or an action: the check forgot its step, and a
+  value would prove less. Not seen: a value the page has now, such as `"400"` for letters that should be bold. Of a style it stops `--yes` (above).
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where

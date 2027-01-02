@@ -130,11 +130,12 @@ def test_it_goes_back_once_and_only_the_heading_is_taken() -> None:
     current, today = _item(under="Current medicines"), _item(under="Today's medicines")
     for right in (_check(current), _check(today), _check(today, then=current)):
         assert settle(GOAL, drafts, [("refill", "", right)], SEEN)[0][2] == right
+    # What else it changes is not taken with it.
+    assert settle(GOAL, drafts, [("refill", "", _check(current, *ADDS))], SEEN)[0][2] == _check(current)
     wrong = {
         "one place only": _check(current, then=_item()),
         "no heading of the page": _check(_item(under="Medicines")),
         "another item": _check(_item("Ramipril 5 mg", under="Current medicines")),
-        "more steps": _check(current, *ADDS),
         "as it was": _check(_item()),
         "less expected": Check.model_validate({**_check(current).model_dump(exclude_none=True), "expect": [{"kind": "no_errors"}]}),
     }
@@ -149,3 +150,65 @@ def test_what_is_expected_in_such_an_item_is_flagged_too() -> None:
         {"kind": "count", "target": {"role": "button", "name": "Refill"}, "min": 1, "within": _item()},
     ):
         assert len(_flags(Check.model_validate({"steps": steps, "expect": [expect]}), SEEN)) == 1
+
+
+HERE = _item(under="Current medicines")
+PRESS = {"action": "click", "target": {"role": "button", "name": "Refill"}}
+HEADING = {"kind": "visible", "target": {"role": "heading", "name": "Current medicines"}}
+
+
+def _with(item: dict[str, Any], *expect: dict[str, Any], steps: list[dict[str, Any]] | None = None) -> Check:
+    """A check whose steps and expectations look inside ``item``."""
+    placed = [{**step, "target": {**step["target"], "within": item}} if "target" in step else step for step in ([PRESS] if steps is None else steps)]
+    return Check.model_validate({"steps": placed, "expect": [{**e, "within": item} if e is not HEADING else e for e in expect]})
+
+
+DOSE = {"action": "fill", "target": {"label": "Dose"}, "value": "40"}
+ASKED = {"kind": "visible", "target": {"text": "Asked for"}}
+NONE_LEFT = {"kind": "count", "target": {"role": "button", "name": "Refill"}}
+GONE = {"kind": "hidden", "target": {"role": "button", "name": "Refill"}}
+COLOUR = {"kind": "css", "target": {"text": "Atorvastatin"}, "property": "color"}
+OPENS = [{"action": "goto", "value": "/"}]
+# What is wrong beside it, the check as it was drafted, and as it may come back.
+PAIRS = {
+    "a count that any number meets": (_with(_item(), ASKED, {**NONE_LEFT, "min": 0}), _with(HERE, ASKED, {**NONE_LEFT, "max": 0})),
+    "the same, and it says that it is gone": (_with(_item(), ASKED, {**NONE_LEFT, "min": 0}), _with(HERE, ASKED, GONE)),
+    "a value it typed itself": (
+        _with(_item(), ASKED, {"kind": "value", "target": {"label": "Dose"}, "equals": "40"}, steps=[DOSE, PRESS]),
+        _with(HERE, ASKED, steps=[DOSE, PRESS]),
+    ),
+    "a change that nothing makes": (_with(_item(), {**COLOUR, "changed": True}, steps=OPENS), _with(HERE, {**COLOUR, "equals": "rgb(200, 0, 0)"}, steps=OPENS)),
+}
+
+
+@pytest.mark.parametrize("name", PAIRS)
+def test_with_another_fault_beside_it_both_are_put_right(name: str) -> None:
+    draft, right = PAIRS[name]
+    goal = "Each medicine is asked for anew when its pack is empty"
+    drafts = [("refill", "A pack is asked for", draft)]
+    asked = notes(goal, drafts, SEEN)
+    assert len([note for note in asked if note.check_id]) == 2, [note.flag for note in asked]
+    assert settle(goal, drafts, [("refill", "", right)], SEEN)[0][2] == right
+
+
+def test_what_is_gone_from_an_item_under_its_heading_is_enough() -> None:
+    """An empty page has no such item under no such heading, and fails it."""
+    drafts = [("refill", "A pack is asked for", _with(_item(), GONE))]
+    answer = [("refill", "", _with(HERE, GONE, HEADING))]
+    assert settle("A pack is asked for anew", drafts, answer, SEEN)[0][2] == _with(HERE, GONE)
+
+
+SAVES = 'Each medicine has an "Edit" button that opens its values in a form with "Save". Save updates that medicine.'
+
+
+def test_a_new_check_that_closes_a_gap_is_kept_with_the_flag() -> None:
+    """There is no second round in which it could say the heading, and without it nothing would look at what is saved."""
+    edit = {"action": "click", "target": {"role": "button", "name": "Edit", "within": _item()}}
+    save = {"role": "button", "name": "Save"}
+    opens = Check.model_validate({"steps": [*OPENS, edit], "expect": [{"kind": "visible", "target": save}]})
+    says = [{"kind": kind, "target": {"text": text, "within": _item()}} for kind, text in (("visible", "40 tablets"), ("hidden", "20 tablets"))]
+    seen = SEEN.replace('      - button "Refill"\n', '      - textbox "Dose"\n      - button "Refill"\n')
+    saves = Check.model_validate({"steps": [*OPENS, edit, {**DOSE, "value": "40"}, {"action": "click", "target": save}], "expect": says})
+    assert seen != SEEN and _flags(saves, seen)
+    kept = settle(SAVES, [("opens", "Edit opens the form", opens)], [("saves", "Saving keeps the dose", saves)], seen)
+    assert [check_id for check_id, _said, _check in kept] == ["opens", "saves"]

@@ -95,31 +95,42 @@ def two_lists_flags(check: Check, seen: str | None, goal: str = "") -> list[str]
 
 
 def with_its_list(old: Check, answered: Check, seen: str | None, goal: str = "") -> Check:
-    """``old`` with each such item ``under`` a heading it is under, as ``answered`` says it; else ``old``. Nothing else of ``answered`` is taken."""
+    """``old`` with each such item ``under`` the heading that ``answered`` puts it under where it looks for the same in it; else ``old``.
+
+    Nothing else of ``answered`` is taken here, and what else it changes does not matter: another line may ask for that. All or nothing:
+    a step or an expectation that it leaves out, or puts under two headings, keeps the check as it was. Only what reads back a field that
+    the check filled may be left out, as another line asks for that (``itself.py``): it is under the heading of that field.
+    """
     lists = in_two_lists(old, seen, goal)
-    if not lists or len(old.steps) != len(answered.steps):
+    if not lists:
         return old
+    untold = False
 
-    def ways(was: Locator | None) -> list[Locator | None]:
-        headings = lists.get(was.alone(), []) if was is not None else []
-        return [was, *(was.model_copy(update={"under": heading}) for heading in headings if was is not None)]
+    def place(target: Locator | None, within: Locator | None, said: Sequence[tuple[Locator | None, Locator | None]]) -> Locator | None:
+        nonlocal untold
+        if within is None or within.alone() not in lists:
+            return within
+        here = [one for heading in lists[within.alone()] if (_alone(target), one := within.model_copy(update={"under": heading})) in said]
+        untold = untold or len(here) != 1
+        return here[0] if len(here) == 1 else within
 
-    def inside(target: Locator | None) -> list[Locator | None]:
-        return [target] if target is None or target.within is None else [target.model_copy(update={"within": one}) for one in ways(target.within)]
+    def inside(target: Locator | None, said: Sequence[tuple[Locator | None, Locator | None]]) -> Locator | None:
+        return target.model_copy(update={"within": place(target, target.within, said)}) if target is not None and target.within is not None else target
 
-    steps = [
-        next((one for target in inside(was.target) if (one := was.model_copy(update={"target": target})) == now), None)
-        for was, now in zip(old.steps, answered.steps, strict=True)
-    ]
-    expect = [
-        next((one for target, before, within in product(inside(e.target), inside(e.before), ways(e.within))
-              if (one := e.model_copy(update={"target": target, "before": before, "within": within})) in answered.expect), None)
-        for e in old.expect
-    ]  # fmt: skip
-    if any(one is None for one in [*steps, *expect]):
-        return old
-    right = old.model_copy(update={"steps": steps, "expect": expect})
-    return old if in_two_lists(right, seen, goal) else right
+    acted = [[(_alone(step.target), step.target.within if step.target is not None else None)] for step in answered.steps]
+    if len(acted) != len(old.steps):  # a step more or less: then wherever it does the same
+        acted = [[pair for [pair], now in zip(acted, answered.steps, strict=True) if now.action == step.action] for step in old.steps]
+    read = [(_alone(t), e.within or t.within) for e in answered.expect for t in (e.target, e.before) if t is not None]
+    told = [target for target, _within in read]
+    filled = [(_alone(step.target), step.target.within) for step in answered.steps if step.action in ("fill", "select") and step.target is not None]
+    read += [pair for pair in filled if pair[0] not in told]
+    steps = [step.model_copy(update={"target": inside(step.target, said)}) for step, said in zip(old.steps, acted, strict=True)]
+    expect = [e.model_copy(update={"target": inside(e.target, read), "before": inside(e.before, read), "within": place(e.target, e.within, read)}) for e in old.expect]
+    return old if untold else old.model_copy(update={"steps": steps, "expect": expect})
+
+
+def _alone(target: Locator | None) -> Locator | None:
+    return target.model_copy(update={"within": None}) if target is not None else None
 
 
 def _is_called(item: Said, name: str) -> bool:
