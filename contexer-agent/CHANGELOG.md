@@ -285,6 +285,12 @@
   under "Current medicines", a check that pressed a button in that item could act in the wrong one. The flag names both
   headings, also where one item reads "08:00 Atorvastatin 20 mg", and the drafting model is asked once which list it means. Code
   does not choose, and `--yes` goes on with the flag.
+- **A row of boxes is found under its heading when another list says the name too (#400).** Seen live: a row was a grid of
+  "08:00", a name and two buttons, with no space between them in the page's code, as React writes it. Another list had the name
+  in words of its own, so a right app failed with "1 elsewhere on the page". When no item under the heading has the name as it
+  is written, a row there with an element that says exactly the name, apart from what stands beside it on the screen, is taken
+  now. "Room 1" and "2" with no gap between them are still "Room 12", "Room 1 B" is still another name, and two such rows are
+  still refused. An item named without a heading is looked for as before.
 - **A check that changes one item and expects that in every item is flagged (#343).** "Set the tablets left of one card to 12" was
   followed by "12 left in each card", which a right app fails as soon as it has two cards. The flag is for the person: the
   drafting model is not asked and `--yes` goes on, because the goal may want it in all of them, and a check that reads the one

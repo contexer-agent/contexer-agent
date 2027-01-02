@@ -488,6 +488,22 @@ that moved to another list, and does not stand in the way of it. A row that
 says "Atorvastatin 20 mg (tablet)" beside another list's "Atorvastatin 20 mg"
 is refused for the same reason, and has to be named by more of its text.
 
+When no item under the heading has the name as it is written, its items are
+read box by box (`runner.py: _in_boxes`, `says.py: apart`, #400): a grid of
+"08:00", "Milk" and a button is "08:00MilkSkip" in the page's code, and the
+pieces are read only when the name is nowhere on the page (above), which
+another list with a plain "Milk" prevents. A row is taken when an element in
+it says exactly the name, with nothing glued to that. Two pieces are apart
+when they are in different blocks, cells or boxes and the screen shows a gap
+of about a space, or another line, between them: a flex row without a gap
+shows "Room 1" and "2" as "Room 12". A name that is only a part of a piece
+("08:00 Milk" in one text before a button), or is in two boxes, is refused as
+before. So is one of two such rows, also when the other has gone while a step
+waits. How the item was first found on the page, as written or in boxes, is
+how it is looked for until the check ends: an app that drops the one row does
+not have the check go on in another. A `within` without a heading is not read
+this way: nothing tells there which list is meant.
+
 An item can be named whatever its role (#437): `"within": {"role": "item",
 "name": "Car loan", "under": "Saved loans"}`, read as `click button "Record
 payment" in the item "Car loan" under "Saved loans"`. `item` is no role of a page.

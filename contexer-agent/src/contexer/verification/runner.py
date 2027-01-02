@@ -2629,7 +2629,7 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
         if exp.kind != "count" or exp.max is None:
             return False
         items = _locate(page, await _as_read(page, scope))
-        if scope.role == ITEM:
+        if scope.role == ITEM or scope.under:
             one = (await _within(page, target.model_copy(update={"within": scope})))[0]
             items = cast("PWLocator", one) if one is not None else page.locator(_NOWHERE)
         total = await items.count()
@@ -2839,12 +2839,42 @@ async def _told_under(items: PWLocator, heading: str) -> tuple[list[PWLocator], 
     return told, [one for one in told if not await one.evaluate_all(OTHER_ABOVE, heading_xpath(heading))]
 
 
+async def _as_written(page: Page, item: Locator) -> tuple[PWLocator, PWLocator, bool]:
+    """What may be ``item``, and all that holds its name: only what is called just that, or has an element that is, when a person sees one.
+    And whether nothing on the page has the name as it is, and it was read in pieces (``_as_read``)."""
+    scope = await _as_read(page, item)
+    exact, holds, in_pieces = _locate_exact(page, scope), _locate(page, scope), scope._spelled is not None  # noqa: SLF001
+    for called in (exact, holds.filter(has=page.get_by_text(item.name or "", exact=True))):
+        if called is not None and await _visible(called):
+            return called, holds, in_pieces
+    return holds, holds, in_pieces
+
+
+# How each item that a check names under a heading was first found on a page: as its name is written, or in boxes. It is looked for
+# that way from then on. Else an app that drops the one row would have the check go on in the other.
+_FOUND_AS: weakref.WeakKeyDictionary[Any, dict[str, Literal["written", "boxes"]]] = weakref.WeakKeyDictionary()
+
+
+def _in_boxes(page: Page, item: Locator, holds: PWLocator) -> PWLocator:
+    """The items with an element that says just the name of ``item``, apart on the screen and with no space in the page's code (#400).
+
+    "08:00" and "Milk" in two cells of a row are "08:00Milk", and the other list says "Milk" as it is, so nothing is read piece by piece
+    (``_as_read``). Asked only of the list under a heading, and only when no item there is found as it is written: the heading says which
+    list is meant. In a plain ``within`` such an item would be a second one, or the wrong one. Nothing for an ``item``, which the rows tell.
+    """
+    if item.role == ITEM:
+        return page.locator(_NOWHERE)
+    boxes = page.get_by_role(cast(Any, item.role)).locator(says.apart(item.role or "", item.name or ""))
+    return boxes.filter(has_not=holds.or_(boxes))
+
+
 async def _under(page: Page, loc: Locator, patience: Patience | None = None) -> tuple[PWLocator | None, str, bool]:
     """``_within`` for an item named with the heading it is ``under`` (#350): that one item, seen, or why there is none.
 
     When something on the page is called exactly what the check says, or has an element that says exactly that, only
     such items are looked at: of an item that moved to another list, one here with a longer name is not taken for it. The
-    row this check found here before is, when it says more by now (``grown.py``, #489).
+    row this check found here before is, when it says more by now (``grown.py``, #489), and so is one that shows just the name in a box
+    of its own (``_in_boxes``).
     An item that holds another item of the name is not the one named either. What the target finds in an item inside
     the item is not the item's own, and is refused.
     """
@@ -2856,13 +2886,7 @@ async def _under(page: Page, loc: Locator, patience: Patience | None = None) -> 
         return None, f'{total} headings on the page say "{heading}"; "under" has to name one', False
     if total == 0 or not await headings.first.is_visible():
         return None, f'no heading "{heading}" in sight on the page', True
-    scope = await _as_read(page, loc.within)
-    found, exact = _locate(page, scope), _locate_exact(page, scope)
-    holds = found
-    for called in (exact, holds.filter(has=page.get_by_text(loc.within.name or "", exact=True))):
-        if called is not None and await _visible(called):
-            found = called
-            break
+    found, holds, in_pieces = await _as_written(page, loc.within)
     if loc.within.role == ITEM:
         # Whatever its role, so the name has to be all of it or a text of its own in it: a longer one is another item's as well.
         if found is holds:
@@ -2871,23 +2895,34 @@ async def _under(page: Page, loc: Locator, patience: Patience | None = None) -> 
         if await _any_visible(around, await around.count()):
             return None, f"{said} is there as an item in an item", True  # the button may be in the outer one: the rows tell
     items = found.filter(has_not=found)
-    told, seen = await _told_under(items, heading)
-    if len(seen) > 1:
-        return None, f'{said} matched {len(seen)} elements under "{heading}"; "within" has to name one', False
+    found_as, named = _FOUND_AS.setdefault(page, {}), loc.within.describe()
+    told, seen = await _told_under(items, heading) if found_as.get(named) != "boxes" else ([], [])
     with_hidden = _locate(page, await _as_read(page, loc.within, hidden=True), hidden=True)
-    if seen:
+    if len(seen) == 1:
         others = with_hidden.filter(has_not=with_hidden).locator(f"xpath={item_xpath(heading)}")
         await know(page, loc.within, seen[0], alone=await others.count() == 1, patience=patience)
-    elif found is not holds:
+    elif not seen and found is not holds:
         _, longer = await _told_under(holds.filter(has_not=holds), heading)
         if len(longer) == 1 and await is_known(page, loc.within, longer[0], patience):
             seen = longer
+    if told or seen:
+        # Found in pieces, the same row may be one of boxes as soon as another list has the name too: a press writes it in a history.
+        if not in_pieces or len((await _told_under(items.or_(_in_boxes(page, loc.within, holds)), heading))[0]) != 1:
+            found_as[named] = "written"
+    elif found_as.get(named) != "written":
+        told, seen = await _told_under(_in_boxes(page, loc.within, holds), heading)
+        if len(seen) == 1:
+            found_as[named] = "boxes"
+    if len(seen) > 1:
+        return None, f'{said} matched {len(seen)} elements under "{heading}"; "within" has to name one', False
     if not seen:
         here = with_hidden.locator(f"xpath={item_xpath(heading)}")
         if told:
             why = "another heading stands above it on the screen"
         elif (total := await here.count()) and not await _any_visible(here, total):
             why = "it is there and not in sight"
+        elif found_as.get(named) == "boxes" and await items.locator(f"xpath={item_xpath(heading)}").count():
+            why = "one was there that says just that, and the one here now says more"
         elif await items.locator(f"xpath={item_xpath(heading, titled=False)}").count():
             why = "another heading or text stands between them, and may be the title of another list"
         elif found is not holds and await holds.locator(f"xpath={item_xpath(heading)}").count():
@@ -3501,6 +3536,9 @@ async def _others(page: Page, loc: Locator) -> dict[str, int]:
     held, exact = _locate(page, scope), _locate_exact(page, scope)
     if loc.under:  # one that is not under that heading is not taken for it, and says nothing of those that are (#350)
         there = f"xpath={item_xpath(loc.under)}"
+        found_as = _FOUND_AS.get(page, {}).get(loc.describe())
+        if found_as == "boxes" or (found_as is None and not (await _told_under((await _as_written(page, loc))[0], loc.under))[0]):  # as `_under`
+            held = held.or_(_in_boxes(page, loc, held))
         held, exact = held.locator(there), exact.locator(there) if exact is not None else None
     called = await exact.element_handles() if exact is not None else []
     name = loc.name or loc.text or loc.label or loc.placeholder
