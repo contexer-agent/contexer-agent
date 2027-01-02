@@ -17,9 +17,10 @@ from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import app
-from contexer.cli.run_resources import AttemptsRefused, _limits_line, repair_rounds
+from contexer.cli.run_resources import AttemptsRefused, _limits_line, _run_budget_note, repair_rounds
 from contexer.config.project import AgentSettings, ProjectConfigError, load_project_config
 from contexer.controller import RunSettings
+from contexer.crew.budget import Budget
 from tests.loop_helpers import COUNT_BUG_JS, copy_todo
 
 
@@ -103,6 +104,29 @@ def test_a_run_of_no_attempts_is_refused(project: Path) -> None:
 def test_the_limits_line_counts_attempts_and_says_what_they_are(rounds: int, said: str) -> None:
     agent: Any = ScriptedAgent([])
     assert _limits_line(agent, RunSettings(max_repair_rounds=rounds)).startswith(said)
+
+
+OPEN_END = "no spending limit for the whole run (--max-usd is not set)"
+
+
+@pytest.mark.parametrize(
+    ("reports_cost", "budget_usd", "max_usd", "said"),
+    [
+        (True, None, None, OPEN_END),
+        (True, 3.0, None, f"budget $3.00 · {OPEN_END}"),  # --budget is the coding agent's alone
+        (True, None, 5.0, "one budget of $5.00 for the coding agent and Contexer's agents"),
+        (False, None, None, f"scripted reports no cost, so neither --budget nor --max-usd can limit it · {OPEN_END}"),
+        (False, 3.0, None, f"scripted reports no cost, so neither --budget nor --max-usd can limit it · {OPEN_END}"),
+    ],
+)
+def test_the_header_says_when_spending_has_no_limit(
+    monkeypatch: pytest.MonkeyPatch, reports_cost: bool, budget_usd: float | None, max_usd: float | None, said: str
+) -> None:
+    """#263: with no budget, which is the default, the header said nothing of money."""
+    monkeypatch.setattr(ScriptedAgent, "reports_cost", reports_cost)
+    agent: Any = ScriptedAgent([])
+    line = _limits_line(agent, RunSettings(max_repair_rounds=0, budget_usd=budget_usd)) + _run_budget_note(Budget(max_total_usd=max_usd))
+    assert line == f"1 attempt (the build, no repair) · {said}"
 
 
 # -- the commands ----------------------------------------------------------------------------------------

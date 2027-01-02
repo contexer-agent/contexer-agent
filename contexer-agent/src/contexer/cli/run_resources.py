@@ -140,8 +140,9 @@ def coding_tokens(outcome: RunOutcome) -> str:
 
 
 def _run_budget_note(budget: Budget | None) -> str:
+    """What bounds the spending of the whole run, for the header; that nothing does is said too (#263)."""
     if budget is None or budget.max_total_usd is None:
-        return ""
+        return " · no spending limit for the whole run (--max-usd is not set)"
     return f" · one budget of ${budget.max_total_usd:.2f} for the coding agent and Contexer's agents"
 
 
@@ -210,13 +211,11 @@ def _limits_line(agent: CodingAgentAdapter, settings: RunSettings) -> str:
         if repairs
         else "1 attempt (the build, no repair)"
     )
-    if settings.budget_usd:
-        # Codex and OpenCode report no cost: the round and time limits bound their runs instead.
-        limits += (
-            f" · no spending limit ({agent.name} reports no cost)"
-            if not agent.reports_cost
-            else f" · budget ${settings.budget_usd:.2f}"
-        )
+    if not agent.reports_cost:
+        # Codex and OpenCode: the round and time limits bound their runs instead.
+        limits += f" · {agent.name} reports no cost, so neither --budget nor --max-usd can limit it"
+    elif settings.budget_usd:
+        limits += f" · budget ${settings.budget_usd:.2f}"
     return limits
 
 

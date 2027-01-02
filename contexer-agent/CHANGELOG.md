@@ -184,6 +184,9 @@
 
 ### Fixed
 
+- **The header of a run says when spending has no limit (#263).** With no budget, which is the default, it said nothing of money.
+  Now it says "no spending limit for the whole run (--max-usd is not set)", and with OpenCode and Codex that they report no cost,
+  so neither `--budget` nor `--max-usd` can limit it.
 - **"Users can register" is drafted on an app that opens with its sign-in (#380).** An app that sends `/` to `/login` was taken
   for one that needs `[auth]` first, and nothing was drafted. Now a goal about registering or a forgotten password is drafted from
   that page, as one about signing in already was. "Users can register a new loan" still stops, because it is about a page behind it.

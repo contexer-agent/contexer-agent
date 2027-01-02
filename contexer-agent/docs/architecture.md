@@ -2782,7 +2782,9 @@ prompts; `tests/test_controller.py` pins what those produce.
   test` and `contexer issue build` refuse a dollar limit they could not
   keep before anything is spent (`budget.unenforceable`): a model with no
   known price, or a coding agent that reports no cost (Codex, OpenCode)
-  under `max_usd`. `contexer test` and `contexer issue build` read the
+  under `max_usd`. With no `max_usd` the header of a run says that there is no
+  spending limit, and why a coding agent that reports no cost cannot have one.
+  `contexer test` and `contexer issue build` read the
   same `[agents] max_usd` and rates (an issue build has no `--max-usd`
   flag, and says the refusal on the issue). Cached input: the
   Anthropic model marks the tools and the system prompt for caching, and
