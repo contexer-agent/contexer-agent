@@ -203,6 +203,9 @@
 
 ### Fixed
 
+- **Ctrl+C no longer cuts short a step that writes files (#658).** While git writes, or a database or a lockfile is put back, a
+  press is to wait for the end of that step. One in its first moment was raised at once, and on macOS and Linux with Python
+  3.11 and 3.12 so was any other. Contexer hears the press as before, and stops when the step is done.
 - **A check that could not be tried is not drawn as a failure while the browser is at work (#625).** When a button a
   check clicks is not on the page, the run view marked it `✗` and counted it in red until the verdict came and called it
   "could not be checked". It is marked `?` from the start now.
