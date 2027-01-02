@@ -3413,8 +3413,7 @@ changed nothing (`go_on_after`), at most three times in a run (`facts.py: MAX_HU
   ("Clearing the instructions removes them from the list"), and no check
   empties that field. A form that leaves an empty field out of what it sends
   keeps the old text. What happens then is not read: "removes it" is the end of
-  a text or of the whole task, so the goal's sentence is given back as it is.
-  Only where something is typed into what the goal calls so, and nothing is
+  a text or of the whole task, so the ask leaves it to the goal. Only where something is typed into what the goal calls so, and nothing is
   said where a button "Clear" does it.
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
