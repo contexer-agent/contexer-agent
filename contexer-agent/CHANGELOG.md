@@ -203,6 +203,11 @@
   terminal asked for an approval without printing the checks, and a `y` approved them. Nothing is asked there now: the
   run ends not approved and says to run without `--json`, or to add `--yes`. And a `y` that was typed or pasted before
   the second question, for checks drafted without seeing the app, is no answer to it any more.
+- **A slow computer is no longer reported as an endless loop in the app's sign-in (#629).** With almost no memory free, a right
+  sign-in page gave no sign of life and the run ended there, telling the person to fix `[auth]`. Such a page is now opened a second
+  time when nothing had been typed or pressed on it. Silent again, the message names both causes, and on Windows and Linux how much
+  memory is free when that is little. It no longer points to the steps or the test account. A page that goes silent after
+  that is not opened again.
 - **A check for a text box finds the number field that was built (#619).** A draft says `textbox "Payment amount"` before the
   field exists, and a browser calls a number field a spinbutton. A right app failed 8 of its 10 checks for that word, and the
   repair changed its field. Now `textbox` with a name finds number and search fields too, and sees that one is still there.

@@ -1487,6 +1487,11 @@ failure it raises `SignInError` with what did not hold, the final URL, any
 and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
+A sign-in page that gives no sign of life before a step did anything on it is
+opened once more in every try (`CheckRunner.sign_in`, #629): a computer short of
+memory does that to a right page, and nothing was typed or sent. Silent again,
+the message names both causes and `[auth]` is not blamed.
+
 The sign-in is tried once, except in a run where the same steps signed in
 before anything was spent: in its replay after a coding turn
 (`LoopState.signed_in_before`) and in its replay of the earlier contracts
