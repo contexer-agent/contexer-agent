@@ -34,8 +34,10 @@ _DATABASES = (".db", ".sqlite", ".sqlite3")
 _MAX_FILES = 300_000
 # How much of the databases one fingerprint may read; those beyond it are compared by size and time.
 _MAX_READ = 256 * 1024 * 1024
+# What SQLite puts behind a database's name for the files it keeps beside it.
+_LOGS = ("-wal", "-shm", "-journal")
 # What a tool writes by itself in an ignored place, and nobody loads: these files, and what is in a hidden or a temporary folder.
-_BY_A_TOOL = (".log", ".tsbuildinfo", ".pyc", "-wal", "-shm", "-journal")
+_BY_A_TOOL = (".log", ".tsbuildinfo", ".pyc", *_LOGS)
 _MAX_IGNORED = 20_000
 # Paths a sentence names, and how much of each one a restore names; the rest are counted.
 _MAX_NAMED = 6
@@ -56,6 +58,18 @@ def is_database(path: str) -> bool:
     """Whether ``path``, as a fingerprint names it, is a local database: the one kind the running app writes by itself."""
     folder, _, name = path.lower().rpartition("/")
     return "node_modules" not in folder.split("/") and not name.startswith((".env", ".dev.vars")) and name.endswith(_DATABASES)
+
+
+def written_by_the_app(path: str) -> bool:
+    """Whether ``path``, named as changed outside the snapshots, is what the running app writes by itself: a local database, or the log
+    of one that is told by its bytes (``shadow.py: changed_logs``). A change there is no sign that somebody mended something."""
+    return is_database(path) or path.lower().endswith(_LOGS)
+
+
+def without_rows(changed: Sequence[str], outside: Iterable[str]) -> list[str]:
+    """The ``changed`` files of a turn without the databases that only got rows in a log: the log is among those changed ``outside``."""
+    got_rows = {path.rpartition("-")[0] for path in outside if path.lower().endswith(_LOGS)}
+    return [path for path in changed if path not in got_rows]
 
 
 def secret_files(project: str | Path) -> dict[str, str]:

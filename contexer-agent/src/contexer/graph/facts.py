@@ -12,7 +12,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from contexer.checkpoint.outside import is_database
+from contexer.checkpoint.outside import without_rows, written_by_the_app
 from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
@@ -222,7 +222,9 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
 
 def only_a_database_line(attempt: Attempt | None) -> str:
     """For a person who judges a flaky check of ``attempt``: its turn changed a local database and nothing else; else ''."""
-    if attempt is None or attempt.changed_files or not attempt.outside_changes or not all(map(is_database, attempt.outside_changes)):
+    if attempt is None or not attempt.outside_changes or not all(map(written_by_the_app, attempt.outside_changes)):
+        return ""
+    if without_rows(attempt.changed_files, attempt.outside_changes):
         return ""
     return (
         f"The turn of attempt {attempt.n} changed no file but a local database ({', '.join(attempt.outside_changes)}). The app may have "
@@ -554,7 +556,7 @@ def as_found_why(ctx: RunContext, state: LoopState) -> str:
     config = ctx.config()
     reset = config is not None and config.app.reset
     why = "[app] reset ran before each check" if reset else "no [app] reset is set in contexer.toml"
-    databases = [path for path in state.get("outside_changes", []) if is_database(path)]
+    databases = [path for path in state.get("outside_changes", []) if written_by_the_app(path)]
     return why + (f"; {', '.join(databases[:3])} changed during a coding turn" if databases else "")
 
 
@@ -777,7 +779,8 @@ def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     for signature in attempts[-1].signatures:
         seen = 1
         for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-            if not (later.changed_files or not all(map(is_database, later.outside_changes))) or signature not in earlier.signatures:
+            changed = without_rows(later.changed_files, later.outside_changes) or not all(map(written_by_the_app, later.outside_changes))
+            if not changed or signature not in earlier.signatures:
                 break
             seen += 1
         runs[signature] = seen

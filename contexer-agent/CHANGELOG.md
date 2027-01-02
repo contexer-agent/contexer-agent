@@ -299,7 +299,7 @@
   a snapshot. Where an ignore file named its log, a restore put the older database beside the newer log, and SQLite could not read
   it any more. Now a file that begins as a SQLite database and has such a log beside it is recorded and put back with it. A file that
   is only called like a log stays a file like any other. A new or changed log is named, and the pull request is a draft: no commit
-  holds the rows in it.
+  holds the rows in it. Rows that only reached such a log are no sign that a failing check was repaired.
 - **`contexer restore` went round a folder link that leads back to its own folder without end.** With two such Windows junctions in
   a folder, looking for local databases never came to an end, before and after a coding turn too. Each folder is looked into once now.
 - **A git repository inside the project stops no run, and a change in it is named (#466).** With one that had no commit yet, the

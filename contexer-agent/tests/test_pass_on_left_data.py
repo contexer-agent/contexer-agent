@@ -719,6 +719,25 @@ async def test_a_pass_after_a_turn_that_changed_a_local_database_is_flaky_as_bef
     assert _result(ran.outcome, 2).decision.flaky == [GREETS] and "dev.db" in ran.outcome.reason
 
 
+# A database that is known by its bytes, and its log with rows the app wrote. Git ignores the log.
+_STORE, _ITS_LOG = {"store.db3": "SQLite format 3\0" + "\0" * 100}, {"store.db3-journal": "\0" * 512}
+
+
+async def test_rows_in_the_log_of_a_database_are_no_repair_either(tmp_path: Path) -> None:
+    """The log is named since #390. The app writes it by itself, like the database, so the pass stays flaky."""
+    ran = await _go(tmp_path, [{"greets.txt": "new", **_STORE}, {**_ITS_LOG}], stores={"adds"}, failing=FAILS_FIRST, ignored="*-journal\n")
+    assert ran.outcome.attempts[1].outside_changes == [*_ITS_LOG]
+    assert _result(ran.outcome, 2).decision.flaky == [GREETS] and "store.db3" in ran.outcome.reason, ran.outcome.reason
+
+
+async def test_rows_an_undone_attempt_left_in_such_a_log_excuse_no_crash(tmp_path: Path) -> None:
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new", **_STORE}, {"greets.txt": "wrong", "keeps.txt": "old", **_ITS_LOG}, {}]
+    ran = await _go(tmp_path, turns, stores={"adds:2"}, failing=FAILS_FIRST, rounds=2, ignored="*-journal\n")
+    assert ran.outcome.attempts[1].reverted_to == 1 and ran.outcome.attempts[1].outside_changes == [*_ITS_LOG]
+    third = _check(_result(ran.outcome, 3), GREETS)
+    assert ran.outcome.terminal != "succeeded" and not third.passed and third.passed_on_left_data
+
+
 KEEPS = f"{EARLIER}/keeps"
 KEEPS_FAILS = {"keeps:2", "keeps:3"}  # in attempt 1; the first ask is the one before the first turn
 

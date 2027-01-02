@@ -21,7 +21,7 @@ from typing import Any
 
 from contexer.appserver import AppStartError, RunningApp
 from contexer.appserver.devserver import DevServerError
-from contexer.checkpoint.outside import is_database
+from contexer.checkpoint.outside import without_rows, written_by_the_app
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
@@ -584,13 +584,16 @@ def _same_files(state: LoopState) -> list[tuple[int, list[str]]]:
     attempts = checked(every)
     found: list[tuple[int, list[str]]] = []
     outside: set[str] = set()
-    at = 0 if state.get("changed") else len(attempts) - 1
+    changed = state.get("changed")
+    if isinstance(changed, list) and attempts:
+        changed = without_rows(changed, attempts[-1].outside_changes)
+    at = 0 if changed else len(attempts) - 1
     while at > 0:
         now, before = attempts[at], attempts[at - 1]
         n = before.reverted_to if before.reverted_to is not None else before.n
         since = [attempt for attempt in every if n < attempt.n <= now.n]
-        outside |= {name for attempt in since for name in attempt.outside_changes if attempt.reverted_to is None or not is_database(name)}
-        if now.changed_files or not all(map(is_database, outside)):
+        outside |= {name for attempt in since for name in attempt.outside_changes if attempt.reverted_to is None or not written_by_the_app(name)}
+        if without_rows(now.changed_files, now.outside_changes) or not all(map(written_by_the_app, outside)):
             break
         found.append((n, sorted(outside)))
         at = next((i for i, attempt in enumerate(attempts) if attempt.n == n), 0)
