@@ -71,5 +71,26 @@ def is_secret_file(path: str) -> bool:
     return name.startswith("id_") and "." not in name and not _is_program(name, folders)
 
 
+# What tools call a saved session or an account's credentials, without `-`, `_` and the dot in front.
+_SESSION_NAMES = frozenset(
+    {"auth.json", "cookies.txt", "cookies.json", "credentials.json", "storagestate.json", "serviceaccount.json", "serviceaccountkey.json"}
+)
+# `locales/en/auth.json` is the text of a sign-in page.
+_TEXT_FOLDERS = frozenset("i18n intl lang langs language languages locale locales messages translation translations".split())
+
+
+def named_like_a_session(path: str) -> bool:
+    """True when the file at ``path`` is named like a saved session or credentials (``auth.json``, ``cookies.txt``).
+
+    Only for a warning that a person reads (``riskscan.py``): many such files hold neither, so nothing is kept
+    away from an agent, a snapshot or a commit for it. That is :func:`is_secret_file`.
+    """
+    *folders, name = [part for part in path.replace("\\", "/").lower().split("/") if part] or [""]
+    if not _TEXT_FOLDERS.isdisjoint(folders) or not _TEMPLATE_WORDS.isdisjoint(re.split(r"[._-]", name)):
+        return False
+    plain = re.sub(r"[-_]", "", name).lstrip(".")
+    return plain in _SESSION_NAMES or (name.endswith(".json") and (plain.startswith("clientsecret") or ".auth" in folders))
+
+
 def _is_program(name: str, folders: list[str]) -> bool:
     return name not in KEY_TYPES and bool(folders) and folders[-1] in _PROGRAM_FOLDERS

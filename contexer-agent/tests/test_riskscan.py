@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from contexer.cli import app
+from contexer.cli.doctor_cli import project_findings
 from contexer.riskscan import scan_project
 
 KEY = "q7Rk2ZpX9vLm" + "4TnB8sWd3Yf6"  # in two halves so no scanner takes this file for a leak
@@ -71,6 +72,43 @@ def test_a_secret_in_a_committed_file_is_found_and_never_repeated(repo: Path) ->
 def test_a_folder_that_is_not_a_repository_is_only_checked_for_what_needs_no_git(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("A=b\n", encoding="utf-8")
     assert scan_project(tmp_path) == []  # nothing can be committed or pushed from here
+
+
+SESSIONS = [
+    "auth.json", "cookies.txt", "credentials.json", "config/storageState.json", "e2e/.auth/user.json", "keys/client_secret_42.json",
+    "serviceAccountKey.json",
+]
+NO_SESSIONS = [
+    "locales/en/auth.json", "src/i18n/auth.json", "auth.ts", "docs/cookies.md", "auth.example.json", "signup.json", "session.json",
+    "src/auth/routes.json",
+]
+
+
+def test_a_committed_file_that_is_named_like_a_saved_session_is_a_risk(repo: Path) -> None:
+    """#272: seen in a real repository, which commits `auth.json` and `cookies.txt`. The file is named, nothing in it is."""
+    for path in [*SESSIONS, *NO_SESSIONS]:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("sid value-of-the-session\n", encoding="utf-8")
+    assert scan_project(repo) == []  # not committed: the run's own commits are another rule's matter
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "-m", "sessions")
+    risks = scan_project(repo)
+    assert {(r.kind, r.path) for r in risks} == {("session-committed", path) for path in SESSIONS}
+    assert all(r.path in r.message and "history" in r.message and "value-of" not in r.message for r in risks)
+
+
+def test_a_secret_found_in_such_a_file_is_said_once_with_its_line(repo: Path) -> None:
+    (repo / "auth.json").write_text(f'{{\n"apiKey": "{KEY}"\n}}\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    [risk] = scan_project(repo)
+    assert (risk.kind, risk.line) == ("secret-committed", 2) and KEY not in risk.message
+
+
+def test_doctor_warns_about_a_committed_cookies_file(repo: Path) -> None:
+    (repo / "cookies.txt").write_text("sid value-of-the-session\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    found = [f for f in project_findings(repo) if f.area == "Secrets"]
+    assert [f.status for f in found] == ["warn"] and "cookies.txt" in found[0].detail and "value-of" not in found[0].detail
 
 
 def test_the_scan_is_bounded(repo: Path) -> None:

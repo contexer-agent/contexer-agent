@@ -15,7 +15,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from contexer.cli import app, doctor_cli, setup_cli
+from contexer.cli import app, doctor_cli, setup_cli, term
 from contexer.config.user import contexer_home
 from contexer.llm import capabilities
 from contexer.llm.capabilities import ModelCapabilities, capabilities_of, model_capabilities, save_measurement
@@ -167,6 +167,7 @@ def test_doctor_prints_each_capability_of_the_configured_model_and_its_source(mo
     assert bare["Tool calling"].status == "warn" and "cannot call tools" in bare["Tool calling"].detail
     assert "contexer models" in bare["Tool calling"].fix
     assert "not known" in bare["Context window"].detail and "assumed" in bare["Context window"].detail
+    assert {f.status for f in bare.values() if "(assumed" in f.detail} == {"assumed"}  # nobody checked it, so it did not pass (#272)
 
 
 def test_doctor_says_when_tool_calling_is_only_assumed_and_how_to_measure_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,7 +175,7 @@ def test_doctor_says_when_tool_calling_is_only_assumed_and_how_to_measure_it(mon
     monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "custom")
     monkeypatch.setenv("CONTEXER_LLM_BASE_URL", ENDPOINT)
     tools = next(f for f in doctor_cli._model_findings("custom", "house-model") if f.area == "Tool calling")
-    assert tools.status == "ok" and "assumed" in tools.detail and "contexer setup" in tools.detail
+    assert tools.status == "assumed" and "assumed" in tools.detail and "contexer setup" in tools.detail
     # A provider id outside the catalog is not a crash.
     assert doctor_cli._model_findings("fake", "fake-model")[0].area == "Tool calling"
 
@@ -189,6 +190,12 @@ def test_the_doctor_command_shows_the_record(tmp_path: Path, monkeypatch: pytest
     result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
     shown = " ".join(result.output.split())
     assert "Context window" in shown and "400,000 tokens" in shown and "catalogue" in shown, result.output
+
+    monkeypatch.setattr(capabilities, "_catalogue_row", lambda *_a, **_k: None)  # nobody says what the model can do
+    lines = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output.splitlines()
+    passed, assumed = term.plain_mark("pass")[0], term.plain_mark("info")[0]
+    rows = {area: next(line.split()[0] for line in lines if f" {area} " in line) for area in ("Python", "Tool calling", "Vision", "Input price")}
+    assert rows == {"Python": passed, "Tool calling": assumed, "Vision": assumed, "Input price": assumed}
 
 
 # -- contexer setup -------------------------------------------------------------------------------------

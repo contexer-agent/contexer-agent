@@ -184,6 +184,11 @@
 
 ### Fixed
 
+- **`contexer doctor` no longer ticks what it only assumes (#272).** "Vision no (assumed)" or a price that is not known has the
+  mark of a remark and not the green check of something that was looked up or measured.
+- **A committed file that is named like a saved session is warned about (#272).** `contexer doctor`, and `contexer run` before it
+  starts, name files that git tracks and that are called `auth.json`, `cookies.txt`, `credentials.json`, `storageState.json` and the
+  like. Nothing of what is in them is shown. A file of translations (`locales/en/auth.json`) is not named.
 - **The header of a run says when spending has no limit (#263).** With no budget, which is the default, it said nothing of money.
   Now it says "no spending limit for the whole run (--max-usd is not set)", and with OpenCode and Codex that they report no cost,
   so neither `--budget` nor `--max-usd` can limit it.
